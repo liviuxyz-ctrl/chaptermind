@@ -1,32 +1,138 @@
 import type { ExtensionSettings } from './types';
+import {
+  OPENROUTER_APP_TITLE,
+  OPENROUTER_APP_URL,
+  OPENROUTER_BASE_URL,
+  OPENROUTER_FREE_ROUTER,
+  isFreeModelId,
+  parseRateLimitHeaders,
+  retryDelayMs,
+  type RateLimitSnapshot,
+} from './openrouter';
+
+export interface AiCallOptions {
+  /** OpenRouter: ordered fallback chain (first = primary). Overrides settings.apiModel. */
+  openrouterModels?: string[];
+  /** Max ms to transparently wait on a 429 before giving up (default 20s). */
+  maxRateLimitWaitMs?: number;
+  /** Injectable sleep for tests. */
+  sleep?: (ms: number) => Promise<void>;
+}
+
+export interface AiCallResult {
+  text: string;
+  /** model that actually answered (as reported by the API when available) */
+  model: string;
+  rateLimit: RateLimitSnapshot | null;
+}
+
+/** Error carrying HTTP status & rate-limit info so callers can react (cooldowns, UI). */
+export class AiProviderError extends Error {
+  status: number;
+  resetAt?: number;
+  constructor(message: string, status: number, resetAt?: number) {
+    super(message);
+    this.name = 'AiProviderError';
+    this.status = status;
+    this.resetAt = resetAt;
+  }
+}
+
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+
+/**
+ * Only allow https endpoints (http is permitted for local model servers only) and refuse
+ * credentials embedded in the URL. Returns the normalized base URL without trailing slash.
+ */
+export function validateBaseUrl(raw: string): string {
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    throw new Error('Custom Base URL is not a valid URL.');
+  }
+  if (url.username || url.password) {
+    throw new Error('Custom Base URL must not contain credentials \u2014 put the key in the API Key field.');
+  }
+  const isLocal = LOCAL_HOSTS.has(url.hostname);
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLocal)) {
+    throw new Error('Custom Base URL must use https:// (plain http is only allowed for localhost).');
+  }
+  url.hash = '';
+  url.search = '';
+  return url.toString().replace(/\/+$/, '');
+}
+
+/** Remove any occurrence of the secret from text we surface to the UI. */
+export function scrubSecret(text: string, secret: string): string {
+  let out = text;
+  if (secret && secret.length >= 6) out = out.split(secret).join('[redacted]');
+  return out
+    .replace(/sk-or-[A-Za-z0-9_-]{8,}/g, 'sk-or-[redacted]')
+    .replace(/sk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}/g, 'sk-[redacted]')
+    .replace(/AIza[0-9A-Za-z_-]{20,}/g, 'AIza[redacted]');
+}
 
 function modelDisallowsCustomTemperature(model: string): boolean {
   return /^(?:.+\/)?(o[1-9]|gpt-5)/i.test(model.trim());
 }
 
+function extractApiErrorMessage(raw: string): string {
+  try {
+    const parsed = JSON.parse(raw) as {
+      error?: { message?: string; metadata?: { raw?: string; provider_name?: string } } | string;
+      message?: string;
+    };
+    if (typeof parsed.error === 'string') return parsed.error;
+    const base = parsed.error?.message || parsed.message;
+    const upstream = parsed.error?.metadata?.raw;
+    if (base && upstream && typeof upstream === 'string') return `${base} \u2014 ${upstream.slice(0, 160)}`;
+    if (base) return base;
+  } catch {
+    /* not JSON */
+  }
+  return raw;
+}
+
+const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
 export async function callAiProvider(
   settings: ExtensionSettings,
   prompt: string,
   expectJson = false,
-  fetchFn: typeof fetch = fetch
+  fetchFn: typeof fetch = fetch,
+  options: AiCallOptions = {}
 ): Promise<string> {
+  const res = await callAiProviderDetailed(settings, prompt, expectJson, fetchFn, options);
+  return res.text;
+}
+
+export async function callAiProviderDetailed(
+  settings: ExtensionSettings,
+  prompt: string,
+  expectJson = false,
+  fetchFn: typeof fetch = fetch,
+  options: AiCallOptions = {}
+): Promise<AiCallResult> {
   const provider = settings.apiProvider;
-  const apiKey = settings.apiKey.trim();
-  const model = settings.apiModel.trim();
+  const apiKey = (settings.apiKey ?? '').trim();
+  const model = (settings.apiModel ?? '').trim();
 
   if (provider !== 'custom' && !apiKey) {
     throw new Error(`No API key configured for ${provider}. Add one in Settings or use Subscription mode.`);
   }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 90_000);
+  const timeoutMs = provider === 'openrouter' ? 150_000 : 90_000;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     if (provider === 'gemini') {
       const targetModel = model || 'gemini-2.5-flash';
+      // Key goes in a header (not the query string) so it never lands in URLs / logs.
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
         targetModel
-      )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      )}:generateContent`;
 
       const body: Record<string, unknown> = {
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
@@ -38,14 +144,15 @@ export async function callAiProvider(
 
       const res = await fetchFn(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
         body: JSON.stringify(body),
         signal: controller.signal,
+        credentials: 'omit',
       });
 
       if (!res.ok) {
-        const errText = await res.text();
-        throw new Error(`Gemini API HTTP ${res.status}: ${errText.slice(0, 300)}`);
+        const errText = scrubSecret(extractApiErrorMessage(await res.text()), apiKey);
+        throw new AiProviderError(`Gemini API HTTP ${res.status}: ${errText.slice(0, 300)}`, res.status);
       }
 
       const data = (await res.json()) as {
@@ -53,7 +160,7 @@ export async function callAiProvider(
       };
       const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
       if (!text) throw new Error('Gemini returned an empty response.');
-      return text;
+      return { text, model: targetModel, rateLimit: null };
     }
 
     if (provider === 'anthropic') {
@@ -73,11 +180,12 @@ export async function callAiProvider(
           messages: [{ role: 'user', content: prompt }],
         }),
         signal: controller.signal,
+        credentials: 'omit',
       });
 
       if (!res.ok) {
-        const errText = await res.text();
-        throw new Error(`Anthropic API HTTP ${res.status}: ${errText.slice(0, 300)}`);
+        const errText = scrubSecret(extractApiErrorMessage(await res.text()), apiKey);
+        throw new AiProviderError(`Anthropic API HTTP ${res.status}: ${errText.slice(0, 300)}`, res.status);
       }
 
       const data = (await res.json()) as {
@@ -86,65 +194,146 @@ export async function callAiProvider(
       const text =
         data.content?.filter((c) => c.type === 'text').map((c) => c.text ?? '').join('') ?? '';
       if (!text) throw new Error('Anthropic returned an empty response.');
-      return text;
+      return { text, model: targetModel, rateLimit: null };
     }
 
-    // OpenAI or Custom (OpenAI-compatible: Ollama, LM Studio, OpenRouter, etc.)
+    // OpenAI-compatible: OpenAI, OpenRouter, Custom (Ollama, LM Studio, vLLM, ...)
+    const isOpenRouter = provider === 'openrouter';
     const baseUrl =
       provider === 'openai'
         ? 'https://api.openai.com/v1'
-        : (settings.customBaseUrl || 'http://localhost:11434/v1').replace(/\/+$/, '');
-    const targetModel = model || (provider === 'openai' ? 'gpt-4.1-mini' : 'llama3.2');
+        : isOpenRouter
+          ? OPENROUTER_BASE_URL
+          : validateBaseUrl(settings.customBaseUrl || 'http://localhost:11434/v1');
 
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
-    if (apiKey) {
-      headers.Authorization = `Bearer ${apiKey}`;
+    let modelChain: string[];
+    if (isOpenRouter) {
+      modelChain = (options.openrouterModels?.length ? options.openrouterModels : [model || OPENROUTER_FREE_ROUTER])
+        .map((m) => m.trim())
+        .filter(Boolean)
+        .slice(0, 3);
+      if (settings.openrouterFreeOnly !== false) {
+        const paid = modelChain.filter((m) => !isFreeModelId(m));
+        if (paid.length) {
+          throw new Error(
+            `"${paid[0]}" is not a free model. Pick a ":free" model, enable Auto free, or turn off "Free models only" to allow paid models.`
+          );
+        }
+      }
+    } else {
+      modelChain = [model || (provider === 'openai' ? 'gpt-4.1-mini' : 'llama3.2')];
+    }
+    const primaryModel = modelChain[0]!;
+
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+    if (isOpenRouter) {
+      headers['HTTP-Referer'] = OPENROUTER_APP_URL;
+      headers['X-Title'] = OPENROUTER_APP_TITLE;
     }
 
     const sendChatCompletion = (includeTemperature: boolean) => {
       const payload: Record<string, unknown> = {
-        model: targetModel,
         messages: [{ role: 'user', content: prompt }],
       };
-      if (includeTemperature) {
-        payload.temperature = 0.2;
+      if (isOpenRouter && modelChain.length > 1) {
+        payload.models = modelChain; // native OpenRouter fallback routing
+      } else {
+        payload.model = primaryModel;
       }
+      if (includeTemperature) payload.temperature = 0.2;
       return fetchFn(`${baseUrl}/chat/completions`, {
         method: 'POST',
         headers,
         body: JSON.stringify(payload),
         signal: controller.signal,
+        credentials: 'omit',
       });
     };
 
-    const allowTemp = !modelDisallowsCustomTemperature(targetModel);
-    let res = await sendChatCompletion(allowTemp);
+    const sleep = options.sleep ?? defaultSleep;
+    const maxWait = options.maxRateLimitWaitMs ?? 20_000;
+    let allowTemp = !modelDisallowsCustomTemperature(primaryModel);
+    let res: Response | null = null;
+    let lastErrText = '';
 
-    if (!res.ok) {
-      const errText = await res.text();
-      // Auto-retry without temperature if the model rejects custom temperature values
-      if (res.status === 400 && allowTemp && /temperature/i.test(errText)) {
-        res = await sendChatCompletion(false);
-        if (!res.ok) {
-          const retryErr = await res.text();
-          throw new Error(`API HTTP ${res.status} (${baseUrl}): ${retryErr.slice(0, 300)}`);
-        }
-      } else {
-        throw new Error(`API HTTP ${res.status} (${baseUrl}): ${errText.slice(0, 300)}`);
+    for (let attempt = 0; attempt < 4; attempt++) {
+      res = await sendChatCompletion(allowTemp);
+      if (res.ok) break;
+
+      lastErrText = scrubSecret(extractApiErrorMessage(await res.text()), apiKey);
+
+      // Model rejects custom temperature \u2192 retry once without it.
+      if (res.status === 400 && allowTemp && /temperature/i.test(lastErrText)) {
+        allowTemp = false;
+        continue;
       }
+      // Rate limited: wait briefly if the reset is near, otherwise surface a clear error.
+      if (res.status === 429) {
+        const wait = retryDelayMs(res.headers);
+        const resetAt = wait !== null ? Date.now() + wait : Date.now() + 60_000;
+        if (attempt < 2 && wait !== null && wait <= maxWait) {
+          await sleep(wait + 250);
+          continue;
+        }
+        if (attempt < 1 && wait === null) {
+          await sleep(3_000); // upstream free provider hiccup \u2014 one quick retry
+          continue;
+        }
+        throw new AiProviderError(
+          `${isOpenRouter ? 'OpenRouter' : 'API'} rate limit reached (HTTP 429). ${lastErrText.slice(0, 220)}`,
+          429,
+          resetAt
+        );
+      }
+      // Transient upstream failures: one retry with backoff.
+      if ([408, 500, 502, 503, 504].includes(res.status) && attempt < 2) {
+        await sleep(1_500 * (attempt + 1));
+        continue;
+      }
+      if (isOpenRouter && res.status === 402) {
+        throw new AiProviderError(
+          'OpenRouter says the account has insufficient credits or a negative balance (HTTP 402). Free models still need a non-negative balance.',
+          402
+        );
+      }
+      if (isOpenRouter && res.status === 401) {
+        throw new AiProviderError('OpenRouter rejected the API key (HTTP 401). Check it at openrouter.ai/keys.', 401);
+      }
+      throw new AiProviderError(
+        `API HTTP ${res.status} (${isOpenRouter ? 'OpenRouter' : baseUrl}): ${lastErrText.slice(0, 300)}`,
+        res.status
+      );
+    }
+
+    if (!res || !res.ok) {
+      throw new AiProviderError(`API request failed: ${lastErrText.slice(0, 300)}`, res?.status ?? 0);
     }
 
     const data = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
+      model?: string;
+      error?: { message?: string; code?: number };
+      choices?: Array<{ message?: { content?: string }; finish_reason?: string; error?: { message?: string } }>;
     };
-    const text = data.choices?.[0]?.message?.content ?? '';
+    if (data.error) {
+      throw new AiProviderError(
+        `API error: ${scrubSecret(String(data.error.message ?? 'unknown'), apiKey).slice(0, 300)}`,
+        Number(data.error.code) || 500
+      );
+    }
+    const choice = data.choices?.[0];
+    if (choice?.error?.message) {
+      throw new AiProviderError(`Model error: ${choice.error.message.slice(0, 300)}`, 502);
+    }
+    const text = choice?.message?.content ?? '';
     if (!text) throw new Error('API returned an empty completion.');
-    return text;
+    // Note: the free router reports the concrete model it picked (may lack ":free"); we only
+    // ever *request* free ids when "Free models only" is on, so nothing is billed.
+    const usedModel = typeof data.model === 'string' && data.model ? data.model : primaryModel;
+    return { text, model: usedModel, rateLimit: parseRateLimitHeaders(res.headers) };
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
-      throw new Error('AI API request timed out after 90s.');
+      throw new Error(`AI API request timed out after ${Math.round(timeoutMs / 1000)}s.`);
     }
     throw err;
   } finally {

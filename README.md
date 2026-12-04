@@ -5,12 +5,13 @@
 <br />
 
 [![Manifest V3](https://img.shields.io/badge/Chrome%20%7C%20Brave%20%7C%20Edge-Manifest%20V3-10b981?style=for-the-badge)](manifest.json)
+[![OpenRouter Auto-Free](https://img.shields.io/badge/OpenRouter-Auto--Free%20Models-34d399?style=for-the-badge)](src/shared/openrouter.ts)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178c6?style=for-the-badge&logo=typescript&logoColor=white)](tsconfig.json)
 [![SponsorBlock API](https://img.shields.io/badge/SponsorBlock-SHA--256%20Privacy-00d400?style=for-the-badge)](src/shared/sponsorblock.ts)
-[![Vitest](https://img.shields.io/badge/Tests-27%20Passing-22c55e?style=for-the-badge)](tests)
+[![Vitest](https://img.shields.io/badge/Tests-Passing-22c55e?style=for-the-badge)](tests)
 [![License: MIT](https://img.shields.io/badge/License-MIT-f59e0b?style=for-the-badge)](LICENSE)
 
-[Screenshots](#-live-screenshots) • [Architecture](#-system-architecture) • [Auto-Skip Pipeline](#-smart-auto-skip-and-ai-pipeline) • [Headless Queue](#-headless-background-queue) • [AI APIs vs Subscriptions](#-dual-ai-engine-apis--your-subscriptions) • [GitHub KB Sync](#-github-knowledge-base-sync) • [Install](#-installation-chrome--brave--edge)
+[Screenshots](#-live-screenshots) • [Architecture](#-system-architecture) • [Auto-Skip Pipeline](#-smart-auto-skip-and-ai-pipeline) • [Headless Queue](#-headless-background-queue) • [OpenRouter Free](#-openrouter-auto-free--rate-limit-guard) • [GitHub KB Sync](#-github-knowledge-base-sync) • [Security](#-privacy-security--credits) • [Install](#-installation-chrome--brave--edge)
 
 </div>
 
@@ -20,7 +21,7 @@ ChapterMind is built for people who watch **high-density AI & tech videos** on Y
 1. **Never sit through sponsor reads or filler** — SponsorBlock skips/mutes ads *and* strips sponsor cues from the transcript before AI ever reads it.
 2. **Jump straight to the exact chapter** — clickable chapter pills right under the player, timeline bars, keyboard shortcuts, and AI-split topic chapters when creators don't add them.
 3. **Auto-skip topics you don't care about** — tell ChapterMind once (`image models`, `video generation`, `useless small models`, `crypto`, or click **`⊘`** / **`↩`** on any chapter pill or card) to ignore or 1-click un-ignore topics with live sync between the **`Auto-Skip ON/OFF`** + **`Filters (N)`** strip controls and the Side Panel, plus a **`Watch Anyway`** undo toast.
-4. **Build a personal, searchable AI Knowledge Base** — transcript-only (zero audio processing), works with **direct AI APIs** *or* your existing **Claude / ChatGPT / Gemini subscriptions**, and syncs JSON + Obsidian-ready Markdown straight to your own **GitHub repository**.
+4. **Build a personal, searchable AI Knowledge Base** — transcript-only (zero audio processing), works for **$0 with OpenRouter auto-free models**, direct AI APIs (Gemini, OpenAI, Claude, Ollama), *or* your existing **Claude / ChatGPT / Gemini subscriptions**, and syncs JSON + Obsidian-ready Markdown straight to your own **GitHub repository**.
 5. **Queue videos headlessly without opening them** — right-click any YouTube video (`ChapterMind: Queue & Analyze (Headless)`) or click **`+ CM`** on YouTube feed/sidebar thumbnails to extract transcripts, strip sponsors, analyze, and save to your Knowledge Base and GitHub in the background.
 
 ---
@@ -82,11 +83,22 @@ Analyze YouTube videos from Home, Subscriptions, Search, or Watch sidebars witho
 
 | Capability | Direct API Mode | AI Subscription Bridge Mode |
 | :--- | :--- | :--- |
-| **Supported Providers** | Google Gemini, OpenAI (`gpt-4.1`, `gpt-5*`, `o1`–`o9`), Anthropic Claude, Custom / Ollama | **Claude Pro/Max** (`claude.ai`), **ChatGPT Plus/Pro** (`chatgpt.com`), **Gemini Advanced** (`gemini.google.com`) |
-| **Extra Cost** | Pay-as-you-go API key (or free Gemini / local Ollama) | **\$0 extra** — uses your existing web subscription |
+| **Supported Providers** | **OpenRouter (Auto-Free models)**, Google Gemini, OpenAI (`gpt-4.1`, `gpt-5*`, `o1`–`o9`), Anthropic Claude, Custom / Ollama | **Claude Pro/Max** (`claude.ai`), **ChatGPT Plus/Pro** (`chatgpt.com`), **Gemini Advanced** (`gemini.google.com`) |
+| **Extra Cost** | **$0 with OpenRouter free models** (or pay-as-you-go API / local Ollama) | **$0 extra** — uses your existing web subscription |
 | **Workflow** | 1 click (`Analyze`) | 2 clicks via floating **Bridge Pill** (`1. Paste Prompt` → Enter → `2. Capture Reply`) |
 | **Transcript Cleaning** | Strips SponsorBlock cues before sending | Strips SponsorBlock cues before sending |
 | **Ask Your Knowledge Base** | Instant grounded answer with `[Title @ MM:SS]` citations | Grounded context sent to your AI chat tab & captured back |
+
+### ⚡ OpenRouter Auto-Free & Rate-Limit Guard
+- **Live Free-Model Discovery & Ranking ([openrouter.ts](src/shared/openrouter.ts))**: Fetches `/api/v1/models`, filters for text-in/text-out `:free` models with ≥16K context, scores them by context length, JSON support, and model family/size, and sends a native OpenRouter fallback chain (`models: [best1, best2, "openrouter/free"]`) so busy nodes automatically fail over.
+- **Hard Free-Only Guard**: Enabled by default (`Free models only`) so ChapterMind refuses to send requests to any paid model ID.
+- **Usage Meter & Personal Daily Cap**: Live meter in Settings and the topbar engine chip tracks requests per UTC day (50/day free tier, 1,000/day with $10+ credits), paces to the 20 RPM free limit, respects `Retry-After` / `X-RateLimit-*` cooldowns, and lets you set a lower personal daily cap.
+- **Per-Provider Key Vault**: Switching between OpenRouter, Gemini, OpenAI, Claude, and Local preserves each provider's API key separately.
+
+#### Quick Setup (Free, $0)
+1. Create a free API key at [openrouter.ai/keys](https://openrouter.ai/keys).
+2. Open **ChapterMind → Settings → AI Engine**, select **OpenRouter**, and paste your `sk-or-v1-...` key.
+3. Keep **Auto-pick best free models** and **Free models only** enabled, then click **Test connection** and **Save Settings**.
 
 ---
 
@@ -174,7 +186,7 @@ Covers Gemini 5 rumors following Gemini 4 Neon, Z.ai's GLM 5.4 coding release, a
 
 ```bash
 npm run typecheck   # Strict TypeScript check (tsc --noEmit)
-npm run test        # Vitest unit test suite (27 tests across 7 files)
+npm run test        # Vitest unit test suite
 npm run build       # esbuild bundler + PNG icon generator + manifest check
 npm run check       # Runs typecheck + unit tests + build
 npm run test:e2e    # Playwright Chromium live YouTube + Side Panel E2E suite
@@ -201,7 +213,8 @@ chaptermind/
 │   │   ├── interests.ts          # Semantic "Don't Care" / "Care" matcher, `topicsAllow` un-ignore overrides & topic extractor
 │   │   ├── youtube-url.ts        # Canonical YouTube video ID extractor (watch, shorts, youtu.be)
 │   │   ├── prompts.ts            # Interest-aware analysis & KB Q&A prompts + JSON recovery parser
-│   │   ├── ai-client.ts          # Gemini, OpenAI (incl. GPT-5/o-series), Anthropic & Ollama client
+│   │   ├── ai-client.ts          # OpenRouter, Gemini, OpenAI, Anthropic & Ollama client + retries
+│   │   ├── openrouter.ts         # Free-model ranker, fallback chain, key status & daily budget guard
 │   │   ├── kb-storage.ts         # IndexedDB storage, ranked search & Markdown/Obsidian exporter
 │   │   ├── github-sync.ts        # GitHub Contents API push/fetch sync & token validator
 │   │   └── types.ts              # Shared TypeScript interfaces & defaults
@@ -211,7 +224,8 @@ chaptermind/
 
 ---
 
-## 🔒 Privacy & Credits
+## 🔒 Privacy, Security & Credits
 - **SponsorBlock Privacy**: Uses SHA-256 4-char prefixes (`usePrivacyPrefix`) by default so the SponsorBlock server never sees the exact video ID you're watching. Powered by [ajayyy/SponsorBlock](https://github.com/ajayyy/SponsorBlock).
-- **Local-First Secrets**: API keys, GitHub tokens, and your Knowledge Base stay in your browser (`chrome.storage.local` / `IndexedDB`) and are only sent to the API or GitHub repo you explicitly configure.
+- **Local-First & Redacted Secrets**: API keys, per-provider keys, and GitHub tokens stay in `chrome.storage.local` and are **redacted before ever reaching content scripts** on YouTube tabs. Gemini keys are sent via `x-goog-api-key` header (never in URLs), error messages are scrubbed of keys, and every `fetch` uses `credentials: 'omit'`.
+- **Strict Message & URL Boundaries**: The background service worker rejects privileged runtime messages from web-page content scripts, enforces strict extension CSP (`script-src 'self'; object-src 'none'; base-uri 'none'`), and requires `https://` for custom endpoints (plain `http://` only for `localhost`).
 - **License**: [MIT](LICENSE)

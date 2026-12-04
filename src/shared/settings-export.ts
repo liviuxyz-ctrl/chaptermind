@@ -1,6 +1,6 @@
 import { DEFAULT_SETTINGS, type ExtensionSettings } from './types';
 
-export const SENSITIVE_SETTINGS_KEYS = ['apiKey', 'githubToken'] as const;
+export const SENSITIVE_SETTINGS_KEYS = ['apiKey', 'providerKeys', 'githubToken'] as const;
 export type SensitiveSettingsKey = (typeof SENSITIVE_SETTINGS_KEYS)[number];
 export type NonSensitiveSettings = Omit<ExtensionSettings, SensitiveSettingsKey>;
 export type SensitiveSettings = Pick<ExtensionSettings, SensitiveSettingsKey>;
@@ -23,6 +23,7 @@ export function exportNonSensitiveSettings(settings: ExtensionSettings): NonSens
 export function exportSensitiveSettings(settings: ExtensionSettings): SensitiveSettings {
   return {
     apiKey: settings.apiKey ?? '',
+    providerKeys: { ...(settings.providerKeys ?? {}) },
     githubToken: settings.githubToken ?? '',
   };
 }

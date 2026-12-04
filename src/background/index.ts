@@ -1,5 +1,6 @@
 import {
   DEFAULT_SETTINGS,
+  redactSecrets,
   type BridgeTask,
   type Chapter,
   type ExtensionSettings,
@@ -23,7 +24,22 @@ import {
   buildVideoAnalysisPrompt,
   parseAiAnalysisResponse,
 } from '../shared/prompts';
-import { callAiProvider } from '../shared/ai-client';
+import { AiProviderError, callAiProviderDetailed } from '../shared/ai-client';
+import {
+  buildAutoFreeCandidates,
+  checkBudget,
+  effectiveDailyLimit,
+  emptyUsage,
+  fetchOpenRouterKeyInfo,
+  fetchOpenRouterModels,
+  nextUtcMidnight,
+  rankFreeModels,
+  recordRequest,
+  rollUsage,
+  type OpenRouterKeyInfo,
+  type OpenRouterModel,
+  type OpenRouterUsageState,
+} from '../shared/openrouter';
 import {
   deleteEntry,
   getActiveEntries,
@@ -43,6 +59,39 @@ import {
 const SETTINGS_STORAGE_KEY = 'chaptermind_settings';
 const BRIDGE_TASK_KEY = 'chaptermind_bridge_task';
 const ACTIVITY_LOGS_KEY = 'chaptermind_activity_logs_v1';
+const OR_USAGE_KEY = 'chaptermind_or_usage';
+const OR_MODELS_KEY = 'chaptermind_or_free_models';
+const OR_MODELS_TTL_MS = 6 * 60 * 60 * 1000;
+const OR_KEYINFO_TTL_MS = 10 * 60 * 1000;
+const EXTENSION_ORIGIN = chrome.runtime.getURL('');
+
+/** Messages content scripts (YouTube / AI chat pages) are allowed to send. Everything else is extension-page only. */
+const CONTENT_SCRIPT_ALLOWED = new Set<RuntimeMessage['type']>([
+  'SETTINGS_GET',
+  'SETTINGS_SAVE',
+  'FETCH_SPONSORBLOCK',
+  'KB_GET',
+  'KB_IDS_GET',
+  'QUEUE_ADD',
+  'QUEUE_LIST',
+  'HEADLESS_TRANSCRIPT_CAPTURED',
+  'OPEN_SIDEPANEL',
+  'GET_BRIDGE_TASK',
+  'CLEAR_BRIDGE_TASK',
+  'IMPORT_BRIDGE_RESPONSE',
+]);
+/** Broadcasts meant for the side panel — the service worker ignores them. */
+const BROADCAST_ONLY = new Set<RuntimeMessage['type']>([
+  'VIDEO_STATE_CHANGED',
+  'ANALYSIS_COMPLETED',
+  'BRIDGE_KB_ANSWER_READY',
+  'BRIDGE_ANALYSIS_READY',
+  'QUEUE_UPDATED',
+  'LOGS_UPDATED',
+  'OPENROUTER_USAGE_UPDATED',
+]);
+
+let keyInfoCache: { keyFingerprint: string; info: OpenRouterKeyInfo } | null = null;
 
 const sponsorCache = new Map<string, { fetchedAt: number; segments: SponsorSegment[] }>();
 let memoryBridgeTasks: Partial<Record<SubscriptionProvider, BridgeTask>> = {};
@@ -92,9 +141,10 @@ chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() 
 async function loadSettings(): Promise<ExtensionSettings> {
   const stored = await chrome.storage.local.get(SETTINGS_STORAGE_KEY);
   const partial = (stored[SETTINGS_STORAGE_KEY] as Partial<ExtensionSettings> | undefined) ?? {};
-  return {
+  const merged: ExtensionSettings = {
     ...DEFAULT_SETTINGS,
     ...partial,
+    providerKeys: { ...(partial.providerKeys ?? {}) },
     topicsIgnore: Array.isArray(partial.topicsIgnore)
       ? partial.topicsIgnore
       : [...DEFAULT_SETTINGS.topicsIgnore],
@@ -117,29 +167,193 @@ async function loadSettings(): Promise<ExtensionSettings> {
       ...(partial.categoryRules ?? {}),
     },
   };
+  // Migrate the legacy single key into the per-provider key map.
+  if (merged.apiKey && !merged.providerKeys[merged.apiProvider]) {
+    merged.providerKeys[merged.apiProvider] = merged.apiKey;
+  }
+  return merged;
 }
 
-async function saveSettings(partial: Partial<ExtensionSettings>): Promise<ExtensionSettings> {
+function sanitizeSettingsPatch(partial: Partial<ExtensionSettings>): Partial<ExtensionSettings> {
+  const out: Partial<ExtensionSettings> = { ...partial };
+  if (out.openrouterDailyCap !== undefined) {
+    const n = Math.floor(Number(out.openrouterDailyCap));
+    out.openrouterDailyCap = Number.isFinite(n) ? Math.min(Math.max(n, 0), 1000) : 0;
+  }
+  if (out.apiProvider && !['openrouter', 'gemini', 'openai', 'anthropic', 'custom'].includes(out.apiProvider)) {
+    delete out.apiProvider;
+  }
+  for (const k of ['apiKey', 'apiModel', 'customBaseUrl', 'githubToken', 'githubRepo'] as const) {
+    if (typeof out[k] === 'string') out[k] = (out[k] as string).trim().slice(0, 500);
+  }
+  return out;
+}
+
+async function saveSettings(rawPartial: Partial<ExtensionSettings>): Promise<ExtensionSettings> {
+  const partial = sanitizeSettingsPatch(rawPartial);
   const current = await loadSettings();
   const next: ExtensionSettings = {
     ...current,
     ...partial,
+    providerKeys: { ...current.providerKeys, ...(partial.providerKeys ?? {}) },
     categoryRules: {
       ...current.categoryRules,
       ...(partial.categoryRules ?? {}),
     },
   };
+  if (partial.apiKey !== undefined) {
+    next.providerKeys[next.apiProvider] = next.apiKey;
+  } else if (partial.apiProvider !== undefined) {
+    next.apiKey = next.providerKeys[next.apiProvider] ?? '';
+  }
+  if (partial.apiKey !== undefined || partial.apiProvider !== undefined) {
+    keyInfoCache = null;
+  }
   await chrome.storage.local.set({ [SETTINGS_STORAGE_KEY]: next });
 
-  // Notify any open YouTube tabs and Side Panel
+  // Notify Side Panel (full) and open YouTube tabs (secrets redacted).
   chrome.runtime.sendMessage({ type: 'SETTINGS_UPDATED', settings: next }).catch(() => {});
+  const safe = redactSecrets(next);
   const tabs = await chrome.tabs.query({ url: 'https://www.youtube.com/*' });
   for (const tab of tabs) {
     if (tab.id) {
-      chrome.tabs.sendMessage(tab.id, { type: 'SETTINGS_UPDATED', settings: next }).catch(() => {});
+      chrome.tabs.sendMessage(tab.id, { type: 'SETTINGS_UPDATED', settings: safe }).catch(() => {});
     }
   }
   return next;
+}
+
+// ---------------------------------------------------------------------------
+// OpenRouter: free model cache, key info, daily budget
+// ---------------------------------------------------------------------------
+
+async function loadUsage(): Promise<OpenRouterUsageState> {
+  const stored = await chrome.storage.local.get(OR_USAGE_KEY);
+  return rollUsage((stored[OR_USAGE_KEY] as OpenRouterUsageState | undefined) ?? emptyUsage());
+}
+
+async function saveUsage(state: OpenRouterUsageState) {
+  await chrome.storage.local.set({ [OR_USAGE_KEY]: state });
+  chrome.runtime.sendMessage({ type: 'OPENROUTER_USAGE_UPDATED' }).catch(() => {});
+}
+
+async function getFreeModels(forceRefresh = false): Promise<{ models: OpenRouterModel[]; fetchedAt: number; stale: boolean }> {
+  const stored = await chrome.storage.local.get(OR_MODELS_KEY);
+  const cached = stored[OR_MODELS_KEY] as { models: OpenRouterModel[]; fetchedAt: number } | undefined;
+  if (!forceRefresh && cached && Date.now() - cached.fetchedAt < OR_MODELS_TTL_MS && cached.models?.length) {
+    return { ...cached, stale: false };
+  }
+  try {
+    const ranked = rankFreeModels(await fetchOpenRouterModels()).slice(0, 40);
+    const fresh = { models: ranked, fetchedAt: Date.now() };
+    await chrome.storage.local.set({ [OR_MODELS_KEY]: fresh });
+    return { ...fresh, stale: false };
+  } catch (err) {
+    if (cached?.models?.length) return { ...cached, stale: true };
+    throw err;
+  }
+}
+
+function keyFingerprint(key: string): string {
+  return `${key.length}:${key.slice(-6)}`;
+}
+
+async function getKeyInfo(apiKey: string, forceRefresh = false): Promise<OpenRouterKeyInfo | null> {
+  const key = apiKey.trim();
+  if (!key) return null;
+  const fp = keyFingerprint(key);
+  if (
+    !forceRefresh &&
+    keyInfoCache?.keyFingerprint === fp &&
+    Date.now() - keyInfoCache.info.fetchedAt < OR_KEYINFO_TTL_MS
+  ) {
+    return keyInfoCache.info;
+  }
+  const info = await fetchOpenRouterKeyInfo(key);
+  keyInfoCache = { keyFingerprint: fp, info };
+  return info;
+}
+
+async function buildOpenRouterStatus(apiKey: string, forceRefresh = false) {
+  const settings = await loadSettings();
+  const usage = await loadUsage();
+  let keyInfo: OpenRouterKeyInfo | null = null;
+  let keyError: string | undefined;
+  try {
+    keyInfo = await getKeyInfo(apiKey, forceRefresh);
+  } catch (err) {
+    keyError = err instanceof Error ? err.message : String(err);
+  }
+  const dailyLimit = effectiveDailyLimit(settings.openrouterDailyCap, keyInfo);
+  return {
+    ok: true,
+    usage,
+    dailyLimit,
+    resetAt: nextUtcMidnight(),
+    keyInfo,
+    keyError,
+    hasKey: Boolean(apiKey.trim()),
+  };
+}
+
+/**
+ * Single entry point for every AI API call. For OpenRouter it enforces the daily budget,
+ * paces to the free RPM limit, picks the free fallback chain and records usage.
+ */
+async function runAi(
+  settings: ExtensionSettings,
+  prompt: string,
+  expectJson: boolean
+): Promise<{ text: string; label: string }> {
+  if (settings.apiProvider !== 'openrouter') {
+    const res = await callAiProviderDetailed(settings, prompt, expectJson);
+    return { text: res.text, label: `${settings.apiProvider}:${res.model}` };
+  }
+
+  let usage = await loadUsage();
+  let keyInfo: OpenRouterKeyInfo | null = null;
+  try {
+    keyInfo = await getKeyInfo(settings.apiKey);
+  } catch {
+    /* fall back to the conservative free-tier limit */
+  }
+  const dailyLimit = effectiveDailyLimit(settings.openrouterDailyCap, keyInfo);
+  const budget = checkBudget(usage, dailyLimit);
+  if (!budget.ok) throw new Error(budget.reason);
+  if (budget.waitMs > 0) {
+    if (budget.waitMs > 30_000) {
+      throw new Error(`Free models allow 20 requests/minute — try again in ${Math.ceil(budget.waitMs / 1000)}s.`);
+    }
+    await new Promise((r) => setTimeout(r, budget.waitMs));
+  }
+
+  let chain: string[] | undefined;
+  if (settings.openrouterAutoFree) {
+    try {
+      const { models } = await getFreeModels();
+      chain = buildAutoFreeCandidates(models);
+    } catch {
+      chain = buildAutoFreeCandidates([]); // just the free router
+    }
+  }
+
+  try {
+    const res = await callAiProviderDetailed(settings, prompt, expectJson, fetch, {
+      openrouterModels: chain,
+    });
+    usage = recordRequest(await loadUsage(), { ok: true, model: res.model, rateLimit: res.rateLimit });
+    await saveUsage(usage);
+    return { text: res.text, label: `openrouter:${res.model}` };
+  } catch (err) {
+    if (err instanceof AiProviderError && err.status > 0 && err.status !== 401) {
+      usage = recordRequest(await loadUsage(), {
+        ok: false,
+        cooldownUntil: err.status === 429 ? err.resetAt : undefined,
+      });
+      await saveUsage(usage);
+    }
+    throw err;
+  }
 }
 
 async function readAllBridgeTasks(): Promise<Partial<Record<SubscriptionProvider, BridgeTask>>> {
@@ -341,17 +555,31 @@ async function purgeExpiredTrash(retentionDays = 30): Promise<void> {
 
 async function handleMessage(
   msg: RuntimeMessage,
-  sender: chrome.runtime.MessageSender
+  sender: chrome.runtime.MessageSender,
+  fromExtensionPage: boolean
 ): Promise<unknown> {
   switch (msg.type) {
     case 'SETTINGS_GET': {
       const settings = await loadSettings();
-      return { settings };
+      return { settings: fromExtensionPage ? settings : redactSecrets(settings) };
     }
 
     case 'SETTINGS_SAVE': {
-      const settings = await saveSettings(msg.settings);
-      return { settings };
+      let patch = msg.settings;
+      if (!fromExtensionPage) {
+        const safeKeys = new Set<keyof ExtensionSettings>([
+          'topicsIgnore',
+          'topicsCare',
+          'autoSkipIgnoredChapters',
+          'hideIgnoredChapters',
+          'chapterFilterMode',
+        ]);
+        patch = Object.fromEntries(
+          Object.entries(msg.settings ?? {}).filter(([k]) => safeKeys.has(k as keyof ExtensionSettings))
+        ) as Partial<ExtensionSettings>;
+      }
+      const settings = await saveSettings(patch);
+      return { settings: fromExtensionPage ? settings : redactSecrets(settings) };
     }
 
     case 'FETCH_SPONSORBLOCK': {
@@ -473,7 +701,10 @@ async function handleMessage(
         topicsCare: settings.topicsCare,
         topicsIgnore: settings.topicsIgnore,
       });
-      const providerLabel = `${settings.apiProvider}:${settings.apiModel || 'default'}`;
+      const providerLabel =
+        settings.apiProvider === 'openrouter' && settings.openrouterAutoFree
+          ? 'openrouter:auto-free'
+          : `${settings.apiProvider}:${settings.apiModel || 'default'}`;
       addActivityLog(
         'ai',
         'info',
@@ -481,7 +712,7 @@ async function handleMessage(
         msg.meta.videoId
       );
       try {
-        const rawReply = await callAiProvider(settings, prompt, settings.apiProvider === 'gemini');
+        const { text: rawReply, label } = await runAi(settings, prompt, settings.apiProvider === 'gemini');
 
         const entry = buildKnowledgeEntryFromAnalysis(
           msg.meta,
@@ -489,7 +720,7 @@ async function handleMessage(
           sbCount,
           stripped.removedDurationSec,
           rawReply,
-          providerLabel
+          label
         );
         if (!settings.aiFallbackSponsorDetection) {
           entry.aiSponsors = [];
@@ -674,18 +905,31 @@ async function handleMessage(
       const ranked = searchKnowledgeBase(allEntries, msg.question).slice(0, 6);
       const entries = ranked.length > 0 ? ranked.map((r) => r.entry) : allEntries.slice(0, 5);
       const prompt = buildKbQuestionPrompt(msg.question, entries);
-      const answer = await callAiProvider(settings, prompt, false);
+      const { text: answer } = await runAi(settings, prompt, false);
       return { ok: true, answer, entries };
     }
 
     case 'TEST_API_CONNECTION': {
-      const settings = msg.settings ?? (await loadSettings());
-      const reply = await callAiProvider(settings, 'Reply with exactly: OK', false);
-      return { ok: true, reply: reply.trim().slice(0, 80) };
+      const base = await loadSettings();
+      const settings = msg.settings ? { ...base, ...sanitizeSettingsPatch(msg.settings) } : base;
+      const { text, label } = await runAi(settings, 'Reply with exactly: OK', false);
+      return { ok: true, reply: text.trim().slice(0, 80), model: label };
+    }
+
+    case 'OPENROUTER_MODELS': {
+      const res = await getFreeModels(Boolean(msg.forceRefresh));
+      return { ok: true, ...res };
+    }
+
+    case 'OPENROUTER_STATUS': {
+      const settings = await loadSettings();
+      const key = msg.apiKey ?? settings.providerKeys.openrouter ?? (settings.apiProvider === 'openrouter' ? settings.apiKey : '');
+      return buildOpenRouterStatus(key ?? '', Boolean(msg.forceRefresh));
     }
 
     case 'GITHUB_TEST_CONNECTION': {
-      const settings = msg.settings ?? (await loadSettings());
+      const base = await loadSettings();
+      const settings = msg.settings ? { ...base, ...sanitizeSettingsPatch(msg.settings) } : base;
       const info = await testGithubConnection(settings);
       return { ok: true, info };
     }
@@ -1302,21 +1546,28 @@ async function runSingleHeadlessJob(videoId: string): Promise<void> {
       }
     );
 
-    const providerLabel = `${settings.apiProvider}:${settings.apiModel || 'default'}`;
+    const providerLabel =
+      settings.apiProvider === 'openrouter' && settings.openrouterAutoFree
+        ? 'openrouter:auto-free'
+        : `${settings.apiProvider}:${settings.apiModel || 'default'}`;
     addActivityLog(
       'ai',
       'info',
       `Analyzing via ${providerLabel} (${stripped.cleanedCues.length} cues, ${prompt.length} chars)`,
       videoId
     );
-    const rawResponse = await callAiProvider(settings, prompt, true);
+    const { text: rawResponse, label: actualLabel } = await runAi(
+      settings,
+      prompt,
+      settings.apiProvider === 'gemini'
+    );
     const entry = buildKnowledgeEntryFromAnalysis(
       capture.meta,
       stripped.cleanedCues,
       sponsorSegments.filter((s) => s.category !== 'chapter').length,
       stripped.removedDurationSec,
       rawResponse,
-      providerLabel
+      actualLabel
     );
 
     await putEntry(entry);
@@ -1433,7 +1684,19 @@ void recoverStaleQueueJobs().then((jobs) => {
 });
 
 chrome.runtime.onMessage.addListener((msg: RuntimeMessage, sender, sendResponse) => {
-  handleMessage(msg, sender)
+  // Only accept messages from this extension (its pages or its own content scripts).
+  if (sender.id !== chrome.runtime.id || !msg || typeof msg !== 'object' || typeof msg.type !== 'string') {
+    return false;
+  }
+  if (BROADCAST_ONLY.has(msg.type)) return false;
+
+  const fromExtensionPage = !sender.tab && (sender.url ?? '').startsWith(EXTENSION_ORIGIN);
+  if (!fromExtensionPage && !CONTENT_SCRIPT_ALLOWED.has(msg.type)) {
+    sendResponse({ ok: false, error: `Message "${msg.type}" is not allowed from web pages.` });
+    return false;
+  }
+
+  handleMessage(msg, sender, fromExtensionPage)
     .then((result) => sendResponse(result))
     .catch((err) => {
       sendResponse({

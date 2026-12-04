@@ -10,6 +10,7 @@ describe('settings-export', () => {
   const sampleSettings = {
     ...DEFAULT_SETTINGS,
     apiKey: 'AIzaSecretKey123',
+    providerKeys: { openrouter: 'sk-or-v1-secret789' },
     githubToken: 'ghp_SecretToken456',
     githubRepo: 'liviuxyz-ctrl/chaptermind-kb',
     topicsIgnore: ['crypto', 'image models'],
@@ -18,6 +19,7 @@ describe('settings-export', () => {
   it('excludes sensitive keys from non-sensitive export', () => {
     const safe = exportNonSensitiveSettings(sampleSettings);
     expect(safe).not.toHaveProperty('apiKey');
+    expect(safe).not.toHaveProperty('providerKeys');
     expect(safe).not.toHaveProperty('githubToken');
     expect(safe.githubRepo).toBe('liviuxyz-ctrl/chaptermind-kb');
     expect(safe.topicsIgnore).toEqual(['crypto', 'image models']);
@@ -27,6 +29,7 @@ describe('settings-export', () => {
     const secrets = exportSensitiveSettings(sampleSettings);
     expect(secrets).toEqual({
       apiKey: 'AIzaSecretKey123',
+      providerKeys: { openrouter: 'sk-or-v1-secret789' },
       githubToken: 'ghp_SecretToken456',
     });
   });
