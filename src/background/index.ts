@@ -349,6 +349,20 @@ async function buildOpenRouterStatus(apiKey: string, forceRefresh = false) {
   };
 }
 
+/** Generic strict JSON object check for Auto-Cat, Auto-Tags, Deep Skip Scan, etc. */
+function isValidJsonObject(rawText: string): boolean {
+  try {
+    const trimmed = rawText.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+    const start = trimmed.indexOf('{');
+    const end = trimmed.lastIndexOf('}');
+    if (start === -1 || end <= start) return false;
+    const parsed = JSON.parse(trimmed.slice(start, end + 1));
+    return Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Object.keys(parsed).length > 0);
+  } catch {
+    return false;
+  }
+}
+
 /** Strict JSON check for video-analysis replies so non-JSON OpenRouter nodes auto-failover. */
 function isStrictValidAnalysisJson(rawText: string): boolean {
   try {
@@ -370,7 +384,8 @@ function isStrictValidAnalysisJson(rawText: string): boolean {
 async function runAi(
   settings: ExtensionSettings,
   prompt: string,
-  expectJson: boolean
+  expectJson: boolean,
+  jsonSchema: 'analysis' | 'any' = 'any'
 ): Promise<{ text: string; label: string }> {
   if (settings.apiProvider !== 'openrouter') {
     const res = await callAiProviderDetailed(settings, prompt, expectJson);
@@ -416,9 +431,18 @@ async function runAi(
   const maxJsonAttempts = expectJson && settings.openrouterAutoFree ? 3 : 1;
 
   for (let attempt = 0; attempt < maxJsonAttempts; attempt++) {
-    const chain = settings.openrouterAutoFree
+    const rawChain = settings.openrouterAutoFree
       ? buildAutoFreeCandidates(rankedFree, failedModels)
       : undefined;
+    // On retry attempts, drop the generic openrouter/free router if concrete candidates remain
+    // so OpenRouter does not route back to the exact same model that just failed.
+    const chain =
+      rawChain && failedModels.length > 0
+        ? (() => {
+            const concrete = rawChain.filter((m) => m !== 'openrouter/free');
+            return concrete.length > 0 ? concrete : rawChain;
+          })()
+        : rawChain;
 
     try {
       const res = await callAiProviderDetailed(settings, prompt, expectJson, fetch, {
@@ -432,7 +456,12 @@ async function runAi(
       });
       await saveUsage(usage);
 
-      if (expectJson && !isStrictValidAnalysisJson(res.text)) {
+      const jsonOk =
+        !expectJson ||
+        (jsonSchema === 'analysis'
+          ? isStrictValidAnalysisJson(res.text)
+          : isValidJsonObject(res.text));
+      if (!jsonOk) {
         failedModels.push(res.model);
         if (chain?.[0]) failedModels.push(chain[0]);
         addActivityLog(
@@ -1163,7 +1192,7 @@ async function handleMessage(
         msg.meta.videoId
       );
       try {
-        const { text: rawReply, label } = await runAi(settings, prompt, true);
+        const { text: rawReply, label } = await runAi(settings, prompt, true, 'analysis');
 
         const entry = buildKnowledgeEntryFromAnalysis(
           msg.meta,
