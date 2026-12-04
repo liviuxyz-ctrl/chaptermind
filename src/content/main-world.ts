@@ -108,10 +108,12 @@ function getPlayerResponse(): Record<string, unknown> | null {
 function getYtInitialDataForVideo(expectedVideoId: string): unknown {
   const flexy = document.querySelector('ytd-watch-flexy') as {
     data?: unknown;
+    __data?: { data?: unknown };
     getAttribute?: (name: string) => string | null;
   } | null;
   const flexyVideoId = flexy?.getAttribute?.('video-id') ?? null;
-  const flexyData = flexyVideoId === expectedVideoId ? flexy?.data : undefined;
+  const flexyData =
+    flexyVideoId === expectedVideoId ? (flexy?.data ?? flexy?.__data?.data) : undefined;
 
   const win = window as unknown as {
     ytInitialData?: {
@@ -119,7 +121,10 @@ function getYtInitialDataForVideo(expectedVideoId: string): unknown {
     };
   };
   const winDataVideoId = win.ytInitialData?.currentVideoEndpoint?.watchEndpoint?.videoId;
-  const winData = winDataVideoId === expectedVideoId ? win.ytInitialData : undefined;
+  const winData =
+    winDataVideoId === expectedVideoId || (!winDataVideoId && getVideoIdFromLocation() === expectedVideoId)
+      ? win.ytInitialData
+      : undefined;
 
   return flexyData ?? winData ?? null;
 }
