@@ -53,6 +53,7 @@ const state: ActiveVideoState = {
 let settings: ExtensionSettings = { ...DEFAULT_SETTINGS };
 let currentVideoId: string | null = null;
 const skippedOrHandledUuids = new Set<string>();
+const suggestedUuids = new Set<string>();
 const undoneUuids = new Set<string>();
 const skippedChapterIds = new Set<string>();
 const undoneChapterIds = new Set<string>();
@@ -345,6 +346,99 @@ function showSkipToast(segment: SponsorSegment, action: 'skipped' | 'muted') {
   }, 4500);
 }
 
+function showSkipSuggestionToast(segment: SponsorSegment) {
+  const player = document.getElementById('movie_player');
+  if (!player) return;
+
+  let toast = document.getElementById('chaptermind-suggest-toast');
+  if (!toast) {
+    toast = document.createElement('div');
+    toast.id = 'chaptermind-suggest-toast';
+    Object.assign(toast.style, {
+      position: 'absolute',
+      right: '18px',
+      bottom: '76px',
+      zIndex: '72',
+      display: 'flex',
+      alignItems: 'center',
+      gap: '8px',
+      maxWidth: '420px',
+      padding: '8px 12px',
+      borderRadius: '10px',
+      background: 'rgba(15, 17, 23, 0.94)',
+      border: '1px solid rgba(251, 191, 36, 0.45)',
+      color: '#f3f4f6',
+      fontFamily: 'system-ui, -apple-system, sans-serif',
+      fontSize: '12px',
+      fontWeight: '600',
+      boxShadow: '0 8px 24px rgba(0, 0, 0, 0.5)',
+      backdropFilter: 'blur(8px)',
+    });
+    player.appendChild(toast);
+  }
+
+  toast.dataset.segUuid = segment.uuid;
+  toast.textContent = '';
+
+  const dot = document.createElement('span');
+  Object.assign(dot.style, {
+    width: '8px',
+    height: '8px',
+    borderRadius: '999px',
+    background: CATEGORY_COLORS[segment.category] || '#fbbf24',
+    flexShrink: '0',
+  });
+
+  const dur = Math.max(1, Math.round(segment.endTime - segment.startTime));
+  const label = document.createElement('span');
+  const reason = segment.description?.trim() || CATEGORY_LABELS[segment.category] || segment.category;
+  label.textContent = `Maybe skip: ${reason} (${dur}s)`;
+  Object.assign(label.style, {
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  });
+
+  const skipBtn = document.createElement('button');
+  skipBtn.type = 'button';
+  skipBtn.textContent = 'Skip ⏭';
+  Object.assign(skipBtn.style, {
+    background: 'rgba(251, 191, 36, 0.22)',
+    color: '#fde68a',
+    border: '1px solid rgba(251, 191, 36, 0.5)',
+    borderRadius: '6px',
+    padding: '3px 8px',
+    cursor: 'pointer',
+    fontSize: '11px',
+    fontWeight: '700',
+    flexShrink: '0',
+  });
+  skipBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    seekTo(segment.endTime);
+    toast?.remove();
+  });
+
+  const dismissBtn = document.createElement('button');
+  dismissBtn.type = 'button';
+  dismissBtn.textContent = '✕';
+  Object.assign(dismissBtn.style, {
+    background: 'transparent',
+    color: '#9ca3af',
+    border: 'none',
+    cursor: 'pointer',
+    fontSize: '12px',
+    padding: '2px 4px',
+    flexShrink: '0',
+  });
+  dismissBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toast?.remove();
+  });
+
+  toast.append(dot, label, skipBtn, dismissBtn);
+}
+
 function showChapterSkipToast(chapter: Chapter, reason: string) {
   const player = document.getElementById('movie_player');
   if (!player) return;
@@ -467,6 +561,15 @@ function handlePlaybackTick() {
     }
   }
 
+  // Dismiss any active Maybe Skip suggestion toast once playback leaves its segment
+  const activeSuggestToast = document.getElementById('chaptermind-suggest-toast');
+  if (activeSuggestToast?.dataset.segUuid) {
+    const sugSeg = getAllSkipSegments().find((s) => s.uuid === activeSuggestToast.dataset.segUuid);
+    if (!sugSeg || video.currentTime < sugSeg.startTime - 0.5 || video.currentTime >= sugSeg.endTime) {
+      activeSuggestToast.remove();
+    }
+  }
+
   if (settings.sponsorBlockEnabled) {
     const t = video.currentTime;
     for (const seg of getAllSkipSegments()) {
@@ -474,9 +577,16 @@ function handlePlaybackTick() {
       if (seg.actionType === 'chapter' || seg.actionType === 'poi') continue;
 
       const rule = settings.categoryRules[seg.category] ?? 'show';
-      if (rule === 'ignore' || rule === 'show') continue;
+      if (rule === 'ignore') continue;
 
       if (t >= seg.startTime && t < seg.endTime - 0.35) {
+        if (rule === 'show') {
+          if (!suggestedUuids.has(seg.uuid) && seg.endTime - t >= 2) {
+            suggestedUuids.add(seg.uuid);
+            showSkipSuggestionToast(seg);
+          }
+          continue;
+        }
         if (rule === 'skip' || seg.actionType === 'full') {
           if (!skippedOrHandledUuids.has(seg.uuid)) {
             skippedOrHandledUuids.add(seg.uuid);
@@ -1296,6 +1406,7 @@ async function loadVideoContext(videoId: string, forceRefresh = false) {
   currentVideoId = videoId;
   headlessReportedVideoId = null;
   skippedOrHandledUuids.clear();
+  suggestedUuids.clear();
   undoneUuids.clear();
   skippedChapterIds.clear();
   undoneChapterIds.clear();
