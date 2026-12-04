@@ -79,8 +79,14 @@ async function fetchWithTimeout(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    // Use 'include' so Cloudflare Access-protected Workers reuse the user's Brave/Chrome session cookie
-    return await fetchFn(url, { ...init, signal: controller.signal, credentials: 'include' });
+    // Use 'include' so Cloudflare Access-protected Workers reuse the user's Brave/Chrome session cookie,
+    // and redirect:'manual' so a 302 to cloudflareaccess.com gives a clear message instead of Failed to fetch.
+    return await fetchFn(url, {
+      ...init,
+      signal: controller.signal,
+      credentials: 'include',
+      redirect: 'manual',
+    });
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
       throw new Error(`RAG endpoint timed out after ${Math.round(timeoutMs / 1000)}s.`);
@@ -93,9 +99,14 @@ async function fetchWithTimeout(
 
 async function parseJsonOrAccessError<T>(res: Response, endpointLabel: string, apiKey: string): Promise<T> {
   const ct = (res.headers.get('content-type') || '').toLowerCase();
-  if (res.url?.includes('cloudflareaccess.com') || ct.includes('text/html')) {
+  if (
+    res.type === 'opaqueredirect' ||
+    (res.status >= 300 && res.status < 400) ||
+    res.url?.includes('cloudflareaccess.com') ||
+    ct.includes('text/html')
+  ) {
     throw new Error(
-      'Cloudflare Access login required: open your Worker URL in Brave once to sign in (so Brave stores the CF Access cookie), or add a Bypass policy for chaptermind-rag.'
+      'Cloudflare Access login required: open your Worker URL in Brave once to sign in (so Brave stores the CF Access cookie), or add a Bypass rule for this Worker.'
     );
   }
   if (!res.ok) {

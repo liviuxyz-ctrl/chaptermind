@@ -21,6 +21,7 @@
     "https://api.openai.com/*",
     "https://api.anthropic.com/*",
     "https://api.deepseek.com/*",
+    "https://*.workers.dev/*",
     "http://localhost/*",
     "http://127.0.0.1/*",
     "https://chatgpt.com/*",

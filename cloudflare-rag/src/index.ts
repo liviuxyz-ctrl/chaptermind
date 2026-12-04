@@ -65,19 +65,22 @@ interface StoredChunkRow {
 const DEFAULT_EMBEDDING_MODEL = '@cf/baai/bge-base-en-v1.5';
 const MAX_CHUNKS_PER_VIDEO_RESULT = 3;
 
-const CORS_HEADERS: Record<string, string> = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Authorization, Content-Type',
-  'Access-Control-Max-Age': '86400',
-};
+function buildCorsHeaders(origin?: string | null): Record<string, string> {
+  return {
+    'Access-Control-Allow-Origin': origin || '*',
+    ...(origin ? { 'Access-Control-Allow-Credentials': 'true', Vary: 'Origin' } : {}),
+    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+    'Access-Control-Max-Age': '86400',
+  };
+}
 
-function jsonResponse(body: unknown, status = 200): Response {
+function jsonResponse(body: unknown, status = 200, origin?: string | null): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       'Content-Type': 'application/json',
-      ...CORS_HEADERS,
+      ...buildCorsHeaders(origin),
     },
   });
 }
@@ -773,44 +776,53 @@ async function handleSyncPull(url: URL, env: Env): Promise<Response> {
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const origin = request.headers.get('Origin');
     if (request.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: CORS_HEADERS });
+      return new Response(null, { status: 204, headers: buildCorsHeaders(origin) });
     }
+
+    const withCors = (res: Response): Response => {
+      if (!origin) return res;
+      const h = new Headers(res.headers);
+      for (const [k, v] of Object.entries(buildCorsHeaders(origin))) h.set(k, v);
+      return new Response(res.body, { status: res.status, headers: h });
+    };
 
     const authorized = await timingSafeBearerCheck(
       request.headers.get('Authorization'),
       env.RAG_API_KEY
     );
     if (!authorized) {
-      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401);
+      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, origin);
     }
 
     const url = new URL(request.url);
     try {
       if (request.method === 'GET' && url.pathname === '/health') {
-        return await handleHealth(env);
+        return withCors(await handleHealth(env));
       }
       if (request.method === 'POST' && url.pathname === '/sync/push') {
-        return await handleSyncPush(request, env, ctx);
+        return withCors(await handleSyncPush(request, env, ctx));
       }
       if (request.method === 'GET' && url.pathname === '/sync/pull') {
-        return await handleSyncPull(url, env);
+        return withCors(await handleSyncPull(url, env));
       }
       if (request.method === 'POST' && url.pathname === '/index') {
-        return await handleIndex(request, env);
+        return withCors(await handleIndex(request, env));
       }
       if (request.method === 'POST' && url.pathname === '/search') {
-        return await handleSearch(request, env);
+        return withCors(await handleSearch(request, env));
       }
       const delMatch = url.pathname.match(/^\/video\/([A-Za-z0-9_-]{4,32})$/);
       if (request.method === 'DELETE' && delMatch?.[1]) {
-        return await handleDeleteVideo(delMatch[1], env);
+        return withCors(await handleDeleteVideo(delMatch[1], env));
       }
-      return jsonResponse({ ok: false, error: 'Not found' }, 404);
+      return jsonResponse({ ok: false, error: 'Not found' }, 404, origin);
     } catch (err) {
       return jsonResponse(
         { ok: false, error: err instanceof Error ? err.message : String(err) },
-        500
+        500,
+        origin
       );
     }
   },
