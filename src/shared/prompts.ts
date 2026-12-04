@@ -64,7 +64,13 @@ ${cleanedTranscriptText}
 INSTRUCTIONS:
 1. Create crisp, scannable TOPIC CHAPTERS so the viewer can skip directly to each AI news item, model release, benchmark, tool demo, or core concept. Never invent timestamps outside 0..${meta.durationSec}.
 2. Tag EVERY chapter with \`relevance\` ("must_watch" | "normal" | "skip"), \`relevanceReason\`, and 1-3 short \`topicTags\` (e.g. ["image models", "nano banana"] or ["coding agents"]).
-3. Detect any remaining sponsor reads, paid promos, self-promos, or "like & subscribe" filler that SponsorBlock missed in \`detectedSponsors\`. If none, return \`[]\`.
+3. Perform a DEEP SKIP & FLUFF SCAN in \`detectedSponsors\` for ALL skippable or optional-skip segments SponsorBlock missed (if none, return \`[]\`). Use exact \`category\` values:
+   - "sponsor": paid ad reads or brand sponsorships
+   - "selfpromo": creator's own course, newsletter, Patreon, Discord, merch, consulting, or plugging their other videos
+   - "interaction": YouTube meta-talk ("like & subscribe", "hit the bell", "comment below", channel housekeeping, subscriber milestones, algorithm talk)
+   - "intro": long meandering greetings / throat-clearing / "before we get started" before real content begins
+   - "outro": wrap-up chatter or end-screen plugs
+   - "filler": OPTIONAL SKIP SUGGESTIONS — over-explaining obvious points for no reason, rambling, repeating the same point, off-topic tangents, or low-value padding that adds no new information. Give a blunt, specific \`reason\` (e.g. "Over-explaining basic setup already stated", "YouTube subscribe + newsletter plug", "Off-topic tangent").
 4. Extract high-signal \`keyTakeaways\` with exact \`timestampSec\`.
 5. Extract \`entities\` (AI models, tools, GitHub repos, papers, companies, concepts) with \`type\` one of: "model" | "tool" | "repo" | "paper" | "company" | "concept".
 6. Return ONLY a valid JSON object inside a \`\`\`json code fence matching this exact schema (no trailing commas, no comments):
@@ -286,6 +292,106 @@ export function parseAiAnalysisResponse(
     entities,
     tags,
   };
+}
+
+export function buildDeepSkipScanPrompt(
+  meta: VideoMetadata,
+  formattedTranscript: string,
+  topicsIgnore: string[] = []
+): string {
+  const ignoreLine =
+    topicsIgnore.length > 0
+      ? `\nAlso flag any segments focused on topics the viewer doesn't care about: ${topicsIgnore.join(', ')}.`
+      : '';
+
+  return `You are an aggressive, viewer-first YouTube fluff & skip detector.
+Your job is to find every segment in this video that wastes the viewer's time so they can skip or auto-skip it.
+
+VIDEO METADATA:
+- Title: ${meta.title}
+- Channel: ${meta.channelName}
+- Duration: ${formatTimestamp(meta.durationSec)} (${meta.durationSec}s)
+${ignoreLine}
+
+TRANSCRIPT (timestamps in seconds / MM:SS):
+${formattedTranscript}
+
+INSTRUCTIONS:
+Identify ALL skippable and optional-skip segments in \`segments\`. Never invent timestamps outside 0..${meta.durationSec}.
+Use exact \`category\` values:
+- "sponsor": paid ad reads / brand mentions
+- "selfpromo": creator's own course, newsletter, Patreon, Discord, merch, consulting, or plugging other videos
+- "interaction": YouTube meta-talk ("like & subscribe", "hit the bell", "comment below", channel housekeeping, algorithm/views chatter, "welcome back guys")
+- "intro": long meandering intros / throat-clearing before actual content starts
+- "outro": wrap-up chatter / end-screen plugs
+- "filler": over-explaining for no reason, rambling, repeating the same point, off-topic tangents, or padding that adds zero new information
+
+Return ONLY a valid JSON object matching this exact schema:
+\`\`\`json
+{
+  "segments": [
+    {
+      "startSec": 120,
+      "endSec": 175,
+      "category": "filler",
+      "reason": "Blunt 4-10 word reason (e.g. Over-explaining obvious point already made)"
+    }
+  ]
+}
+\`\`\``;
+}
+
+export function parseDeepSkipScanResponse(
+  rawText: string,
+  videoDurationSec: number
+): import('./types').SponsorSegment[] {
+  const candidate = extractJsonCandidate(rawText);
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(candidate) as Record<string, unknown>;
+  } catch (err) {
+    throw new Error(
+      `Could not parse Deep Skip response as JSON: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+  const validCategories = new Set([
+    'sponsor',
+    'selfpromo',
+    'interaction',
+    'intro',
+    'outro',
+    'filler',
+  ]);
+  const rawList = Array.isArray(parsed.segments)
+    ? parsed.segments
+    : Array.isArray(parsed.detectedSponsors)
+      ? parsed.detectedSponsors
+      : [];
+
+  return rawList
+    .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
+    .map((s, idx) => {
+      const startTime = clampSec(s.startSec ?? s.start, videoDurationSec);
+      const endTime = clampSec(s.endSec ?? s.end, videoDurationSec);
+      const catStr = typeof s.category === 'string' ? s.category : 'filler';
+      const category = (
+        validCategories.has(catStr) ? catStr : 'filler'
+      ) as import('./types').SponsorCategory;
+      const description =
+        typeof s.reason === 'string' && s.reason.trim()
+          ? s.reason.trim()
+          : 'AI-suggested skip';
+      return {
+        uuid: `ai-deep-${idx}-${Math.round(startTime)}`,
+        category,
+        actionType: 'skip' as const,
+        startTime,
+        endTime,
+        source: 'ai' as const,
+        description,
+      };
+    })
+    .filter((s) => s.endTime > s.startTime + 2);
 }
 
 export function buildKbQuestionPrompt(

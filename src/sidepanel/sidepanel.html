@@ -224,14 +224,23 @@
             <div id="chapters-list" class="flat-list"></div>
           </div>
 
-          <!-- Collapsible SponsorBlock Segments -->
+          <!-- Collapsible SponsorBlock & AI Deep Skip Segments -->
           <details id="sb-drawer" class="drawer">
             <summary class="drawer-summary">
               <span class="drawer-left">
                 <span class="chevron">▸</span>
-                <span>SponsorBlock Segments</span>
+                <span>Skip &amp; Fluff Segments</span>
               </span>
-              <span id="sb-summary-text" class="muted-small">0 segments</span>
+              <span class="drawer-controls">
+                <span id="sb-summary-text" class="muted-small">0 segments</span>
+                <label class="switch-inline" title="Auto-skip AI-detected filler / over-explaining / rambling">
+                  <input type="checkbox" id="quick-autoskip-fluff-toggle" />
+                  <span>Auto-Fluff</span>
+                </label>
+                <button id="deep-skip-scan-btn" type="button" class="btn btn-xs" title="On-demand AI scan for over-explaining, rambling, self-promo &amp; YouTube meta-talk (does not save to Library)">
+                  ✂ Deep Scan
+                </button>
+              </span>
             </summary>
             <div class="drawer-body">
               <div id="segments-list" class="flat-list"></div>

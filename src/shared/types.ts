@@ -343,6 +343,13 @@ export type RuntimeMessage =
       sponsorSegments: SponsorSegment[];
     }
   | {
+      type: 'DEEP_SKIP_SCAN';
+      meta: VideoMetadata;
+      transcript: TranscriptCue[];
+      sponsorSegments: SponsorSegment[];
+    }
+  | { type: 'APPLY_AI_SPONSORS'; videoId: string; segments: SponsorSegment[] }
+  | {
       type: 'START_SUBSCRIPTION_BRIDGE';
       provider: SubscriptionProvider;
       kind: 'analyze_video' | 'ask_kb';

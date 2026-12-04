@@ -1504,6 +1504,17 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
     return false;
   }
 
+  if (msg.type === 'APPLY_AI_SPONSORS') {
+    if (msg.videoId === currentVideoId) {
+      state.aiSponsors = msg.segments ?? [];
+      renderTimelineOverlay();
+      renderInPageStrip();
+      broadcastStateToPanel(true);
+    }
+    sendResponse({ ok: true });
+    return false;
+  }
+
   if (msg.type === 'TOGGLE_SEGMENT_DISABLED') {
     for (const seg of state.sponsorSegments) {
       if (seg.uuid === msg.uuid) seg.disabled = msg.disabled;

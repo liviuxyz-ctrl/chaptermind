@@ -20,9 +20,11 @@ import { extractYouTubeVideoId } from '../shared/youtube-url';
 import type { ActivityLogEntry, LogLevel, LogScope, QueueJob } from '../shared/types';
 import { appendActivityLog } from '../shared/logs';
 import {
+  buildDeepSkipScanPrompt,
   buildKbQuestionPrompt,
   buildVideoAnalysisPrompt,
   parseAiAnalysisResponse,
+  parseDeepSkipScanResponse,
 } from '../shared/prompts';
 import { AiProviderError, callAiProviderDetailed } from '../shared/ai-client';
 import {
@@ -976,6 +978,45 @@ async function handleMessage(
         }
       }
       return { ok: true, count: msg.entries.length };
+    }
+
+    case 'DEEP_SKIP_SCAN': {
+      const startedAt = Date.now();
+      const settings = await loadSettings();
+      const stripped = stripSponsorSegmentsFromTranscript(msg.transcript, msg.sponsorSegments);
+      const formatted = formatTranscriptForPrompt(stripped.cleanedCues);
+      if (!formatted.text) {
+        throw new Error('Transcript is empty — cannot run Deep Skip Scan.');
+      }
+      const prompt = buildDeepSkipScanPrompt(msg.meta, formatted.text, settings.topicsIgnore);
+      addActivityLog(
+        'ai',
+        'info',
+        `Deep Skip Scan (${stripped.cleanedCues.length} cues, ephemeral — not saved to Library)`,
+        msg.meta.videoId
+      );
+      const { text: rawReply } = await runAi(settings, prompt, true);
+      const segments = parseDeepSkipScanResponse(rawReply, msg.meta.durationSec);
+      const tabs = await chrome.tabs.query({ url: 'https://www.youtube.com/*' }).catch(() => []);
+      for (const tab of tabs) {
+        if (tab.id) {
+          chrome.tabs
+            .sendMessage(tab.id, {
+              type: 'APPLY_AI_SPONSORS',
+              videoId: msg.meta.videoId,
+              segments,
+            })
+            .catch(() => {});
+        }
+      }
+      const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
+      addActivityLog(
+        'ai',
+        'success',
+        `Deep Skip Scan found ${segments.length} skip/fluff segment(s) in ${elapsedSec}s`,
+        msg.meta.videoId
+      );
+      return { ok: true, segments };
     }
 
     case 'ANALYZE_VIDEO_API': {

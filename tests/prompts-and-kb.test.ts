@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseAiAnalysisResponse } from '../src/shared/prompts';
+import { parseAiAnalysisResponse, parseDeepSkipScanResponse } from '../src/shared/prompts';
 import { exportEntryToMarkdown, searchKnowledgeBase } from '../src/shared/kb-storage';
 import type { KnowledgeEntry } from '../src/shared/types';
 
@@ -67,5 +67,23 @@ describe('AI response parsing and Knowledge Base search/export', () => {
     const md = exportEntryToMarkdown(entries[0]!);
     expect(md).toContain('https://youtu.be/abc123?t=340');
     expect(md).toContain('sponsor_stripped_sec: 45');
+  });
+
+  it('parses Deep Skip Scan fluff, selfpromo, and YouTube meta-talk segments', () => {
+    const raw = `\`\`\`json
+{
+  "segments": [
+    { "startSec": "0:00", "endSec": "0:42", "category": "interaction", "reason": "YouTube subscribe & bell plug" },
+    { "startSec": 180, "endSec": 265, "category": "filler", "reason": "Over-explaining basic setup already covered" },
+    { "startSec": 410, "endSec": 455, "category": "selfpromo", "reason": "Creator paid course plug" }
+  ]
+}
+\`\`\``;
+    const segs = parseDeepSkipScanResponse(raw, 600);
+    expect(segs).toHaveLength(3);
+    expect(segs[0]?.category).toBe('interaction');
+    expect(segs[1]?.category).toBe('filler');
+    expect(segs[1]?.description).toContain('Over-explaining');
+    expect(segs[2]?.category).toBe('selfpromo');
   });
 });

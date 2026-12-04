@@ -944,6 +944,10 @@ function renderWatchingTab() {
   // Sponsor segments list
   (document.getElementById('sb-summary-text') as HTMLElement).textContent =
     `${nonChapterSegs.length} segments`;
+  const fluffToggle = document.getElementById('quick-autoskip-fluff-toggle') as HTMLInputElement | null;
+  if (fluffToggle) {
+    fluffToggle.checked = settings.categoryRules?.filler === 'skip';
+  }
   const segList = document.getElementById('segments-list') as HTMLElement;
   segList.textContent = '';
 
@@ -978,10 +982,30 @@ function renderWatchingTab() {
 
       left.append(dot, ts, title);
 
+      const segActions = document.createElement('div');
+      segActions.className = 'kb-row-actions';
+
+      const jumpPastBtn = document.createElement('button');
+      jumpPastBtn.type = 'button';
+      jumpPastBtn.className = 'btn btn-xs';
+      jumpPastBtn.textContent = '⏭';
+      jumpPastBtn.title = `Jump past this segment to ${formatTimestamp(seg.endTime)}`;
+      jumpPastBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        void seekVideo(seg.endTime);
+      });
+
       const toggleBtn = document.createElement('button');
       toggleBtn.type = 'button';
       toggleBtn.className = 'btn btn-xs';
-      toggleBtn.textContent = seg.disabled ? 'Enable' : seg.source === 'ai' ? 'AI · Skip' : 'Skip';
+      const rule = settings.categoryRules?.[seg.category] ?? 'show';
+      toggleBtn.textContent = seg.disabled
+        ? 'Enable'
+        : seg.source === 'ai'
+          ? rule === 'skip'
+            ? 'AI · Skip'
+            : 'AI · Suggest'
+          : 'Skip';
       toggleBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         if (!activeTabId) return;
@@ -995,7 +1019,8 @@ function renderWatchingTab() {
         renderWatchingTab();
       });
 
-      top.append(left, toggleBtn);
+      segActions.append(jumpPastBtn, toggleBtn);
+      top.append(left, segActions);
       card.appendChild(top);
 
       if (seg.description) {
@@ -2605,6 +2630,67 @@ function bindEvents() {
     if (!videoState) return;
     const target = getAdjacentChapter(getMergedChapters(), videoState.currentTimeSec, 'next');
     if (target) void seekVideo(target.startTime);
+  });
+
+  document.getElementById('quick-autoskip-fluff-toggle')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+  });
+  document.getElementById('quick-autoskip-fluff-toggle')?.addEventListener('change', async (e) => {
+    const on = (e.currentTarget as HTMLInputElement).checked;
+    const res = await sendMessage<{ settings: ExtensionSettings }>({
+      type: 'SETTINGS_SAVE',
+      settings: {
+        categoryRules: {
+          ...settings.categoryRules,
+          filler: on ? 'skip' : 'show',
+        },
+      },
+    });
+    settings = res.settings;
+    renderWatchingTab();
+    showBanner(
+      on
+        ? 'Auto-Skip Fluff ON — AI-detected over-explaining & rambling will auto-skip!'
+        : 'Auto-Skip Fluff OFF — shown as optional skip suggestions only.',
+      'info'
+    );
+  });
+
+  document.getElementById('deep-skip-scan-btn')?.addEventListener('click', async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!videoState?.meta) return;
+    if (videoState.transcript.length === 0) {
+      showBanner('No transcript loaded yet for this video.', 'error');
+      return;
+    }
+    const btn = e.currentTarget as HTMLButtonElement;
+    btn.disabled = true;
+    btn.textContent = 'Scanning…';
+    showBanner('Scanning transcript for over-explaining, self-promo & YouTube fluff…', 'info');
+    try {
+      const res = await sendMessage<{ segments: SponsorSegment[] }>({
+        type: 'DEEP_SKIP_SCAN',
+        meta: videoState.meta,
+        transcript: videoState.transcript,
+        sponsorSegments: videoState.sponsorSegments,
+      });
+      videoState.aiSponsors = res.segments ?? [];
+      renderWatchingTab();
+      const drawer = document.getElementById('sb-drawer') as HTMLDetailsElement | null;
+      if (drawer) drawer.open = true;
+      showBanner(
+        res.segments.length > 0
+          ? `Found ${res.segments.length} skippable fluff/promo segment(s)!`
+          : 'No extra fluff or promo segments found — this video is pretty tight!',
+        'success'
+      );
+    } catch (err) {
+      showBanner(err instanceof Error ? err.message : 'Deep Skip Scan failed', 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '✂ Deep Scan';
+    }
   });
 
   // Smart Pace & custom speed controls
