@@ -87,6 +87,16 @@ describe('estimateSpeakerPace', () => {
     expect(est).not.toBeNull();
     expect(est!.recommendedRate).toBe(2.25);
   });
+
+  it('computes speaking efficiency and silent/non-speaking time', () => {
+    // 10 cues x 3s = 30s spoken inside a 60s total video => 50% talk, 30s silent
+    const cues = makeTranscript(6, 3, 10);
+    const est = estimateSpeakerPace(cues, [], 185, 2.25, 60);
+    expect(est).not.toBeNull();
+    expect(est!.spokenSec).toBe(30);
+    expect(est!.silentSec).toBe(30);
+    expect(est!.speechEfficiencyPct).toBe(50);
+  });
 });
 
 describe('estimateLocalPace & stepDynamicPlaybackRate', () => {

@@ -320,6 +320,7 @@ export type RuntimeMessage =
   | { type: 'KB_LIST' }
   | { type: 'KB_SAVE'; entry: KnowledgeEntry }
   | { type: 'KB_DELETE'; videoId: string }
+  | { type: 'KB_AUTO_CATEGORIZE_ALL'; onlyUncategorized?: boolean }
   | { type: 'KB_IMPORT_BULK'; entries: KnowledgeEntry[] }
   | {
       type: 'ANALYZE_VIDEO_API';

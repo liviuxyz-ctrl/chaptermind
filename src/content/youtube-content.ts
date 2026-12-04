@@ -947,10 +947,19 @@ function renderInPageStrip() {
     });
   }
 
+  const localPace = estimateLocalPace(
+    state.transcript,
+    state.sponsorSegments,
+    state.currentTimeSec,
+    settings.targetWpm ?? 185
+  );
   const dynBtn = document.createElement('button');
   dynBtn.type = 'button';
   dynBtn.className = `cm-btn ${settings.dynamicPaceEnabled ? 'cm-btn-on' : ''}`;
-  dynBtn.textContent = settings.dynamicPaceEnabled ? `🌊 Dyn ${currentRate}x` : '🌊 Dyn';
+  const dynDisplayRate = settings.dynamicPaceEnabled
+    ? currentRate
+    : (localPace?.recommendedRate ?? currentRate);
+  dynBtn.textContent = `🌊 Dyn ${dynDisplayRate.toFixed(2)}x`;
   dynBtn.title = 'Dynamic Pace: smoothly adapts speed per section (30s window) so fast parts are not over-sped';
   dynBtn.addEventListener('click', () => {
     const nextEnabled = !settings.dynamicPaceEnabled;

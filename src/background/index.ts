@@ -823,6 +823,89 @@ async function handleMessage(
       return { ok: true, updatedCount };
     }
 
+    case 'KB_AUTO_CATEGORIZE_ALL': {
+      const settings = await loadSettings();
+      const categories = (settings.kbCategories ?? [])
+        .map((c) => normalizeCategoryPath(c))
+        .filter(Boolean);
+      if (categories.length === 0) {
+        throw new Error('Add at least one category in Settings before auto-categorizing.');
+      }
+
+      const active = getActiveEntries(await getAllEntries());
+      const onlyUncat = msg.onlyUncategorized !== false;
+      const candidates = onlyUncat ? active.filter((e) => !e.category) : active;
+      if (candidates.length === 0) {
+        return { ok: true, categorized: 0, totalCandidates: 0 };
+      }
+
+      const categoryMap = new Map(categories.map((c) => [c.toLowerCase(), c]));
+      const BATCH_SIZE = 20;
+      let categorized = 0;
+      const now = Date.now();
+
+      for (let i = 0; i < candidates.length; i += BATCH_SIZE) {
+        const batch = candidates.slice(i, i + BATCH_SIZE);
+        const itemsText = batch
+          .map(
+            (e) =>
+              `- id: ${e.videoId}\n  title: ${e.title}\n  channel: ${e.channelName}\n  tags: ${(e.tags ?? []).slice(0, 8).join(', ')}\n  tldr: ${(e.tldr || '').slice(0, 220)}`
+          )
+          .join('\n');
+
+        const prompt = [
+          'Assign the single best category from the Allowed Categories list to each YouTube video below.',
+          'Return STRICT JSON ONLY with this exact shape: {"assignments":{"<videoId>":"<Exact Category>"}}',
+          '',
+          `Allowed Categories: ${categories.join(', ')}`,
+          '',
+          'Videos:',
+          itemsText,
+        ].join('\n');
+
+        const { text: raw } = await runAi(settings, prompt, true);
+        const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+        const start = cleaned.indexOf('{');
+        const end = cleaned.lastIndexOf('}');
+        if (start === -1 || end <= start) continue;
+
+        let parsed: { assignments?: Record<string, string> } = {};
+        try {
+          parsed = JSON.parse(cleaned.slice(start, end + 1)) as {
+            assignments?: Record<string, string>;
+          };
+        } catch {
+          continue;
+        }
+
+        const assignments = parsed.assignments ?? (parsed as unknown as Record<string, string>);
+        for (const entry of batch) {
+          const rawCat = assignments?.[entry.videoId];
+          if (typeof rawCat !== 'string' || !rawCat.trim()) continue;
+          const norm = normalizeCategoryPath(rawCat);
+          const matched = categoryMap.get(norm.toLowerCase()) ?? norm;
+          if (!matched || matched === entry.category) continue;
+          const updated: KnowledgeEntry = {
+            ...entry,
+            category: matched,
+            updatedAt: now,
+          };
+          await putEntry(updated);
+          categorized += 1;
+        }
+      }
+
+      if (categorized > 0) {
+        addActivityLog(
+          'ai',
+          'success',
+          `Auto-categorized ${categorized}/${candidates.length} Library video(s)`
+        );
+        void maybeAutoPushGithub(settings).catch(() => {});
+      }
+      return { ok: true, categorized, totalCandidates: candidates.length };
+    }
+
     case 'KB_TRASH': {
       const entry = await getEntry(msg.videoId);
       if (!entry) return { ok: false, error: 'Library entry not found.' };

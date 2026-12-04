@@ -5,6 +5,10 @@ export interface PaceEstimate {
   wpm: number;
   wordCount: number;
   spokenMinutes: number;
+  spokenSec: number;
+  silentSec: number;
+  totalSec: number;
+  speechEfficiencyPct: number;
   label: 'Very Slow' | 'Slow' | 'Normal' | 'Fast';
   recommendedRate: number;
   targetWpm: number;
@@ -29,7 +33,8 @@ export function estimateSpeakerPace(
   transcript: TranscriptCue[],
   sponsorSegments: SponsorSegment[] = [],
   targetWpm = DEFAULT_TARGET_WPM,
-  maxAutoRate = 2.25
+  maxAutoRate = 2.25,
+  totalDurationSec?: number
 ): PaceEstimate | null {
   if (!transcript || transcript.length < 3) return null;
 
@@ -59,15 +64,26 @@ export function estimateSpeakerPace(
         : nextStart !== undefined
           ? Math.max(0.5, nextStart - cue.startSec)
           : 2.5;
-    // Cap individual cue gap at 12s so long silent pauses don't artificially tank WPM
-    const effectiveDur =
-      nextStart !== undefined
-        ? Math.min(12, Math.max(0.4, Math.min(rawDur, Math.max(rawDur, nextStart - cue.startSec))))
-        : Math.min(12, Math.max(0.4, rawDur));
+    // Cap individual cue duration at 12s so long silent pauses don't count as speaking
+    const gapToNext = nextStart !== undefined ? Math.max(0.4, nextStart - cue.startSec) : rawDur;
+    const effectiveDur = Math.min(12, Math.max(0.4, Math.min(rawDur, gapToNext)));
     activeDurationSec += effectiveDur;
   }
 
   if (wordCount < 25 || activeDurationSec < 15) return null;
+
+  const lastCue = cues[cues.length - 1]!;
+  const inferredTotal = Math.max(
+    activeDurationSec,
+    lastCue.startSec + (lastCue.durationSec && lastCue.durationSec > 0 ? lastCue.durationSec : 2.5)
+  );
+  const totalSec = Math.round(
+    totalDurationSec && totalDurationSec > activeDurationSec ? totalDurationSec : inferredTotal
+  );
+  const spokenSec = Math.round(Math.min(totalSec, activeDurationSec));
+  const silentSec = Math.max(0, totalSec - spokenSec);
+  const speechEfficiencyPct =
+    totalSec > 0 ? Math.min(100, Math.max(0, Math.round((spokenSec / totalSec) * 100))) : 100;
 
   const spokenMinutes = activeDurationSec / 60;
   const wpm = Math.round(wordCount / spokenMinutes);
@@ -83,6 +99,10 @@ export function estimateSpeakerPace(
     wpm,
     wordCount,
     spokenMinutes: Number(spokenMinutes.toFixed(2)),
+    spokenSec,
+    silentSec,
+    totalSec,
+    speechEfficiencyPct,
     label,
     recommendedRate,
     targetWpm: safeTarget,
@@ -159,10 +179,20 @@ export function estimateLocalPace(
       const label: PaceEstimate['label'] =
         wpm < 115 ? 'Very Slow' : wpm < 145 ? 'Slow' : wpm < 180 ? 'Normal' : 'Fast';
 
+      const windowSpanSec = Math.max(activeDurationSec, Math.min(winEnd, winStart + windowBehindSec + windowAheadSec) - winStart);
+      const spokenSec = Math.round(Math.min(windowSpanSec, activeDurationSec));
+      const silentSec = Math.max(0, Math.round(windowSpanSec) - spokenSec);
+      const speechEfficiencyPct =
+        windowSpanSec > 0 ? Math.min(100, Math.max(0, Math.round((spokenSec / windowSpanSec) * 100))) : 100;
+
       return {
         wpm,
         wordCount,
         spokenMinutes: Number(spokenMinutes.toFixed(2)),
+        spokenSec,
+        silentSec,
+        totalSec: Math.round(windowSpanSec),
+        speechEfficiencyPct,
         label,
         recommendedRate,
         targetWpm: safeTarget,

@@ -301,10 +301,39 @@ function renderPaceBar() {
   if (!badge || !autoBtn || !rateInput) return;
 
   const dynOn = Boolean(settings.dynamicPaceEnabled);
+  const currentRate = normalizePlaybackRate(videoState?.playbackRate ?? 1);
+  if (document.activeElement !== rateInput) {
+    rateInput.value = currentRate.toFixed(2);
+  }
+
+  const globalPace = videoState
+    ? estimateSpeakerPace(
+        videoState.transcript,
+        videoState.sponsorSegments,
+        settings.targetWpm ?? 185,
+        2.25,
+        videoState.meta?.durationSec
+      )
+    : null;
+  const localPace = videoState
+    ? estimateLocalPace(
+        videoState.transcript,
+        videoState.sponsorSegments,
+        videoState.currentTimeSec,
+        settings.targetWpm ?? 185
+      )
+    : null;
+  const displayPace = dynOn ? localPace : globalPace;
+
   if (dynBtn) {
     dynBtn.classList.toggle('active', dynOn);
     dynBtn.setAttribute('aria-pressed', String(dynOn));
-    dynBtn.textContent = dynOn ? '🌊 Dynamic ON' : '🌊 Dynamic';
+    const dynSpeed = dynOn ? currentRate : localPace?.recommendedRate;
+    dynBtn.textContent = dynSpeed
+      ? `🌊 Dynamic ${dynSpeed.toFixed(2)}x`
+      : dynOn
+        ? '🌊 Dynamic ON'
+        : '🌊 Dynamic';
   }
 
   if (crispBtn) {
@@ -313,24 +342,6 @@ function renderPaceBar() {
     crispBtn.setAttribute('aria-pressed', String(crispOn));
     crispBtn.textContent = crispOn ? '🎙 Crisp ON' : '🎙 Crisp';
   }
-
-  const currentRate = normalizePlaybackRate(videoState?.playbackRate ?? 1);
-  if (document.activeElement !== rateInput) {
-    rateInput.value = currentRate.toFixed(2);
-  }
-
-  const globalPace = videoState
-    ? estimateSpeakerPace(videoState.transcript, videoState.sponsorSegments, settings.targetWpm ?? 185)
-    : null;
-  const displayPace =
-    dynOn && videoState
-      ? estimateLocalPace(
-          videoState.transcript,
-          videoState.sponsorSegments,
-          videoState.currentTimeSec,
-          settings.targetWpm ?? 185
-        )
-      : globalPace;
 
   badge.classList.remove('is-slow', 'is-fast');
   if (!displayPace || !globalPace) {
@@ -348,12 +359,20 @@ function renderPaceBar() {
       : displayPace.label === 'Fast'
         ? '🐇'
         : '🎙';
-  badge.textContent = `${ico} ${displayPace.wpm} WPM · ${displayPace.label}`;
+  const silentLabel =
+    globalPace.silentSec >= 60
+      ? `${Math.round(globalPace.silentSec / 60)}m silent`
+      : `${globalPace.silentSec}s silent`;
+  badge.textContent = `${ico} ${displayPace.wpm} WPM · ${globalPace.speechEfficiencyPct}% talk (${silentLabel})`;
   badge.classList.toggle('is-slow', displayPace.label === 'Very Slow' || displayPace.label === 'Slow');
   badge.classList.toggle('is-fast', displayPace.label === 'Fast');
+  const savedAtRecSec =
+    globalPace.recommendedRate > 1
+      ? Math.round(globalPace.totalSec * (1 - 1 / globalPace.recommendedRate))
+      : 0;
   badge.title = dynOn
-    ? `Live 30s section: ${displayPace.wpm} WPM → ${displayPace.recommendedRate.toFixed(2)}x (Whole video: ${globalPace.wpm} WPM)`
-    : `${globalPace.wordCount} words in ${globalPace.spokenMinutes}m (sponsor-free) · Target: ${globalPace.targetWpm} WPM`;
+    ? `Live 30s section: ${displayPace.wpm} WPM (${displayPace.speechEfficiencyPct}% spoken) → ${displayPace.recommendedRate.toFixed(2)}x · Video: ${formatTimestamp(globalPace.spokenSec)} spoken / ${formatTimestamp(globalPace.totalSec)} total (${silentLabel})`
+    : `${globalPace.wordCount} words · ${formatTimestamp(globalPace.spokenSec)} spoken / ${formatTimestamp(globalPace.totalSec)} total (${globalPace.speechEfficiencyPct}% speech, ${silentLabel})${savedAtRecSec > 0 ? ` · Saves ~${formatTimestamp(savedAtRecSec)} at ${globalPace.recommendedRate.toFixed(2)}x` : ''}`;
 
   autoBtn.textContent = `⚡ Auto ${globalPace.recommendedRate.toFixed(2)}x`;
   autoBtn.title = `Set fixed whole-video speed to ${globalPace.recommendedRate.toFixed(2)}x to reach ${globalPace.targetWpm} WPM`;
@@ -1328,6 +1347,16 @@ function renderKbTab() {
     `${Math.round(strippedSec / 60)}m`;
 
   renderCategoryChips();
+
+  const autoCatBtn = document.getElementById('kb-autocat-btn') as HTMLButtonElement | null;
+  if (autoCatBtn && !autoCatBtn.disabled) {
+    const uncatCount = activeEntries.filter((e) => !e.category).length;
+    autoCatBtn.textContent = uncatCount > 0 ? `✨ Auto-Cat (${uncatCount})` : '✨ Auto-Cat';
+    autoCatBtn.title =
+      uncatCount > 0
+        ? `Use AI to auto-categorize ${uncatCount} uncategorized video(s)`
+        : 'Re-run AI auto-categorization across all Library videos';
+  }
 
   const trashBtn = document.getElementById('kb-trash-tab-btn');
   if (trashBtn) {
@@ -2752,6 +2781,43 @@ function bindEvents() {
       .join('\n');
     await navigator.clipboard.writeText(text);
     showBanner(`Copied ${stripped.cleanedCues.length} sponsor-free transcript lines!`, 'success');
+  });
+
+  document.getElementById('kb-autocat-btn')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget as HTMLButtonElement;
+    const activeEntries = getActiveEntries(kbEntries);
+    const uncatCount = activeEntries.filter((x) => !x.category).length;
+    const onlyUncategorized = uncatCount > 0;
+    if (
+      !onlyUncategorized &&
+      !window.confirm(
+        `All ${activeEntries.length} videos already have categories. Re-run AI auto-categorization on all of them?`
+      )
+    ) {
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = '✨ Categorizing…';
+    showBanner(
+      `AI auto-categorizing ${onlyUncategorized ? uncatCount : activeEntries.length} video(s)…`,
+      'info'
+    );
+    try {
+      const res = await sendMessage<{ categorized: number; totalCandidates: number }>({
+        type: 'KB_AUTO_CATEGORIZE_ALL',
+        onlyUncategorized,
+      });
+      await loadKb();
+      showBanner(
+        `Auto-categorized ${res.categorized}/${res.totalCandidates} video(s)!`,
+        'success'
+      );
+    } catch (err) {
+      showBanner(err instanceof Error ? err.message : 'Auto-categorize failed', 'error');
+    } finally {
+      btn.disabled = false;
+      renderKbTab();
+    }
   });
 
   // KB tab
