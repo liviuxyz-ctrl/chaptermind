@@ -184,7 +184,7 @@ function sanitizeSettingsPatch(partial: Partial<ExtensionSettings>): Partial<Ext
     const n = Math.floor(Number(out.openrouterDailyCap));
     out.openrouterDailyCap = Number.isFinite(n) ? Math.min(Math.max(n, 0), 1000) : 0;
   }
-  if (out.apiProvider && !['openrouter', 'gemini', 'openai', 'anthropic', 'custom'].includes(out.apiProvider)) {
+  if (out.apiProvider && !['openrouter', 'deepseek', 'gemini', 'openai', 'anthropic', 'custom'].includes(out.apiProvider)) {
     delete out.apiProvider;
   }
   for (const k of ['apiKey', 'apiModel', 'customBaseUrl', 'githubToken', 'githubRepo'] as const) {

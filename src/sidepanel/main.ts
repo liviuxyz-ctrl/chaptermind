@@ -82,6 +82,13 @@ const PROVIDER_META: Record<
     defaultModel: OPENROUTER_FREE_ROUTER,
     keyHost: 'openrouter.ai',
   },
+  deepseek: {
+    label: 'DeepSeek',
+    keyUrl: 'https://platform.deepseek.com/api_keys',
+    keyPlaceholder: 'sk-...',
+    defaultModel: 'deepseek-chat',
+    keyHost: 'api.deepseek.com',
+  },
   gemini: {
     label: 'Gemini',
     keyUrl: 'https://aistudio.google.com/apikey',
@@ -1556,9 +1563,10 @@ function switchFormProvider(next: AiProviderId) {
     !cur ||
     (next !== 'openrouter' && (cur.includes('/') || cur.endsWith(':free'))) ||
     (next === 'openrouter' && !cur.includes('/')) ||
+    (next === 'deepseek' && !cur.startsWith('deepseek')) ||
     (next === 'gemini' && !cur.startsWith('gemini')) ||
     (next === 'anthropic' && !cur.startsWith('claude')) ||
-    (next === 'openai' && (cur.startsWith('gemini') || cur.startsWith('claude')));
+    (next === 'openai' && (cur.startsWith('gemini') || cur.startsWith('claude') || cur.startsWith('deepseek')));
   if (belongsElsewhere) {
     modelInput.value =
       next === settings.apiProvider && settings.apiModel ? settings.apiModel : PROVIDER_META[next].defaultModel;

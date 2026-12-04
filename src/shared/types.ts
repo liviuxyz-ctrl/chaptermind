@@ -127,7 +127,7 @@ export interface KnowledgeEntry {
   cleanedTranscript: TranscriptCue[];
 }
 
-export type AiProvider = 'openrouter' | 'gemini' | 'openai' | 'anthropic' | 'custom';
+export type AiProvider = 'openrouter' | 'deepseek' | 'gemini' | 'openai' | 'anthropic' | 'custom';
 export type SubscriptionProvider = 'gemini' | 'chatgpt' | 'claude';
 export type ChapterFilterMode = 'best' | 'ai' | 'youtube' | 'sponsorblock' | 'all';
 

@@ -221,4 +221,39 @@ describe('OpenRouter & security hardening in ai-client', () => {
     expect(safe.githubToken).toBe('');
     expect(safe.providerKeys).toEqual({});
   });
+
+  it('routes DeepSeek requests to api.deepseek.com and omits temperature for deepseek-reasoner', async () => {
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const mockFetch = async (url: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({
+        url: String(url),
+        body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+      });
+      return new Response(
+        JSON.stringify({ model: 'deepseek-reasoner', choices: [{ message: { content: 'OK' } }] }),
+        { status: 200 }
+      );
+    };
+
+    const chatReply = await callAiProvider(
+      { ...DEFAULT_SETTINGS, apiProvider: 'deepseek', apiKey: 'sk-ds-test', apiModel: '' },
+      'OK',
+      false,
+      mockFetch as typeof fetch
+    );
+    const reasonerReply = await callAiProvider(
+      { ...DEFAULT_SETTINGS, apiProvider: 'deepseek', apiKey: 'sk-ds-test', apiModel: 'deepseek-reasoner' },
+      'OK',
+      false,
+      mockFetch as typeof fetch
+    );
+
+    expect(chatReply).toBe('OK');
+    expect(reasonerReply).toBe('OK');
+    expect(calls[0]?.url).toBe('https://api.deepseek.com/v1/chat/completions');
+    expect(calls[0]?.body.model).toBe('deepseek-chat');
+    expect(calls[0]?.body.temperature).toBe(0.2);
+    expect(calls[1]?.body.model).toBe('deepseek-reasoner');
+    expect(calls[1]?.body.temperature).toBeUndefined();
+  });
 });

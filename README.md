@@ -83,7 +83,7 @@ Analyze YouTube videos from Home, Subscriptions, Search, or Watch sidebars witho
 
 | Capability | Direct API Mode | AI Subscription Bridge Mode |
 | :--- | :--- | :--- |
-| **Supported Providers** | **OpenRouter (Auto-Free models)**, Google Gemini, OpenAI (`gpt-4.1`, `gpt-5*`, `o1`–`o9`), Anthropic Claude, Custom / Ollama | **Claude Pro/Max** (`claude.ai`), **ChatGPT Plus/Pro** (`chatgpt.com`), **Gemini Advanced** (`gemini.google.com`) |
+| **Supported Providers** | **OpenRouter (Auto-Free + OAuth PKCE)**, **DeepSeek (`deepseek-chat` / `deepseek-reasoner`)**, Google Gemini, OpenAI (`gpt-4.1`, `gpt-5*`, `o1`–`o9`), Anthropic Claude, Custom / Ollama | **Claude Pro/Max** (`claude.ai`), **ChatGPT Plus/Pro** (`chatgpt.com`), **Gemini Advanced** (`gemini.google.com`) |
 | **Extra Cost** | **$0 with OpenRouter free models** (or pay-as-you-go API / local Ollama) | **$0 extra** — uses your existing web subscription |
 | **Workflow** | 1 click (`Analyze`) | 2 clicks via floating **Bridge Pill** (`1. Paste Prompt` → Enter → `2. Capture Reply`) |
 | **Transcript Cleaning** | Strips SponsorBlock cues before sending | Strips SponsorBlock cues before sending |

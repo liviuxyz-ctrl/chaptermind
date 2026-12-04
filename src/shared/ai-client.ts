@@ -74,7 +74,7 @@ export function scrubSecret(text: string, secret: string): string {
 }
 
 function modelDisallowsCustomTemperature(model: string): boolean {
-  return /^(?:.+\/)?(o[1-9]|gpt-5)/i.test(model.trim());
+  return /^(?:.+\/)?(o[1-9]|gpt-5|deepseek-reasoner)/i.test(model.trim());
 }
 
 function extractApiErrorMessage(raw: string): string {
@@ -197,14 +197,17 @@ export async function callAiProviderDetailed(
       return { text, model: targetModel, rateLimit: null };
     }
 
-    // OpenAI-compatible: OpenAI, OpenRouter, Custom (Ollama, LM Studio, vLLM, ...)
+    // OpenAI-compatible: OpenAI, OpenRouter, DeepSeek, Custom (Ollama, LM Studio, vLLM, ...)
     const isOpenRouter = provider === 'openrouter';
+    const isDeepSeek = provider === 'deepseek';
     const baseUrl =
       provider === 'openai'
         ? 'https://api.openai.com/v1'
         : isOpenRouter
           ? OPENROUTER_BASE_URL
-          : validateBaseUrl(settings.customBaseUrl || 'http://localhost:11434/v1');
+          : isDeepSeek
+            ? 'https://api.deepseek.com/v1'
+            : validateBaseUrl(settings.customBaseUrl || 'http://localhost:11434/v1');
 
     let modelChain: string[];
     if (isOpenRouter) {
@@ -221,7 +224,9 @@ export async function callAiProviderDetailed(
         }
       }
     } else {
-      modelChain = [model || (provider === 'openai' ? 'gpt-4.1-mini' : 'llama3.2')];
+      modelChain = [
+        model || (provider === 'openai' ? 'gpt-4.1-mini' : isDeepSeek ? 'deepseek-chat' : 'llama3.2'),
+      ];
     }
     const primaryModel = modelChain[0]!;
 
@@ -300,8 +305,17 @@ export async function callAiProviderDetailed(
       if (isOpenRouter && res.status === 401) {
         throw new AiProviderError('OpenRouter rejected the API key (HTTP 401). Check it at openrouter.ai/keys.', 401);
       }
+      if (isDeepSeek && res.status === 402) {
+        throw new AiProviderError(
+          'DeepSeek returned HTTP 402 (Insufficient Balance). Top up credits at platform.deepseek.com.',
+          402
+        );
+      }
+      if (isDeepSeek && res.status === 401) {
+        throw new AiProviderError('DeepSeek rejected the API key (HTTP 401). Check it at platform.deepseek.com/api_keys.', 401);
+      }
       throw new AiProviderError(
-        `API HTTP ${res.status} (${isOpenRouter ? 'OpenRouter' : baseUrl}): ${lastErrText.slice(0, 300)}`,
+        `API HTTP ${res.status} (${isOpenRouter ? 'OpenRouter' : isDeepSeek ? 'DeepSeek' : baseUrl}): ${lastErrText.slice(0, 300)}`,
         res.status
       );
     }
