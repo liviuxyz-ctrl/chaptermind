@@ -157,6 +157,14 @@ Covers Gemini 5 rumors following Gemini 4 Neon, Z.ai's GLM 5.4 coding release, a
 
 ## 📦 Installation (Chrome / Brave / Edge)
 
+### Option A — Quick Install (Prebuilt ZIP from GitHub Releases)
+1. Download the latest **`chaptermind-v*-chrome.zip`** from [**Releases**](https://github.com/liviuxyz-ctrl/chaptermind/releases/latest) and unzip it.
+2. Open **`chrome://extensions`** (or **`brave://extensions`** / **`edge://extensions`**).
+3. Enable **Developer mode** (top-right).
+4. Click **Load unpacked** and select the unzipped folder.
+5. Open any YouTube video and click the **ChapterMind** toolbar icon to open the Side Panel.
+
+### Option B — Build from Source
 1. **Clone & build `dist/`**:
    ```bash
    git clone https://github.com/liviuxyz-ctrl/chaptermind.git
@@ -164,10 +172,7 @@ Covers Gemini 5 rumors following Gemini 4 Neon, Z.ai's GLM 5.4 coding release, a
    npm install
    npm run build
    ```
-2. Open **`chrome://extensions`** (or **`brave://extensions`** / **`edge://extensions`**).
-3. Enable **Developer mode** (top-right).
-4. Click **Load unpacked** and choose the generated **`dist/`** folder.
-5. Open any YouTube video and click the **ChapterMind** toolbar icon to open the Side Panel.
+2. Open **`chrome://extensions`** → **Developer mode** → **Load unpacked** → choose **`dist/`**.
 
 ---
 
