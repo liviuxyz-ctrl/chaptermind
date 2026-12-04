@@ -94,8 +94,11 @@
             <div id="pace-bar" class="pace-bar">
               <div class="pace-left">
                 <span id="pace-wpm-badge" class="pace-badge" title="Estimated speaker pace from sponsor-free transcript">Pace: —</span>
-                <button id="pace-auto-btn" type="button" class="btn btn-xs pace-auto-btn" title="Calculate speaker WPM and set optimal playback speed">
+                <button id="pace-auto-btn" type="button" class="btn btn-xs pace-auto-btn" title="Calculate whole-video WPM and set fixed playback speed">
                   ⚡ Auto
+                </button>
+                <button id="pace-dynamic-btn" type="button" class="btn btn-xs pace-dynamic-btn" aria-pressed="false" title="Dynamic Pace: smoothly adapts speed per section (30s window) so fast portions are not over-sped">
+                  🌊 Dynamic
                 </button>
                 <button id="pace-crisp-btn" type="button" class="btn btn-xs pace-crisp-btn" aria-pressed="false" title="Real-time Web Audio voice clarity (EQ + compressor) for sped-up speech">
                   🎙 Crisp

@@ -187,6 +187,8 @@ export interface ExtensionSettings {
   targetWpm: number;
   /** Automatically apply recommended playback speed when transcript loads. */
   autoPaceEnabled: boolean;
+  /** Dynamically adapt playback speed per section based on local speaker WPM. */
+  dynamicPaceEnabled: boolean;
   /** Real-time Web Audio voice clarity EQ + compressor for sped-up speech. */
   crispVoiceEnabled: boolean;
 }
@@ -266,6 +268,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   ragAutoIndex: true,
   targetWpm: 185,
   autoPaceEnabled: false,
+  dynamicPaceEnabled: false,
   crispVoiceEnabled: false,
 };
 

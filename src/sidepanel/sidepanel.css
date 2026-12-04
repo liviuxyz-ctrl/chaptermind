@@ -2008,10 +2008,16 @@ textarea:focus,
 .pace-auto-btn:hover:not(:disabled) {
   background: rgba(16, 185, 129, 0.22);
 }
-.pace-crisp-btn {
+.pace-crisp-btn,
+.pace-dynamic-btn {
   border-color: var(--border);
   background: var(--bg);
   color: var(--muted);
+}
+.pace-dynamic-btn.active {
+  border-color: rgba(167, 139, 250, 0.55);
+  background: rgba(167, 139, 250, 0.16);
+  color: #c4b5fd;
 }
 .pace-crisp-btn.active {
   border-color: rgba(56, 189, 248, 0.55);

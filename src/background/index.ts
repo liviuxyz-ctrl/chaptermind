@@ -723,6 +723,7 @@ async function handleMessage(
           'autoSkipIgnoredChapters',
           'hideIgnoredChapters',
           'chapterFilterMode',
+          'dynamicPaceEnabled',
           'crispVoiceEnabled',
         ]);
         patch = Object.fromEntries(

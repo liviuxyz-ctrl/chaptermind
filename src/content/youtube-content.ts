@@ -11,7 +11,12 @@ import type {
 } from '../shared/types';
 import { extractYouTubeVideoId } from '../shared/youtube-url';
 import { DEFAULT_SETTINGS } from '../shared/types';
-import { estimateSpeakerPace, normalizePlaybackRate } from '../shared/pace';
+import {
+  estimateLocalPace,
+  estimateSpeakerPace,
+  normalizePlaybackRate,
+  stepDynamicPlaybackRate,
+} from '../shared/pace';
 import { syncCrispVoice } from './voice-enhancer';
 import {
   CATEGORY_COLORS,
@@ -56,6 +61,7 @@ let stripCollapsed = false;
 let filtersExpanded = false;
 let toastTimer: number | null = null;
 let lastBroadcastTime = 0;
+let lastDynamicPaceAdjustAt = 0;
 
 function sendRuntimeMessage<T = unknown>(message: RuntimeMessage): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -120,6 +126,34 @@ function setPlaybackRate(rate: number) {
   state.playbackRate = clamped;
   renderInPageStrip();
   broadcastStateToPanel(true);
+}
+
+function maybeApplyDynamicPace(video: HTMLVideoElement | null, force = false) {
+  if (!video || !settings.dynamicPaceEnabled || state.transcript.length === 0) return;
+  const now = Date.now();
+  if (!force && now - lastDynamicPaceAdjustAt < 2000) return;
+
+  const localPace = estimateLocalPace(
+    state.transcript,
+    state.sponsorSegments,
+    video.currentTime,
+    settings.targetWpm ?? 185
+  );
+  if (!localPace) return;
+
+  const currentRate = normalizePlaybackRate(video.playbackRate || 1);
+  const nextRate = force
+    ? localPace.recommendedRate
+    : stepDynamicPlaybackRate(currentRate, localPace.recommendedRate);
+
+  lastDynamicPaceAdjustAt = now;
+  if (Math.abs(nextRate - currentRate) >= 0.025) {
+    video.playbackRate = nextRate;
+    syncCrispVoice(video, Boolean(settings.crispVoiceEnabled), nextRate);
+    state.playbackRate = nextRate;
+    renderInPageStrip();
+    broadcastStateToPanel(true);
+  }
 }
 
 function seekTo(seconds: number) {
@@ -320,6 +354,10 @@ function handlePlaybackTick() {
     broadcastStateToPanel(true);
   } else if (settings.crispVoiceEnabled) {
     syncCrispVoice(video, true, video.playbackRate);
+  }
+
+  if (settings.dynamicPaceEnabled && !video.paused) {
+    maybeApplyDynamicPace(video, false);
   }
 
   if (state.meta && (!state.meta.durationSec || state.meta.durationSec < video.duration)) {
@@ -868,6 +906,10 @@ function renderInPageStrip() {
     paceBtn.title = `Speaker: ${pace.wpm} WPM (${pace.label}) · Target: ${pace.targetWpm} WPM → Recommended: ${pace.recommendedRate}x (click to toggle)`;
     paceBtn.addEventListener('click', () => {
       const target = isApplied ? 1.0 : pace.recommendedRate;
+      if (settings.dynamicPaceEnabled) {
+        settings = { ...settings, dynamicPaceEnabled: false };
+        void savePartialSettings({ dynamicPaceEnabled: false });
+      }
       setPlaybackRate(target);
     });
   } else {
@@ -878,6 +920,20 @@ function renderInPageStrip() {
       setPlaybackRate(currentRate > 1.05 ? 1.0 : 1.5);
     });
   }
+
+  const dynBtn = document.createElement('button');
+  dynBtn.type = 'button';
+  dynBtn.className = `cm-btn ${settings.dynamicPaceEnabled ? 'cm-btn-on' : ''}`;
+  dynBtn.textContent = settings.dynamicPaceEnabled ? `🌊 Dyn ${currentRate}x` : '🌊 Dyn';
+  dynBtn.title = 'Dynamic Pace: smoothly adapts speed per section (30s window) so fast parts are not over-sped';
+  dynBtn.addEventListener('click', () => {
+    const nextEnabled = !settings.dynamicPaceEnabled;
+    settings = { ...settings, dynamicPaceEnabled: nextEnabled };
+    if (nextEnabled) {
+      maybeApplyDynamicPace(getVideoElement(), true);
+    }
+    void savePartialSettings({ dynamicPaceEnabled: nextEnabled });
+  });
 
   const crispBtn = document.createElement('button');
   crispBtn.type = 'button';
@@ -891,7 +947,7 @@ function renderInPageStrip() {
     void savePartialSettings({ crispVoiceEnabled: nextEnabled });
   });
 
-  actions.append(prevBtn, nextBtn, paceBtn, crispBtn, autoSkipBtn, filtersBtn, panelBtn, collapseBtn);
+  actions.append(prevBtn, nextBtn, paceBtn, dynBtn, crispBtn, autoSkipBtn, filtersBtn, panelBtn, collapseBtn);
   top.append(left, actions);
   bar.appendChild(top);
 
@@ -1274,10 +1330,14 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
   }
 
   if (msg.type === 'SETTINGS_UPDATED') {
+    const wasDynamic = settings.dynamicPaceEnabled;
     settings = msg.settings;
     if (!IS_HEADLESS_TAB) {
       const video = getVideoElement();
       syncCrispVoice(video, Boolean(settings.crispVoiceEnabled), video?.playbackRate ?? state.playbackRate ?? 1);
+      if (settings.dynamicPaceEnabled && !wasDynamic) {
+        maybeApplyDynamicPace(video, true);
+      }
       renderTimelineOverlay();
       renderInPageStrip();
     }

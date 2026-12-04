@@ -47,7 +47,7 @@ import {
   toggleChapterIgnore,
 } from '../shared/interests';
 import { parseGithubRepo } from '../shared/github-sync';
-import { estimateSpeakerPace, normalizePlaybackRate } from '../shared/pace';
+import { estimateLocalPace, estimateSpeakerPace, normalizePlaybackRate } from '../shared/pace';
 import {
   exportNonSensitiveSettings,
   exportSensitiveSettings,
@@ -270,6 +270,17 @@ async function resolveTargetYouTubeTabId(): Promise<number | null> {
 
 async function setVideoPlaybackRate(rate: number) {
   const clamped = normalizePlaybackRate(rate);
+  if (settings.dynamicPaceEnabled) {
+    try {
+      const res = await sendMessage<{ settings: ExtensionSettings }>({
+        type: 'SETTINGS_SAVE',
+        settings: { dynamicPaceEnabled: false },
+      });
+      settings = res.settings;
+    } catch {
+      settings.dynamicPaceEnabled = false;
+    }
+  }
   const tabId = await resolveTargetYouTubeTabId();
   if (!tabId) return;
   try {
@@ -284,9 +295,17 @@ async function setVideoPlaybackRate(rate: number) {
 function renderPaceBar() {
   const badge = document.getElementById('pace-wpm-badge');
   const autoBtn = document.getElementById('pace-auto-btn') as HTMLButtonElement | null;
+  const dynBtn = document.getElementById('pace-dynamic-btn') as HTMLButtonElement | null;
   const crispBtn = document.getElementById('pace-crisp-btn') as HTMLButtonElement | null;
   const rateInput = document.getElementById('pace-rate-input') as HTMLInputElement | null;
   if (!badge || !autoBtn || !rateInput) return;
+
+  const dynOn = Boolean(settings.dynamicPaceEnabled);
+  if (dynBtn) {
+    dynBtn.classList.toggle('active', dynOn);
+    dynBtn.setAttribute('aria-pressed', String(dynOn));
+    dynBtn.textContent = dynOn ? '🌊 Dynamic ON' : '🌊 Dynamic';
+  }
 
   if (crispBtn) {
     const crispOn = Boolean(settings.crispVoiceEnabled);
@@ -300,12 +319,21 @@ function renderPaceBar() {
     rateInput.value = currentRate.toFixed(2);
   }
 
-  const pace = videoState
+  const globalPace = videoState
     ? estimateSpeakerPace(videoState.transcript, videoState.sponsorSegments, settings.targetWpm ?? 185)
     : null;
+  const displayPace =
+    dynOn && videoState
+      ? estimateLocalPace(
+          videoState.transcript,
+          videoState.sponsorSegments,
+          videoState.currentTimeSec,
+          settings.targetWpm ?? 185
+        )
+      : globalPace;
 
   badge.classList.remove('is-slow', 'is-fast');
-  if (!pace) {
+  if (!displayPace || !globalPace) {
     badge.textContent =
       videoState?.transcriptStatus === 'loading' ? 'Pace: analyzing…' : 'Pace: no transcript';
     autoBtn.textContent = '⚡ 1.50x';
@@ -313,14 +341,22 @@ function renderPaceBar() {
     return;
   }
 
-  const ico = pace.label === 'Very Slow' || pace.label === 'Slow' ? '🐢' : pace.label === 'Fast' ? '🐇' : '🎙';
-  badge.textContent = `${ico} ${pace.wpm} WPM · ${pace.label}`;
-  badge.classList.toggle('is-slow', pace.label === 'Very Slow' || pace.label === 'Slow');
-  badge.classList.toggle('is-fast', pace.label === 'Fast');
-  badge.title = `${pace.wordCount} words in ${pace.spokenMinutes}m (sponsor-free) · Target: ${pace.targetWpm} WPM`;
+  const ico = dynOn
+    ? '🌊'
+    : displayPace.label === 'Very Slow' || displayPace.label === 'Slow'
+      ? '🐢'
+      : displayPace.label === 'Fast'
+        ? '🐇'
+        : '🎙';
+  badge.textContent = `${ico} ${displayPace.wpm} WPM · ${displayPace.label}`;
+  badge.classList.toggle('is-slow', displayPace.label === 'Very Slow' || displayPace.label === 'Slow');
+  badge.classList.toggle('is-fast', displayPace.label === 'Fast');
+  badge.title = dynOn
+    ? `Live 30s section: ${displayPace.wpm} WPM → ${displayPace.recommendedRate.toFixed(2)}x (Whole video: ${globalPace.wpm} WPM)`
+    : `${globalPace.wordCount} words in ${globalPace.spokenMinutes}m (sponsor-free) · Target: ${globalPace.targetWpm} WPM`;
 
-  autoBtn.textContent = `⚡ Auto ${pace.recommendedRate.toFixed(2)}x`;
-  autoBtn.title = `Set speed to ${pace.recommendedRate.toFixed(2)}x to reach ${pace.targetWpm} WPM`;
+  autoBtn.textContent = `⚡ Auto ${globalPace.recommendedRate.toFixed(2)}x`;
+  autoBtn.title = `Set fixed whole-video speed to ${globalPace.recommendedRate.toFixed(2)}x to reach ${globalPace.targetWpm} WPM`;
 }
 
 async function seekVideo(seconds: number) {
@@ -359,6 +395,7 @@ function getWatchingRenderSignature(): string {
     settings.autoSkipIgnoredChapters ? 1 : 0,
     settings.hideIgnoredChapters ? 1 : 0,
     settings.targetWpm ?? 185,
+    settings.dynamicPaceEnabled ? 1 : 0,
     settings.crispVoiceEnabled ? 1 : 0,
     chapterSearch,
   ].join('|');
@@ -2478,6 +2515,26 @@ function bindEvents() {
   document.getElementById('pace-rate-input')?.addEventListener('change', (e) => {
     const val = Number((e.currentTarget as HTMLInputElement).value);
     if (Number.isFinite(val)) void setVideoPlaybackRate(val);
+  });
+
+  document.getElementById('pace-dynamic-btn')?.addEventListener('click', async () => {
+    const nextEnabled = !settings.dynamicPaceEnabled;
+    try {
+      const res = await sendMessage<{ settings: ExtensionSettings }>({
+        type: 'SETTINGS_SAVE',
+        settings: { dynamicPaceEnabled: nextEnabled },
+      });
+      settings = res.settings;
+      renderPaceBar();
+      showBanner(
+        nextEnabled
+          ? 'Dynamic Pace ON — speed smoothly adapts per 30s section so fast parts are never over-sped.'
+          : 'Dynamic Pace OFF — keeping current playback speed fixed.',
+        'info'
+      );
+    } catch {
+      showBanner('Could not toggle Dynamic Pace.', 'error');
+    }
   });
 
   document.getElementById('pace-crisp-btn')?.addEventListener('click', async () => {

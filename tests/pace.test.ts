@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { estimateSpeakerPace, normalizePlaybackRate } from '../src/shared/pace';
+import {
+  estimateLocalPace,
+  estimateSpeakerPace,
+  normalizePlaybackRate,
+  stepDynamicPlaybackRate,
+} from '../src/shared/pace';
 import type { SponsorSegment, TranscriptCue } from '../src/shared/types';
 
 function makeTranscript(wordsPerCue: number, durationSecPerCue: number, count: number): TranscriptCue[] {
@@ -81,5 +86,41 @@ describe('estimateSpeakerPace', () => {
     const est = estimateSpeakerPace(cues, [], 185, 2.25);
     expect(est).not.toBeNull();
     expect(est!.recommendedRate).toBe(2.25);
+  });
+});
+
+describe('estimateLocalPace & stepDynamicPlaybackRate', () => {
+  it('adapts speed per section: slow intro speeds up, fast section stays 1.0x', () => {
+    // 0-60s: slow speaker (5 words / 3s = 100 WPM)
+    const slowPart: TranscriptCue[] = Array.from({ length: 20 }, (_, i) => ({
+      startSec: i * 3,
+      durationSec: 3,
+      text: Array.from({ length: 5 }, (_, w) => `slow${w}`).join(' '),
+    }));
+    // 60-120s: fast speaker (10 words / 3s = 200 WPM)
+    const fastPart: TranscriptCue[] = Array.from({ length: 20 }, (_, i) => ({
+      startSec: 60 + i * 3,
+      durationSec: 3,
+      text: Array.from({ length: 10 }, (_, w) => `fast${w}`).join(' '),
+    }));
+    const full = [...slowPart, ...fastPart];
+
+    const atSlow = estimateLocalPace(full, [], 15, 185);
+    expect(atSlow).not.toBeNull();
+    expect(atSlow!.wpm).toBe(100);
+    expect(atSlow!.recommendedRate).toBe(1.85);
+
+    const atFast = estimateLocalPace(full, [], 80, 185);
+    expect(atFast).not.toBeNull();
+    expect(atFast!.wpm).toBe(200);
+    expect(atFast!.recommendedRate).toBe(1);
+  });
+
+  it('smoothly steps speed with deadband to avoid jitter', () => {
+    // Within deadband (0.05 < 0.08) -> stays unchanged
+    expect(stepDynamicPlaybackRate(1.5, 1.55, 0.1, 0.08)).toBe(1.5);
+    // Larger difference -> moves by at most maxStep (0.10x)
+    expect(stepDynamicPlaybackRate(1.2, 1.85, 0.1, 0.08)).toBe(1.3);
+    expect(stepDynamicPlaybackRate(1.8, 1.0, 0.1, 0.08)).toBe(1.7);
   });
 });
