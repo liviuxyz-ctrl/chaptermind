@@ -2,6 +2,7 @@ import type {
   ActiveVideoState,
   Chapter,
   ExtensionSettings,
+  HeatmapPeak,
   KnowledgeEntry,
   PaceMode,
   QueueJob,
@@ -1045,6 +1046,17 @@ function renderInPageStrip() {
     actions.appendChild(hlBtn);
   }
 
+  const topPeak = [...(state.heatmapPeaks ?? [])].sort((a, b) => b.intensity - a.intensity)[0];
+  if (topPeak) {
+    const peakBtn = document.createElement('button');
+    peakBtn.type = 'button';
+    peakBtn.className = 'cm-btn cm-btn-highlight';
+    peakBtn.textContent = `🔥 Peak ${formatTimestamp(topPeak.startSec)}`;
+    peakBtn.title = `Jump to YouTube's Most Replayed moment (${Math.round(topPeak.intensity * 100)}% intensity)`;
+    peakBtn.addEventListener('click', () => seekTo(topPeak.startSec));
+    actions.appendChild(peakBtn);
+  }
+
   const prevBtn = document.createElement('button');
   prevBtn.type = 'button';
   prevBtn.className = 'cm-btn';
@@ -1415,6 +1427,7 @@ async function loadVideoContext(videoId: string, forceRefresh = false) {
 
   state.meta = null;
   state.youtubeChapters = [];
+  state.heatmapPeaks = [];
   state.sponsorSegments = [];
   state.aiSponsors = [];
   state.transcript = [];
@@ -1508,10 +1521,12 @@ window.addEventListener('message', (event) => {
     const payload = data.payload as {
       meta: VideoMetadata | null;
       youtubeChapters: Chapter[];
+      heatmapPeaks?: HeatmapPeak[];
     };
     if (payload.meta && payload.meta.videoId === currentVideoId) {
       state.meta = payload.meta;
       state.youtubeChapters = payload.youtubeChapters ?? [];
+      state.heatmapPeaks = payload.heatmapPeaks ?? [];
       if (IS_HEADLESS_TAB) {
         maybeReportHeadlessCapture();
         return;

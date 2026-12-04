@@ -497,6 +497,7 @@ function getWatchingRenderSignature(): string {
     videoState.transcriptStatus,
     videoState.transcript.length,
     videoState.youtubeChapters.length,
+    (videoState.heatmapPeaks ?? []).length,
     videoState.sponsorSegments.map((s) => `${s.uuid}:${s.disabled ? 1 : 0}`).join(','),
     videoState.aiSponsors.map((s) => `${s.uuid}:${s.disabled ? 1 : 0}`).join(','),
     videoState.kbEntry?.updatedAt ?? 0,
@@ -769,6 +770,38 @@ function renderWatchingTab() {
     block.style.width = `${width}%`;
     block.title = `${formatTimestamp(ch.startTime)} ${ch.title}`;
     timeline.appendChild(block);
+  }
+
+  const peaks = videoState.heatmapPeaks ?? [];
+  for (const peak of peaks) {
+    const mark = document.createElement('div');
+    mark.className = 'vt-heat';
+    mark.style.left = `${Math.min(99, (peak.startSec / duration) * 100)}%`;
+    mark.title = `🔥 Most Replayed ${formatTimestamp(peak.startSec)} (${Math.round(peak.intensity * 100)}%)`;
+    timeline.appendChild(mark);
+  }
+
+  const heatBar = document.getElementById('heatmap-peaks-bar');
+  if (heatBar) {
+    heatBar.textContent = '';
+    if (peaks.length === 0) {
+      heatBar.classList.add('hidden');
+    } else {
+      heatBar.classList.remove('hidden');
+      const lbl = document.createElement('span');
+      lbl.className = 'muted-small';
+      lbl.textContent = '🔥 Most Replayed:';
+      heatBar.appendChild(lbl);
+      for (const peak of peaks) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'heatmap-chip mono';
+        chip.textContent = `${formatTimestamp(peak.startSec)} · ${Math.round(peak.intensity * 100)}%`;
+        chip.title = `Jump to replayed section ${formatTimestamp(peak.startSec)}–${formatTimestamp(peak.endSec)}`;
+        chip.addEventListener('click', () => void seekVideo(peak.startSec));
+        heatBar.appendChild(chip);
+      }
+    }
   }
 
   for (const seg of nonChapterSegs) {

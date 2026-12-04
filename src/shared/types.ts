@@ -304,12 +304,20 @@ export interface BridgeTask {
   matchedVideoIds?: string[];
 }
 
+export interface HeatmapPeak {
+  startSec: number;
+  endSec: number;
+  /** Normalized 0..1 replay intensity from YouTube's Most Replayed heatmap. */
+  intensity: number;
+}
+
 export interface ActiveVideoState {
   meta: VideoMetadata | null;
   currentTimeSec: number;
   paused: boolean;
   playbackRate?: number;
   youtubeChapters: Chapter[];
+  heatmapPeaks?: HeatmapPeak[];
   sponsorSegments: SponsorSegment[];
   aiSponsors: SponsorSegment[];
   transcript: TranscriptCue[];

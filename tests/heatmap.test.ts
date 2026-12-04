@@ -1,0 +1,33 @@
+import { describe, expect, it } from 'vitest';
+import { extractMostReplayedPeaks } from '../src/shared/heatmap';
+
+describe('extractMostReplayedPeaks', () => {
+  it('extracts local maxima and collapses adjacent buckets within 25s', () => {
+    const fakeYtInitialData = {
+      playerOverlays: {
+        playerOverlayRenderer: {
+          decoratedPlayerBarRenderer: {
+            heatMarkers: [
+              { heatMarkerRenderer: { timeRangeStartMillis: 0, markerDurationMillis: 10000, heatMarkerIntensityScoreNormalized: 0.2 } },
+              { heatMarkerRenderer: { timeRangeStartMillis: 10000, markerDurationMillis: 10000, heatMarkerIntensityScoreNormalized: 0.72 } },
+              { heatMarkerRenderer: { timeRangeStartMillis: 20000, markerDurationMillis: 10000, heatMarkerIntensityScoreNormalized: 0.95 } },
+              { heatMarkerRenderer: { timeRangeStartMillis: 30000, markerDurationMillis: 10000, heatMarkerIntensityScoreNormalized: 0.4 } },
+              { heatMarkerRenderer: { timeRangeStartMillis: 120000, markerDurationMillis: 15000, heatMarkerIntensityScoreNormalized: 1.0 } },
+              { heatMarkerRenderer: { timeRangeStartMillis: 135000, markerDurationMillis: 15000, heatMarkerIntensityScoreNormalized: 0.3 } },
+            ],
+          },
+        },
+      },
+    };
+
+    const peaks = extractMostReplayedPeaks(fakeYtInitialData);
+    expect(peaks).toHaveLength(2);
+    expect(peaks[0]).toEqual({ startSec: 20, endSec: 30, intensity: 0.95 });
+    expect(peaks[1]).toEqual({ startSec: 120, endSec: 135, intensity: 1 });
+  });
+
+  it('returns empty array when no heatmap data exists', () => {
+    expect(extractMostReplayedPeaks({})).toEqual([]);
+    expect(extractMostReplayedPeaks(null)).toEqual([]);
+  });
+});

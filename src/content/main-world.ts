@@ -1,5 +1,6 @@
-import type { CaptionTrackInfo, Chapter, TranscriptCue, VideoMetadata } from '../shared/types';
+import type { CaptionTrackInfo, Chapter, HeatmapPeak, TranscriptCue, VideoMetadata } from '../shared/types';
 import { parseDescriptionChapters } from '../shared/chapters';
+import { extractMostReplayedPeaks } from '../shared/heatmap';
 import {
   computeTranscriptFingerprint,
   isTranscriptFingerprintFromOtherVideo,
@@ -101,7 +102,7 @@ function getPlayerResponse(): Record<string, unknown> | null {
   return null;
 }
 
-function extractChaptersFromYtInitialData(durationSec: number, expectedVideoId: string): Chapter[] {
+function getYtInitialDataForVideo(expectedVideoId: string): unknown {
   const flexy = document.querySelector('ytd-watch-flexy') as {
     data?: unknown;
     getAttribute?: (name: string) => string | null;
@@ -117,7 +118,11 @@ function extractChaptersFromYtInitialData(durationSec: number, expectedVideoId: 
   const winDataVideoId = win.ytInitialData?.currentVideoEndpoint?.watchEndpoint?.videoId;
   const winData = winDataVideoId === expectedVideoId ? win.ytInitialData : undefined;
 
-  const root = flexyData ?? winData;
+  return flexyData ?? winData ?? null;
+}
+
+function extractChaptersFromYtInitialData(durationSec: number, expectedVideoId: string): Chapter[] {
+  const root = getYtInitialDataForVideo(expectedVideoId);
   if (!root || typeof root !== 'object') return [];
 
   const found: Array<{ title: string; startTime: number }> = [];
@@ -230,11 +235,12 @@ function extractCaptionTracks(playerResponse: Record<string, unknown> | null): C
 function collectVideoPayload(): {
   meta: VideoMetadata | null;
   youtubeChapters: Chapter[];
+  heatmapPeaks: HeatmapPeak[];
   captionTracks: CaptionTrackInfo[];
 } {
   const videoId = getVideoIdFromLocation();
   if (!videoId) {
-    return { meta: null, youtubeChapters: [], captionTracks: [] };
+    return { meta: null, youtubeChapters: [], heatmapPeaks: [], captionTracks: [] };
   }
 
   const playerResponse = getPlayerResponse();
@@ -250,7 +256,7 @@ function collectVideoPayload(): {
     document.querySelector('ytd-watch-flexy')?.getAttribute('video-id') === videoId;
 
   if (!matchesCurrent && !playerMatches && !flexyMatches) {
-    return { meta: null, youtubeChapters: [], captionTracks: [] };
+    return { meta: null, youtubeChapters: [], heatmapPeaks: [], captionTracks: [] };
   }
 
   const titleEl = document.querySelector('h1.ytd-watch-metadata yt-formatted-string, h1.title yt-formatted-string');
@@ -295,6 +301,10 @@ function collectVideoPayload(): {
         ? extractChaptersFromYtInitialData(durationSec, videoId)
         : [];
   const captionTracks = matchesCurrent ? extractCaptionTracks(playerResponse) : [];
+  const heatmapPeaks: HeatmapPeak[] =
+    matchesCurrent || flexyMatches
+      ? extractMostReplayedPeaks(getYtInitialDataForVideo(videoId))
+      : [];
 
   return {
     meta: {
@@ -307,6 +317,7 @@ function collectVideoPayload(): {
       description,
     },
     youtubeChapters: nativeChapters,
+    heatmapPeaks,
     captionTracks,
   };
 }
