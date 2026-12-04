@@ -632,22 +632,38 @@ async function handleSyncPush(request: Request, env: Env, ctx: ExecutionContext)
   }
 
   const now = Date.now();
-  const existingRows = await env.DB.prepare(
-    'SELECT video_id, content_hash FROM kb_entries'
-  ).all<{ video_id: string; content_hash: string }>();
+  const [existingRows, indexedRows] = await Promise.all([
+    env.DB.prepare('SELECT video_id, content_hash FROM kb_entries').all<{
+      video_id: string;
+      content_hash: string;
+    }>(),
+    env.DB.prepare('SELECT video_id, content_hash FROM video_meta').all<{
+      video_id: string;
+      content_hash: string;
+    }>(),
+  ]);
   const existingHashes = new Map<string, string>(
     (existingRows.results ?? []).map((r) => [r.video_id, r.content_hash])
+  );
+  const indexedHashes = new Map<string, string>(
+    (indexedRows.results ?? []).map((r) => [r.video_id, r.content_hash])
   );
 
   let syncedCount = 0;
   let skippedCount = 0;
   let indexedCount = 0;
   const changedItems: SyncPushItem[] = [];
+  const itemsToIndex: SyncPushItem[] = [];
   const upserts: D1PreparedStatement[] = [];
 
   for (const item of body.entries) {
     if (!item?.videoId || !item.contentHash || !item.entry) continue;
-    if (existingHashes.get(item.videoId) === item.contentHash) {
+    const entryUnchanged = existingHashes.get(item.videoId) === item.contentHash;
+    const indexUnchanged = Boolean(item.entry.trashedAt) || indexedHashes.get(item.videoId) === item.contentHash;
+    if (!indexUnchanged) {
+      itemsToIndex.push(item);
+    }
+    if (entryUnchanged) {
       skippedCount += 1;
       continue;
     }
@@ -681,8 +697,10 @@ async function handleSyncPush(request: Request, env: Env, ctx: ExecutionContext)
     await env.DB.batch(upserts.slice(i, i + 80));
   }
 
-  // Auto-index changed active entries into D1 RAG (or delete trashed ones)
-  for (const item of changedItems) {
+  // Auto-index changed or previously-unindexed active entries into D1 RAG (or delete trashed ones)
+  const indexTargets = new Map<string, SyncPushItem>();
+  for (const item of [...changedItems, ...itemsToIndex]) indexTargets.set(item.videoId, item);
+  for (const item of indexTargets.values()) {
     if (item.entry.trashedAt) {
       await handleDeleteVideo(item.videoId, env);
     } else if (Array.isArray(item.chunks) && item.chunks.length > 0) {

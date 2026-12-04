@@ -239,25 +239,55 @@ export async function pushCloudSync(
   fetchFn: typeof fetch = fetch
 ): Promise<CloudSyncPushResponse> {
   const base = validateBaseUrl(endpointUrl);
-  const items = await Promise.all(
-    entries.map(async (entry) => ({
-      videoId: entry.videoId,
-      contentHash: await computeEntryContentHash(entry),
-      entry,
-      chunks: entry.trashedAt ? [] : buildEntryChunks(entry),
-    }))
-  );
-  const res = await fetchWithTimeout(
-    `${base}/sync/push`,
-    {
-      method: 'POST',
-      headers: buildRagHeaders(auth),
-      body: JSON.stringify({ entries: items, profile, backupToGithub: true }),
-    },
-    60_000,
-    fetchFn
-  );
-  return parseJsonOrAccessError<CloudSyncPushResponse>(res, '/sync/push', authApiKey(auth));
+  // Batch 3 videos per request so we stay well under Cloudflare Workers' 50-subrequest/invocation limit
+  const batchSize = 3;
+  let syncedCount = 0;
+  let skippedCount = 0;
+  let indexedCount = 0;
+  let githubBackupQueued = false;
+  let serverTime = Date.now();
+
+  for (let i = 0; i < Math.max(1, entries.length); i += batchSize) {
+    const slice = entries.slice(i, i + batchSize);
+    const items = await Promise.all(
+      slice.map(async (entry) => ({
+        videoId: entry.videoId,
+        contentHash: await computeEntryContentHash(entry),
+        entry,
+        chunks: entry.trashedAt ? [] : buildEntryChunks(entry),
+      }))
+    );
+    const isLast = i + batchSize >= entries.length;
+    const res = await fetchWithTimeout(
+      `${base}/sync/push`,
+      {
+        method: 'POST',
+        headers: buildRagHeaders(auth),
+        body: JSON.stringify({
+          entries: items,
+          ...(isLast ? { profile } : {}),
+          backupToGithub: isLast,
+        }),
+      },
+      60_000,
+      fetchFn
+    );
+    const part = await parseJsonOrAccessError<CloudSyncPushResponse>(res, '/sync/push', authApiKey(auth));
+    syncedCount += part.syncedCount ?? 0;
+    skippedCount += part.skippedCount ?? 0;
+    indexedCount += part.indexedCount ?? 0;
+    githubBackupQueued = githubBackupQueued || Boolean(part.githubBackupQueued);
+    if (part.serverTime) serverTime = part.serverTime;
+  }
+
+  return {
+    ok: true,
+    syncedCount,
+    skippedCount,
+    indexedCount,
+    githubBackupQueued,
+    serverTime,
+  };
 }
 
 export async function pullCloudSync(
