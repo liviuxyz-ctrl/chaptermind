@@ -237,7 +237,7 @@ export async function callAiProviderDetailed(
       headers['X-Title'] = OPENROUTER_APP_TITLE;
     }
 
-    const sendChatCompletion = (includeTemperature: boolean) => {
+    const sendChatCompletion = (includeTemperature: boolean, includeJsonFormat: boolean) => {
       const payload: Record<string, unknown> = {
         messages: [{ role: 'user', content: prompt }],
       };
@@ -247,6 +247,9 @@ export async function callAiProviderDetailed(
         payload.model = primaryModel;
       }
       if (includeTemperature) payload.temperature = 0.2;
+      if (includeJsonFormat && (isOpenRouter || provider === 'openai' || isDeepSeek)) {
+        payload.response_format = { type: 'json_object' };
+      }
       return fetchFn(`${baseUrl}/chat/completions`, {
         method: 'POST',
         headers,
@@ -259,11 +262,12 @@ export async function callAiProviderDetailed(
     const sleep = options.sleep ?? defaultSleep;
     const maxWait = options.maxRateLimitWaitMs ?? 20_000;
     let allowTemp = !modelDisallowsCustomTemperature(primaryModel);
+    let useJsonFormat = Boolean(expectJson) && !modelDisallowsCustomTemperature(primaryModel);
     let res: Response | null = null;
     let lastErrText = '';
 
     for (let attempt = 0; attempt < 4; attempt++) {
-      res = await sendChatCompletion(allowTemp);
+      res = await sendChatCompletion(allowTemp, useJsonFormat);
       if (res.ok) break;
 
       lastErrText = scrubSecret(extractApiErrorMessage(await res.text()), apiKey);
@@ -271,6 +275,11 @@ export async function callAiProviderDetailed(
       // Model rejects custom temperature \u2192 retry once without it.
       if (res.status === 400 && allowTemp && /temperature/i.test(lastErrText)) {
         allowTemp = false;
+        continue;
+      }
+      // Model rejects response_format json_object -> retry once without it.
+      if (res.status === 400 && useJsonFormat && /response_format|json_object|json mode/i.test(lastErrText)) {
+        useJsonFormat = false;
         continue;
       }
       // Rate limited: wait briefly if the reset is near, otherwise surface a clear error.

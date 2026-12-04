@@ -328,9 +328,23 @@ async function buildOpenRouterStatus(apiKey: string, forceRefresh = false) {
   };
 }
 
+/** Strict JSON check for video-analysis replies so non-JSON OpenRouter nodes auto-failover. */
+function isStrictValidAnalysisJson(rawText: string): boolean {
+  try {
+    const parsed = parseAiAnalysisResponse(rawText, 36000);
+    return Boolean(
+      (parsed.chapters && parsed.chapters.length > 0) ||
+        (parsed.tldr && parsed.tldr.trim().length > 10)
+    );
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Single entry point for every AI API call. For OpenRouter it enforces the daily budget,
- * paces to the free RPM limit, picks the free fallback chain and records usage.
+ * paces to the free RPM limit, picks the free fallback chain, validates strict JSON when
+ * expectJson=true (auto-failing over to the next free model on bad JSON), and records usage.
  */
 async function runAi(
   settings: ExtensionSettings,
@@ -365,39 +379,67 @@ async function runAi(
     if (!paidBudget.ok) throw new Error(paidBudget.reason);
   }
 
-  let chain: string[] | undefined;
+  let rankedFree: OpenRouterModel[] = [];
   if (settings.openrouterAutoFree) {
     try {
       const { models } = await getFreeModels();
-      chain = buildAutoFreeCandidates(models);
+      rankedFree = expectJson
+        ? [...models].sort((a, b) => Number(b.supportsJson) - Number(a.supportsJson))
+        : models;
     } catch {
-      chain = buildAutoFreeCandidates([]); // just the free router
+      rankedFree = [];
     }
   }
 
-  try {
-    const res = await callAiProviderDetailed(settings, prompt, expectJson, fetch, {
-      openrouterModels: chain,
-    });
-    usage = recordRequest(await loadUsage(), {
-      ok: true,
-      isFree: isFreeRequest,
-      model: res.model,
-      rateLimit: res.rateLimit,
-    });
-    await saveUsage(usage);
-    return { text: res.text, label: `openrouter:${res.model}` };
-  } catch (err) {
-    if (err instanceof AiProviderError && err.status > 0 && err.status !== 401) {
+  const failedModels: string[] = [];
+  const maxJsonAttempts = expectJson && settings.openrouterAutoFree ? 3 : 1;
+
+  for (let attempt = 0; attempt < maxJsonAttempts; attempt++) {
+    const chain = settings.openrouterAutoFree
+      ? buildAutoFreeCandidates(rankedFree, failedModels)
+      : undefined;
+
+    try {
+      const res = await callAiProviderDetailed(settings, prompt, expectJson, fetch, {
+        openrouterModels: chain,
+      });
       usage = recordRequest(await loadUsage(), {
-        ok: false,
+        ok: true,
         isFree: isFreeRequest,
-        cooldownUntil: err.status === 429 ? err.resetAt : undefined,
+        model: res.model,
+        rateLimit: res.rateLimit,
       });
       await saveUsage(usage);
+
+      if (expectJson && !isStrictValidAnalysisJson(res.text)) {
+        failedModels.push(res.model);
+        if (chain?.[0]) failedModels.push(chain[0]);
+        addActivityLog(
+          'ai',
+          'warn',
+          `OpenRouter ${res.model} returned invalid JSON (attempt ${attempt + 1}/${maxJsonAttempts})${attempt + 1 < maxJsonAttempts ? ' — failing over to next model' : ''}`
+        );
+        if (attempt + 1 < maxJsonAttempts) continue;
+        throw new Error(
+          `OpenRouter failed strict JSON validation after ${maxJsonAttempts} model(s) (${failedModels.join(', ')}).`
+        );
+      }
+
+      return { text: res.text, label: `openrouter:${res.model}` };
+    } catch (err) {
+      if (err instanceof AiProviderError && err.status > 0 && err.status !== 401) {
+        usage = recordRequest(await loadUsage(), {
+          ok: false,
+          isFree: isFreeRequest,
+          cooldownUntil: err.status === 429 ? err.resetAt : undefined,
+        });
+        await saveUsage(usage);
+      }
+      throw err;
     }
-    throw err;
   }
+
+  throw new Error('OpenRouter failed to return a valid JSON response.');
 }
 
 async function readAllBridgeTasks(): Promise<Partial<Record<SubscriptionProvider, BridgeTask>>> {
@@ -858,7 +900,7 @@ async function handleMessage(
         msg.meta.videoId
       );
       try {
-        const { text: rawReply, label } = await runAi(settings, prompt, settings.apiProvider === 'gemini');
+        const { text: rawReply, label } = await runAi(settings, prompt, true);
 
         const entry = buildKnowledgeEntryFromAnalysis(
           msg.meta,
@@ -1962,7 +2004,7 @@ async function runSingleHeadlessJob(videoId: string): Promise<void> {
     const { text: rawResponse, label: actualLabel } = await runAi(
       settings,
       prompt,
-      settings.apiProvider === 'gemini'
+      true
     );
     const entry = buildKnowledgeEntryFromAnalysis(
       capture.meta,

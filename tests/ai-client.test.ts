@@ -256,4 +256,31 @@ describe('OpenRouter & security hardening in ai-client', () => {
     expect(calls[1]?.body.model).toBe('deepseek-reasoner');
     expect(calls[1]?.body.temperature).toBeUndefined();
   });
+
+  it('sends response_format json_object on OpenRouter when expectJson=true and retries without it on HTTP 400', async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const mockFetch = async (_url: RequestInfo | URL, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      if (bodies.length === 1) {
+        return new Response(
+          JSON.stringify({ error: { message: 'response_format json_object is not supported by this provider' } }),
+          { status: 400 }
+        );
+      }
+      return new Response(
+        JSON.stringify({ model: 'google/gemma-4-31b-it:free', choices: [{ message: { content: '{"tldr":"ok","chapters":[]}' } }] }),
+        { status: 200 }
+      );
+    };
+
+    const reply = await callAiProvider(
+      { ...DEFAULT_SETTINGS, apiProvider: 'openrouter', apiKey: 'sk-or-v1-test1234567890', apiModel: 'google/gemma-4-31b-it:free' },
+      'Return JSON',
+      true,
+      mockFetch as typeof fetch
+    );
+    expect(reply).toContain('"tldr"');
+    expect(bodies[0]?.response_format).toEqual({ type: 'json_object' });
+    expect(bodies[1]?.response_format).toBeUndefined();
+  });
 });
