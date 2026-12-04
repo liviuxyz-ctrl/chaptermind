@@ -966,10 +966,48 @@ async function handleMessage(
         if (allEntries.length === 0) {
           throw new Error('Your Knowledge Base is empty. Analyze at least one video first.');
         }
-        const matched = searchKnowledgeBase(allEntries, question).slice(0, 6);
-        const targetEntries =
-          matched.length > 0 ? matched.map((m) => m.entry) : allEntries.slice(0, 5);
-        prompt = buildKbQuestionPrompt(question, targetEntries);
+
+        let targetEntries: KnowledgeEntry[] = [];
+        let ragUsed = false;
+        if (settings.ragEnabled && settings.ragEndpointUrl.trim()) {
+          try {
+            const hits = await searchRag(
+              settings.ragEndpointUrl,
+              ragAuthFrom(settings),
+              question,
+              {
+                category: msg.categoryFilter,
+                tag: msg.tagFilter,
+                entityType: msg.entityTypeFilter,
+              },
+              10
+            );
+            if (hits.length > 0) {
+              prompt = buildRagQuestionPrompt(question, hits);
+              const hitIds = new Set(hits.map((h) => h.chunk.videoId));
+              targetEntries = allEntries.filter((e) => hitIds.has(e.videoId));
+              ragUsed = true;
+            }
+          } catch (err) {
+            addActivityLog(
+              'ai',
+              'warn',
+              `Bridge RAG fallback to local: ${err instanceof Error ? err.message : String(err)}`
+            );
+          }
+        }
+        if (!prompt) {
+          const matched = searchKnowledgeBase(
+            allEntries,
+            question,
+            msg.entityTypeFilter ?? 'all',
+            msg.categoryFilter ?? 'all',
+            msg.tagFilter ?? 'all'
+          ).slice(0, 6);
+          targetEntries = matched.length > 0 ? matched.map((m) => m.entry) : allEntries.slice(0, 5);
+          prompt = buildKbQuestionPrompt(question, targetEntries);
+        }
+
         task = {
           id: `bridge-${Date.now()}`,
           kind: 'ask_kb',
@@ -979,6 +1017,9 @@ async function handleMessage(
           question,
           matchedVideoIds: targetEntries.map((e) => e.videoId),
         };
+        await setBridgeTask(task);
+        await openOrFocusSubscriptionTab(msg.provider);
+        return { ok: true, prompt, taskId: task.id, ragUsed };
       }
 
       await setBridgeTask(task);

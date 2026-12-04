@@ -22,6 +22,7 @@ import {
   getActiveChapter,
   getAdjacentChapter,
   mergeChapters,
+  parseTimestamp,
 } from '../shared/chapters';
 import {
   collectTagCounts,
@@ -915,6 +916,70 @@ function renderSettingsInterestChips() {
   renderTopicChips('set-care-chips', settings.topicsCare, 'care', (topic) => {
     void saveInterestUpdate({ topicsCare: removeTopic(settings.topicsCare, topic) });
   });
+}
+
+function findCitedVideo(
+  rawTitle: string,
+  candidates: KnowledgeEntry[]
+): KnowledgeEntry | undefined {
+  const needle = rawTitle.trim().toLowerCase().replace(/^["'`]+|["'`]+$/g, '');
+  if (!needle) return candidates[0];
+  const pool = candidates.length > 0 ? [...candidates, ...kbEntries] : kbEntries;
+  const exact = pool.find((e) => e.title.toLowerCase() === needle);
+  if (exact) return exact;
+  const contains = pool.find(
+    (e) => e.title.toLowerCase().includes(needle) || needle.includes(e.title.toLowerCase().slice(0, 24))
+  );
+  if (contains) return contains;
+  const words = needle.split(/\s+/).filter((w) => w.length >= 3);
+  let best: { entry: KnowledgeEntry; hits: number } | null = null;
+  for (const e of pool) {
+    const t = e.title.toLowerCase();
+    const hits = words.filter((w) => t.includes(w)).length;
+    if (hits > 0 && (!best || hits > best.hits)) best = { entry: e, hits };
+  }
+  return best?.entry ?? candidates[0];
+}
+
+function renderKbAnswer(ansBox: HTMLElement, answerText: string, matchedEntries: KnowledgeEntry[] = []) {
+  ansBox.classList.remove('hidden');
+  ansBox.textContent = '';
+
+  const textWrap = document.createElement('div');
+  textWrap.className = 'answer-text';
+
+  // Turn [Video Title @ MM:SS] or [Video Title @ H:MM:SS] into clickable jump pills
+  const citeRe = /\[([^\]]+?)\s*@\s*(\d{1,2}:\d{2}(?::\d{2})?)\]/g;
+  let lastIdx = 0;
+  let m: RegExpExecArray | null;
+  while ((m = citeRe.exec(answerText)) !== null) {
+    if (m.index > lastIdx) {
+      textWrap.appendChild(document.createTextNode(answerText.slice(lastIdx, m.index)));
+    }
+    const citedTitle = m[1]!.trim();
+    const tsStr = m[2]!;
+    const sec = parseTimestamp(tsStr) ?? 0;
+    const target = findCitedVideo(citedTitle, matchedEntries);
+
+    if (target) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cite-pill';
+      btn.textContent = `▶ ${citedTitle.slice(0, 34)}${citedTitle.length > 34 ? '…' : ''} @ ${tsStr}`;
+      btn.title = `Jump to ${target.title} @ ${tsStr}`;
+      btn.addEventListener('click', () => {
+        void openOrSeekVideo(target.videoId, sec);
+      });
+      textWrap.appendChild(btn);
+    } else {
+      textWrap.appendChild(document.createTextNode(m[0]));
+    }
+    lastIdx = citeRe.lastIndex;
+  }
+  if (lastIdx < answerText.length) {
+    textWrap.appendChild(document.createTextNode(answerText.slice(lastIdx)));
+  }
+  ansBox.appendChild(textWrap);
 }
 
 async function openOrSeekVideo(videoId: string, seconds: number) {
@@ -2526,14 +2591,14 @@ function bindEvents() {
       ? 'Searching Hybrid RAG index & querying AI...'
       : 'Searching Knowledge Base & querying AI API...';
     try {
-      const res = await sendMessage<{ answer: string; ragUsed?: boolean }>({
+      const res = await sendMessage<{ answer: string; entries?: KnowledgeEntry[]; ragUsed?: boolean }>({
         type: 'ASK_KB_API',
         question: q,
         categoryFilter: kbCategoryFilter,
         tagFilter: kbTagFilter,
         entityTypeFilter: kbEntityFilter,
       });
-      ansBox.textContent = res.answer;
+      renderKbAnswer(ansBox, res.answer, res.entries ?? []);
       if (res.ragUsed) {
         showBanner('Answered using Hybrid Semantic RAG (D1 FTS5 + vectors)!', 'success');
       }
@@ -2553,15 +2618,18 @@ function bindEvents() {
       }
       const provider = (btn as HTMLElement).dataset.askSub as SubscriptionProvider;
       try {
-        const res = await sendMessage<{ prompt: string }>({
+        const res = await sendMessage<{ prompt: string; ragUsed?: boolean }>({
           type: 'START_SUBSCRIPTION_BRIDGE',
           provider,
           kind: 'ask_kb',
           question: q,
+          categoryFilter: kbCategoryFilter,
+          tagFilter: kbTagFilter,
+          entityTypeFilter: kbEntityFilter,
         });
         await navigator.clipboard.writeText(res.prompt).catch(() => {});
         showBanner(
-          `Opened ${provider} with your Knowledge Base context! Click "Paste Prompt" → "Capture Reply" on the floating pill.`,
+          `Opened ${provider} with your ${res.ragUsed ? 'Hybrid Semantic RAG' : 'Knowledge Base'} context! Click "Paste Prompt" → "Capture Reply".`,
           'success'
         );
       } catch (err) {
@@ -3309,8 +3377,7 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, sender) => {
   } else if (msg.type === 'BRIDGE_KB_ANSWER_READY') {
     const ansBox = document.getElementById('kb-answer-box');
     if (ansBox) {
-      ansBox.classList.remove('hidden');
-      ansBox.textContent = msg.answer;
+      renderKbAnswer(ansBox, msg.answer, msg.entries ?? []);
     }
     showBanner('Captured answer from your AI subscription!', 'success');
   } else if (msg.type === 'QUEUE_UPDATED') {
