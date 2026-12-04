@@ -1059,14 +1059,26 @@ function renderWatchingTab() {
 
       const segTranscriptSnippet = (() => {
         if (!videoState?.transcript?.length) return '';
-        const text = videoState.transcript
-          .filter((c) => c.startSec >= seg.startTime - 1 && c.startSec < seg.endTime)
+        const winStart = Math.max(0, seg.startTime - 1);
+        const winEnd = Math.max(seg.endTime + 1, seg.startTime + 8);
+        const cues = videoState.transcript;
+        const text = cues
+          .filter((c, idx) => {
+            const nextStart = cues[idx + 1]?.startSec;
+            const cueEnd =
+              c.durationSec && c.durationSec > 0
+                ? c.startSec + c.durationSec
+                : nextStart !== undefined
+                  ? nextStart
+                  : c.startSec + 8;
+            return cueEnd > winStart && c.startSec < winEnd;
+          })
           .map((c) => c.text.trim())
           .filter(Boolean)
           .join(' ')
           .replace(/\s+/g, ' ');
         if (!text) return '';
-        return text.length > 150 ? `“${text.slice(0, 147).trim()}…”` : `“${text}”`;
+        return text.length > 160 ? `“${text.slice(0, 157).trim()}…”` : `“${text}”`;
       })();
 
       if (seg.description || segTranscriptSnippet) {

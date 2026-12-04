@@ -396,12 +396,22 @@ function showSkipSuggestionToast(segment: SponsorSegment) {
   const transcriptPreview =
     !segment.description && state.transcript.length > 0
       ? state.transcript
-          .filter((c) => c.startSec >= segment.startTime - 1 && c.startSec < segment.endTime)
+          .filter((c, idx) => {
+            const nextStart = state.transcript[idx + 1]?.startSec;
+            const cueEnd =
+              c.durationSec && c.durationSec > 0
+                ? c.startSec + c.durationSec
+                : nextStart !== undefined
+                  ? nextStart
+                  : c.startSec + 8;
+            const winEnd = Math.max(segment.endTime + 1, segment.startTime + 8);
+            return cueEnd > Math.max(0, segment.startTime - 1) && c.startSec < winEnd;
+          })
           .map((c) => c.text.trim())
           .filter(Boolean)
           .join(' ')
           .replace(/\s+/g, ' ')
-          .slice(0, 75)
+          .slice(0, 85)
       : '';
   const reason =
     segment.description?.trim() ||
