@@ -1657,8 +1657,7 @@ function renderSettingsTab() {
   (document.getElementById('set-rag-cf-secret') as HTMLInputElement).value =
     settings.ragCfAccessClientSecret ?? '';
   const cfReady = Boolean(settings.ragEnabled && settings.ragEndpointUrl?.trim());
-  document.getElementById('cf-sync-push-btn')?.classList.toggle('hidden', !cfReady);
-  document.getElementById('cf-sync-pull-btn')?.classList.toggle('hidden', !cfReady);
+  document.getElementById('cf-sync-group')?.classList.toggle('hidden', !cfReady);
 
   renderSettingsInterestChips();
   renderInterestFilterBar();

@@ -214,18 +214,26 @@
             <span><strong id="stat-saved-time">0m</strong> saved</span>
             <button id="git-sync-pill" class="sync-pill hidden" type="button" title="GitHub Sync status — click to push changes">✓ Synced</button>
           </div>
-          <div class="export-btns">
-            <button id="cf-sync-push-btn" class="btn btn-xs hidden" title="Push Library & Profile to Cloudflare D1 (+ RAG & GitHub backup)">☁ Push</button>
-            <button id="cf-sync-pull-btn" class="btn btn-xs hidden" title="Pull Library & Profile from Cloudflare D1">☁ Pull</button>
-            <button id="git-push-btn" class="btn btn-xs" title="Push Knowledge Base to GitHub">↑ Push</button>
-            <button id="git-fetch-btn" class="btn btn-xs" title="Fetch Knowledge Base from GitHub">↓ Fetch</button>
-            <button id="git-open-btn" class="btn btn-xs" title="Open GitHub Knowledge Base repo">Git ↗</button>
-            <button id="export-all-md-btn" class="btn btn-xs" title="Export Markdown">.md</button>
-            <button id="export-all-json-btn" class="btn btn-xs" title="Export JSON">JSON</button>
-            <label class="btn btn-xs file-label" title="Import JSON">
-              Import
-              <input id="import-json-input" type="file" accept="application/json" hidden />
-            </label>
+          <div class="lib-toolbar">
+            <div id="cf-sync-group" class="tool-group tool-group-cf hidden" aria-label="Cloudflare D1 Sync & RAG">
+              <span class="tool-group-lbl">☁ CF</span>
+              <button id="cf-sync-push-btn" class="tool-btn" title="Push Library & Profile to Cloudflare D1 (+ RAG & GitHub backup)">↑ Push</button>
+              <button id="cf-sync-pull-btn" class="tool-btn" title="Pull Library & Profile from Cloudflare D1">↓ Pull</button>
+            </div>
+            <div class="tool-group" aria-label="GitHub Sync">
+              <span class="tool-group-lbl">Git</span>
+              <button id="git-push-btn" class="tool-btn" title="Push Knowledge Base to GitHub">↑</button>
+              <button id="git-fetch-btn" class="tool-btn" title="Fetch Knowledge Base from GitHub">↓</button>
+              <button id="git-open-btn" class="tool-btn" title="Open GitHub Knowledge Base repo">↗</button>
+            </div>
+            <div class="tool-group" aria-label="Export & Import">
+              <button id="export-all-md-btn" class="tool-btn" title="Export Markdown">.md</button>
+              <button id="export-all-json-btn" class="tool-btn" title="Export JSON">JSON</button>
+              <label class="tool-btn file-label" title="Import JSON">
+                Import
+                <input id="import-json-input" type="file" accept="application/json" hidden />
+              </label>
+            </div>
           </div>
         </div>
 
