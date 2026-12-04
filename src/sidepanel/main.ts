@@ -35,6 +35,76 @@ import {
   removeTopic,
 } from '../shared/interests';
 import { parseGithubRepo } from '../shared/github-sync';
+import {
+  FREE_TIER_DAILY_LIMIT,
+  OPENROUTER_FREE_ROUTER,
+  buildAutoFreeCandidates,
+  formatClock,
+  formatDuration,
+  isFreeModelId,
+  looksLikeOpenRouterKey,
+  type OpenRouterKeyInfo,
+  type OpenRouterModel,
+  type OpenRouterUsageState,
+} from '../shared/openrouter';
+
+type AiProviderId = ExtensionSettings['apiProvider'];
+
+interface OpenRouterStatus {
+  usage: OpenRouterUsageState;
+  dailyLimit: number;
+  resetAt: number;
+  keyInfo: OpenRouterKeyInfo | null;
+  keyError?: string;
+  hasKey: boolean;
+}
+
+const PROVIDER_META: Record<
+  AiProviderId,
+  { label: string; keyUrl: string; keyPlaceholder: string; defaultModel: string; keyHost: string }
+> = {
+  openrouter: {
+    label: 'OpenRouter',
+    keyUrl: 'https://openrouter.ai/keys',
+    keyPlaceholder: 'sk-or-v1-...',
+    defaultModel: OPENROUTER_FREE_ROUTER,
+    keyHost: 'openrouter.ai',
+  },
+  gemini: {
+    label: 'Gemini',
+    keyUrl: 'https://aistudio.google.com/apikey',
+    keyPlaceholder: 'AIza...',
+    defaultModel: 'gemini-2.5-flash',
+    keyHost: 'generativelanguage.googleapis.com',
+  },
+  openai: {
+    label: 'OpenAI',
+    keyUrl: 'https://platform.openai.com/api-keys',
+    keyPlaceholder: 'sk-...',
+    defaultModel: 'gpt-4.1-mini',
+    keyHost: 'api.openai.com',
+  },
+  anthropic: {
+    label: 'Claude',
+    keyUrl: 'https://console.anthropic.com/settings/keys',
+    keyPlaceholder: 'sk-ant-...',
+    defaultModel: 'claude-sonnet-4-20250514',
+    keyHost: 'api.anthropic.com',
+  },
+  custom: {
+    label: 'Local',
+    keyUrl: 'https://ollama.com/download',
+    keyPlaceholder: 'optional',
+    defaultModel: 'llama3.2',
+    keyHost: 'your server',
+  },
+};
+
+let orModels: OpenRouterModel[] = [];
+let orStatus: OpenRouterStatus | null = null;
+/** Unsaved key edits per provider, so flipping between provider cards never loses typing. */
+const keyDrafts: Partial<Record<AiProviderId, string>> = {};
+let formProvider: AiProviderId = 'openrouter';
 
 let activeTabId: number | null = null;
 let videoState: ActiveVideoState | null = null;
@@ -843,9 +913,19 @@ function renderKbTab() {
 
 function renderSettingsTab() {
   (document.getElementById('set-api-provider') as HTMLSelectElement).value = settings.apiProvider;
-  (document.getElementById('set-api-key') as HTMLInputElement).value = settings.apiKey;
+  formProvider = settings.apiProvider;
+  for (const k of Object.keys(keyDrafts)) delete keyDrafts[k as AiProviderId];
+  (document.getElementById('set-api-key') as HTMLInputElement).value =
+    settings.providerKeys?.[settings.apiProvider] ?? settings.apiKey;
   (document.getElementById('set-api-model') as HTMLInputElement).value = settings.apiModel;
   (document.getElementById('set-custom-url') as HTMLInputElement).value = settings.customBaseUrl;
+  (document.getElementById('set-or-autofree') as HTMLInputElement).checked = settings.openrouterAutoFree;
+  (document.getElementById('set-or-freeonly') as HTMLInputElement).checked = settings.openrouterFreeOnly;
+  (document.getElementById('set-or-daily-cap') as HTMLInputElement).value = String(
+    settings.openrouterDailyCap ?? 0
+  );
+  applyProviderUi(settings.apiProvider);
+  renderEngineChip();
   (document.getElementById('set-sub-provider') as HTMLSelectElement).value =
     settings.subscriptionProvider;
   (document.getElementById('set-bridge-pill') as HTMLInputElement).checked =
@@ -872,9 +952,6 @@ function renderSettingsTab() {
 
   renderSettingsInterestChips();
   renderInterestFilterBar();
-
-  const customField = document.getElementById('custom-url-field');
-  customField?.classList.toggle('hidden', settings.apiProvider !== 'custom');
 
   const rulesGrid = document.getElementById('category-rules-grid') as HTMLElement;
   rulesGrid.textContent = '';
@@ -954,12 +1031,23 @@ function collectSettingsFromForm(): Partial<ExtensionSettings> {
     }
   });
 
+  const provider = (document.getElementById('set-api-provider') as HTMLSelectElement)
+    .value as AiProviderId;
+  const apiKey = (document.getElementById('set-api-key') as HTMLInputElement).value.trim();
+  const capRaw = Number((document.getElementById('set-or-daily-cap') as HTMLInputElement).value);
+  const providerKeys: Partial<Record<AiProviderId, string>> = {};
+  for (const [p, v] of Object.entries(keyDrafts)) providerKeys[p as AiProviderId] = (v ?? '').trim();
+  providerKeys[provider] = apiKey;
+
   return {
-    apiProvider: (document.getElementById('set-api-provider') as HTMLSelectElement)
-      .value as ExtensionSettings['apiProvider'],
-    apiKey: (document.getElementById('set-api-key') as HTMLInputElement).value.trim(),
+    apiProvider: provider,
+    apiKey,
+    providerKeys,
     apiModel: (document.getElementById('set-api-model') as HTMLInputElement).value.trim(),
     customBaseUrl: (document.getElementById('set-custom-url') as HTMLInputElement).value.trim(),
+    openrouterAutoFree: (document.getElementById('set-or-autofree') as HTMLInputElement).checked,
+    openrouterFreeOnly: (document.getElementById('set-or-freeonly') as HTMLInputElement).checked,
+    openrouterDailyCap: Number.isFinite(capRaw) ? Math.min(Math.max(Math.floor(capRaw), 0), 1000) : 0,
     subscriptionProvider: (document.getElementById('set-sub-provider') as HTMLSelectElement)
       .value as SubscriptionProvider,
     bridgePillEnabled: (document.getElementById('set-bridge-pill') as HTMLInputElement).checked,
@@ -989,7 +1077,369 @@ function collectSettingsFromForm(): Partial<ExtensionSettings> {
   };
 }
 
+// ---------------------------------------------------------------------------
+// AI engine UI (provider cards, OpenRouter panel, engine chip)
+// ---------------------------------------------------------------------------
+
+function shortModelName(id: string): string {
+  if (!id) return 'default';
+  if (id === OPENROUTER_FREE_ROUTER) return 'Free router';
+  const tail = id.split('/').pop() ?? id;
+  return tail.replace(/:free$/i, '').slice(0, 28);
+}
+
+function formatCtx(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n % 1_000_000 ? 1 : 0)}M`;
+  return `${Math.round(n / 1000)}K`;
+}
+
+function currentFormKey(): string {
+  return (document.getElementById('set-api-key') as HTMLInputElement | null)?.value.trim() ?? '';
+}
+
+function applyProviderUi(provider: AiProviderId) {
+  const meta = PROVIDER_META[provider];
+  document.querySelectorAll<HTMLElement>('.provider-card').forEach((card) => {
+    const active = card.dataset.provider === provider;
+    card.classList.toggle('active', active);
+    card.setAttribute('aria-checked', String(active));
+  });
+  const isOr = provider === 'openrouter';
+  document.getElementById('openrouter-panel')?.classList.toggle('hidden', !isOr);
+  document.getElementById('model-field')?.classList.toggle('hidden', isOr);
+  document.getElementById('custom-url-field')?.classList.toggle('hidden', provider !== 'custom');
+
+  const keyInput = document.getElementById('set-api-key') as HTMLInputElement;
+  keyInput.placeholder = meta.keyPlaceholder;
+  const label = document.getElementById('api-key-label');
+  if (label) label.textContent = provider === 'custom' ? 'API Key (optional)' : `${meta.label} API Key`;
+  const link = document.getElementById('get-key-link') as HTMLAnchorElement | null;
+  if (link) {
+    link.href = meta.keyUrl;
+    link.textContent = provider === 'custom' ? 'Get Ollama ↗' : 'Get a key ↗';
+  }
+  const modelInput = document.getElementById('set-api-model') as HTMLInputElement;
+  modelInput.placeholder = meta.defaultModel;
+  updateKeyHint();
+  if (isOr) {
+    renderOpenRouterPanel();
+    if (orModels.length === 0) void loadOpenRouterModels(false);
+    void loadOpenRouterStatus(false);
+  }
+}
+
+function updateKeyHint() {
+  const hint = document.getElementById('api-key-hint');
+  if (!hint) return;
+  const key = currentFormKey();
+  hint.classList.remove('warn');
+  if (formProvider === 'openrouter' && key && !looksLikeOpenRouterKey(key)) {
+    hint.textContent = 'This does not look like an OpenRouter key (they start with "sk-or-").';
+    hint.classList.add('warn');
+    return;
+  }
+  hint.textContent =
+    formProvider === 'custom'
+      ? 'Only needed if your server requires one.'
+      : `🔒 Stored locally in this browser and only sent to ${PROVIDER_META[formProvider].keyHost}.`;
+}
+
+function switchFormProvider(next: AiProviderId) {
+  if (next === formProvider) return;
+  keyDrafts[formProvider] = currentFormKey();
+  formProvider = next;
+  (document.getElementById('set-api-provider') as HTMLSelectElement).value = next;
+  const keyInput = document.getElementById('set-api-key') as HTMLInputElement;
+  keyInput.value = keyDrafts[next] ?? settings.providerKeys?.[next] ?? '';
+
+  const modelInput = document.getElementById('set-api-model') as HTMLInputElement;
+  const cur = modelInput.value.trim();
+  const belongsElsewhere =
+    !cur ||
+    (next !== 'openrouter' && (cur.includes('/') || cur.endsWith(':free'))) ||
+    (next === 'openrouter' && !cur.includes('/')) ||
+    (next === 'gemini' && !cur.startsWith('gemini')) ||
+    (next === 'anthropic' && !cur.startsWith('claude')) ||
+    (next === 'openai' && (cur.startsWith('gemini') || cur.startsWith('claude')));
+  if (belongsElsewhere) {
+    modelInput.value =
+      next === settings.apiProvider && settings.apiModel ? settings.apiModel : PROVIDER_META[next].defaultModel;
+  }
+  applyProviderUi(next);
+}
+
+async function loadOpenRouterModels(forceRefresh: boolean) {
+  const list = document.getElementById('or-models-list');
+  if (forceRefresh && list) list.classList.add('loading');
+  try {
+    const res = await sendMessage<{ models: OpenRouterModel[]; stale: boolean }>({
+      type: 'OPENROUTER_MODELS',
+      forceRefresh,
+    });
+    orModels = res.models ?? [];
+    if (forceRefresh) {
+      showBanner(
+        res.stale
+          ? 'OpenRouter unreachable — showing cached free models.'
+          : `Found ${orModels.length} free models on OpenRouter.`,
+        res.stale ? 'error' : 'success'
+      );
+    }
+  } catch (err) {
+    if (forceRefresh) showBanner(err instanceof Error ? err.message : 'Could not load models', 'error');
+  } finally {
+    list?.classList.remove('loading');
+    renderOpenRouterPanel();
+  }
+}
+
+async function loadOpenRouterStatus(forceRefresh: boolean) {
+  try {
+    const key = formProvider === 'openrouter' ? currentFormKey() : undefined;
+    const res = await sendMessage<OpenRouterStatus>({
+      type: 'OPENROUTER_STATUS',
+      apiKey: key,
+      forceRefresh,
+    });
+    orStatus = res;
+  } catch {
+    orStatus = null;
+  }
+  renderOpenRouterPanel();
+  renderEngineChip();
+}
+
+function renderOpenRouterPanel() {
+  // Usage meter
+  const used = orStatus?.usage.requests ?? 0;
+  const limit = orStatus?.dailyLimit ?? FREE_TIER_DAILY_LIMIT;
+  const pct = Math.min(100, Math.round((used / Math.max(1, limit)) * 100));
+  const fill = document.getElementById('or-meter-fill');
+  if (fill) {
+    fill.style.width = `${pct}%`;
+    fill.classList.toggle('warn', pct >= 70 && pct < 100);
+    fill.classList.toggle('danger', pct >= 100);
+  }
+  const count = document.getElementById('or-usage-count');
+  if (count) count.textContent = `${used} / ${limit}`;
+
+  const reset = document.getElementById('or-usage-reset');
+  if (reset) {
+    const now = Date.now();
+    const cooldown = orStatus?.usage.cooldownUntil;
+    if (cooldown && cooldown > now) {
+      reset.textContent = `⏳ Rate-limited until ${formatClock(cooldown)}`;
+      reset.className = 'warn-text';
+    } else {
+      const resetAt = orStatus?.resetAt ?? now;
+      reset.textContent = `Resets in ${formatDuration(resetAt - now)} (00:00 UTC)`;
+      reset.className = '';
+    }
+  }
+
+  const keyStatus = document.getElementById('or-key-status');
+  if (keyStatus) {
+    keyStatus.className = 'key-status';
+    if (!orStatus?.hasKey) {
+      keyStatus.textContent = 'No key';
+      keyStatus.classList.add('muted');
+    } else if (orStatus.keyError) {
+      keyStatus.textContent = '✕ Key rejected';
+      keyStatus.classList.add('bad');
+      keyStatus.title = orStatus.keyError;
+    } else if (orStatus.keyInfo) {
+      const ki = orStatus.keyInfo;
+      keyStatus.textContent = ki.isFreeTier
+        ? '✓ Free tier'
+        : `✓ Credits${ki.limitRemaining !== null ? ` · $${ki.limitRemaining.toFixed(2)} left` : ''}`;
+      keyStatus.classList.add('good');
+      keyStatus.title = ki.label ? `Key: ${ki.label}` : '';
+    } else {
+      keyStatus.textContent = 'Key saved';
+    }
+  }
+
+  const lastModel = document.getElementById('or-last-model');
+  if (lastModel) {
+    const m = orStatus?.usage.lastModel;
+    lastModel.classList.toggle('hidden', !m);
+    lastModel.textContent = m ? `Last answered by ${m}` : '';
+  }
+
+  renderModelsList();
+}
+
+function renderModelsList() {
+  const list = document.getElementById('or-models-list');
+  if (!list) return;
+  const autoOn = (document.getElementById('set-or-autofree') as HTMLInputElement).checked;
+  const freeOnly = (document.getElementById('set-or-freeonly') as HTMLInputElement).checked;
+  const selectedModel = (document.getElementById('set-api-model') as HTMLInputElement).value.trim();
+  list.textContent = '';
+
+  const makeRow = (opts: {
+    id: string;
+    title: string;
+    sub: string;
+    badges: string[];
+    active: boolean;
+    onPick: () => void;
+  }) => {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = `model-row${opts.active ? ' active' : ''}`;
+    row.setAttribute('role', 'radio');
+    row.setAttribute('aria-checked', String(opts.active));
+    row.title = opts.id;
+    const radio = document.createElement('span');
+    radio.className = 'model-radio';
+    const body = document.createElement('span');
+    body.className = 'model-body';
+    const t = document.createElement('span');
+    t.className = 'model-title';
+    t.textContent = opts.title;
+    const s = document.createElement('span');
+    s.className = 'model-sub';
+    s.textContent = opts.sub;
+    body.append(t, s);
+    const badges = document.createElement('span');
+    badges.className = 'model-badges';
+    for (const b of opts.badges) {
+      const el = document.createElement('span');
+      el.className = 'mini-badge';
+      el.textContent = b;
+      badges.appendChild(el);
+    }
+    row.append(radio, body, badges);
+    row.addEventListener('click', opts.onPick);
+    list.appendChild(row);
+  };
+
+  const chain = buildAutoFreeCandidates(orModels);
+  makeRow({
+    id: 'auto',
+    title: '⚡ Auto — best free models',
+    sub: chain.map(shortModelName).join(' → '),
+    badges: ['RECOMMENDED'],
+    active: autoOn,
+    onPick: () => void pickOpenRouterModel(null),
+  });
+
+  if (orModels.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'muted-small model-empty';
+    empty.textContent = 'Loading free models from OpenRouter…';
+    list.appendChild(empty);
+  }
+
+  makeRow({
+    id: OPENROUTER_FREE_ROUTER,
+    title: 'OpenRouter Free Router',
+    sub: 'openrouter/free — OpenRouter picks any available free model',
+    badges: [],
+    active: !autoOn && selectedModel === OPENROUTER_FREE_ROUTER,
+    onPick: () => void pickOpenRouterModel(OPENROUTER_FREE_ROUTER),
+  });
+
+  for (const m of orModels.slice(0, 14)) {
+    makeRow({
+      id: m.id,
+      title: m.name.replace(/\s*\(free\)\s*$/i, ''),
+      sub: m.id,
+      badges: [formatCtx(m.contextLength), ...(m.supportsJson ? ['JSON'] : [])],
+      active: !autoOn && selectedModel === m.id,
+      onPick: () => void pickOpenRouterModel(m.id),
+    });
+  }
+
+  if (!autoOn && selectedModel && selectedModel !== OPENROUTER_FREE_ROUTER && !orModels.some((m) => m.id === selectedModel)) {
+    makeRow({
+      id: selectedModel,
+      title: shortModelName(selectedModel),
+      sub: `${selectedModel}${!isFreeModelId(selectedModel) ? (freeOnly ? ' — blocked: not free' : ' — PAID') : ''}`,
+      badges: isFreeModelId(selectedModel) ? [] : ['PAID'],
+      active: true,
+      onPick: () => {},
+    });
+  }
+}
+
+async function pickOpenRouterModel(modelId: string | null) {
+  const auto = document.getElementById('set-or-autofree') as HTMLInputElement;
+  const modelInput = document.getElementById('set-api-model') as HTMLInputElement;
+  auto.checked = modelId === null;
+  if (modelId) modelInput.value = modelId;
+  renderModelsList();
+  // Persist immediately — picking a model is an explicit choice.
+  try {
+    const res = await sendMessage<{ settings: ExtensionSettings }>({
+      type: 'SETTINGS_SAVE',
+      settings: {
+        apiProvider: 'openrouter',
+        apiKey: currentFormKey(),
+        openrouterAutoFree: modelId === null,
+        ...(modelId ? { apiModel: modelId } : {}),
+      },
+    });
+    settings = res.settings;
+    renderEngineChip();
+    showBanner(modelId ? `Using ${shortModelName(modelId)} on OpenRouter.` : 'Auto free mode on.', 'success');
+  } catch (err) {
+    showBanner(err instanceof Error ? err.message : 'Could not save model', 'error');
+  }
+}
+
+function engineLabel(): { text: string; ready: boolean } {
+  const p = settings.apiProvider;
+  const hasKey = p === 'custom' || Boolean((settings.providerKeys?.[p] ?? settings.apiKey ?? '').trim());
+  if (!hasKey) return { text: 'Set up AI', ready: false };
+  if (p === 'openrouter') {
+    const used = orStatus?.usage.requests ?? 0;
+    const limit = orStatus?.dailyLimit ?? FREE_TIER_DAILY_LIMIT;
+    const name = settings.openrouterAutoFree ? 'Free auto' : shortModelName(settings.apiModel);
+    return { text: `${name} · ${used}/${limit}`, ready: used < limit };
+  }
+  return { text: `${PROVIDER_META[p].label} · ${shortModelName(settings.apiModel)}`, ready: true };
+}
+
+function renderEngineChip() {
+  const { text, ready } = engineLabel();
+  const chip = document.getElementById('engine-chip');
+  const label = document.getElementById('engine-chip-label');
+  if (label) label.textContent = text;
+  chip?.classList.toggle('not-ready', !ready);
+  const hint = document.getElementById('analyze-engine-hint');
+  if (hint) {
+    hint.textContent = ready
+      ? `Using ${settings.apiProvider === 'openrouter' ? 'OpenRouter' : PROVIDER_META[settings.apiProvider].label} · ${
+          settings.apiProvider === 'openrouter' && settings.openrouterAutoFree
+            ? 'auto-picked free models'
+            : shortModelName(settings.apiModel)
+        }`
+      : 'No AI key yet — open Settings → AI Engine, or use a subscription below.';
+    hint.classList.toggle('warn', !ready);
+  }
+}
+
+function openSettingsTab() {
+  (document.querySelector('.tab[data-tab="settings"]') as HTMLElement | null)?.click();
+}
+
+async function ensureCustomHostPermission(baseUrl: string): Promise<boolean> {
+  try {
+    const url = new URL(baseUrl);
+    if (url.protocol !== 'https:') return true; // localhost is covered by manifest host_permissions
+    const origins = [`${url.origin}/*`];
+    if (await chrome.permissions.contains({ origins })) return true;
+    return await chrome.permissions.request({ origins });
+  } catch {
+    return false;
+  }
+}
+
 function bindEvents() {
+  document.getElementById('banner')?.addEventListener('click', () => hideBanner());
+
   // Tabs
   document.querySelectorAll('.tab').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -1150,7 +1600,8 @@ function bindEvents() {
       showBanner(err instanceof Error ? err.message : 'API analysis failed', 'error');
     } finally {
       btn.disabled = false;
-      btn.textContent = '✨ Analyze via API';
+      btn.textContent = '✨ Analyze with AI';
+      if (settings.apiProvider === 'openrouter') void loadOpenRouterStatus(false);
     }
   });
 
@@ -1431,27 +1882,83 @@ function bindEvents() {
     }
   });
 
-  // Settings tab
+  // Settings tab — AI engine
+  document.querySelectorAll<HTMLElement>('.provider-card').forEach((card) => {
+    card.addEventListener('click', () => {
+      switchFormProvider(card.dataset.provider as AiProviderId);
+    });
+  });
+
   document.getElementById('set-api-provider')?.addEventListener('change', (e) => {
-    const val = (e.target as HTMLSelectElement).value as ExtensionSettings['apiProvider'];
-    document.getElementById('custom-url-field')?.classList.toggle('hidden', val !== 'custom');
-    const modelInput = document.getElementById('set-api-model') as HTMLInputElement;
-    if (val === 'gemini' && !modelInput.value) modelInput.value = 'gemini-2.5-flash';
-    if (val === 'openai' && (!modelInput.value || modelInput.value.startsWith('gemini'))) {
-      modelInput.value = 'gpt-4.1-mini';
+    switchFormProvider((e.target as HTMLSelectElement).value as AiProviderId);
+  });
+
+  document.getElementById('set-api-key')?.addEventListener('input', () => updateKeyHint());
+  document.getElementById('set-api-key')?.addEventListener('change', () => {
+    if (formProvider === 'openrouter') void loadOpenRouterStatus(true);
+  });
+
+  document.getElementById('toggle-api-key-btn')?.addEventListener('click', (e) => {
+    const input = document.getElementById('set-api-key') as HTMLInputElement;
+    const btn = e.currentTarget as HTMLButtonElement;
+    const revealing = input.type === 'password';
+    input.type = revealing ? 'text' : 'password';
+    btn.textContent = revealing ? 'Hide' : 'Show';
+  });
+
+  document.getElementById('get-key-link')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    const href = (e.currentTarget as HTMLAnchorElement).href;
+    if (/^https:\/\//.test(href)) void chrome.tabs.create({ url: href });
+  });
+
+  document.getElementById('set-or-autofree')?.addEventListener('change', (e) => {
+    const on = (e.currentTarget as HTMLInputElement).checked;
+    if (!on) {
+      const modelInput = document.getElementById('set-api-model') as HTMLInputElement;
+      if (!modelInput.value.includes('/')) modelInput.value = OPENROUTER_FREE_ROUTER;
     }
-    if (val === 'anthropic' && (!modelInput.value || modelInput.value.startsWith('gemini'))) {
-      modelInput.value = 'claude-sonnet-4-20250514';
-    }
+    renderModelsList();
+  });
+  document.getElementById('set-or-freeonly')?.addEventListener('change', () => renderModelsList());
+
+  document.getElementById('or-refresh-models-btn')?.addEventListener('click', () => {
+    void loadOpenRouterModels(true);
+    void loadOpenRouterStatus(true);
+  });
+
+  document.getElementById('engine-chip')?.addEventListener('click', () => {
+    openSettingsTab();
+    document.getElementById('ai-config-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
 
   document.getElementById('save-settings-btn')?.addEventListener('click', async () => {
     const partial = collectSettingsFromForm();
+    if (partial.apiProvider === 'custom' && partial.customBaseUrl) {
+      try {
+        const u = new URL(partial.customBaseUrl);
+        const local = ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname);
+        if (u.protocol !== 'https:' && !(u.protocol === 'http:' && local)) {
+          showBanner('Custom Base URL must use https:// (http only for localhost).', 'error');
+          return;
+        }
+      } catch {
+        showBanner('Custom Base URL is not a valid URL.', 'error');
+        return;
+      }
+      if (!(await ensureCustomHostPermission(partial.customBaseUrl))) {
+        showBanner('Permission to reach that server was not granted.', 'error');
+        return;
+      }
+    }
     const res = await sendMessage<{ settings: ExtensionSettings }>({
       type: 'SETTINGS_SAVE',
       settings: partial,
     });
     settings = res.settings;
+    for (const k of Object.keys(keyDrafts)) delete keyDrafts[k as AiProviderId];
+    renderEngineChip();
+    if (settings.apiProvider === 'openrouter') void loadOpenRouterStatus(true);
     showBanner('Settings saved!', 'success');
   });
 
@@ -1501,15 +2008,23 @@ function bindEvents() {
 
   document.getElementById('test-api-btn')?.addEventListener('click', async () => {
     const candidate = { ...settings, ...collectSettingsFromForm() };
-    showBanner('Testing AI API connection...', 'info');
+    const btn = document.getElementById('test-api-btn') as HTMLButtonElement;
+    btn.disabled = true;
+    showBanner(`Testing ${PROVIDER_META[candidate.apiProvider].label} connection...`, 'info');
     try {
-      const res = await sendMessage<{ reply: string }>({
+      const res = await sendMessage<{ reply: string; model?: string }>({
         type: 'TEST_API_CONNECTION',
         settings: candidate,
       });
-      showBanner(`API connected! Reply: "${res.reply}"`, 'success');
+      showBanner(
+        `Connected! ${res.model ? `${res.model.replace(/^[a-z]+:/, '')} replied` : 'Reply'}: "${res.reply}"`,
+        'success'
+      );
     } catch (err) {
       showBanner(err instanceof Error ? err.message : 'API test failed', 'error');
+    } finally {
+      btn.disabled = false;
+      if (candidate.apiProvider === 'openrouter') void loadOpenRouterStatus(false);
     }
   });
 }
@@ -1538,6 +2053,8 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, sender) => {
       `Captured ${msg.entry.chapters.length} chapters from AI subscription & saved to KB!`,
       'success'
     );
+  } else if (msg.type === 'OPENROUTER_USAGE_UPDATED') {
+    void loadOpenRouterStatus(false);
   } else if (msg.type === 'BRIDGE_KB_ANSWER_READY') {
     const ansBox = document.getElementById('kb-answer-box');
     if (ansBox) {
@@ -1560,6 +2077,11 @@ async function init() {
   const res = await sendMessage<{ settings: ExtensionSettings }>({ type: 'SETTINGS_GET' });
   settings = res.settings;
   renderSettingsTab();
+  void loadOpenRouterStatus(false);
+  // Keep the "resets in" countdown fresh.
+  window.setInterval(() => {
+    if (settings.apiProvider === 'openrouter' || formProvider === 'openrouter') renderOpenRouterPanel();
+  }, 60_000);
   await Promise.all([syncActiveYouTubeTab(), loadKb()]);
 }
 

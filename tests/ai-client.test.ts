@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { callAiProvider } from '../src/shared/ai-client';
-import { DEFAULT_SETTINGS, type ExtensionSettings } from '../src/shared/types';
+import {
+  AiProviderError,
+  callAiProvider,
+  callAiProviderDetailed,
+  scrubSecret,
+  validateBaseUrl,
+} from '../src/shared/ai-client';
+import { DEFAULT_SETTINGS, redactSecrets, type ExtensionSettings } from '../src/shared/types';
 
 function makeOpenAiSettings(model: string): ExtensionSettings {
   return {
@@ -69,5 +75,150 @@ describe('callAiProvider temperature handling', () => {
     expect(bodies).toHaveLength(2);
     expect(bodies[0]?.temperature).toBe(0.2);
     expect(bodies[1]?.temperature).toBeUndefined();
+  });
+});
+
+describe('OpenRouter & security hardening in ai-client', () => {
+  it('sends OpenRouter fallback models array and attribution headers', async () => {
+    let seenUrl = '';
+    let seenHeaders: Record<string, string> = {};
+    let seenBody: Record<string, unknown> = {};
+
+    const mockFetch = async (url: RequestInfo | URL, init?: RequestInit) => {
+      seenUrl = String(url);
+      seenHeaders = (init?.headers ?? {}) as Record<string, string>;
+      seenBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify({
+          model: 'google/gemma-4-31b-it:free',
+          choices: [{ message: { content: 'OK' } }],
+        }),
+        {
+          status: 200,
+          headers: { 'x-ratelimit-limit': '50', 'x-ratelimit-remaining': '49' },
+        }
+      );
+    };
+
+    const settings: ExtensionSettings = {
+      ...DEFAULT_SETTINGS,
+      apiProvider: 'openrouter',
+      apiKey: 'sk-or-v1-testsecret1234567890',
+      openrouterAutoFree: true,
+      openrouterFreeOnly: true,
+    };
+
+    const res = await callAiProviderDetailed(settings, 'Reply OK', false, mockFetch as typeof fetch, {
+      openrouterModels: ['google/gemma-4-31b-it:free', 'openrouter/free'],
+    });
+
+    expect(seenUrl).toBe('https://openrouter.ai/api/v1/chat/completions');
+    expect(seenHeaders.Authorization).toBe('Bearer sk-or-v1-testsecret1234567890');
+    expect(seenHeaders['X-Title']).toBe('ChapterMind');
+    expect(seenBody.models).toEqual(['google/gemma-4-31b-it:free', 'openrouter/free']);
+    expect(res.model).toBe('google/gemma-4-31b-it:free');
+    expect(res.rateLimit?.remaining).toBe(49);
+  });
+
+  it('refuses paid OpenRouter models when openrouterFreeOnly is enabled', async () => {
+    const settings: ExtensionSettings = {
+      ...DEFAULT_SETTINGS,
+      apiProvider: 'openrouter',
+      apiKey: 'sk-or-v1-testsecret1234567890',
+      apiModel: 'anthropic/claude-sonnet-4',
+      openrouterFreeOnly: true,
+    };
+
+    await expect(
+      callAiProvider(settings, 'hi', false, (() => {
+        throw new Error('fetch should not be called');
+      }) as unknown as typeof fetch)
+    ).rejects.toThrow(/not a free model/i);
+  });
+
+  it('retries once on short 429 and throws AiProviderError on long 429', async () => {
+    let calls = 0;
+    const mockFetch = async () => {
+      calls += 1;
+      if (calls === 1) {
+        return new Response(JSON.stringify({ error: { message: 'Slow down' } }), {
+          status: 429,
+          headers: { 'retry-after': '1' },
+        });
+      }
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'OK' } }] }), {
+        status: 200,
+      });
+    };
+
+    const settings: ExtensionSettings = {
+      ...DEFAULT_SETTINGS,
+      apiProvider: 'openrouter',
+      apiKey: 'sk-or-v1-testsecret1234567890',
+      apiModel: 'openrouter/free',
+    };
+
+    const reply = await callAiProvider(settings, 'OK', false, mockFetch as typeof fetch, {
+      sleep: async () => {},
+    });
+    expect(reply).toBe('OK');
+    expect(calls).toBe(2);
+
+    const always429 = async () =>
+      new Response(JSON.stringify({ error: { message: 'Daily limit exceeded' } }), {
+        status: 429,
+        headers: { 'retry-after': '3600' },
+      });
+
+    await expect(
+      callAiProvider(settings, 'OK', false, always429 as typeof fetch, {
+        sleep: async () => {},
+      })
+    ).rejects.toBeInstanceOf(AiProviderError);
+  });
+
+  it('sends Gemini key in x-goog-api-key header instead of URL query string', async () => {
+    let seenUrl = '';
+    let seenHeaders: Record<string, string> = {};
+    const mockFetch = async (url: RequestInfo | URL, init?: RequestInit) => {
+      seenUrl = String(url);
+      seenHeaders = (init?.headers ?? {}) as Record<string, string>;
+      return new Response(
+        JSON.stringify({ candidates: [{ content: { parts: [{ text: 'OK' }] } }] }),
+        { status: 200 }
+      );
+    };
+
+    const settings: ExtensionSettings = {
+      ...DEFAULT_SETTINGS,
+      apiProvider: 'gemini',
+      apiKey: 'AIzaSyFakeKeyForUnitTest123456',
+      apiModel: 'gemini-2.5-flash',
+    };
+
+    await callAiProvider(settings, 'OK', false, mockFetch as typeof fetch);
+    expect(seenUrl).not.toContain('AIzaSy');
+    expect(seenHeaders['x-goog-api-key']).toBe('AIzaSyFakeKeyForUnitTest123456');
+  });
+
+  it('validates custom base URLs and scrubs secrets', () => {
+    expect(validateBaseUrl('http://localhost:11434/v1/')).toBe('http://localhost:11434/v1');
+    expect(validateBaseUrl('https://my-llm.example.com/v1')).toBe('https://my-llm.example.com/v1');
+    expect(() => validateBaseUrl('http://evil.example.com/v1')).toThrow(/https/i);
+    expect(() => validateBaseUrl('https://user:pass@example.com/v1')).toThrow(/credentials/i);
+
+    expect(scrubSecret('bad key sk-or-v1-supersecretvalue123', 'sk-or-v1-supersecretvalue123')).not.toContain(
+      'supersecretvalue123'
+    );
+
+    const safe = redactSecrets({
+      ...DEFAULT_SETTINGS,
+      apiKey: 'secret1',
+      githubToken: 'ghp_secret2',
+      providerKeys: { openrouter: 'sk-or-secret3' },
+    });
+    expect(safe.apiKey).toBe('');
+    expect(safe.githubToken).toBe('');
+    expect(safe.providerKeys).toEqual({});
   });
 });

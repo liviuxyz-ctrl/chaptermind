@@ -10,25 +10,33 @@
     <div id="app">
       <header class="topbar">
         <div class="brand">
-          <span class="brand-dot"></span>
+          <span class="brand-logo" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18"><rect x="2" y="4" width="20" height="14" rx="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M10 8.5v5l4.5-2.5z" fill="currentColor"/><path d="M5 21h4M11 21h8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+          </span>
           <span class="brand-name">ChapterMind</span>
-          <span class="brand-tag">SB + AI KB</span>
         </div>
-        <button id="refresh-btn" class="icon-btn" title="Refresh active video">↻</button>
+        <div class="topbar-right">
+          <button id="engine-chip" class="engine-chip" type="button" title="Active AI engine — click to configure">
+            <span class="engine-dot"></span>
+            <span id="engine-chip-label">AI</span>
+          </button>
+          <button id="refresh-btn" class="icon-btn" title="Refresh active video" aria-label="Refresh active video">↻</button>
+        </div>
       </header>
 
       <nav class="tabs" role="tablist">
-        <button class="tab active" data-tab="watching">Now Watching</button>
-        <button class="tab" data-tab="transcript">Transcript</button>
-        <button class="tab" data-tab="kb">Knowledge Base</button>
-        <button class="tab" data-tab="settings">Settings</button>
+        <button class="tab active" data-tab="watching"><span class="tab-ico">▶</span>Watching</button>
+        <button class="tab" data-tab="transcript"><span class="tab-ico">≡</span>Transcript</button>
+        <button class="tab" data-tab="kb"><span class="tab-ico">◆</span>Library</button>
+        <button class="tab" data-tab="settings"><span class="tab-ico">⚙</span>Settings</button>
       </nav>
 
-      <div id="banner" class="banner hidden"></div>
+      <div id="banner" class="banner hidden" role="status" aria-live="polite"></div>
 
       <!-- TAB 1: NOW WATCHING -->
       <section id="tab-watching" class="panel active">
         <div id="no-video-card" class="card muted-card hidden">
+          <div class="empty-ico">▶</div>
           <p class="empty-title">Open any YouTube video</p>
           <p class="empty-sub">
             ChapterMind will automatically load SponsorBlock segments, transcript cues, and visual chapters.
@@ -61,9 +69,10 @@
               <span id="kb-saved-badge" class="pill pill-cyan hidden">Saved in KB</span>
             </div>
             <div class="ai-actions">
-              <button id="analyze-api-btn" class="btn btn-primary">✨ Analyze via API</button>
+              <button id="analyze-api-btn" class="btn btn-primary btn-lg">✨ Analyze with AI</button>
               <button id="toggle-manual-paste-btn" class="btn btn-ghost">Paste Reply</button>
             </div>
+            <div id="analyze-engine-hint" class="engine-hint"></div>
             <div class="sub-bridge-row">
               <span class="sub-label">Or use your AI subscription:</span>
               <div class="sub-btns">
@@ -197,7 +206,7 @@
             placeholder="e.g. Which video covered Gemini 5 leaks or MCP routing?"
           ></textarea>
           <div class="ask-actions">
-            <button id="ask-kb-api-btn" class="btn btn-primary">Ask via API</button>
+            <button id="ask-kb-api-btn" class="btn btn-primary">Ask AI</button>
             <button class="btn btn-sub" data-ask-sub="gemini">Ask Gemini</button>
             <button class="btn btn-sub" data-ask-sub="chatgpt">ChatGPT</button>
             <button class="btn btn-sub" data-ask-sub="claude">Claude</button>
@@ -240,42 +249,122 @@
 
       <!-- TAB 4: SETTINGS -->
       <section id="tab-settings" class="panel">
-        <div class="card stack-sm">
-          <div class="section-title">AI API Configuration</div>
-          <label class="field">
-            <span>Provider</span>
-            <select id="set-api-provider" class="input">
-              <option value="gemini">Google Gemini API</option>
-              <option value="openai">OpenAI API</option>
-              <option value="anthropic">Anthropic Claude API</option>
-              <option value="custom">Custom / Ollama (OpenAI-compatible)</option>
-            </select>
-          </label>
-          <label class="field">
-            <span>API Key (stored locally)</span>
-            <input
-              id="set-api-key"
-              class="input"
-              type="password"
-              autocomplete="off"
-              placeholder="AIza... / sk-..."
-            />
-          </label>
-          <label class="field">
+        <div class="card stack-sm" id="ai-config-card">
+          <div class="section-head">
+            <div class="section-title">AI Engine</div>
+            <span class="muted-small">Keys stay in this browser</span>
+          </div>
+
+          <div class="provider-grid" id="provider-grid" role="radiogroup" aria-label="AI provider">
+            <button type="button" class="provider-card" data-provider="openrouter" role="radio">
+              <span class="pv-name">OpenRouter</span>
+              <span class="pv-sub">Free models · auto</span>
+              <span class="pv-badge">FREE</span>
+            </button>
+            <button type="button" class="provider-card" data-provider="gemini" role="radio">
+              <span class="pv-name">Gemini</span>
+              <span class="pv-sub">Google AI Studio</span>
+            </button>
+            <button type="button" class="provider-card" data-provider="openai" role="radio">
+              <span class="pv-name">OpenAI</span>
+              <span class="pv-sub">GPT models</span>
+            </button>
+            <button type="button" class="provider-card" data-provider="anthropic" role="radio">
+              <span class="pv-name">Claude</span>
+              <span class="pv-sub">Anthropic API</span>
+            </button>
+            <button type="button" class="provider-card" data-provider="custom" role="radio">
+              <span class="pv-name">Local / Custom</span>
+              <span class="pv-sub">Ollama, LM Studio</span>
+            </button>
+          </div>
+
+          <select id="set-api-provider" class="input sr-only" tabindex="-1" aria-hidden="true">
+            <option value="openrouter">OpenRouter</option>
+            <option value="gemini">Google Gemini API</option>
+            <option value="openai">OpenAI API</option>
+            <option value="anthropic">Anthropic Claude API</option>
+            <option value="custom">Custom / Ollama (OpenAI-compatible)</option>
+          </select>
+
+          <div class="field">
+            <div class="field-label-row">
+              <span id="api-key-label">API Key</span>
+              <a id="get-key-link" class="link" href="#" target="_blank" rel="noopener noreferrer">Get a key ↗</a>
+            </div>
+            <div class="inline-add">
+              <input
+                id="set-api-key"
+                class="input mono"
+                type="password"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="sk-or-v1-..."
+              />
+              <button id="toggle-api-key-btn" type="button" class="btn btn-xs">Show</button>
+            </div>
+            <span id="api-key-hint" class="field-hint"></span>
+          </div>
+
+          <!-- OpenRouter panel -->
+          <div id="openrouter-panel" class="or-panel">
+            <div class="usage-card">
+              <div class="usage-top">
+                <span class="usage-title">Free requests today</span>
+                <span id="or-usage-count" class="usage-count">0 / 50</span>
+              </div>
+              <div class="meter"><div id="or-meter-fill" class="meter-fill"></div></div>
+              <div class="usage-bottom">
+                <span id="or-usage-reset">Resets at 00:00 UTC</span>
+                <span id="or-key-status" class="key-status">No key</span>
+              </div>
+              <div id="or-last-model" class="usage-model hidden"></div>
+            </div>
+
+            <label class="toggle-row">
+              <input type="checkbox" id="set-or-autofree" />
+              <span class="toggle-text">
+                <b>Auto-pick best free models</b>
+                <small>Ranks live free models & falls back automatically if one is busy</small>
+              </span>
+            </label>
+            <label class="toggle-row">
+              <input type="checkbox" id="set-or-freeonly" />
+              <span class="toggle-text">
+                <b>Free models only</b>
+                <small>Hard guard: never sends a request to a paid model</small>
+              </span>
+            </label>
+            <label class="field field-inline">
+              <span>Personal daily cap <small>(0 = OpenRouter limit)</small></span>
+              <input id="set-or-daily-cap" class="input input-sm num-input" type="number" min="0" max="1000" step="1" />
+            </label>
+
+            <div class="or-models">
+              <div class="section-head">
+                <span class="sub-title">Free models</span>
+                <button id="or-refresh-models-btn" type="button" class="btn btn-xs">↻ Refresh</button>
+              </div>
+              <div id="or-models-list" class="model-list" role="radiogroup" aria-label="Free models"></div>
+            </div>
+          </div>
+
+          <label class="field" id="model-field">
             <span>Model</span>
-            <input id="set-api-model" class="input" type="text" placeholder="gemini-2.5-flash" />
+            <input id="set-api-model" class="input mono" type="text" spellcheck="false" placeholder="gemini-2.5-flash" />
           </label>
           <label class="field" id="custom-url-field">
-            <span>Custom Base URL</span>
+            <span>Custom Base URL <small>(https, or http://localhost)</small></span>
             <input
               id="set-custom-url"
-              class="input"
+              class="input mono"
               type="text"
+              spellcheck="false"
               placeholder="http://localhost:11434/v1"
             />
           </label>
           <div class="row-end">
-            <button id="test-api-btn" class="btn btn-ghost">Test API</button>
+            <button id="test-api-btn" class="btn btn-ghost">Test connection</button>
             <button id="save-settings-btn" class="btn btn-primary">Save Settings</button>
           </div>
         </div>

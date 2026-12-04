@@ -125,7 +125,7 @@ export interface KnowledgeEntry {
   cleanedTranscript: TranscriptCue[];
 }
 
-export type AiProvider = 'gemini' | 'openai' | 'anthropic' | 'custom';
+export type AiProvider = 'openrouter' | 'gemini' | 'openai' | 'anthropic' | 'custom';
 export type SubscriptionProvider = 'gemini' | 'chatgpt' | 'claude';
 export type ChapterFilterMode = 'best' | 'ai' | 'youtube' | 'sponsorblock' | 'all';
 
@@ -138,8 +138,16 @@ export interface ExtensionSettings {
   aiMode: 'api' | 'subscription';
   apiProvider: AiProvider;
   apiKey: string;
+  /** Per-provider API keys so switching providers never loses a key. */
+  providerKeys: Partial<Record<AiProvider, string>>;
   apiModel: string;
   customBaseUrl: string;
+  /** OpenRouter: automatically choose the best currently-available free models. */
+  openrouterAutoFree: boolean;
+  /** OpenRouter: hard guard — refuse any model that is not $0 (never billed). */
+  openrouterFreeOnly: boolean;
+  /** OpenRouter: personal daily request cap (0 = use OpenRouter's own free-tier limit). */
+  openrouterDailyCap: number;
   subscriptionProvider: SubscriptionProvider;
   bridgePillEnabled: boolean;
   inPageHudEnabled: boolean;
@@ -179,10 +187,14 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   aiFallbackSponsorDetection: true,
   categoryRules: { ...DEFAULT_CATEGORY_RULES },
   aiMode: 'subscription',
-  apiProvider: 'gemini',
+  apiProvider: 'openrouter',
   apiKey: '',
-  apiModel: 'gemini-2.5-flash',
+  providerKeys: {},
+  apiModel: 'openrouter/free',
   customBaseUrl: 'http://localhost:11434/v1',
+  openrouterAutoFree: true,
+  openrouterFreeOnly: true,
+  openrouterDailyCap: 0,
   subscriptionProvider: 'gemini',
   bridgePillEnabled: true,
   inPageHudEnabled: true,
@@ -287,6 +299,8 @@ export type RuntimeMessage =
   | { type: 'IMPORT_BRIDGE_RESPONSE'; taskId: string; rawText: string }
   | { type: 'ASK_KB_API'; question: string }
   | { type: 'TEST_API_CONNECTION'; settings?: ExtensionSettings }
+  | { type: 'OPENROUTER_MODELS'; forceRefresh?: boolean }
+  | { type: 'OPENROUTER_STATUS'; apiKey?: string; forceRefresh?: boolean }
   | { type: 'GITHUB_TEST_CONNECTION'; settings?: ExtensionSettings }
   | { type: 'GITHUB_PUSH_ALL' }
   | { type: 'GITHUB_FETCH_ALL' }
@@ -301,4 +315,10 @@ export type RuntimeMessage =
   // Broadcast to side panel
   | { type: 'VIDEO_STATE_CHANGED'; state: ActiveVideoState }
   | { type: 'BRIDGE_KB_ANSWER_READY'; question: string; answer: string; entries: KnowledgeEntry[] }
-  | { type: 'BRIDGE_ANALYSIS_READY'; entry: KnowledgeEntry };
+  | { type: 'BRIDGE_ANALYSIS_READY'; entry: KnowledgeEntry }
+  | { type: 'OPENROUTER_USAGE_UPDATED' };
+
+/** Returns a copy of settings with every secret blanked — safe to hand to content scripts. */
+export function redactSecrets(settings: ExtensionSettings): ExtensionSettings {
+  return { ...settings, apiKey: '', githubToken: '', providerKeys: {} };
+}
