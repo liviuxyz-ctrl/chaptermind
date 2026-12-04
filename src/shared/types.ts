@@ -187,6 +187,8 @@ export interface ExtensionSettings {
   targetWpm: number;
   /** Automatically apply recommended playback speed when transcript loads. */
   autoPaceEnabled: boolean;
+  /** Real-time Web Audio voice clarity EQ + compressor for sped-up speech. */
+  crispVoiceEnabled: boolean;
 }
 
 export const DEFAULT_CATEGORY_RULES: Record<SponsorCategory, CategoryRule> = {
@@ -264,6 +266,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   ragAutoIndex: true,
   targetWpm: 185,
   autoPaceEnabled: false,
+  crispVoiceEnabled: false,
 };
 
 export interface BridgeTask {

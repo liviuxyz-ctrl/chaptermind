@@ -723,6 +723,7 @@ async function handleMessage(
           'autoSkipIgnoredChapters',
           'hideIgnoredChapters',
           'chapterFilterMode',
+          'crispVoiceEnabled',
         ]);
         patch = Object.fromEntries(
           Object.entries(msg.settings ?? {}).filter(([k]) => safeKeys.has(k as keyof ExtensionSettings))

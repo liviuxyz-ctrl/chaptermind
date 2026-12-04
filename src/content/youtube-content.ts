@@ -12,6 +12,7 @@ import type {
 import { extractYouTubeVideoId } from '../shared/youtube-url';
 import { DEFAULT_SETTINGS } from '../shared/types';
 import { estimateSpeakerPace, normalizePlaybackRate } from '../shared/pace';
+import { syncCrispVoice } from './voice-enhancer';
 import {
   CATEGORY_COLORS,
   CATEGORY_LABELS,
@@ -114,6 +115,7 @@ function setPlaybackRate(rate: number) {
   const video = getVideoElement();
   if (video) {
     video.playbackRate = clamped;
+    syncCrispVoice(video, Boolean(settings.crispVoiceEnabled), clamped);
   }
   state.playbackRate = clamped;
   renderInPageStrip();
@@ -313,8 +315,11 @@ function handlePlaybackTick() {
   state.paused = video.paused;
   if (Number.isFinite(video.playbackRate) && Math.abs((state.playbackRate ?? 1) - video.playbackRate) > 0.005) {
     state.playbackRate = video.playbackRate;
+    syncCrispVoice(video, Boolean(settings.crispVoiceEnabled), video.playbackRate);
     renderInPageStrip();
     broadcastStateToPanel(true);
+  } else if (settings.crispVoiceEnabled) {
+    syncCrispVoice(video, true, video.playbackRate);
   }
 
   if (state.meta && (!state.meta.durationSec || state.meta.durationSec < video.duration)) {
@@ -874,7 +879,19 @@ function renderInPageStrip() {
     });
   }
 
-  actions.append(prevBtn, nextBtn, paceBtn, autoSkipBtn, filtersBtn, panelBtn, collapseBtn);
+  const crispBtn = document.createElement('button');
+  crispBtn.type = 'button';
+  crispBtn.className = `cm-btn ${settings.crispVoiceEnabled ? 'cm-btn-on' : ''}`;
+  crispBtn.textContent = settings.crispVoiceEnabled ? '🎙 Crisp ON' : '🎙 Crisp';
+  crispBtn.title = 'Real-time Web Audio voice clarity (EQ + compressor) for sped-up speech';
+  crispBtn.addEventListener('click', () => {
+    const nextEnabled = !settings.crispVoiceEnabled;
+    const video = getVideoElement();
+    syncCrispVoice(video, nextEnabled, video?.playbackRate ?? state.playbackRate ?? 1);
+    void savePartialSettings({ crispVoiceEnabled: nextEnabled });
+  });
+
+  actions.append(prevBtn, nextBtn, paceBtn, crispBtn, autoSkipBtn, filtersBtn, panelBtn, collapseBtn);
   top.append(left, actions);
   bar.appendChild(top);
 
@@ -1259,6 +1276,8 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
   if (msg.type === 'SETTINGS_UPDATED') {
     settings = msg.settings;
     if (!IS_HEADLESS_TAB) {
+      const video = getVideoElement();
+      syncCrispVoice(video, Boolean(settings.crispVoiceEnabled), video?.playbackRate ?? state.playbackRate ?? 1);
       renderTimelineOverlay();
       renderInPageStrip();
     }

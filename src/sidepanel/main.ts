@@ -284,8 +284,16 @@ async function setVideoPlaybackRate(rate: number) {
 function renderPaceBar() {
   const badge = document.getElementById('pace-wpm-badge');
   const autoBtn = document.getElementById('pace-auto-btn') as HTMLButtonElement | null;
+  const crispBtn = document.getElementById('pace-crisp-btn') as HTMLButtonElement | null;
   const rateInput = document.getElementById('pace-rate-input') as HTMLInputElement | null;
   if (!badge || !autoBtn || !rateInput) return;
+
+  if (crispBtn) {
+    const crispOn = Boolean(settings.crispVoiceEnabled);
+    crispBtn.classList.toggle('active', crispOn);
+    crispBtn.setAttribute('aria-pressed', String(crispOn));
+    crispBtn.textContent = crispOn ? '🎙 Crisp ON' : '🎙 Crisp';
+  }
 
   const currentRate = normalizePlaybackRate(videoState?.playbackRate ?? 1);
   if (document.activeElement !== rateInput) {
@@ -351,6 +359,7 @@ function getWatchingRenderSignature(): string {
     settings.autoSkipIgnoredChapters ? 1 : 0,
     settings.hideIgnoredChapters ? 1 : 0,
     settings.targetWpm ?? 185,
+    settings.crispVoiceEnabled ? 1 : 0,
     chapterSearch,
   ].join('|');
 }
@@ -2469,6 +2478,26 @@ function bindEvents() {
   document.getElementById('pace-rate-input')?.addEventListener('change', (e) => {
     const val = Number((e.currentTarget as HTMLInputElement).value);
     if (Number.isFinite(val)) void setVideoPlaybackRate(val);
+  });
+
+  document.getElementById('pace-crisp-btn')?.addEventListener('click', async () => {
+    const nextEnabled = !settings.crispVoiceEnabled;
+    try {
+      const res = await sendMessage<{ settings: ExtensionSettings }>({
+        type: 'SETTINGS_SAVE',
+        settings: { crispVoiceEnabled: nextEnabled },
+      });
+      settings = res.settings;
+      renderPaceBar();
+      showBanner(
+        nextEnabled
+          ? 'Crisp Voice ON — real-time EQ & compression active for clear fast speech.'
+          : 'Crisp Voice OFF — bypassed to raw YouTube audio.',
+        'info'
+      );
+    } catch {
+      showBanner('Could not toggle Crisp Voice.', 'error');
+    }
   });
 
   document.getElementById('tldr-toggle-btn')?.addEventListener('click', (e) => {
