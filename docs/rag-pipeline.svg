@@ -1,0 +1,137 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 440" width="1200" height="440">
+  <defs>
+    <linearGradient id="pBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b0f17" />
+      <stop offset="100%" stop-color="#111827" />
+    </linearGradient>
+    <marker id="pCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />
+    </marker>
+    <marker id="pGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#10b981" />
+    </marker>
+    <marker id="pAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b" />
+    </marker>
+  </defs>
+
+  <rect width="1200" height="440" rx="16" fill="url(#pBg)" stroke="#243044" stroke-width="1.5" />
+
+  <!-- Title -->
+  <text x="36" y="40" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="20" font-weight="800" fill="#f8fafc">
+    Contextual Chunking &amp; Hybrid RRF Retrieval Pipeline
+  </text>
+  <text x="36" y="62" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="12.5" fill="#94a3b8">
+    Top lane: Incremental Ingestion (on video save or category/tag edit) · Bottom lane: Sub-30ms Hybrid Query (Ask Your Library)
+  </text>
+
+  <!-- LANE 1: INGESTION -->
+  <text x="36" y="96" font-family="system-ui, sans-serif" font-size="11.5" font-weight="700" fill="#6ee7b7" letter-spacing="0.06em">
+    INGESTION PIPELINE (PER VIDEO)
+  </text>
+
+  <!-- Step 1 -->
+  <g transform="translate(36, 108)">
+    <rect width="206" height="118" rx="12" fill="#151c2c" stroke="#334155" />
+    <text x="14" y="24" font-family="system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#f8fafc">1. Canonical Entry</text>
+    <text x="14" y="45" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• Sponsor-free transcript</text>
+    <text x="14" y="63" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• AI Chapters + TL;DR</text>
+    <text x="14" y="81" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• Entities + Takeaways</text>
+    <text x="14" y="99" font-family="system-ui, sans-serif" font-size="11" fill="#6ee7b7">• Category + Custom Tags</text>
+  </g>
+  <line x1="242" y1="167" x2="274" y2="167" stroke="#10b981" stroke-width="2" marker-end="url(#pGreen)" />
+
+  <!-- Step 2 -->
+  <g transform="translate(278, 108)">
+    <rect width="234" height="118" rx="12" fill="#151c2c" stroke="#10b981" stroke-opacity="0.55" />
+    <text x="14" y="24" font-family="system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#6ee7b7">2. Contextual Chunker</text>
+    <text x="14" y="45" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• Layer A: Overview + Chapters</text>
+    <text x="14" y="63" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• Layer B: 60-90s windows (15s ovlp)</text>
+    <text x="14" y="81" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• Never crosses chapter bounds</text>
+    <text x="14" y="99" font-family="ui-monospace, monospace" font-size="10" fill="#7dd3fc">[Video | Cat | Tags | Ch @ ts]</text>
+  </g>
+  <line x1="512" y1="167" x2="544" y2="167" stroke="#10b981" stroke-width="2" marker-end="url(#pGreen)" />
+
+  <!-- Step 3 -->
+  <g transform="translate(548, 108)">
+    <rect width="206" height="118" rx="12" fill="#151c2c" stroke="#a78bfa" stroke-opacity="0.55" />
+    <text x="14" y="24" font-family="system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#c4b5fd">3. Batch Embed</text>
+    <text x="14" y="45" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• 4090 Ollama (&lt;0.2s)</text>
+    <text x="14" y="63" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• Gemini ($10 credits)</text>
+    <text x="14" y="81" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• CF Workers AI ($0)</text>
+    <text x="14" y="99" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• Browser WASM (offline)</text>
+  </g>
+  <line x1="754" y1="167" x2="786" y2="167" stroke="#10b981" stroke-width="2" marker-end="url(#pGreen)" />
+
+  <!-- Step 4 -->
+  <g transform="translate(790, 108)">
+    <rect width="170" height="118" rx="12" fill="#151c2c" stroke="#38bdf8" stroke-opacity="0.55" />
+    <text x="14" y="24" font-family="system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#7dd3fc">4. Quantize</text>
+    <text x="14" y="48" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• L2-normalize</text>
+    <text x="14" y="66" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• float32 → int8 (4×)</text>
+    <text x="14" y="84" font-family="system-ui, sans-serif" font-size="11" fill="#6ee7b7">• ~99% recall kept</text>
+    <text x="14" y="102" font-family="system-ui, sans-serif" font-size="10.5" fill="#94a3b8">• ~3 MB / 500 vids</text>
+  </g>
+  <line x1="960" y1="167" x2="992" y2="167" stroke="#10b981" stroke-width="2" marker-end="url(#pGreen)" />
+
+  <!-- Step 5 -->
+  <g transform="translate(996, 108)">
+    <rect width="168" height="118" rx="12" fill="#151c2c" stroke="#f59e0b" stroke-opacity="0.55" />
+    <text x="14" y="24" font-family="system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#fcd34d">5. Upsert Store</text>
+    <text x="14" y="48" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• IndexedDB (.bin)</text>
+    <text x="14" y="66" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• Local/Remote Qdrant</text>
+    <text x="14" y="84" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• CF Worker + D1</text>
+    <text x="14" y="102" font-family="system-ui, sans-serif" font-size="10.5" fill="#94a3b8">• Hash-skip unchanged</text>
+  </g>
+
+  <!-- Divider -->
+  <line x1="36" y1="252" x2="1164" y2="252" stroke="#1e293b" stroke-width="1.5" stroke-dasharray="6,5" />
+
+  <!-- LANE 2: QUERY -->
+  <text x="36" y="280" font-family="system-ui, sans-serif" font-size="11.5" font-weight="700" fill="#7dd3fc" letter-spacing="0.06em">
+    HYBRID QUERY PIPELINE (ASK YOUR LIBRARY)
+  </text>
+
+  <!-- Q1 -->
+  <g transform="translate(36, 294)">
+    <rect width="206" height="114" rx="12" fill="#151c2c" stroke="#334155" />
+    <text x="14" y="24" font-family="system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#f8fafc">1. Query + Filters</text>
+    <text x="14" y="46" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">"Fast local coding models?"</text>
+    <text x="14" y="66" font-family="system-ui, sans-serif" font-size="11" fill="#7dd3fc">+ Category: AI &amp; Tech</text>
+    <text x="14" y="84" font-family="system-ui, sans-serif" font-size="11" fill="#7dd3fc">+ Tag: #agents (optional)</text>
+    <text x="14" y="102" font-family="system-ui, sans-serif" font-size="10.5" fill="#94a3b8">Pre-filters candidate pool</text>
+  </g>
+  <line x1="242" y1="351" x2="274" y2="351" stroke="#38bdf8" stroke-width="2" marker-end="url(#pCyan)" />
+
+  <!-- Q2 -->
+  <g transform="translate(278, 294)">
+    <rect width="250" height="114" rx="12" fill="#151c2c" stroke="#38bdf8" stroke-opacity="0.55" />
+    <text x="14" y="24" font-family="system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#7dd3fc">2. Parallel Hybrid Search</text>
+    <rect x="14" y="36" width="222" height="30" rx="6" fill="#0f172a" stroke="#a78bfa" stroke-opacity="0.5" />
+    <text x="24" y="55" font-family="system-ui, sans-serif" font-size="11" fill="#c4b5fd">Dense Vector Cosine (top 24 · w=0.65)</text>
+    <rect x="14" y="74" width="222" height="30" rx="6" fill="#0f172a" stroke="#10b981" stroke-opacity="0.5" />
+    <text x="24" y="93" font-family="system-ui, sans-serif" font-size="11" fill="#6ee7b7">BM25 Exact Keywords (top 24 · w=0.35)</text>
+  </g>
+  <line x1="528" y1="351" x2="560" y2="351" stroke="#38bdf8" stroke-width="2" marker-end="url(#pCyan)" />
+
+  <!-- Q3 -->
+  <g transform="translate(564, 294)">
+    <rect width="234" height="114" rx="12" fill="#151c2c" stroke="#10b981" stroke-opacity="0.55" />
+    <text x="14" y="24" font-family="system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#6ee7b7">3. RRF Fusion + Cap</text>
+    <text x="14" y="46" font-family="ui-monospace, monospace" font-size="10.5" fill="#e2e8f0">score = Σ w / (60 + rank)</text>
+    <text x="14" y="66" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• Catches concepts + exact IDs</text>
+    <text x="14" y="84" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• Max 3 chunks per video</text>
+    <text x="14" y="102" font-family="system-ui, sans-serif" font-size="11" fill="#94a3b8">• Optional 4090 reranker</text>
+  </g>
+  <line x1="798" y1="351" x2="830" y2="351" stroke="#f59e0b" stroke-width="2" marker-end="url(#pAmber)" />
+
+  <!-- Q4 -->
+  <g transform="translate(834, 294)">
+    <rect width="330" height="114" rx="12" fill="#151c2c" stroke="#f59e0b" stroke-opacity="0.6" />
+    <text x="14" y="24" font-family="system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#fcd34d">4. Grounded AI Answer + Jump Chips</text>
+    <text x="14" y="46" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• Top 8-10 passages → OpenRouter / DeepSeek /</text>
+    <text x="14" y="63" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">  Gemini / Local LLM (or Subscription Bridge)</text>
+    <text x="14" y="83" font-family="system-ui, sans-serif" font-size="11" fill="#6ee7b7">• Cites exact [Video Title @ 05:50] timestamps</text>
+    <text x="14" y="101" font-family="system-ui, sans-serif" font-size="11" fill="#7dd3fc">• 1-click jumps straight to that second on YouTube</text>
+  </g>
+</svg>

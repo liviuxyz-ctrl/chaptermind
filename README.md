@@ -162,6 +162,10 @@ Covers Gemini 5 rumors following Gemini 4 Neon, Z.ai's GLM 5.4 coding release, a
 
 Power **"Ask Your Library"** with hybrid **Dense `int8` Cosine + D1 FTS5 BM25 (Reciprocal Rank Fusion)** across verbatim sponsor-free transcripts, chapters, and summaries — running 100% on Cloudflare's free tier (D1 + Workers AI `@cf/baai/bge-base-en-v1.5`):
 
+![ChapterMind Hybrid RAG Architecture](docs/rag-architecture.svg)
+
+![ChapterMind Contextual Chunking & RRF Retrieval Pipeline](docs/rag-pipeline.svg)
+
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/liviuxyz-ctrl/chaptermind/tree/main/cloudflare-rag)
 
 - **Worker & Schema**: See [`cloudflare-rag/`](cloudflare-rag/README.md) (`wrangler.jsonc`, `schema.sql`, timing-safe Bearer auth, `/health`, `/index`, `/search`, `/video/:id`).
