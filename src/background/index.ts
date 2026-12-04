@@ -27,11 +27,15 @@ import {
 import { AiProviderError, callAiProviderDetailed } from '../shared/ai-client';
 import {
   buildAutoFreeCandidates,
+  buildOpenRouterAuthUrl,
   checkBudget,
   effectiveDailyLimit,
   emptyUsage,
+  exchangeOpenRouterAuthCode,
+  extractAuthCode,
   fetchOpenRouterKeyInfo,
   fetchOpenRouterModels,
+  generatePkcePair,
   nextUtcMidnight,
   rankFreeModels,
   recordRequest,
@@ -925,6 +929,31 @@ async function handleMessage(
       const settings = await loadSettings();
       const key = msg.apiKey ?? settings.providerKeys.openrouter ?? (settings.apiProvider === 'openrouter' ? settings.apiKey : '');
       return buildOpenRouterStatus(key ?? '', Boolean(msg.forceRefresh));
+    }
+
+    case 'OPENROUTER_OAUTH_CONNECT': {
+      if (!chrome.identity?.launchWebAuthFlow || !chrome.identity?.getRedirectURL) {
+        throw new Error('Browser identity API is unavailable. Reload the extension to grant identity permission.');
+      }
+      const { codeVerifier, codeChallenge } = await generatePkcePair();
+      const callbackUrl = chrome.identity.getRedirectURL('openrouter');
+      const authUrl = buildOpenRouterAuthUrl(callbackUrl, codeChallenge);
+      const redirectUrl = await chrome.identity.launchWebAuthFlow({
+        url: authUrl,
+        interactive: true,
+      });
+      if (!redirectUrl) {
+        throw new Error('OpenRouter sign-in was cancelled.');
+      }
+      const code = extractAuthCode(redirectUrl);
+      const { key } = await exchangeOpenRouterAuthCode(code, codeVerifier);
+      const updated = await saveSettings({
+        apiProvider: 'openrouter',
+        apiKey: key,
+      });
+      const status = await buildOpenRouterStatus(key, true);
+      addActivityLog('ai', 'success', 'Connected OpenRouter via OAuth PKCE');
+      return { ok: true, settings: updated, status };
     }
 
     case 'GITHUB_TEST_CONNECTION': {

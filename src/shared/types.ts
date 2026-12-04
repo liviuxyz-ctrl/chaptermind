@@ -309,6 +309,7 @@ export type RuntimeMessage =
   | { type: 'TEST_API_CONNECTION'; settings?: ExtensionSettings }
   | { type: 'OPENROUTER_MODELS'; forceRefresh?: boolean }
   | { type: 'OPENROUTER_STATUS'; apiKey?: string; forceRefresh?: boolean }
+  | { type: 'OPENROUTER_OAUTH_CONNECT' }
   | { type: 'GITHUB_TEST_CONNECTION'; settings?: ExtensionSettings }
   | { type: 'GITHUB_PUSH_ALL' }
   | { type: 'GITHUB_FETCH_ALL' }

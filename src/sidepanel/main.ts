@@ -1657,6 +1657,15 @@ function renderOpenRouterPanel() {
     }
   }
 
+  const disconnectBtn = document.getElementById('or-oauth-disconnect-btn');
+  disconnectBtn?.classList.toggle('hidden', !orStatus?.hasKey);
+  const connectBtn = document.getElementById('or-oauth-connect-btn');
+  if (connectBtn && !(connectBtn as HTMLButtonElement).disabled) {
+    connectBtn.textContent = orStatus?.hasKey
+      ? '↻ Reconnect OpenRouter (OAuth)'
+      : '⚡ Connect with OpenRouter (OAuth)';
+  }
+
   const lastModel = document.getElementById('or-last-model');
   if (lastModel) {
     const m = orStatus?.usage.lastModel;
@@ -2363,6 +2372,48 @@ function bindEvents() {
     renderModelsList();
   });
   document.getElementById('set-or-freeonly')?.addEventListener('change', () => renderModelsList());
+
+  document.getElementById('or-oauth-connect-btn')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget as HTMLButtonElement;
+    btn.disabled = true;
+    btn.textContent = 'Opening OpenRouter…';
+    showBanner('Complete sign-in in the OpenRouter window (you can pick an Org/Project there)…', 'info');
+    try {
+      const res = await sendMessage<{ settings: ExtensionSettings; status: OpenRouterStatus }>({
+        type: 'OPENROUTER_OAUTH_CONNECT',
+      });
+      settings = res.settings;
+      orStatus = res.status;
+      for (const k of Object.keys(keyDrafts)) delete keyDrafts[k as AiProviderId];
+      (document.getElementById('set-api-key') as HTMLInputElement).value = settings.apiKey;
+      updateKeyHint();
+      renderOpenRouterPanel();
+      renderEngineChip();
+      showBanner('Connected to OpenRouter via OAuth PKCE!', 'success');
+    } catch (err) {
+      showBanner(err instanceof Error ? err.message : 'OpenRouter OAuth failed', 'error');
+    } finally {
+      btn.disabled = false;
+      renderOpenRouterPanel();
+    }
+  });
+
+  document.getElementById('or-oauth-disconnect-btn')?.addEventListener('click', async () => {
+    try {
+      const res = await sendMessage<{ settings: ExtensionSettings }>({
+        type: 'SETTINGS_SAVE',
+        settings: { apiProvider: 'openrouter', apiKey: '' },
+      });
+      settings = res.settings;
+      delete keyDrafts.openrouter;
+      (document.getElementById('set-api-key') as HTMLInputElement).value = '';
+      updateKeyHint();
+      await loadOpenRouterStatus(true);
+      showBanner('Disconnected OpenRouter key from this browser.', 'info');
+    } catch (err) {
+      showBanner(err instanceof Error ? err.message : 'Disconnect failed', 'error');
+    }
+  });
 
   document.getElementById('or-refresh-models-btn')?.addEventListener('click', () => {
     void loadOpenRouterModels(true);

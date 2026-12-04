@@ -360,3 +360,67 @@ export function formatDuration(ms: number): string {
 export function looksLikeOpenRouterKey(key: string): boolean {
   return /^sk-or-[A-Za-z0-9_-]{16,}$/.test(key.trim());
 }
+
+// ---------------------------------------------------------------------------
+// OAuth PKCE (1-click "Connect with OpenRouter")
+// ---------------------------------------------------------------------------
+
+export const OPENROUTER_AUTH_URL = 'https://openrouter.ai/auth';
+
+function toBase64Url(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]!);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+export async function generatePkcePair(): Promise<{ codeVerifier: string; codeChallenge: string }> {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  const codeVerifier = toBase64Url(bytes);
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(codeVerifier));
+  const codeChallenge = toBase64Url(new Uint8Array(digest));
+  return { codeVerifier, codeChallenge };
+}
+
+export function buildOpenRouterAuthUrl(callbackUrl: string, codeChallenge: string): string {
+  const u = new URL(OPENROUTER_AUTH_URL);
+  u.searchParams.set('callback_url', callbackUrl);
+  u.searchParams.set('code_challenge', codeChallenge);
+  u.searchParams.set('code_challenge_method', 'S256');
+  return u.toString();
+}
+
+export function extractAuthCode(redirectUrl: string): string {
+  const u = new URL(redirectUrl);
+  const err = u.searchParams.get('error');
+  if (err) throw new Error(`OpenRouter authorization failed: ${err}`);
+  const code = u.searchParams.get('code')?.trim();
+  if (!code) throw new Error('OpenRouter did not return an authorization code.');
+  return code;
+}
+
+export async function exchangeOpenRouterAuthCode(
+  code: string,
+  codeVerifier: string,
+  fetchFn: typeof fetch = fetch
+): Promise<{ key: string; userId?: string }> {
+  const res = await fetchFn(`${OPENROUTER_BASE_URL}/auth/keys`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({
+      code,
+      code_verifier: codeVerifier,
+      code_challenge_method: 'S256',
+    }),
+    credentials: 'omit',
+  });
+  if (!res.ok) {
+    const raw = await res.text();
+    throw new Error(`OpenRouter OAuth exchange HTTP ${res.status}: ${raw.slice(0, 200)}`);
+  }
+  const data = (await res.json()) as { key?: string; user_id?: string };
+  if (!data.key || typeof data.key !== 'string') {
+    throw new Error('OpenRouter OAuth response did not include an API key.');
+  }
+  return { key: data.key.trim(), userId: data.user_id };
+}

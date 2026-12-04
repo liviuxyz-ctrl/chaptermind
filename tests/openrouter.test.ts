@@ -5,10 +5,14 @@ import {
   OPENROUTER_FREE_ROUTER,
   PAID_TIER_DAILY_LIMIT,
   buildAutoFreeCandidates,
+  buildOpenRouterAuthUrl,
   checkBudget,
   effectiveDailyLimit,
   emptyUsage,
   estimateParamsB,
+  exchangeOpenRouterAuthCode,
+  extractAuthCode,
+  generatePkcePair,
   isFreeModelId,
   looksLikeOpenRouterKey,
   normalizeModels,
@@ -175,5 +179,44 @@ describe('OpenRouter rate limits & daily budget', () => {
     expect(looksLikeOpenRouterKey('sk-or-v1-1234567890abcdef1234')).toBe(true);
     expect(looksLikeOpenRouterKey('sk-proj-1234567890abcdef')).toBe(false);
     expect(looksLikeOpenRouterKey('')).toBe(false);
+  });
+});
+
+describe('OpenRouter OAuth PKCE helpers', () => {
+  it('generates URL-safe PKCE verifier/challenge and builds the auth URL', async () => {
+    const { codeVerifier, codeChallenge } = await generatePkcePair();
+    expect(codeVerifier.length).toBeGreaterThanOrEqual(40);
+    expect(codeChallenge.length).toBeGreaterThanOrEqual(40);
+    expect(codeVerifier).not.toMatch(/[+/=]/);
+    expect(codeChallenge).not.toMatch(/[+/=]/);
+
+    const url = new URL(buildOpenRouterAuthUrl('https://abc.chromiumapp.org/openrouter', codeChallenge));
+    expect(url.origin + url.pathname).toBe('https://openrouter.ai/auth');
+    expect(url.searchParams.get('callback_url')).toBe('https://abc.chromiumapp.org/openrouter');
+    expect(url.searchParams.get('code_challenge')).toBe(codeChallenge);
+    expect(url.searchParams.get('code_challenge_method')).toBe('S256');
+  });
+
+  it('extracts auth code and exchanges it at /api/v1/auth/keys', async () => {
+    expect(extractAuthCode('https://abc.chromiumapp.org/openrouter?code=auth_123')).toBe('auth_123');
+    expect(() => extractAuthCode('https://abc.chromiumapp.org/openrouter?error=access_denied')).toThrow(
+      /access_denied/
+    );
+
+    let seenBody: Record<string, unknown> = {};
+    const mockFetch = async (_url: RequestInfo | URL, init?: RequestInit) => {
+      seenBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(JSON.stringify({ key: 'sk-or-v1-pkcekey1234567890', user_id: 'u1' }), {
+        status: 200,
+      });
+    };
+
+    const res = await exchangeOpenRouterAuthCode('auth_123', 'verifier_xyz', mockFetch as typeof fetch);
+    expect(res).toEqual({ key: 'sk-or-v1-pkcekey1234567890', userId: 'u1' });
+    expect(seenBody).toEqual({
+      code: 'auth_123',
+      code_verifier: 'verifier_xyz',
+      code_challenge_method: 'S256',
+    });
   });
 });

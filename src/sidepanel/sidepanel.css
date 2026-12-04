@@ -1682,3 +1682,11 @@ textarea:focus,
   background: #34d399;
   border-color: transparent;
 }
+.or-oauth-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.or-oauth-row .btn-primary {
+  flex: 1;
+}
