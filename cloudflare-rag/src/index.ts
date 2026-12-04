@@ -3,6 +3,11 @@ interface Env {
   AI: Ai;
   RAG_API_KEY: string;
   EMBEDDING_MODEL?: string;
+  /** Optional server-side GitHub backup secrets (zero PAT in browser!) */
+  GITHUB_TOKEN?: string;
+  GITHUB_REPO?: string;
+  GITHUB_BRANCH?: string;
+  GITHUB_FOLDER?: string;
 }
 
 interface IncomingChunk {
@@ -179,11 +184,29 @@ function safeJsonArray(raw: string): string[] {
   }
 }
 
+interface SyncPushItem {
+  videoId: string;
+  contentHash: string;
+  entry: Record<string, unknown>;
+  chunks?: IncomingChunk[];
+}
+
+interface SyncPushRequest {
+  entries: SyncPushItem[];
+  profile?: Record<string, unknown>;
+  backupToGithub?: boolean;
+}
+
 async function handleHealth(env: Env): Promise<Response> {
   const model = env.EMBEDDING_MODEL || DEFAULT_EMBEDDING_MODEL;
-  const stats = await env.DB.prepare(
-    'SELECT COUNT(*) AS chunkCount, COUNT(DISTINCT video_id) AS videoCount, MAX(dims) AS dims FROM chunks'
-  ).first<{ chunkCount: number; videoCount: number; dims: number | null }>();
+  const [stats, kbStats] = await Promise.all([
+    env.DB.prepare(
+      'SELECT COUNT(*) AS chunkCount, COUNT(DISTINCT video_id) AS videoCount, MAX(dims) AS dims FROM chunks'
+    ).first<{ chunkCount: number; videoCount: number; dims: number | null }>(),
+    env.DB.prepare(
+      'SELECT COUNT(*) AS syncedVideos FROM kb_entries WHERE trashed_at IS NULL'
+    ).first<{ syncedVideos: number }>().catch(() => ({ syncedVideos: 0 })),
+  ]);
 
   return jsonResponse({
     ok: true,
@@ -191,7 +214,9 @@ async function handleHealth(env: Env): Promise<Response> {
     embeddingModel: model,
     dims: stats?.dims ?? 768,
     videoCount: stats?.videoCount ?? 0,
+    syncedVideos: kbStats?.syncedVideos ?? 0,
     chunkCount: stats?.chunkCount ?? 0,
+    githubBackupConfigured: Boolean(env.GITHUB_TOKEN && env.GITHUB_REPO),
   });
 }
 
@@ -456,8 +481,298 @@ async function handleDeleteVideo(videoId: string, env: Env): Promise<Response> {
   return jsonResponse({ ok: true, deletedVideoId: videoId });
 }
 
+function slugify(s: string): string {
+  return s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'video';
+}
+
+function renderEntryMarkdown(e: Record<string, unknown>): string {
+  const title = String(e.title || 'Untitled');
+  const videoId = String(e.videoId || '');
+  const channel = String(e.channelName || '');
+  const tldr = String(e.tldr || '');
+  const category = typeof e.category === 'string' && e.category.trim() ? e.category.trim() : '';
+  const tags = Array.isArray(e.tags) ? e.tags.map((t) => `  - ${String(t)}`).join('\n') : '  - youtube-ai';
+  const chapters = Array.isArray(e.chapters)
+    ? (e.chapters as Array<{ title?: string; startTime?: number; summary?: string }>)
+        .map((c) => {
+          const sec = Math.max(0, Math.floor(c.startTime || 0));
+          const ts = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+          return `- [${ts}](https://youtu.be/${videoId}?t=${sec}) **${c.title || 'Chapter'}**${c.summary ? ` — ${c.summary}` : ''}`;
+        })
+        .join('\n')
+    : '';
+  return [
+    '---',
+    `video_id: "${videoId}"`,
+    `title: "${title.replace(/"/g, '\\"')}"`,
+    `channel: "${channel.replace(/"/g, '\\"')}"`,
+    ...(category ? [`category: "${category.replace(/"/g, '\\"')}"`] : []),
+    'tags:',
+    tags || '  - youtube-ai',
+    '---',
+    '',
+    `# ${title}`,
+    '',
+    '## TL;DR',
+    tldr || '_No summary._',
+    '',
+    '## Chapters',
+    chapters || '_No chapters._',
+    '',
+  ].join('\n');
+}
+
+/** Single atomic Git Tree commit to GitHub (zero PAT in browser, 10x faster than Contents API). */
+async function commitToGithubAtomic(
+  env: Env,
+  changedItems: SyncPushItem[],
+  allActiveEntries: Array<Record<string, unknown>>,
+  trashed: Array<{ videoId: string; trashedAt: number }>,
+  profile: Record<string, unknown> | null
+): Promise<void> {
+  if (!env.GITHUB_TOKEN || !env.GITHUB_REPO || changedItems.length === 0) return;
+  const repo = env.GITHUB_REPO.trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '');
+  const branch = (env.GITHUB_BRANCH || 'main').trim();
+  const folder = (env.GITHUB_FOLDER || 'knowledge-base').trim().replace(/^\/+|\/+$/g, '');
+  const headers = {
+    Authorization: `Bearer ${env.GITHUB_TOKEN.trim()}`,
+    Accept: 'application/vnd.github+json',
+    'Content-Type': 'application/json',
+    'X-GitHub-Api-Version': '2022-11-28',
+    'User-Agent': 'ChapterMind-Cloudflare-Sync',
+  };
+  const api = `https://api.github.com/repos/${repo}`;
+
+  const refRes = await fetch(`${api}/git/ref/heads/${encodeURIComponent(branch)}`, { headers });
+  if (!refRes.ok) return;
+  const refData = (await refRes.json()) as { object?: { sha?: string } };
+  const headSha = refData.object?.sha;
+  if (!headSha) return;
+
+  const commitRes = await fetch(`${api}/git/commits/${headSha}`, { headers });
+  if (!commitRes.ok) return;
+  const commitData = (await commitRes.json()) as { tree?: { sha?: string } };
+  const baseTreeSha = commitData.tree?.sha;
+  if (!baseTreeSha) return;
+
+  const treeEntries: Array<{ path: string; mode: string; type: string; content: string }> = [];
+  for (const item of changedItems) {
+    if (item.entry.trashedAt) continue;
+    treeEntries.push({
+      path: `${folder}/videos/${item.videoId}.json`,
+      mode: '100644',
+      type: 'blob',
+      content: JSON.stringify(item.entry, null, 2),
+    });
+    treeEntries.push({
+      path: `${folder}/notes/${item.videoId}-${slugify(String(item.entry.title || 'video'))}.md`,
+      mode: '100644',
+      type: 'blob',
+      content: renderEntryMarkdown(item.entry),
+    });
+  }
+
+  const indexDoc = {
+    version: 2,
+    updatedAt: Date.now(),
+    ...(profile ?? {}),
+    trashedVideos: trashed,
+    videos: allActiveEntries.map((e) => ({
+      videoId: e.videoId,
+      title: e.title,
+      channelName: e.channelName,
+      category: e.category,
+      tags: e.tags,
+      updatedAt: e.updatedAt,
+    })),
+  };
+  treeEntries.push({
+    path: `${folder}/index.json`,
+    mode: '100644',
+    type: 'blob',
+    content: JSON.stringify(indexDoc, null, 2),
+  });
+
+  const newTreeRes = await fetch(`${api}/git/trees`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ base_tree: baseTreeSha, tree: treeEntries }),
+  });
+  if (!newTreeRes.ok) return;
+  const newTree = (await newTreeRes.json()) as { sha?: string };
+  if (!newTree.sha) return;
+
+  const newCommitRes = await fetch(`${api}/git/commits`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      message: `ChapterMind Cloud Sync (${changedItems.length} video(s))`,
+      tree: newTree.sha,
+      parents: [headSha],
+    }),
+  });
+  if (!newCommitRes.ok) return;
+  const newCommit = (await newCommitRes.json()) as { sha?: string };
+  if (!newCommit.sha) return;
+
+  await fetch(`${api}/git/refs/heads/${encodeURIComponent(branch)}`, {
+    method: 'PATCH',
+    headers,
+    body: JSON.stringify({ sha: newCommit.sha }),
+  });
+}
+
+async function handleSyncPush(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  const body = (await request.json()) as SyncPushRequest;
+  if (!Array.isArray(body?.entries)) {
+    return jsonResponse({ ok: false, error: 'entries array is required.' }, 400);
+  }
+
+  const now = Date.now();
+  const existingRows = await env.DB.prepare(
+    'SELECT video_id, content_hash FROM kb_entries'
+  ).all<{ video_id: string; content_hash: string }>();
+  const existingHashes = new Map<string, string>(
+    (existingRows.results ?? []).map((r) => [r.video_id, r.content_hash])
+  );
+
+  let syncedCount = 0;
+  let skippedCount = 0;
+  let indexedCount = 0;
+  const changedItems: SyncPushItem[] = [];
+  const upserts: D1PreparedStatement[] = [];
+
+  for (const item of body.entries) {
+    if (!item?.videoId || !item.contentHash || !item.entry) continue;
+    if (existingHashes.get(item.videoId) === item.contentHash) {
+      skippedCount += 1;
+      continue;
+    }
+    const trashedAt = typeof item.entry.trashedAt === 'number' ? item.entry.trashedAt : null;
+    const updatedAt = typeof item.entry.updatedAt === 'number' ? item.entry.updatedAt : now;
+    upserts.push(
+      env.DB.prepare(
+        `INSERT INTO kb_entries (video_id, content_hash, entry_json, trashed_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(video_id) DO UPDATE SET
+           content_hash = excluded.content_hash,
+           entry_json = excluded.entry_json,
+           trashed_at = excluded.trashed_at,
+           updated_at = excluded.updated_at`
+      ).bind(item.videoId, item.contentHash, JSON.stringify(item.entry), trashedAt, updatedAt)
+    );
+    changedItems.push(item);
+    syncedCount += 1;
+  }
+
+  if (body.profile && typeof body.profile === 'object') {
+    upserts.push(
+      env.DB.prepare(
+        `INSERT INTO kb_profile (id, profile_json, updated_at) VALUES (1, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET profile_json = excluded.profile_json, updated_at = excluded.updated_at`
+      ).bind(JSON.stringify(body.profile), now)
+    );
+  }
+
+  for (let i = 0; i < upserts.length; i += 80) {
+    await env.DB.batch(upserts.slice(i, i + 80));
+  }
+
+  // Auto-index changed active entries into D1 RAG (or delete trashed ones)
+  for (const item of changedItems) {
+    if (item.entry.trashedAt) {
+      await handleDeleteVideo(item.videoId, env);
+    } else if (Array.isArray(item.chunks) && item.chunks.length > 0) {
+      const idxReq = new Request(request.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          videoId: item.videoId,
+          title: String(item.entry.title || ''),
+          channelName: String(item.entry.channelName || ''),
+          contentHash: item.contentHash,
+          chunks: item.chunks,
+        }),
+      });
+      const idxRes = await handleIndex(idxReq, env);
+      if (idxRes.ok) indexedCount += 1;
+    }
+  }
+
+  const githubBackupQueued = Boolean(
+    body.backupToGithub !== false && env.GITHUB_TOKEN && env.GITHUB_REPO && changedItems.length > 0
+  );
+  if (githubBackupQueued) {
+    const allRows = await env.DB.prepare('SELECT entry_json, trashed_at, video_id FROM kb_entries').all<{
+      entry_json: string;
+      trashed_at: number | null;
+      video_id: string;
+    }>();
+    const active: Array<Record<string, unknown>> = [];
+    const trashed: Array<{ videoId: string; trashedAt: number }> = [];
+    for (const r of allRows.results ?? []) {
+      if (r.trashed_at) {
+        trashed.push({ videoId: r.video_id, trashedAt: r.trashed_at });
+      } else {
+        try {
+          active.push(JSON.parse(r.entry_json) as Record<string, unknown>);
+        } catch {}
+      }
+    }
+    ctx.waitUntil(
+      commitToGithubAtomic(env, changedItems, active, trashed, body.profile ?? null).catch(() => {})
+    );
+  }
+
+  return jsonResponse({
+    ok: true,
+    syncedCount,
+    skippedCount,
+    indexedCount,
+    githubBackupQueued,
+    serverTime: now,
+  });
+}
+
+async function handleSyncPull(url: URL, env: Env): Promise<Response> {
+  const since = Math.max(0, Number(url.searchParams.get('since') || 0) || 0);
+  const [entryRows, profileRow] = await Promise.all([
+    since > 0
+      ? env.DB.prepare('SELECT entry_json FROM kb_entries WHERE updated_at > ? ORDER BY updated_at DESC')
+          .bind(since)
+          .all<{ entry_json: string }>()
+      : env.DB.prepare('SELECT entry_json FROM kb_entries ORDER BY updated_at DESC').all<{
+          entry_json: string;
+        }>(),
+    env.DB.prepare('SELECT profile_json, updated_at FROM kb_profile WHERE id = 1').first<{
+      profile_json: string;
+      updated_at: number;
+    }>(),
+  ]);
+
+  const entries: unknown[] = [];
+  for (const r of entryRows.results ?? []) {
+    try {
+      entries.push(JSON.parse(r.entry_json));
+    } catch {}
+  }
+  let profile: Record<string, unknown> | null = null;
+  if (profileRow?.profile_json) {
+    try {
+      profile = JSON.parse(profileRow.profile_json) as Record<string, unknown>;
+    } catch {}
+  }
+
+  return jsonResponse({
+    ok: true,
+    entries,
+    profile,
+    serverTime: Date.now(),
+  });
+}
+
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
@@ -474,6 +789,12 @@ export default {
     try {
       if (request.method === 'GET' && url.pathname === '/health') {
         return await handleHealth(env);
+      }
+      if (request.method === 'POST' && url.pathname === '/sync/push') {
+        return await handleSyncPush(request, env, ctx);
+      }
+      if (request.method === 'GET' && url.pathname === '/sync/pull') {
+        return await handleSyncPull(url, env);
       }
       if (request.method === 'POST' && url.pathname === '/index') {
         return await handleIndex(request, env);

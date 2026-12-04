@@ -41,3 +41,20 @@ CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
   text,
   tokenize = 'porter unicode61'
 );
+
+-- Unified Cloud Sync tables (instant cross-browser KB + Profile sync)
+CREATE TABLE IF NOT EXISTS kb_entries (
+  video_id TEXT PRIMARY KEY,
+  content_hash TEXT NOT NULL,
+  entry_json TEXT NOT NULL,
+  trashed_at INTEGER,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_kb_entries_updated ON kb_entries(updated_at);
+
+CREATE TABLE IF NOT EXISTS kb_profile (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  profile_json TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);

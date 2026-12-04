@@ -350,6 +350,8 @@ export type RuntimeMessage =
   | { type: 'GITHUB_SYNC_STATUS' }
   | { type: 'RAG_TEST_CONNECTION'; endpointUrl?: string; apiKey?: string }
   | { type: 'RAG_INDEX_ALL' }
+  | { type: 'CLOUD_SYNC_PUSH' }
+  | { type: 'CLOUD_SYNC_PULL' }
   | { type: 'OPEN_SIDEPANEL' }
   | { type: 'QUEUE_ADD'; urlOrId: string; title?: string; channelName?: string }
   | {

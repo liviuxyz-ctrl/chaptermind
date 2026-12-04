@@ -1587,6 +1587,9 @@ function renderSettingsTab() {
     settings.ragAutoIndex !== false;
   (document.getElementById('set-rag-url') as HTMLInputElement).value = settings.ragEndpointUrl ?? '';
   (document.getElementById('set-rag-key') as HTMLInputElement).value = settings.ragApiKey ?? '';
+  const cfReady = Boolean(settings.ragEnabled && settings.ragEndpointUrl?.trim());
+  document.getElementById('cf-sync-push-btn')?.classList.toggle('hidden', !cfReady);
+  document.getElementById('cf-sync-pull-btn')?.classList.toggle('hidden', !cfReady);
 
   renderSettingsInterestChips();
   renderInterestFilterBar();
@@ -2616,7 +2619,65 @@ function bindEvents() {
       settings: partial,
     });
     settings = res.settings;
-    showBanner('Semantic RAG settings saved!', 'success');
+    renderSettingsTab();
+    showBanner('Cloudflare Sync & RAG settings saved!', 'success');
+  });
+
+  const runCloudPush = async (btn: HTMLButtonElement) => {
+    btn.disabled = true;
+    showBanner('Syncing Library + Profile to Cloudflare D1 & indexing RAG...', 'info');
+    try {
+      const res = await sendMessage<{
+        syncedCount: number;
+        skippedCount: number;
+        indexedCount: number;
+        githubBackupQueued: boolean;
+      }>({ type: 'CLOUD_SYNC_PUSH' });
+      const ghNote = res.githubBackupQueued ? ' + GitHub backup queued' : '';
+      showBanner(
+        `Cloud Sync done: ${res.syncedCount} synced, ${res.skippedCount} unchanged, ${res.indexedCount} RAG-indexed${ghNote}!`,
+        'success'
+      );
+    } catch (err) {
+      showBanner(err instanceof Error ? err.message : 'Cloud Sync push failed', 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  };
+
+  const runCloudPull = async (btn: HTMLButtonElement) => {
+    btn.disabled = true;
+    showBanner('Pulling Library & Profile from Cloudflare D1...', 'info');
+    try {
+      const res = await sendMessage<{ saved: number; totalRemote: number }>({
+        type: 'CLOUD_SYNC_PULL',
+      });
+      const settingsRes = await sendMessage<{ settings: ExtensionSettings }>({ type: 'SETTINGS_GET' });
+      settings = settingsRes.settings;
+      renderSettingsTab();
+      await loadKb();
+      showBanner(
+        `Pulled ${res.saved} new/updated video(s) from Cloudflare D1 (${res.totalRemote} total).`,
+        'success'
+      );
+    } catch (err) {
+      showBanner(err instanceof Error ? err.message : 'Cloud Sync pull failed', 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  };
+
+  document.getElementById('cf-sync-push-btn')?.addEventListener('click', (e) => {
+    void runCloudPush(e.currentTarget as HTMLButtonElement);
+  });
+  document.getElementById('cf-sync-push-settings-btn')?.addEventListener('click', (e) => {
+    void runCloudPush(e.currentTarget as HTMLButtonElement);
+  });
+  document.getElementById('cf-sync-pull-btn')?.addEventListener('click', (e) => {
+    void runCloudPull(e.currentTarget as HTMLButtonElement);
+  });
+  document.getElementById('cf-sync-pull-settings-btn')?.addEventListener('click', (e) => {
+    void runCloudPull(e.currentTarget as HTMLButtonElement);
   });
 
   document.getElementById('rag-test-btn')?.addEventListener('click', async (e) => {

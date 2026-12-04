@@ -68,6 +68,8 @@ import {
   buildRagQuestionPrompt,
   deleteVideoFromRag,
   indexEntryToRag,
+  pullCloudSync,
+  pushCloudSync,
   searchRag,
   testRagConnection,
 } from '../shared/rag-client';
@@ -1277,6 +1279,64 @@ async function handleMessage(
         `RAG indexed ${indexed} video(s) (${skipped} unchanged, ${totalChunks} chunks)`
       );
       return { ok: true, indexed, skipped, totalChunks, totalVideos: active.length };
+    }
+
+    case 'CLOUD_SYNC_PUSH': {
+      const settings = await loadSettings();
+      if (!settings.ragEndpointUrl.trim()) {
+        throw new Error('Configure your Cloudflare Sync + RAG URL in Settings first.');
+      }
+      const entries = await getAllEntries();
+      const profile = {
+        topicsIgnore: settings.topicsIgnore,
+        topicsCare: settings.topicsCare,
+        topicsAllow: settings.topicsAllow,
+        kbCategories: settings.kbCategories,
+        kbCategoryMeta: settings.kbCategoryMeta,
+      };
+      const res = await pushCloudSync(settings.ragEndpointUrl, settings.ragApiKey, entries, profile);
+      addActivityLog(
+        'github',
+        'success',
+        `CF Cloud Push: ${res.syncedCount} synced, ${res.skippedCount} unchanged, ${res.indexedCount} RAG-indexed${res.githubBackupQueued ? ' (+ GitHub backup)' : ''}`
+      );
+      return { ok: true, ...res };
+    }
+
+    case 'CLOUD_SYNC_PULL': {
+      const settings = await loadSettings();
+      if (!settings.ragEndpointUrl.trim()) {
+        throw new Error('Configure your Cloudflare Sync + RAG URL in Settings first.');
+      }
+      const [remote, localEntries] = await Promise.all([
+        pullCloudSync(settings.ragEndpointUrl, settings.ragApiKey, 0),
+        getAllEntries(),
+      ]);
+      const localById = new Map(localEntries.map((e) => [e.videoId, e]));
+      let saved = 0;
+      for (const entry of remote.entries ?? []) {
+        if (!entry?.videoId) continue;
+        const local = localById.get(entry.videoId);
+        if (!local || (entry.updatedAt ?? 0) > (local.updatedAt ?? 0)) {
+          await putEntry(entry);
+          saved += 1;
+        }
+      }
+      if (remote.profile) {
+        await saveSettings({
+          topicsIgnore: Array.from(new Set([...settings.topicsIgnore, ...(remote.profile.topicsIgnore ?? [])])),
+          topicsCare: Array.from(new Set([...settings.topicsCare, ...(remote.profile.topicsCare ?? [])])),
+          topicsAllow: Array.from(new Set([...settings.topicsAllow, ...(remote.profile.topicsAllow ?? [])])),
+          kbCategories: Array.from(new Set([...settings.kbCategories, ...(remote.profile.kbCategories ?? [])])),
+          kbCategoryMeta: { ...(remote.profile.kbCategoryMeta ?? {}), ...(settings.kbCategoryMeta ?? {}) },
+        });
+      }
+      addActivityLog(
+        'github',
+        'success',
+        `CF Cloud Pull: ${saved} new/updated (${remote.entries.length} total in D1)`
+      );
+      return { ok: true, saved, totalRemote: remote.entries.length };
     }
 
     case 'OPEN_SIDEPANEL': {

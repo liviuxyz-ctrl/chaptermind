@@ -9,7 +9,31 @@ export interface RagHealthResponse {
   embeddingModel: string;
   dims: number;
   videoCount?: number;
+  syncedVideos?: number;
   chunkCount: number;
+  githubBackupConfigured?: boolean;
+}
+
+export interface CloudSyncPushResponse {
+  ok: boolean;
+  syncedCount: number;
+  skippedCount: number;
+  indexedCount: number;
+  githubBackupQueued: boolean;
+  serverTime: number;
+}
+
+export interface CloudSyncPullResponse {
+  ok: boolean;
+  entries: KnowledgeEntry[];
+  profile: {
+    topicsIgnore?: string[];
+    topicsCare?: string[];
+    topicsAllow?: string[];
+    kbCategories?: string[];
+    kbCategoryMeta?: Record<string, { icon?: string; color?: string }>;
+  } | null;
+  serverTime: number;
 }
 
 export interface RagSearchHit {
@@ -170,6 +194,60 @@ export async function deleteVideoFromRag(
     const errText = scrubSecret(await res.text(), apiKey);
     throw new Error(`RAG delete HTTP ${res.status}: ${errText.slice(0, 200)}`);
   }
+}
+
+export async function pushCloudSync(
+  endpointUrl: string,
+  apiKey: string,
+  entries: KnowledgeEntry[],
+  profile: Record<string, unknown>,
+  fetchFn: typeof fetch = fetch
+): Promise<CloudSyncPushResponse> {
+  const base = validateBaseUrl(endpointUrl);
+  const items = await Promise.all(
+    entries.map(async (entry) => ({
+      videoId: entry.videoId,
+      contentHash: await computeEntryContentHash(entry),
+      entry,
+      chunks: entry.trashedAt ? [] : buildEntryChunks(entry),
+    }))
+  );
+  const res = await fetchWithTimeout(
+    `${base}/sync/push`,
+    {
+      method: 'POST',
+      headers: buildRagHeaders(apiKey),
+      body: JSON.stringify({ entries: items, profile, backupToGithub: true }),
+    },
+    60_000,
+    fetchFn
+  );
+  if (!res.ok) {
+    const errText = scrubSecret(await res.text(), apiKey);
+    throw new Error(`Cloud Sync push HTTP ${res.status}: ${errText.slice(0, 200)}`);
+  }
+  return (await res.json()) as CloudSyncPushResponse;
+}
+
+export async function pullCloudSync(
+  endpointUrl: string,
+  apiKey: string,
+  since = 0,
+  fetchFn: typeof fetch = fetch
+): Promise<CloudSyncPullResponse> {
+  const base = validateBaseUrl(endpointUrl);
+  const q = since > 0 ? `?since=${Math.floor(since)}` : '';
+  const res = await fetchWithTimeout(
+    `${base}/sync/pull${q}`,
+    { method: 'GET', headers: buildRagHeaders(apiKey) },
+    20_000,
+    fetchFn
+  );
+  if (!res.ok) {
+    const errText = scrubSecret(await res.text(), apiKey);
+    throw new Error(`Cloud Sync pull HTTP ${res.status}: ${errText.slice(0, 200)}`);
+  }
+  return (await res.json()) as CloudSyncPullResponse;
 }
 
 export function buildRagQuestionPrompt(question: string, hits: RagSearchHit[]): string {

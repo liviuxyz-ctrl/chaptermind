@@ -215,6 +215,8 @@
             <button id="git-sync-pill" class="sync-pill hidden" type="button" title="GitHub Sync status — click to push changes">✓ Synced</button>
           </div>
           <div class="export-btns">
+            <button id="cf-sync-push-btn" class="btn btn-xs hidden" title="Push Library & Profile to Cloudflare D1 (+ RAG & GitHub backup)">☁ Push</button>
+            <button id="cf-sync-pull-btn" class="btn btn-xs hidden" title="Pull Library & Profile from Cloudflare D1">☁ Pull</button>
             <button id="git-push-btn" class="btn btn-xs" title="Push Knowledge Base to GitHub">↑ Push</button>
             <button id="git-fetch-btn" class="btn btn-xs" title="Fetch Knowledge Base from GitHub">↓ Fetch</button>
             <button id="git-open-btn" class="btn btn-xs" title="Open GitHub Knowledge Base repo">Git ↗</button>
@@ -527,7 +529,7 @@
         <details class="accordion" id="rag-settings-card">
           <summary class="accordion-summary">
             <span class="chevron">▸</span>
-            <span>Semantic RAG (Cloudflare D1 / Remote)</span>
+            <span>Cloudflare Sync &amp; Hybrid RAG (D1 + Workers AI)</span>
           </summary>
           <div class="accordion-body stack-sm">
             <label class="toggle-row">
@@ -575,9 +577,10 @@
               </div>
             </div>
             <div class="row-end">
-              <button id="rag-test-btn" type="button" class="btn btn-ghost btn-sm">Test RAG</button>
-              <button id="rag-index-all-btn" type="button" class="btn btn-ghost btn-sm">Index Library</button>
-              <button id="save-rag-settings-btn" type="button" class="btn btn-primary btn-sm">Save RAG</button>
+              <button id="rag-test-btn" type="button" class="btn btn-ghost btn-sm">Test</button>
+              <button id="cf-sync-push-settings-btn" type="button" class="btn btn-ghost btn-sm">☁ Push &amp; Index</button>
+              <button id="cf-sync-pull-settings-btn" type="button" class="btn btn-ghost btn-sm">☁ Pull</button>
+              <button id="save-rag-settings-btn" type="button" class="btn btn-primary btn-sm">Save</button>
             </div>
           </div>
         </details>
