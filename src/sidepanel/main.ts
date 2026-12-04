@@ -2682,27 +2682,46 @@ function bindEvents() {
 
   document.getElementById('rag-test-btn')?.addEventListener('click', async (e) => {
     const btn = e.currentTarget as HTMLButtonElement;
+    const statusEl = document.getElementById('rag-status-msg');
+    const setRagStatus = (msg: string, kind: 'info' | 'success' | 'error') => {
+      showBanner(msg, kind);
+      if (statusEl) {
+        statusEl.classList.remove('hidden');
+        statusEl.textContent = msg;
+        statusEl.style.color =
+          kind === 'error' ? '#fca5a5' : kind === 'success' ? '#6ee7b7' : 'var(--muted)';
+      }
+    };
     btn.disabled = true;
     const partial = collectSettingsFromForm();
-    showBanner('Testing Semantic RAG endpoint (/health)...', 'info');
+    if (!partial.ragEndpointUrl) {
+      setRagStatus('Enter your Cloudflare Worker URL first.', 'error');
+      btn.disabled = false;
+      return;
+    }
+    setRagStatus('Testing Cloudflare Worker (/health)...', 'info');
     try {
-      if (partial.ragEndpointUrl) {
-        await ensureCustomHostPermission(partial.ragEndpointUrl);
-      }
+      await ensureCustomHostPermission(partial.ragEndpointUrl);
       const res = await sendMessage<{
-        health: { backend: string; embeddingModel: string; dims: number; chunkCount: number; videoCount?: number };
+        health: {
+          backend: string;
+          embeddingModel: string;
+          dims: number;
+          chunkCount: number;
+          syncedVideos?: number;
+        };
       }>({
         type: 'RAG_TEST_CONNECTION',
         endpointUrl: partial.ragEndpointUrl,
         apiKey: partial.ragApiKey,
       });
       const h = res.health;
-      showBanner(
-        `RAG connected! ${h.backend} · ${h.embeddingModel} (${h.dims}d) · ${h.chunkCount} chunks`,
+      setRagStatus(
+        `Connected! ${h.backend} · ${h.syncedVideos ?? 0} videos · ${h.chunkCount} chunks (${h.dims}d)`,
         'success'
       );
     } catch (err) {
-      showBanner(err instanceof Error ? err.message : 'RAG connection failed', 'error');
+      setRagStatus(err instanceof Error ? err.message : 'RAG connection failed', 'error');
     } finally {
       btn.disabled = false;
     }

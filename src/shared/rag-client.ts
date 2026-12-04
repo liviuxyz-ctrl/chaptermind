@@ -79,7 +79,8 @@ async function fetchWithTimeout(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetchFn(url, { ...init, signal: controller.signal, credentials: 'omit' });
+    // Use 'include' so Cloudflare Access-protected Workers reuse the user's Brave/Chrome session cookie
+    return await fetchFn(url, { ...init, signal: controller.signal, credentials: 'include' });
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
       throw new Error(`RAG endpoint timed out after ${Math.round(timeoutMs / 1000)}s.`);
@@ -88,6 +89,20 @@ async function fetchWithTimeout(
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function parseJsonOrAccessError<T>(res: Response, endpointLabel: string, apiKey: string): Promise<T> {
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  if (res.url?.includes('cloudflareaccess.com') || ct.includes('text/html')) {
+    throw new Error(
+      'Cloudflare Access login required: open your Worker URL in Brave once to sign in (so Brave stores the CF Access cookie), or add a Bypass policy for chaptermind-rag.'
+    );
+  }
+  if (!res.ok) {
+    const errText = scrubSecret(await res.text(), apiKey);
+    throw new Error(`RAG ${endpointLabel} HTTP ${res.status}: ${errText.slice(0, 200)}`);
+  }
+  return (await res.json()) as T;
 }
 
 export async function testRagConnection(
@@ -102,11 +117,7 @@ export async function testRagConnection(
     8_000,
     fetchFn
   );
-  if (!res.ok) {
-    const errText = scrubSecret(await res.text(), apiKey);
-    throw new Error(`RAG /health HTTP ${res.status}: ${errText.slice(0, 200)}`);
-  }
-  const data = (await res.json()) as RagHealthResponse;
+  const data = await parseJsonOrAccessError<RagHealthResponse>(res, '/health', apiKey);
   if (!data?.ok) {
     throw new Error('RAG endpoint did not return ok: true.');
   }
@@ -142,11 +153,11 @@ export async function indexEntryToRag(
     30_000,
     fetchFn
   );
-  if (!res.ok) {
-    const errText = scrubSecret(await res.text(), apiKey);
-    throw new Error(`RAG /index HTTP ${res.status}: ${errText.slice(0, 200)}`);
-  }
-  const data = (await res.json()) as { skipped?: boolean; chunkCount?: number };
+  const data = await parseJsonOrAccessError<{ skipped?: boolean; chunkCount?: number }>(
+    res,
+    '/index',
+    apiKey
+  );
   return { skipped: Boolean(data.skipped), chunkCount: data.chunkCount ?? chunks.length };
 }
 
@@ -169,11 +180,7 @@ export async function searchRag(
     8_000,
     fetchFn
   );
-  if (!res.ok) {
-    const errText = scrubSecret(await res.text(), apiKey);
-    throw new Error(`RAG /search HTTP ${res.status}: ${errText.slice(0, 200)}`);
-  }
-  const data = (await res.json()) as { hits?: RagSearchHit[] };
+  const data = await parseJsonOrAccessError<{ hits?: RagSearchHit[] }>(res, '/search', apiKey);
   return Array.isArray(data?.hits) ? data.hits : [];
 }
 
@@ -222,11 +229,7 @@ export async function pushCloudSync(
     60_000,
     fetchFn
   );
-  if (!res.ok) {
-    const errText = scrubSecret(await res.text(), apiKey);
-    throw new Error(`Cloud Sync push HTTP ${res.status}: ${errText.slice(0, 200)}`);
-  }
-  return (await res.json()) as CloudSyncPushResponse;
+  return parseJsonOrAccessError<CloudSyncPushResponse>(res, '/sync/push', apiKey);
 }
 
 export async function pullCloudSync(
@@ -243,11 +246,7 @@ export async function pullCloudSync(
     20_000,
     fetchFn
   );
-  if (!res.ok) {
-    const errText = scrubSecret(await res.text(), apiKey);
-    throw new Error(`Cloud Sync pull HTTP ${res.status}: ${errText.slice(0, 200)}`);
-  }
-  return (await res.json()) as CloudSyncPullResponse;
+  return parseJsonOrAccessError<CloudSyncPullResponse>(res, '/sync/pull', apiKey);
 }
 
 export function buildRagQuestionPrompt(question: string, hits: RagSearchHit[]): string {
