@@ -1057,10 +1057,25 @@ function renderWatchingTab() {
       top.append(left, segActions);
       card.appendChild(top);
 
-      if (seg.description) {
+      const segTranscriptSnippet = (() => {
+        if (!videoState?.transcript?.length) return '';
+        const text = videoState.transcript
+          .filter((c) => c.startSec >= seg.startTime - 1 && c.startSec < seg.endTime)
+          .map((c) => c.text.trim())
+          .filter(Boolean)
+          .join(' ')
+          .replace(/\s+/g, ' ');
+        if (!text) return '';
+        return text.length > 150 ? `“${text.slice(0, 147).trim()}…”` : `“${text}”`;
+      })();
+
+      if (seg.description || segTranscriptSnippet) {
         const sub = document.createElement('div');
         sub.className = 'item-sub';
-        sub.textContent = seg.description;
+        sub.textContent =
+          seg.description && segTranscriptSnippet
+            ? `${seg.description} — ${segTranscriptSnippet}`
+            : seg.description || segTranscriptSnippet;
         card.appendChild(sub);
       }
 

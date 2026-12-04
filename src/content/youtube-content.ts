@@ -393,7 +393,21 @@ function showSkipSuggestionToast(segment: SponsorSegment) {
 
   const dur = Math.max(1, Math.round(segment.endTime - segment.startTime));
   const label = document.createElement('span');
-  const reason = segment.description?.trim() || CATEGORY_LABELS[segment.category] || segment.category;
+  const transcriptPreview =
+    !segment.description && state.transcript.length > 0
+      ? state.transcript
+          .filter((c) => c.startSec >= segment.startTime - 1 && c.startSec < segment.endTime)
+          .map((c) => c.text.trim())
+          .filter(Boolean)
+          .join(' ')
+          .replace(/\s+/g, ' ')
+          .slice(0, 75)
+      : '';
+  const reason =
+    segment.description?.trim() ||
+    (transcriptPreview
+      ? `${CATEGORY_LABELS[segment.category] || segment.category}: “${transcriptPreview}…”`
+      : CATEGORY_LABELS[segment.category] || segment.category);
   label.textContent = `Maybe skip: ${reason} (${dur}s)`;
   Object.assign(label.style, {
     overflow: 'hidden',
