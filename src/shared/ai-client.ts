@@ -249,6 +249,9 @@ export async function callAiProviderDetailed(
       if (includeTemperature) payload.temperature = 0.2;
       if (includeJsonFormat && (isOpenRouter || provider === 'openai' || isDeepSeek)) {
         payload.response_format = { type: 'json_object' };
+        if (isOpenRouter) {
+          payload.provider = { require_parameters: true, allow_fallbacks: true };
+        }
       }
       return fetchFn(`${baseUrl}/chat/completions`, {
         method: 'POST',
@@ -277,8 +280,12 @@ export async function callAiProviderDetailed(
         allowTemp = false;
         continue;
       }
-      // Model rejects response_format json_object -> retry once without it.
-      if (res.status === 400 && useJsonFormat && /response_format|json_object|json mode/i.test(lastErrText)) {
+      // Model rejects response_format json_object (400) or no endpoint supports it (404) -> retry once without it.
+      if (
+        useJsonFormat &&
+        ((res.status === 400 && /response_format|json_object|json mode/i.test(lastErrText)) ||
+          (isOpenRouter && res.status === 404 && /parameter/i.test(lastErrText)))
+      ) {
         useJsonFormat = false;
         continue;
       }

@@ -281,6 +281,8 @@ describe('OpenRouter & security hardening in ai-client', () => {
     );
     expect(reply).toContain('"tldr"');
     expect(bodies[0]?.response_format).toEqual({ type: 'json_object' });
+    expect(bodies[0]?.provider).toEqual({ require_parameters: true, allow_fallbacks: true });
     expect(bodies[1]?.response_format).toBeUndefined();
+    expect(bodies[1]?.provider).toBeUndefined();
   });
 });
