@@ -1300,7 +1300,7 @@ async function handleMessage(
         'success',
         `CF Cloud Push: ${res.syncedCount} synced, ${res.skippedCount} unchanged, ${res.indexedCount} RAG-indexed${res.githubBackupQueued ? ' (+ GitHub backup)' : ''}`
       );
-      return { ok: true, ...res };
+      return res;
     }
 
     case 'CLOUD_SYNC_PULL': {
