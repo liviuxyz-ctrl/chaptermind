@@ -161,3 +161,76 @@ export function extractMostReplayedPeaks(
 
   return picked.sort((a, b) => a.startSec - b.startSec);
 }
+
+/**
+ * Fallback parser for YouTube's rendered `<path class="ytp-heat-map-path" d="...">` SVG curve.
+ * In YouTube's player, viewBox is typically `0 0 1000 100` where y=100 is baseline (0%)
+ * and y=0 is peak replay intensity (100%).
+ */
+export function extractMostReplayedPeaksFromSvgPath(
+  dAttr: string | null | undefined,
+  durationSec: number,
+  maxPeaks = 6,
+  minIntensity = 0.55
+): HeatmapPeak[] {
+  if (!dAttr || durationSec <= 10) return [];
+
+  // Extract numeric coordinate pairs from M/L/C commands
+  const nums = dAttr.match(/-?\d+(?:\.\d+)?/g)?.map(Number).filter(Number.isFinite) ?? [];
+  if (nums.length < 8) return [];
+
+  const points: Array<{ x: number; y: number }> = [];
+  for (let i = 0; i + 1 < nums.length; i += 2) {
+    points.push({ x: nums[i]!, y: nums[i + 1]! });
+  }
+
+  let maxX = 0;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const p of points) {
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+  const ySpan = maxY - minY;
+  if (maxX <= 0 || ySpan < 5) return [];
+
+  // Bucket into ~100 evenly spaced time slices along X
+  const bucketCount = 100;
+  const bucketIntensity = new Array<number>(bucketCount).fill(0);
+  for (const p of points) {
+    const idx = Math.min(bucketCount - 1, Math.max(0, Math.floor((p.x / maxX) * bucketCount)));
+    const intensity = Math.min(1, Math.max(0, (maxY - p.y) / ySpan));
+    if (intensity > bucketIntensity[idx]!) {
+      bucketIntensity[idx] = intensity;
+    }
+  }
+
+  const sliceSec = Math.max(5, Math.round(durationSec / bucketCount));
+  const localMaxima: RawMarker[] = [];
+  for (let i = 1; i < bucketCount - 1; i++) {
+    const cur = bucketIntensity[i]!;
+    if (cur < minIntensity) continue;
+    if (cur >= bucketIntensity[i - 1]! && cur >= bucketIntensity[i + 1]!) {
+      const startSec = Math.max(0, Math.round((i / bucketCount) * durationSec));
+      localMaxima.push({
+        startSec,
+        endSec: Math.min(durationSec, startSec + sliceSec),
+        intensity: cur,
+      });
+    }
+  }
+
+  const byIntensity = [...localMaxima].sort((a, b) => b.intensity - a.intensity);
+  const picked: HeatmapPeak[] = [];
+  for (const cand of byIntensity) {
+    if (picked.length >= maxPeaks) break;
+    if (picked.some((p) => Math.abs(p.startSec - cand.startSec) < 25)) continue;
+    picked.push({
+      startSec: cand.startSec,
+      endSec: cand.endSec,
+      intensity: Number(cand.intensity.toFixed(2)),
+    });
+  }
+  return picked.sort((a, b) => a.startSec - b.startSec);
+}

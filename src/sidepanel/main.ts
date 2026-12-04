@@ -796,8 +796,9 @@ function renderWatchingTab() {
         const chip = document.createElement('button');
         chip.type = 'button';
         chip.className = 'heatmap-chip mono';
-        chip.textContent = `${formatTimestamp(peak.startSec)} · ${Math.round(peak.intensity * 100)}%`;
-        chip.title = `Jump to replayed section ${formatTimestamp(peak.startSec)}–${formatTimestamp(peak.endSec)}`;
+        const durSec = Math.max(2, peak.endSec - peak.startSec);
+        chip.textContent = `${formatTimestamp(peak.startSec)} (${durSec}s) · ${Math.round(peak.intensity * 100)}%`;
+        chip.title = `Jump to replayed section ${formatTimestamp(peak.startSec)}–${formatTimestamp(peak.endSec)} (${Math.round(peak.intensity * 100)}%)`;
         chip.addEventListener('click', () => void seekVideo(peak.startSec));
         heatBar.appendChild(chip);
       }

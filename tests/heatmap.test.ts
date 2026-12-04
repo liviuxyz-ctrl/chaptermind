@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { extractMostReplayedPeaks } from '../src/shared/heatmap';
+import {
+  extractMostReplayedPeaks,
+  extractMostReplayedPeaksFromSvgPath,
+} from '../src/shared/heatmap';
 
 describe('extractMostReplayedPeaks', () => {
   it('extracts local maxima and collapses adjacent buckets within 25s', () => {
@@ -59,5 +62,14 @@ describe('extractMostReplayedPeaks', () => {
   it('returns empty array when no heatmap data exists', () => {
     expect(extractMostReplayedPeaks({})).toEqual([]);
     expect(extractMostReplayedPeaks(null)).toEqual([]);
+  });
+
+  it('extracts peaks from YouTube .ytp-heat-map-path SVG d attribute', () => {
+    const d = 'M 0,100 L 200,95 L 400,90 L 500,10 L 600,92 L 800,96 L 1000,100';
+    const peaks = extractMostReplayedPeaksFromSvgPath(d, 600);
+    expect(peaks).toHaveLength(1);
+    expect(peaks[0]!.startSec).toBeGreaterThanOrEqual(290);
+    expect(peaks[0]!.startSec).toBeLessThanOrEqual(310);
+    expect(peaks[0]!.intensity).toBe(1);
   });
 });

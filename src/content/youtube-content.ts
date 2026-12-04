@@ -20,6 +20,7 @@ import {
   normalizePlaybackRate,
   stepDynamicPlaybackRate,
 } from '../shared/pace';
+import { extractMostReplayedPeaksFromSvgPath } from '../shared/heatmap';
 import { measureAudioRmsDb, syncCrispVoice } from './voice-enhancer';
 import {
   CATEGORY_COLORS,
@@ -550,6 +551,19 @@ function handlePlaybackTick() {
   if (state.meta && (!state.meta.durationSec || state.meta.durationSec < video.duration)) {
     if (Number.isFinite(video.duration) && video.duration > 0) {
       state.meta.durationSec = Math.round(video.duration);
+    }
+  }
+
+  // Fallback: if YouTube rendered .ytp-heat-map-path lazily after video load, read it once
+  if ((!state.heatmapPeaks || state.heatmapPeaks.length === 0) && state.meta?.durationSec) {
+    const svgPath = document.querySelector('.ytp-heat-map-path')?.getAttribute('d');
+    if (svgPath) {
+      const svgPeaks = extractMostReplayedPeaksFromSvgPath(svgPath, state.meta.durationSec);
+      if (svgPeaks.length > 0) {
+        state.heatmapPeaks = svgPeaks;
+        renderInPageStrip();
+        broadcastStateToPanel(true);
+      }
     }
   }
 

@@ -1,6 +1,9 @@
 import type { CaptionTrackInfo, Chapter, HeatmapPeak, TranscriptCue, VideoMetadata } from '../shared/types';
 import { parseDescriptionChapters } from '../shared/chapters';
-import { extractMostReplayedPeaks } from '../shared/heatmap';
+import {
+  extractMostReplayedPeaks,
+  extractMostReplayedPeaksFromSvgPath,
+} from '../shared/heatmap';
 import {
   computeTranscriptFingerprint,
   isTranscriptFingerprintFromOtherVideo,
@@ -301,10 +304,16 @@ function collectVideoPayload(): {
         ? extractChaptersFromYtInitialData(durationSec, videoId)
         : [];
   const captionTracks = matchesCurrent ? extractCaptionTracks(playerResponse) : [];
-  const heatmapPeaks: HeatmapPeak[] =
+  let heatmapPeaks: HeatmapPeak[] =
     matchesCurrent || flexyMatches
       ? extractMostReplayedPeaks(getYtInitialDataForVideo(videoId))
       : [];
+  if (heatmapPeaks.length === 0 && durationSec > 10) {
+    const svgPath = document.querySelector('.ytp-heat-map-path')?.getAttribute('d');
+    if (svgPath) {
+      heatmapPeaks = extractMostReplayedPeaksFromSvgPath(svgPath, durationSec);
+    }
+  }
 
   return {
     meta: {
