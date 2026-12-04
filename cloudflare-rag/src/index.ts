@@ -70,7 +70,7 @@ function buildCorsHeaders(origin?: string | null): Record<string, string> {
     'Access-Control-Allow-Origin': origin || '*',
     ...(origin ? { 'Access-Control-Allow-Credentials': 'true', Vary: 'Origin' } : {}),
     'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type, CF-Access-Client-Id, CF-Access-Client-Secret',
     'Access-Control-Max-Age': '86400',
   };
 }

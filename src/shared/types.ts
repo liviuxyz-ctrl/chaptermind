@@ -180,6 +180,8 @@ export interface ExtensionSettings {
   ragEnabled: boolean;
   ragEndpointUrl: string;
   ragApiKey: string;
+  ragCfAccessClientId: string;
+  ragCfAccessClientSecret: string;
   ragAutoIndex: boolean;
 }
 
@@ -253,6 +255,8 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   ragEnabled: false,
   ragEndpointUrl: '',
   ragApiKey: '',
+  ragCfAccessClientId: '',
+  ragCfAccessClientSecret: '',
   ragAutoIndex: true,
 };
 
@@ -348,7 +352,13 @@ export type RuntimeMessage =
   | { type: 'GITHUB_PUSH_ALL'; forceFull?: boolean }
   | { type: 'GITHUB_FETCH_ALL' }
   | { type: 'GITHUB_SYNC_STATUS' }
-  | { type: 'RAG_TEST_CONNECTION'; endpointUrl?: string; apiKey?: string }
+  | {
+      type: 'RAG_TEST_CONNECTION';
+      endpointUrl?: string;
+      apiKey?: string;
+      cfAccessClientId?: string;
+      cfAccessClientSecret?: string;
+    }
   | { type: 'RAG_INDEX_ALL' }
   | { type: 'CLOUD_SYNC_PUSH' }
   | { type: 'CLOUD_SYNC_PULL' }
@@ -397,7 +407,15 @@ export type RuntimeMessage =
 
 /** Returns a copy of settings with every secret blanked — safe to hand to content scripts. */
 export function redactSecrets(settings: ExtensionSettings): ExtensionSettings {
-  return { ...settings, apiKey: '', githubToken: '', providerKeys: {}, ragApiKey: '' };
+  return {
+    ...settings,
+    apiKey: '',
+    githubToken: '',
+    providerKeys: {},
+    ragApiKey: '',
+    ragCfAccessClientId: '',
+    ragCfAccessClientSecret: '',
+  };
 }
 
 export type LogLevel = 'info' | 'warn' | 'error' | 'success';

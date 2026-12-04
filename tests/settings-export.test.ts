@@ -13,6 +13,8 @@ describe('settings-export', () => {
     providerKeys: { openrouter: 'sk-or-v1-secret789' },
     githubToken: 'ghp_SecretToken456',
     ragApiKey: 'rag_secret_999',
+    ragCfAccessClientId: 'cid.access',
+    ragCfAccessClientSecret: 'cfast_secret',
     githubRepo: 'liviuxyz-ctrl/chaptermind-kb',
     topicsIgnore: ['crypto', 'image models'],
   };
@@ -23,6 +25,8 @@ describe('settings-export', () => {
     expect(safe).not.toHaveProperty('providerKeys');
     expect(safe).not.toHaveProperty('githubToken');
     expect(safe).not.toHaveProperty('ragApiKey');
+    expect(safe).not.toHaveProperty('ragCfAccessClientId');
+    expect(safe).not.toHaveProperty('ragCfAccessClientSecret');
     expect(safe.githubRepo).toBe('liviuxyz-ctrl/chaptermind-kb');
     expect(safe.topicsIgnore).toEqual(['crypto', 'image models']);
   });
@@ -34,6 +38,8 @@ describe('settings-export', () => {
       providerKeys: { openrouter: 'sk-or-v1-secret789' },
       githubToken: 'ghp_SecretToken456',
       ragApiKey: 'rag_secret_999',
+      ragCfAccessClientId: 'cid.access',
+      ragCfAccessClientSecret: 'cfast_secret',
     });
   });
 

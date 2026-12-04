@@ -60,14 +60,31 @@ export interface RagSearchFilters {
   entityType?: string;
 }
 
-function buildRagHeaders(apiKey: string): Record<string, string> {
+export interface RagAuthConfig {
+  apiKey: string;
+  cfAccessClientId?: string;
+  cfAccessClientSecret?: string;
+}
+
+function buildRagHeaders(auth: string | RagAuthConfig): Record<string, string> {
+  const cfg: RagAuthConfig = typeof auth === 'string' ? { apiKey: auth } : auth;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Accept: 'application/json',
   };
-  const key = apiKey.trim();
+  const key = (cfg.apiKey ?? '').trim();
   if (key) headers.Authorization = `Bearer ${key}`;
+  const cid = (cfg.cfAccessClientId ?? '').trim();
+  const csec = (cfg.cfAccessClientSecret ?? '').trim();
+  if (cid && csec) {
+    headers['CF-Access-Client-Id'] = cid;
+    headers['CF-Access-Client-Secret'] = csec;
+  }
   return headers;
+}
+
+function authApiKey(auth: string | RagAuthConfig): string {
+  return typeof auth === 'string' ? auth : auth.apiKey;
 }
 
 async function fetchWithTimeout(
@@ -118,17 +135,17 @@ async function parseJsonOrAccessError<T>(res: Response, endpointLabel: string, a
 
 export async function testRagConnection(
   endpointUrl: string,
-  apiKey: string,
+  auth: string | RagAuthConfig,
   fetchFn: typeof fetch = fetch
 ): Promise<RagHealthResponse> {
   const base = validateBaseUrl(endpointUrl);
   const res = await fetchWithTimeout(
     `${base}/health`,
-    { method: 'GET', headers: buildRagHeaders(apiKey) },
+    { method: 'GET', headers: buildRagHeaders(auth) },
     8_000,
     fetchFn
   );
-  const data = await parseJsonOrAccessError<RagHealthResponse>(res, '/health', apiKey);
+  const data = await parseJsonOrAccessError<RagHealthResponse>(res, '/health', authApiKey(auth));
   if (!data?.ok) {
     throw new Error('RAG endpoint did not return ok: true.');
   }
@@ -137,7 +154,7 @@ export async function testRagConnection(
 
 export async function indexEntryToRag(
   endpointUrl: string,
-  apiKey: string,
+  auth: string | RagAuthConfig,
   entry: KnowledgeEntry,
   fetchFn: typeof fetch = fetch
 ): Promise<{ skipped: boolean; chunkCount: number }> {
@@ -152,7 +169,7 @@ export async function indexEntryToRag(
     `${base}/index`,
     {
       method: 'POST',
-      headers: buildRagHeaders(apiKey),
+      headers: buildRagHeaders(auth),
       body: JSON.stringify({
         videoId: entry.videoId,
         title: entry.title,
@@ -167,14 +184,14 @@ export async function indexEntryToRag(
   const data = await parseJsonOrAccessError<{ skipped?: boolean; chunkCount?: number }>(
     res,
     '/index',
-    apiKey
+    authApiKey(auth)
   );
   return { skipped: Boolean(data.skipped), chunkCount: data.chunkCount ?? chunks.length };
 }
 
 export async function searchRag(
   endpointUrl: string,
-  apiKey: string,
+  auth: string | RagAuthConfig,
   query: string,
   filters: RagSearchFilters = {},
   topK = 10,
@@ -185,38 +202,38 @@ export async function searchRag(
     `${base}/search`,
     {
       method: 'POST',
-      headers: buildRagHeaders(apiKey),
+      headers: buildRagHeaders(auth),
       body: JSON.stringify({ query, topK, filters }),
     },
     8_000,
     fetchFn
   );
-  const data = await parseJsonOrAccessError<{ hits?: RagSearchHit[] }>(res, '/search', apiKey);
+  const data = await parseJsonOrAccessError<{ hits?: RagSearchHit[] }>(res, '/search', authApiKey(auth));
   return Array.isArray(data?.hits) ? data.hits : [];
 }
 
 export async function deleteVideoFromRag(
   endpointUrl: string,
-  apiKey: string,
+  auth: string | RagAuthConfig,
   videoId: string,
   fetchFn: typeof fetch = fetch
 ): Promise<void> {
   const base = validateBaseUrl(endpointUrl);
   const res = await fetchWithTimeout(
     `${base}/video/${encodeURIComponent(videoId)}`,
-    { method: 'DELETE', headers: buildRagHeaders(apiKey) },
+    { method: 'DELETE', headers: buildRagHeaders(auth) },
     8_000,
     fetchFn
   );
   if (!res.ok && res.status !== 404) {
-    const errText = scrubSecret(await res.text(), apiKey);
+    const errText = scrubSecret(await res.text(), authApiKey(auth));
     throw new Error(`RAG delete HTTP ${res.status}: ${errText.slice(0, 200)}`);
   }
 }
 
 export async function pushCloudSync(
   endpointUrl: string,
-  apiKey: string,
+  auth: string | RagAuthConfig,
   entries: KnowledgeEntry[],
   profile: Record<string, unknown>,
   fetchFn: typeof fetch = fetch
@@ -234,18 +251,18 @@ export async function pushCloudSync(
     `${base}/sync/push`,
     {
       method: 'POST',
-      headers: buildRagHeaders(apiKey),
+      headers: buildRagHeaders(auth),
       body: JSON.stringify({ entries: items, profile, backupToGithub: true }),
     },
     60_000,
     fetchFn
   );
-  return parseJsonOrAccessError<CloudSyncPushResponse>(res, '/sync/push', apiKey);
+  return parseJsonOrAccessError<CloudSyncPushResponse>(res, '/sync/push', authApiKey(auth));
 }
 
 export async function pullCloudSync(
   endpointUrl: string,
-  apiKey: string,
+  auth: string | RagAuthConfig,
   since = 0,
   fetchFn: typeof fetch = fetch
 ): Promise<CloudSyncPullResponse> {
@@ -253,11 +270,11 @@ export async function pullCloudSync(
   const q = since > 0 ? `?since=${Math.floor(since)}` : '';
   const res = await fetchWithTimeout(
     `${base}/sync/pull${q}`,
-    { method: 'GET', headers: buildRagHeaders(apiKey) },
+    { method: 'GET', headers: buildRagHeaders(auth) },
     20_000,
     fetchFn
   );
-  return parseJsonOrAccessError<CloudSyncPullResponse>(res, '/sync/pull', apiKey);
+  return parseJsonOrAccessError<CloudSyncPullResponse>(res, '/sync/pull', authApiKey(auth));
 }
 
 export function buildRagQuestionPrompt(question: string, hits: RagSearchHit[]): string {

@@ -210,7 +210,7 @@ function sanitizeSettingsPatch(partial: Partial<ExtensionSettings>): Partial<Ext
   if (out.apiProvider && !['openrouter', 'deepseek', 'gemini', 'openai', 'anthropic', 'custom'].includes(out.apiProvider)) {
     delete out.apiProvider;
   }
-  for (const k of ['apiKey', 'apiModel', 'customBaseUrl', 'githubToken', 'githubRepo', 'ragEndpointUrl', 'ragApiKey'] as const) {
+  for (const k of ['apiKey', 'apiModel', 'customBaseUrl', 'githubToken', 'githubRepo', 'ragEndpointUrl', 'ragApiKey', 'ragCfAccessClientId', 'ragCfAccessClientSecret'] as const) {
     if (typeof out[k] === 'string') out[k] = (out[k] as string).trim().slice(0, 500);
   }
   return out;
@@ -580,10 +580,18 @@ async function saveGithubSyncState(hashes: Record<string, string>) {
   });
 }
 
+function ragAuthFrom(settings: ExtensionSettings) {
+  return {
+    apiKey: settings.ragApiKey,
+    cfAccessClientId: settings.ragCfAccessClientId,
+    cfAccessClientSecret: settings.ragCfAccessClientSecret,
+  };
+}
+
 async function maybeAutoIndexRag(settings: ExtensionSettings, entry: KnowledgeEntry): Promise<void> {
   if (!settings.ragEnabled || !settings.ragAutoIndex || !settings.ragEndpointUrl.trim()) return;
   try {
-    const res = await indexEntryToRag(settings.ragEndpointUrl, settings.ragApiKey, entry);
+    const res = await indexEntryToRag(settings.ragEndpointUrl, ragAuthFrom(settings), entry);
     if (!res.skipped) {
       addActivityLog('ai', 'success', `RAG indexed ${res.chunkCount} chunks`, entry.videoId);
     }
@@ -595,7 +603,7 @@ async function maybeAutoIndexRag(settings: ExtensionSettings, entry: KnowledgeEn
 async function maybeDeleteFromRag(settings: ExtensionSettings, videoId: string): Promise<void> {
   if (!settings.ragEnabled || !settings.ragEndpointUrl.trim()) return;
   try {
-    await deleteVideoFromRag(settings.ragEndpointUrl, settings.ragApiKey, videoId);
+    await deleteVideoFromRag(settings.ragEndpointUrl, ragAuthFrom(settings), videoId);
   } catch {
     // Non-blocking cleanup
   }
@@ -1054,7 +1062,7 @@ async function handleMessage(
         try {
           const hits = await searchRag(
             settings.ragEndpointUrl,
-            settings.ragApiKey,
+            ragAuthFrom(settings),
             msg.question,
             {
               category: msg.categoryFilter,
@@ -1253,8 +1261,11 @@ async function handleMessage(
     case 'RAG_TEST_CONNECTION': {
       const settings = await loadSettings();
       const url = (msg.endpointUrl ?? settings.ragEndpointUrl).trim();
-      const key = (msg.apiKey ?? settings.ragApiKey).trim();
-      const health = await testRagConnection(url, key);
+      const health = await testRagConnection(url, {
+        apiKey: (msg.apiKey ?? settings.ragApiKey).trim(),
+        cfAccessClientId: (msg.cfAccessClientId ?? settings.ragCfAccessClientId).trim(),
+        cfAccessClientSecret: (msg.cfAccessClientSecret ?? settings.ragCfAccessClientSecret).trim(),
+      });
       return { ok: true, health };
     }
 
@@ -1268,7 +1279,7 @@ async function handleMessage(
       let skipped = 0;
       let totalChunks = 0;
       for (const entry of active) {
-        const res = await indexEntryToRag(settings.ragEndpointUrl, settings.ragApiKey, entry);
+        const res = await indexEntryToRag(settings.ragEndpointUrl, ragAuthFrom(settings), entry);
         if (res.skipped) skipped += 1;
         else indexed += 1;
         totalChunks += res.chunkCount;
@@ -1294,7 +1305,7 @@ async function handleMessage(
         kbCategories: settings.kbCategories,
         kbCategoryMeta: settings.kbCategoryMeta,
       };
-      const res = await pushCloudSync(settings.ragEndpointUrl, settings.ragApiKey, entries, profile);
+      const res = await pushCloudSync(settings.ragEndpointUrl, ragAuthFrom(settings), entries, profile);
       addActivityLog(
         'github',
         'success',
@@ -1309,7 +1320,7 @@ async function handleMessage(
         throw new Error('Configure your Cloudflare Sync + RAG URL in Settings first.');
       }
       const [remote, localEntries] = await Promise.all([
-        pullCloudSync(settings.ragEndpointUrl, settings.ragApiKey, 0),
+        pullCloudSync(settings.ragEndpointUrl, ragAuthFrom(settings), 0),
         getAllEntries(),
       ]);
       const localById = new Map(localEntries.map((e) => [e.videoId, e]));

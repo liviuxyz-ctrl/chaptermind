@@ -1587,6 +1587,10 @@ function renderSettingsTab() {
     settings.ragAutoIndex !== false;
   (document.getElementById('set-rag-url') as HTMLInputElement).value = settings.ragEndpointUrl ?? '';
   (document.getElementById('set-rag-key') as HTMLInputElement).value = settings.ragApiKey ?? '';
+  (document.getElementById('set-rag-cf-id') as HTMLInputElement).value =
+    settings.ragCfAccessClientId ?? '';
+  (document.getElementById('set-rag-cf-secret') as HTMLInputElement).value =
+    settings.ragCfAccessClientSecret ?? '';
   const cfReady = Boolean(settings.ragEnabled && settings.ragEndpointUrl?.trim());
   document.getElementById('cf-sync-push-btn')?.classList.toggle('hidden', !cfReady);
   document.getElementById('cf-sync-pull-btn')?.classList.toggle('hidden', !cfReady);
@@ -1760,6 +1764,10 @@ function collectSettingsFromForm(): Partial<ExtensionSettings> {
     ragAutoIndex: (document.getElementById('set-rag-autoindex') as HTMLInputElement).checked,
     ragEndpointUrl: (document.getElementById('set-rag-url') as HTMLInputElement).value.trim(),
     ragApiKey: (document.getElementById('set-rag-key') as HTMLInputElement).value.trim(),
+    ragCfAccessClientId: (document.getElementById('set-rag-cf-id') as HTMLInputElement).value.trim(),
+    ragCfAccessClientSecret: (
+      document.getElementById('set-rag-cf-secret') as HTMLInputElement
+    ).value.trim(),
     categoryRules,
   };
 }
@@ -2714,6 +2722,8 @@ function bindEvents() {
         type: 'RAG_TEST_CONNECTION',
         endpointUrl: partial.ragEndpointUrl,
         apiKey: partial.ragApiKey,
+        cfAccessClientId: partial.ragCfAccessClientId,
+        cfAccessClientSecret: partial.ragCfAccessClientSecret,
       });
       const h = res.health;
       setRagStatus(
