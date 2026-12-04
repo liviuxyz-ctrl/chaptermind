@@ -47,6 +47,7 @@ import {
   toggleChapterIgnore,
 } from '../shared/interests';
 import { parseGithubRepo } from '../shared/github-sync';
+import { estimateSpeakerPace, normalizePlaybackRate } from '../shared/pace';
 import {
   exportNonSensitiveSettings,
   exportSensitiveSettings,
@@ -267,6 +268,53 @@ async function resolveTargetYouTubeTabId(): Promise<number | null> {
   return null;
 }
 
+async function setVideoPlaybackRate(rate: number) {
+  const clamped = normalizePlaybackRate(rate);
+  const tabId = await resolveTargetYouTubeTabId();
+  if (!tabId) return;
+  try {
+    await sendTabMessage(tabId, { type: 'SET_PLAYBACK_RATE', rate: clamped });
+    if (videoState) videoState.playbackRate = clamped;
+    renderPaceBar();
+  } catch {
+    showBanner('Could not change playback speed on YouTube tab.', 'error');
+  }
+}
+
+function renderPaceBar() {
+  const badge = document.getElementById('pace-wpm-badge');
+  const autoBtn = document.getElementById('pace-auto-btn') as HTMLButtonElement | null;
+  const rateInput = document.getElementById('pace-rate-input') as HTMLInputElement | null;
+  if (!badge || !autoBtn || !rateInput) return;
+
+  const currentRate = normalizePlaybackRate(videoState?.playbackRate ?? 1);
+  if (document.activeElement !== rateInput) {
+    rateInput.value = currentRate.toFixed(2);
+  }
+
+  const pace = videoState
+    ? estimateSpeakerPace(videoState.transcript, videoState.sponsorSegments, settings.targetWpm ?? 185)
+    : null;
+
+  badge.classList.remove('is-slow', 'is-fast');
+  if (!pace) {
+    badge.textContent =
+      videoState?.transcriptStatus === 'loading' ? 'Pace: analyzing…' : 'Pace: no transcript';
+    autoBtn.textContent = '⚡ 1.50x';
+    autoBtn.title = 'Apply 1.50x speed (transcript needed for WPM estimate)';
+    return;
+  }
+
+  const ico = pace.label === 'Very Slow' || pace.label === 'Slow' ? '🐢' : pace.label === 'Fast' ? '🐇' : '🎙';
+  badge.textContent = `${ico} ${pace.wpm} WPM · ${pace.label}`;
+  badge.classList.toggle('is-slow', pace.label === 'Very Slow' || pace.label === 'Slow');
+  badge.classList.toggle('is-fast', pace.label === 'Fast');
+  badge.title = `${pace.wordCount} words in ${pace.spokenMinutes}m (sponsor-free) · Target: ${pace.targetWpm} WPM`;
+
+  autoBtn.textContent = `⚡ Auto ${pace.recommendedRate.toFixed(2)}x`;
+  autoBtn.title = `Set speed to ${pace.recommendedRate.toFixed(2)}x to reach ${pace.targetWpm} WPM`;
+}
+
 async function seekVideo(seconds: number) {
   const tabId = await resolveTargetYouTubeTabId();
   if (!tabId) {
@@ -302,6 +350,7 @@ function getWatchingRenderSignature(): string {
     (settings.topicsAllow ?? []).join(','),
     settings.autoSkipIgnoredChapters ? 1 : 0,
     settings.hideIgnoredChapters ? 1 : 0,
+    settings.targetWpm ?? 185,
     chapterSearch,
   ].join('|');
 }
@@ -322,6 +371,7 @@ function updateWatchingPlaybackOnly() {
     const id = (card as HTMLElement).dataset.chapterId;
     card.classList.toggle('active', Boolean(activeCh && id === activeCh.id));
   });
+  renderPaceBar();
 }
 
 function getMergedChapters() {
@@ -520,6 +570,8 @@ function renderWatchingTab() {
 
   const kbSaved = document.getElementById('kb-saved-badge') as HTMLElement;
   kbSaved.classList.toggle('hidden', !videoState.kbEntry);
+
+  renderPaceBar();
 
   const tldrWrap = document.getElementById('tldr-wrap');
   const tldrEl = document.getElementById('video-tldr') as HTMLElement;
@@ -1638,6 +1690,12 @@ function renderSettingsTab() {
     settings.inPageHudEnabled;
   (document.getElementById('set-shortcuts') as HTMLInputElement).checked =
     settings.shortcutsEnabled;
+  (document.getElementById('set-autopace-enabled') as HTMLInputElement).checked = Boolean(
+    settings.autoPaceEnabled
+  );
+  (document.getElementById('set-target-wpm') as HTMLInputElement).value = String(
+    settings.targetWpm ?? 185
+  );
 
   (document.getElementById('set-gh-repo') as HTMLInputElement).value = settings.githubRepo;
   (document.getElementById('set-gh-branch') as HTMLInputElement).value = settings.githubBranch;
@@ -1810,6 +1868,11 @@ function collectSettingsFromForm(): Partial<ExtensionSettings> {
     ).checked,
     inPageHudEnabled: (document.getElementById('set-inpage-hud') as HTMLInputElement).checked,
     shortcutsEnabled: (document.getElementById('set-shortcuts') as HTMLInputElement).checked,
+    autoPaceEnabled: (document.getElementById('set-autopace-enabled') as HTMLInputElement).checked,
+    targetWpm: Math.min(
+      280,
+      Math.max(120, Math.round(Number((document.getElementById('set-target-wpm') as HTMLInputElement).value) || 185))
+    ),
     autoSkipIgnoredChapters: (
       document.getElementById('set-autoskip-ignored') as HTMLInputElement
     ).checked,
@@ -2368,6 +2431,44 @@ function bindEvents() {
     if (!videoState) return;
     const target = getAdjacentChapter(getMergedChapters(), videoState.currentTimeSec, 'next');
     if (target) void seekVideo(target.startTime);
+  });
+
+  // Smart Pace & custom speed controls
+  document.getElementById('pace-auto-btn')?.addEventListener('click', () => {
+    if (!videoState) return;
+    const pace = estimateSpeakerPace(
+      videoState.transcript,
+      videoState.sponsorSegments,
+      settings.targetWpm ?? 185
+    );
+    const target = pace ? pace.recommendedRate : 1.5;
+    void setVideoPlaybackRate(target).then(() => {
+      showBanner(
+        pace
+          ? `Speaker is ${pace.wpm} WPM (${pace.label}) → set speed to ${target.toFixed(2)}x!`
+          : `Set playback speed to ${target.toFixed(2)}x.`,
+        'success'
+      );
+    });
+  });
+
+  document.getElementById('pace-dec-btn')?.addEventListener('click', () => {
+    const cur = normalizePlaybackRate(videoState?.playbackRate ?? 1);
+    void setVideoPlaybackRate(cur - 0.1);
+  });
+
+  document.getElementById('pace-inc-btn')?.addEventListener('click', () => {
+    const cur = normalizePlaybackRate(videoState?.playbackRate ?? 1);
+    void setVideoPlaybackRate(cur + 0.1);
+  });
+
+  document.getElementById('pace-reset-btn')?.addEventListener('click', () => {
+    void setVideoPlaybackRate(1.0);
+  });
+
+  document.getElementById('pace-rate-input')?.addEventListener('change', (e) => {
+    const val = Number((e.currentTarget as HTMLInputElement).value);
+    if (Number.isFinite(val)) void setVideoPlaybackRate(val);
   });
 
   document.getElementById('tldr-toggle-btn')?.addEventListener('click', (e) => {

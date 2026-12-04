@@ -207,6 +207,10 @@ function sanitizeSettingsPatch(partial: Partial<ExtensionSettings>): Partial<Ext
     const n = Math.floor(Number(out.openrouterPaidDailyCap));
     out.openrouterPaidDailyCap = Number.isFinite(n) ? Math.min(Math.max(n, 0), 10000) : 0;
   }
+  if (out.targetWpm !== undefined) {
+    const n = Math.round(Number(out.targetWpm));
+    out.targetWpm = Number.isFinite(n) ? Math.min(Math.max(n, 120), 280) : 185;
+  }
   if (out.apiProvider && !['openrouter', 'deepseek', 'gemini', 'openai', 'anthropic', 'custom'].includes(out.apiProvider)) {
     delete out.apiProvider;
   }

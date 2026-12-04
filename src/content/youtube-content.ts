@@ -11,6 +11,7 @@ import type {
 } from '../shared/types';
 import { extractYouTubeVideoId } from '../shared/youtube-url';
 import { DEFAULT_SETTINGS } from '../shared/types';
+import { estimateSpeakerPace, normalizePlaybackRate } from '../shared/pace';
 import {
   CATEGORY_COLORS,
   CATEGORY_LABELS,
@@ -106,6 +107,17 @@ function getAllSkipSegments(): SponsorSegment[] {
   return [...state.sponsorSegments, ...state.aiSponsors].sort(
     (a, b) => a.startTime - b.startTime
   );
+}
+
+function setPlaybackRate(rate: number) {
+  const clamped = normalizePlaybackRate(rate);
+  const video = getVideoElement();
+  if (video) {
+    video.playbackRate = clamped;
+  }
+  state.playbackRate = clamped;
+  renderInPageStrip();
+  broadcastStateToPanel(true);
 }
 
 function seekTo(seconds: number) {
@@ -299,6 +311,11 @@ function handlePlaybackTick() {
 
   state.currentTimeSec = video.currentTime;
   state.paused = video.paused;
+  if (Number.isFinite(video.playbackRate) && Math.abs((state.playbackRate ?? 1) - video.playbackRate) > 0.005) {
+    state.playbackRate = video.playbackRate;
+    renderInPageStrip();
+    broadcastStateToPanel(true);
+  }
 
   if (state.meta && (!state.meta.durationSec || state.meta.durationSec < video.duration)) {
     if (Number.isFinite(video.duration) && video.duration > 0) {
@@ -828,7 +845,36 @@ function renderInPageStrip() {
     renderInPageStrip();
   });
 
-  actions.append(prevBtn, nextBtn, autoSkipBtn, filtersBtn, panelBtn, collapseBtn);
+  const pace = estimateSpeakerPace(
+    state.transcript,
+    state.sponsorSegments,
+    settings.targetWpm ?? 185
+  );
+  const currentRate = normalizePlaybackRate(state.playbackRate ?? getVideoElement()?.playbackRate ?? 1);
+  const paceBtn = document.createElement('button');
+  paceBtn.type = 'button';
+  if (pace) {
+    const isApplied = Math.abs(currentRate - pace.recommendedRate) < 0.03 && pace.recommendedRate > 1;
+    paceBtn.className = `cm-btn ${isApplied ? 'cm-btn-on' : ''}`;
+    paceBtn.textContent =
+      pace.recommendedRate > 1
+        ? `${isApplied ? '⚡' : '🐢'} ${currentRate !== 1 ? `${currentRate}x` : `${pace.recommendedRate}x`}`
+        : `⚡ ${currentRate}x`;
+    paceBtn.title = `Speaker: ${pace.wpm} WPM (${pace.label}) · Target: ${pace.targetWpm} WPM → Recommended: ${pace.recommendedRate}x (click to toggle)`;
+    paceBtn.addEventListener('click', () => {
+      const target = isApplied ? 1.0 : pace.recommendedRate;
+      setPlaybackRate(target);
+    });
+  } else {
+    paceBtn.className = 'cm-btn';
+    paceBtn.textContent = `${currentRate}x`;
+    paceBtn.title = 'Click to toggle 1.5x / 1.0x (transcript needed for WPM estimate)';
+    paceBtn.addEventListener('click', () => {
+      setPlaybackRate(currentRate > 1.05 ? 1.0 : 1.5);
+    });
+  }
+
+  actions.append(prevBtn, nextBtn, paceBtn, autoSkipBtn, filtersBtn, panelBtn, collapseBtn);
   top.append(left, actions);
   bar.appendChild(top);
 
@@ -1116,6 +1162,17 @@ window.addEventListener('message', (event) => {
         maybeReportHeadlessCapture();
         return;
       }
+      if (settings.autoPaceEnabled && state.transcript.length >= 3) {
+        const pace = estimateSpeakerPace(
+          state.transcript,
+          state.sponsorSegments,
+          settings.targetWpm ?? 185
+        );
+        if (pace && pace.recommendedRate > 1) {
+          setPlaybackRate(pace.recommendedRate);
+          return;
+        }
+      }
       renderInPageStrip();
       broadcastStateToPanel(true);
     }
@@ -1145,8 +1202,15 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
     if (video) {
       state.currentTimeSec = video.currentTime;
       state.paused = video.paused;
+      state.playbackRate = normalizePlaybackRate(video.playbackRate || 1);
     }
     sendResponse({ state });
+    return false;
+  }
+
+  if (msg.type === 'SET_PLAYBACK_RATE') {
+    setPlaybackRate(msg.rate);
+    sendResponse({ ok: true, playbackRate: state.playbackRate });
     return false;
   }
 

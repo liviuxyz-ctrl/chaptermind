@@ -1,0 +1,85 @@
+import { describe, expect, it } from 'vitest';
+import { estimateSpeakerPace, normalizePlaybackRate } from '../src/shared/pace';
+import type { SponsorSegment, TranscriptCue } from '../src/shared/types';
+
+function makeTranscript(wordsPerCue: number, durationSecPerCue: number, count: number): TranscriptCue[] {
+  const text = Array.from({ length: wordsPerCue }, (_, i) => `word${i}`).join(' ');
+  return Array.from({ length: count }, (_, idx) => ({
+    startSec: idx * durationSecPerCue,
+    durationSec: durationSecPerCue,
+    text,
+  }));
+}
+
+describe('normalizePlaybackRate', () => {
+  it('rounds to 0.05x increments and clamps within bounds', () => {
+    expect(normalizePlaybackRate(1.37)).toBe(1.35);
+    expect(normalizePlaybackRate(1.38)).toBe(1.4);
+    expect(normalizePlaybackRate(0.1)).toBe(0.5);
+    expect(normalizePlaybackRate(5.0)).toBe(3.0);
+    expect(normalizePlaybackRate(Number.NaN)).toBe(1);
+  });
+});
+
+describe('estimateSpeakerPace', () => {
+  it('returns null for empty or too-short transcripts', () => {
+    expect(estimateSpeakerPace([])).toBeNull();
+    expect(estimateSpeakerPace(makeTranscript(5, 2, 2))).toBeNull();
+  });
+
+  it('detects a very slow speaker and recommends speeding up', () => {
+    // 5 words / 3s = 100 WPM; target 185 WPM => 1.85x
+    const cues = makeTranscript(5, 3, 10);
+    const est = estimateSpeakerPace(cues, [], 185);
+    expect(est).not.toBeNull();
+    expect(est!.wpm).toBe(100);
+    expect(est!.label).toBe('Very Slow');
+    expect(est!.recommendedRate).toBe(1.85);
+  });
+
+  it('never recommends slowing a fast speaker below 1.0x', () => {
+    // 10 words / 3s = 200 WPM; target 185 WPM => clamped to 1.0x
+    const cues = makeTranscript(10, 3, 10);
+    const est = estimateSpeakerPace(cues, [], 185);
+    expect(est).not.toBeNull();
+    expect(est!.wpm).toBe(200);
+    expect(est!.label).toBe('Fast');
+    expect(est!.recommendedRate).toBe(1);
+  });
+
+  it('strips sponsor segments before calculating WPM', () => {
+    // First 5 cues are a fast 240 WPM sponsor read (12 words / 3s),
+    // remaining 10 cues are a slow 100 WPM main talk (5 words / 3s).
+    const sponsorCues: TranscriptCue[] = Array.from({ length: 5 }, (_, i) => ({
+      startSec: i * 3,
+      durationSec: 3,
+      text: Array.from({ length: 12 }, (_, w) => `ad${w}`).join(' '),
+    }));
+    const talkCues: TranscriptCue[] = Array.from({ length: 10 }, (_, i) => ({
+      startSec: 15 + i * 3,
+      durationSec: 3,
+      text: Array.from({ length: 5 }, (_, w) => `talk${w}`).join(' '),
+    }));
+    const sponsor: SponsorSegment = {
+      uuid: 'sp-1',
+      category: 'sponsor',
+      actionType: 'skip',
+      startTime: 0,
+      endTime: 15,
+      source: 'sponsorblock',
+    };
+
+    const est = estimateSpeakerPace([...sponsorCues, ...talkCues], [sponsor], 185);
+    expect(est).not.toBeNull();
+    expect(est!.wpm).toBe(100);
+    expect(est!.label).toBe('Very Slow');
+  });
+
+  it('caps auto speed recommendation at maxAutoRate', () => {
+    // 3 words / 3s = 60 WPM; 185 / 60 = 3.08x => capped at 2.25x
+    const cues = makeTranscript(3, 3, 12);
+    const est = estimateSpeakerPace(cues, [], 185, 2.25);
+    expect(est).not.toBeNull();
+    expect(est!.recommendedRate).toBe(2.25);
+  });
+});

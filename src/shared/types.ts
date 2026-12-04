@@ -183,6 +183,10 @@ export interface ExtensionSettings {
   ragCfAccessClientId: string;
   ragCfAccessClientSecret: string;
   ragAutoIndex: boolean;
+  /** Target speaking pace (WPM) for Smart Pace speed estimation (default 185). */
+  targetWpm: number;
+  /** Automatically apply recommended playback speed when transcript loads. */
+  autoPaceEnabled: boolean;
 }
 
 export const DEFAULT_CATEGORY_RULES: Record<SponsorCategory, CategoryRule> = {
@@ -258,6 +262,8 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   ragCfAccessClientId: '',
   ragCfAccessClientSecret: '',
   ragAutoIndex: true,
+  targetWpm: 185,
+  autoPaceEnabled: false,
 };
 
 export interface BridgeTask {
@@ -280,6 +286,7 @@ export interface ActiveVideoState {
   meta: VideoMetadata | null;
   currentTimeSec: number;
   paused: boolean;
+  playbackRate?: number;
   youtubeChapters: Chapter[];
   sponsorSegments: SponsorSegment[];
   aiSponsors: SponsorSegment[];
@@ -392,6 +399,7 @@ export type RuntimeMessage =
   // Tab-targeted messages
   | { type: 'GET_ACTIVE_VIDEO_STATE' }
   | { type: 'SEEK_TO'; seconds: number }
+  | { type: 'SET_PLAYBACK_RATE'; rate: number }
   | { type: 'REFRESH_VIDEO' }
   | { type: 'APPLY_ANALYSIS'; entry: KnowledgeEntry }
   | { type: 'TOGGLE_SEGMENT_DISABLED'; uuid: string; disabled: boolean }

@@ -90,6 +90,32 @@
             </div>
             <div id="analyze-engine-hint" class="engine-hint"></div>
 
+            <!-- Smart Pace / Custom Speed Bar -->
+            <div id="pace-bar" class="pace-bar">
+              <div class="pace-left">
+                <span id="pace-wpm-badge" class="pace-badge" title="Estimated speaker pace from sponsor-free transcript">Pace: —</span>
+                <button id="pace-auto-btn" type="button" class="btn btn-xs pace-auto-btn" title="Calculate speaker WPM and set optimal playback speed">
+                  ⚡ Auto
+                </button>
+              </div>
+              <div class="pace-controls" aria-label="Custom playback speed">
+                <button id="pace-dec-btn" type="button" class="tool-btn pace-step-btn" title="Slower (-0.10x)">−</button>
+                <input
+                  id="pace-rate-input"
+                  class="pace-rate-input mono"
+                  type="number"
+                  min="0.5"
+                  max="3.0"
+                  step="0.05"
+                  value="1.00"
+                  title="Custom playback speed (0.5x – 3.0x)"
+                />
+                <span class="pace-x">x</span>
+                <button id="pace-inc-btn" type="button" class="tool-btn pace-step-btn" title="Faster (+0.10x)">+</button>
+                <button id="pace-reset-btn" type="button" class="tool-btn pace-step-btn" title="Reset to 1.0x">1x</button>
+              </div>
+            </div>
+
             <div id="manual-paste-box" class="manual-paste hidden">
               <textarea
                 id="manual-paste-input"
@@ -711,6 +737,14 @@
             <label class="toggle-row">
               <input type="checkbox" id="set-shortcuts" />
               <span>Keyboard shortcuts ([ / ] chapters, Alt+S skip, Alt+C toggle)</span>
+            </label>
+            <label class="toggle-row">
+              <input type="checkbox" id="set-autopace-enabled" />
+              <span>Auto-apply Smart Pace speed when transcript loads</span>
+            </label>
+            <label class="field field-inline">
+              <span>Smart Pace target WPM <small>(default 185)</small></span>
+              <input id="set-target-wpm" class="input input-sm num-input" type="number" min="120" max="280" step="5" />
             </label>
             <div id="category-rules-grid" class="rules-grid"></div>
           </div>

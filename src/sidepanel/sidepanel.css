@@ -1969,3 +1969,72 @@ textarea:focus,
   opacity: 0.5;
   cursor: wait;
 }
+
+/* Smart Pace / Custom Speed Bar */
+.pace-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 7px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  flex-wrap: wrap;
+}
+.pace-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.pace-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.pace-badge.is-slow {
+  color: #fde68a;
+}
+.pace-badge.is-fast {
+  color: #6ee7b7;
+}
+.pace-auto-btn {
+  border-color: rgba(16, 185, 129, 0.4);
+  background: rgba(16, 185, 129, 0.12);
+  color: #6ee7b7;
+}
+.pace-auto-btn:hover:not(:disabled) {
+  background: rgba(16, 185, 129, 0.22);
+}
+.pace-controls {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  overflow: hidden;
+}
+.pace-step-btn {
+  padding: 2px 6px;
+  font-size: 11px;
+}
+.pace-rate-input {
+  width: 44px;
+  background: transparent;
+  border: none;
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 700;
+  text-align: right;
+  padding: 2px 1px;
+}
+.pace-rate-input:focus {
+  outline: none;
+}
+.pace-x {
+  font-size: 10.5px;
+  color: var(--subtle);
+  padding-right: 4px;
+}
