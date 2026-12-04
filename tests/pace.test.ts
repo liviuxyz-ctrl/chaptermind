@@ -88,14 +88,35 @@ describe('estimateSpeakerPace', () => {
     expect(est!.recommendedRate).toBe(2.25);
   });
 
-  it('computes speaking efficiency and silent/non-speaking time', () => {
-    // 10 cues x 3s = 30s spoken inside a 60s total video => 50% talk, 30s silent
+  it('computes speaking efficiency and silent/non-speaking gaps', () => {
+    // 10 cues x 3s = 30s spoken inside a 60s total video => 50% talk, 30s silent + outro gap
     const cues = makeTranscript(6, 3, 10);
     const est = estimateSpeakerPace(cues, [], 185, 2.25, 60);
     expect(est).not.toBeNull();
     expect(est!.spokenSec).toBe(30);
     expect(est!.silentSec).toBe(30);
     expect(est!.speechEfficiencyPct).toBe(50);
+    expect(est!.silentGaps.some((g) => g.kind === 'outro' && g.durationSec >= 25)).toBe(true);
+  });
+
+  it('detects mid-video silent pauses and [Music] non-speech gaps', () => {
+    const cues: TranscriptCue[] = [
+      ...Array.from({ length: 6 }, (_, i) => ({
+        startSec: i * 3,
+        durationSec: 3,
+        text: 'one two three four five six',
+      })),
+      { startSec: 18, durationSec: 6, text: '[Music]' },
+      ...Array.from({ length: 6 }, (_, i) => ({
+        startSec: 28 + i * 3,
+        durationSec: 3,
+        text: 'one two three four five six',
+      })),
+    ];
+    const est = estimateSpeakerPace(cues, [], 185, 2.25, 50);
+    expect(est).not.toBeNull();
+    expect(est!.silentGaps.length).toBeGreaterThanOrEqual(1);
+    expect(est!.silentGaps[0]!.startSec).toBe(18);
   });
 });
 
@@ -120,7 +141,7 @@ describe('estimateLocalPace & stepDynamicPlaybackRate', () => {
     expect(atSlow!.wpm).toBe(100);
     expect(atSlow!.recommendedRate).toBe(1.85);
 
-    const atFast = estimateLocalPace(full, [], 80, 185);
+    const atFast = estimateLocalPace(full, [], 90, 185);
     expect(atFast).not.toBeNull();
     expect(atFast!.wpm).toBe(200);
     expect(atFast!.recommendedRate).toBe(1);

@@ -371,11 +371,37 @@ function renderPaceBar() {
       ? Math.round(globalPace.totalSec * (1 - 1 / globalPace.recommendedRate))
       : 0;
   badge.title = dynOn
-    ? `Live 30s section: ${displayPace.wpm} WPM (${displayPace.speechEfficiencyPct}% spoken) → ${displayPace.recommendedRate.toFixed(2)}x · Video: ${formatTimestamp(globalPace.spokenSec)} spoken / ${formatTimestamp(globalPace.totalSec)} total (${silentLabel})`
-    : `${globalPace.wordCount} words · ${formatTimestamp(globalPace.spokenSec)} spoken / ${formatTimestamp(globalPace.totalSec)} total (${globalPace.speechEfficiencyPct}% speech, ${silentLabel})${savedAtRecSec > 0 ? ` · Saves ~${formatTimestamp(savedAtRecSec)} at ${globalPace.recommendedRate.toFixed(2)}x` : ''}`;
+    ? `Live 60s section: ${displayPace.wpm} WPM (${displayPace.speechEfficiencyPct}% spoken) → ${displayPace.recommendedRate.toFixed(2)}x · Video: ${formatTimestamp(globalPace.spokenSec)} spoken / ${formatTimestamp(globalPace.totalSec)} total (${silentLabel}) · Click to show silent gaps`
+    : `${globalPace.wordCount} words · ${formatTimestamp(globalPace.spokenSec)} spoken / ${formatTimestamp(globalPace.totalSec)} total (${globalPace.speechEfficiencyPct}% speech, ${silentLabel})${savedAtRecSec > 0 ? ` · Saves ~${formatTimestamp(savedAtRecSec)} at ${globalPace.recommendedRate.toFixed(2)}x` : ''} · Click to show silent gaps`;
 
   autoBtn.textContent = `⚡ Auto ${globalPace.recommendedRate.toFixed(2)}x`;
   autoBtn.title = `Set fixed whole-video speed to ${globalPace.recommendedRate.toFixed(2)}x to reach ${globalPace.targetWpm} WPM`;
+
+  const gapsEl = document.getElementById('pace-gaps-list');
+  if (gapsEl) {
+    gapsEl.textContent = '';
+    if (globalPace.silentGaps.length === 0) {
+      const none = document.createElement('span');
+      none.className = 'muted-small';
+      none.textContent = 'No silent/non-speaking gaps ≥ 3s detected.';
+      gapsEl.appendChild(none);
+    } else {
+      const hdr = document.createElement('span');
+      hdr.className = 'muted-small';
+      hdr.textContent = `${globalPace.silentGaps.length} silent/non-speech gaps (click to jump):`;
+      gapsEl.appendChild(hdr);
+      for (const gap of globalPace.silentGaps.slice(0, 24)) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'pace-gap-chip mono';
+        const tag = gap.kind === 'non_speech' ? '🎵' : '🔇';
+        chip.textContent = `${tag} ${formatTimestamp(gap.startSec)} (${gap.durationSec}s)`;
+        chip.title = `${gap.kind}: ${formatTimestamp(gap.startSec)}–${formatTimestamp(gap.endSec)} (${gap.durationSec}s)`;
+        chip.addEventListener('click', () => void seekVideo(gap.startSec));
+        gapsEl.appendChild(chip);
+      }
+    }
+  }
 }
 
 async function seekVideo(seconds: number) {
@@ -2512,6 +2538,10 @@ function bindEvents() {
   });
 
   // Smart Pace & custom speed controls
+  document.getElementById('pace-wpm-badge')?.addEventListener('click', () => {
+    document.getElementById('pace-gaps-list')?.classList.toggle('hidden');
+  });
+
   document.getElementById('pace-auto-btn')?.addEventListener('click', () => {
     if (!videoState) return;
     const pace = estimateSpeakerPace(
@@ -2560,7 +2590,7 @@ function bindEvents() {
       renderPaceBar();
       showBanner(
         nextEnabled
-          ? 'Dynamic Pace ON — speed smoothly adapts per 30s section so fast parts are never over-sped.'
+          ? 'Dynamic Pace ON — speed smoothly adapts per 60s section so fast parts are never over-sped.'
           : 'Dynamic Pace OFF — keeping current playback speed fixed.',
         'info'
       );

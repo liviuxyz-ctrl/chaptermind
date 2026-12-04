@@ -960,7 +960,7 @@ function renderInPageStrip() {
     ? currentRate
     : (localPace?.recommendedRate ?? currentRate);
   dynBtn.textContent = `🌊 Dyn ${dynDisplayRate.toFixed(2)}x`;
-  dynBtn.title = 'Dynamic Pace: smoothly adapts speed per section (30s window) so fast parts are not over-sped';
+  dynBtn.title = 'Dynamic Pace: smoothly adapts speed per section (60s window) so fast parts are not over-sped';
   dynBtn.addEventListener('click', () => {
     const nextEnabled = !settings.dynamicPaceEnabled;
     settings = { ...settings, dynamicPaceEnabled: nextEnabled };

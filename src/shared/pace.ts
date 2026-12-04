@@ -1,6 +1,13 @@
 import type { SponsorSegment, TranscriptCue } from './types';
 import { stripSponsorSegmentsFromTranscript } from './sponsorblock';
 
+export interface SilentGap {
+  startSec: number;
+  endSec: number;
+  durationSec: number;
+  kind: 'pause' | 'non_speech' | 'intro' | 'outro';
+}
+
 export interface PaceEstimate {
   wpm: number;
   wordCount: number;
@@ -9,6 +16,7 @@ export interface PaceEstimate {
   silentSec: number;
   totalSec: number;
   speechEfficiencyPct: number;
+  silentGaps: SilentGap[];
   label: 'Very Slow' | 'Slow' | 'Normal' | 'Fast';
   recommendedRate: number;
   targetWpm: number;
@@ -46,17 +54,12 @@ export function estimateSpeakerPace(
   const cues = cleanedCues.length >= 3 ? cleanedCues : transcript;
   let wordCount = 0;
   let activeDurationSec = 0;
+  const rawGaps: SilentGap[] = [];
+  let firstSpokenStart: number | null = null;
+  let lastSpokenEnd = 0;
 
   for (let i = 0; i < cues.length; i++) {
     const cue = cues[i]!;
-    const words = cue.text
-      .replace(/\[[^\]]*\]/g, ' ') // ignore [Music], [Applause]
-      .trim()
-      .split(/\s+/)
-      .filter((w) => /[a-z0-9]/i.test(w));
-    if (words.length === 0) continue;
-    wordCount += words.length;
-
     const nextStart = cues[i + 1]?.startSec;
     const rawDur =
       cue.durationSec && cue.durationSec > 0
@@ -64,10 +67,58 @@ export function estimateSpeakerPace(
         : nextStart !== undefined
           ? Math.max(0.5, nextStart - cue.startSec)
           : 2.5;
-    // Cap individual cue duration at 12s so long silent pauses don't count as speaking
     const gapToNext = nextStart !== undefined ? Math.max(0.4, nextStart - cue.startSec) : rawDur;
+
+    const words = cue.text
+      .replace(/\[[^\]]*\]/g, ' ') // ignore [Music], [Applause]
+      .trim()
+      .split(/\s+/)
+      .filter((w) => /[a-z0-9]/i.test(w));
+
+    if (words.length === 0) {
+      const nonSpeechDur = Math.min(rawDur, gapToNext);
+      if (nonSpeechDur >= 2.0) {
+        rawGaps.push({
+          startSec: Math.round(cue.startSec),
+          endSec: Math.round(cue.startSec + nonSpeechDur),
+          durationSec: Math.round(nonSpeechDur),
+          kind: 'non_speech',
+        });
+      }
+      continue;
+    }
+
+    if (firstSpokenStart === null) {
+      firstSpokenStart = cue.startSec;
+      if (cue.startSec >= 3.0) {
+        rawGaps.push({
+          startSec: 0,
+          endSec: Math.round(cue.startSec),
+          durationSec: Math.round(cue.startSec),
+          kind: 'intro',
+        });
+      }
+    }
+
+    wordCount += words.length;
+
     const effectiveDur = Math.min(12, Math.max(0.4, Math.min(rawDur, gapToNext)));
     activeDurationSec += effectiveDur;
+
+    // YouTube auto-captions often stretch a short 3-word cue across a 7s pause.
+    // Use a realistic spoken duration cap when surfacing silent pauses.
+    const maxRealisticSpoken = Math.max(1.2, words.length * 0.65);
+    const spokenEnd = cue.startSec + Math.min(effectiveDur, maxRealisticSpoken);
+    lastSpokenEnd = Math.max(lastSpokenEnd, spokenEnd);
+
+    if (nextStart !== undefined && nextStart - spokenEnd >= 3.0) {
+      rawGaps.push({
+        startSec: Math.round(spokenEnd),
+        endSec: Math.round(nextStart),
+        durationSec: Math.round(nextStart - spokenEnd),
+        kind: 'pause',
+      });
+    }
   }
 
   if (wordCount < 25 || activeDurationSec < 15) return null;
@@ -80,6 +131,27 @@ export function estimateSpeakerPace(
   const totalSec = Math.round(
     totalDurationSec && totalDurationSec > activeDurationSec ? totalDurationSec : inferredTotal
   );
+  if (totalSec - lastSpokenEnd >= 3.0) {
+    rawGaps.push({
+      startSec: Math.round(lastSpokenEnd),
+      endSec: totalSec,
+      durationSec: Math.round(totalSec - lastSpokenEnd),
+      kind: 'outro',
+    });
+  }
+
+  // Merge adjacent gaps within 1.5s
+  const silentGaps: SilentGap[] = [];
+  for (const g of rawGaps.sort((a, b) => a.startSec - b.startSec)) {
+    const prev = silentGaps[silentGaps.length - 1];
+    if (prev && g.startSec <= prev.endSec + 1.5) {
+      prev.endSec = Math.max(prev.endSec, g.endSec);
+      prev.durationSec = Math.max(1, prev.endSec - prev.startSec);
+    } else if (g.durationSec >= 2) {
+      silentGaps.push({ ...g });
+    }
+  }
+
   const spokenSec = Math.round(Math.min(totalSec, activeDurationSec));
   const silentSec = Math.max(0, totalSec - spokenSec);
   const speechEfficiencyPct =
@@ -103,6 +175,7 @@ export function estimateSpeakerPace(
     silentSec,
     totalSec,
     speechEfficiencyPct,
+    silentGaps,
     label,
     recommendedRate,
     targetWpm: safeTarget,
@@ -111,8 +184,8 @@ export function estimateSpeakerPace(
 
 /**
  * Estimate speaker WPM in a local sliding window around `currentTimeSec`
- * (default: 10s behind + 20s ahead) so playback speed can adapt per section
- * without over-speeding fast portions of a slow video.
+ * (default: 20s behind + 40s ahead = 60s reference window) so playback speed
+ * adapts smoothly per section without over-reacting to single quick sentences.
  */
 export function estimateLocalPace(
   transcript: TranscriptCue[],
@@ -120,8 +193,8 @@ export function estimateLocalPace(
   currentTimeSec = 0,
   targetWpm = DEFAULT_TARGET_WPM,
   maxAutoRate = 2.25,
-  windowBehindSec = 10,
-  windowAheadSec = 20
+  windowBehindSec = 20,
+  windowAheadSec = 40
 ): PaceEstimate | null {
   if (!transcript || transcript.length < 3) return null;
 
@@ -193,6 +266,7 @@ export function estimateLocalPace(
         silentSec,
         totalSec: Math.round(windowSpanSec),
         speechEfficiencyPct,
+        silentGaps: [],
         label,
         recommendedRate,
         targetWpm: safeTarget,
