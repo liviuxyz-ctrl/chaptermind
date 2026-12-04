@@ -36,6 +36,7 @@ import {
   fetchOpenRouterKeyInfo,
   fetchOpenRouterModels,
   generatePkcePair,
+  isFreeModelId,
   nextUtcMidnight,
   rankFreeModels,
   recordRequest,
@@ -321,10 +322,15 @@ async function runAi(
   } catch {
     /* fall back to the conservative free-tier limit */
   }
-  const dailyLimit = effectiveDailyLimit(settings.openrouterDailyCap, keyInfo);
+  const isFreeRequest = settings.openrouterAutoFree || isFreeModelId(settings.apiModel);
+  const dailyLimit = isFreeRequest
+    ? effectiveDailyLimit(settings.openrouterDailyCap, keyInfo)
+    : settings.openrouterDailyCap > 0
+      ? settings.openrouterDailyCap
+      : Number.POSITIVE_INFINITY;
   const budget = checkBudget(usage, dailyLimit);
   if (!budget.ok) throw new Error(budget.reason);
-  if (budget.waitMs > 0) {
+  if (isFreeRequest && budget.waitMs > 0) {
     if (budget.waitMs > 30_000) {
       throw new Error(`Free models allow 20 requests/minute — try again in ${Math.ceil(budget.waitMs / 1000)}s.`);
     }

@@ -1511,7 +1511,7 @@ function applyProviderUi(provider: AiProviderId) {
   });
   const isOr = provider === 'openrouter';
   document.getElementById('openrouter-panel')?.classList.toggle('hidden', !isOr);
-  document.getElementById('model-field')?.classList.toggle('hidden', isOr);
+  syncOpenRouterModelField();
   document.getElementById('custom-url-field')?.classList.toggle('hidden', provider !== 'custom');
 
   const keyInput = document.getElementById('set-api-key') as HTMLInputElement;
@@ -1524,13 +1524,19 @@ function applyProviderUi(provider: AiProviderId) {
     link.textContent = provider === 'custom' ? 'Get Ollama ↗' : 'Get a key ↗';
   }
   const modelInput = document.getElementById('set-api-model') as HTMLInputElement;
-  modelInput.placeholder = meta.defaultModel;
+  modelInput.placeholder = isOr ? 'deepseek/deepseek-chat, anthropic/claude-sonnet-4, ...' : meta.defaultModel;
   updateKeyHint();
   if (isOr) {
     renderOpenRouterPanel();
     if (orModels.length === 0) void loadOpenRouterModels(false);
     void loadOpenRouterStatus(false);
   }
+}
+
+function syncOpenRouterModelField() {
+  const isOr = formProvider === 'openrouter';
+  const freeOnly = (document.getElementById('set-or-freeonly') as HTMLInputElement | null)?.checked ?? true;
+  document.getElementById('model-field')?.classList.toggle('hidden', isOr && freeOnly);
 }
 
 function updateKeyHint() {
@@ -1767,7 +1773,38 @@ function renderModelsList() {
     });
   }
 
-  if (!autoOn && selectedModel && selectedModel !== OPENROUTER_FREE_ROUTER && !orModels.some((m) => m.id === selectedModel)) {
+  if (!freeOnly) {
+    const paidPresets = [
+      { id: 'deepseek/deepseek-chat', title: 'DeepSeek V3 (Chat)', sub: 'deepseek/deepseek-chat' },
+      { id: 'google/gemini-2.5-flash', title: 'Gemini 2.5 Flash', sub: 'google/gemini-2.5-flash' },
+      { id: 'openai/gpt-4.1-mini', title: 'GPT-4.1 Mini', sub: 'openai/gpt-4.1-mini' },
+      { id: 'anthropic/claude-sonnet-4', title: 'Claude Sonnet 4', sub: 'anthropic/claude-sonnet-4' },
+    ];
+    for (const p of paidPresets) {
+      makeRow({
+        id: p.id,
+        title: p.title,
+        sub: p.sub,
+        badges: ['PAID'],
+        active: !autoOn && selectedModel === p.id,
+        onPick: () => void pickOpenRouterModel(p.id),
+      });
+    }
+  }
+
+  const paidPresetIds = new Set([
+    'deepseek/deepseek-chat',
+    'google/gemini-2.5-flash',
+    'openai/gpt-4.1-mini',
+    'anthropic/claude-sonnet-4',
+  ]);
+  if (
+    !autoOn &&
+    selectedModel &&
+    selectedModel !== OPENROUTER_FREE_ROUTER &&
+    !orModels.some((m) => m.id === selectedModel) &&
+    !( !freeOnly && paidPresetIds.has(selectedModel) )
+  ) {
     makeRow({
       id: selectedModel,
       title: shortModelName(selectedModel),
@@ -1793,6 +1830,7 @@ async function pickOpenRouterModel(modelId: string | null) {
         apiProvider: 'openrouter',
         apiKey: currentFormKey(),
         openrouterAutoFree: modelId === null,
+        openrouterFreeOnly: (document.getElementById('set-or-freeonly') as HTMLInputElement).checked,
         ...(modelId ? { apiModel: modelId } : {}),
       },
     });
@@ -2379,7 +2417,18 @@ function bindEvents() {
     }
     renderModelsList();
   });
-  document.getElementById('set-or-freeonly')?.addEventListener('change', () => renderModelsList());
+  document.getElementById('set-or-freeonly')?.addEventListener('change', () => {
+    syncOpenRouterModelField();
+    renderModelsList();
+  });
+
+  document.getElementById('set-api-model')?.addEventListener('input', () => {
+    if (formProvider === 'openrouter') {
+      const auto = document.getElementById('set-or-autofree') as HTMLInputElement | null;
+      if (auto?.checked) auto.checked = false;
+      renderModelsList();
+    }
+  });
 
   document.getElementById('or-oauth-connect-btn')?.addEventListener('click', async (e) => {
     const btn = e.currentTarget as HTMLButtonElement;
