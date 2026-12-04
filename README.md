@@ -151,7 +151,22 @@ Covers Gemini 5 rumors following Gemini 4 Neon, Z.ai's GLM 5.4 coding release, a
 ### Connect GitHub Sync in 3 Steps
 1. Create a GitHub repo for your notes (e.g. `your-username/chaptermind-kb`, private or public).
 2. Generate a [Fine-grained Personal Access Token](https://github.com/settings/personal-access-tokens/new) scoped to that single repo with **Contents: Read and write**.
-3. Open **ChapterMind → Settings → GitHub Knowledge Base Sync**, enter `owner/repo` + your token, click **Test Connection**, then use **`↑ Push`**, **`↓ Fetch`**, and **`Git ↗`** in the **Library** tab.
+3. Open **ChapterMind → Settings → GitHub Knowledge Base Sync**, enter `owner/repo` + your token, click **Test Git**, then use **`↑ Push`**, **`↓ Fetch`**, **`Git ↗`**, and the live **`✓ Synced / ↑ N unsynced`** status pill in the **Library** tab.
+
+- **Incremental Delta Push**: Compares SHA-256 `contentHash` against remote `index.json` so pushing 1 new video only uploads that video's JSON + Markdown (skipping unchanged videos).
+- **Full Profile Sync (`index.json` v2)**: Syncs hierarchical categories, custom icons/colors (`kbCategoryMeta`), tags, interests (`topicsIgnore`, `topicsCare`, `topicsAllow`), and Recycle Bin Trash state across browsers.
+
+---
+
+## ☁️ 1-Click Cloudflare Hybrid RAG ($0 Free Tier)
+
+Power **"Ask Your Library"** with hybrid **Dense `int8` Cosine + D1 FTS5 BM25 (Reciprocal Rank Fusion)** across verbatim sponsor-free transcripts, chapters, and summaries — running 100% on Cloudflare's free tier (D1 + Workers AI `@cf/baai/bge-base-en-v1.5`):
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/liviuxyz-ctrl/chaptermind/tree/main/cloudflare-rag)
+
+- **Worker & Schema**: See [`cloudflare-rag/`](cloudflare-rag/README.md) (`wrangler.jsonc`, `schema.sql`, timing-safe Bearer auth, `/health`, `/index`, `/search`, `/video/:id`).
+- **Zero-Click GitHub Action**: Copy [`cloudflare-rag/kb-repo-sync.yml`](cloudflare-rag/kb-repo-sync.yml) into your KB repo so any push (even Obsidian edits) automatically updates your D1 index.
+- **Graceful Fallback**: If your RAG node is offline or unconfigured, **Ask Your Library** automatically falls back to built-in local keyword search.
 
 ---
 

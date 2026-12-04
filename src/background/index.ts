@@ -63,12 +63,21 @@ import {
   pushKnowledgeBaseToGithub,
   testGithubConnection,
 } from '../shared/github-sync';
+import { computeEntryContentHash } from '../shared/chunker';
+import {
+  buildRagQuestionPrompt,
+  deleteVideoFromRag,
+  indexEntryToRag,
+  searchRag,
+  testRagConnection,
+} from '../shared/rag-client';
 
 const SETTINGS_STORAGE_KEY = 'chaptermind_settings';
 const BRIDGE_TASK_KEY = 'chaptermind_bridge_task';
 const ACTIVITY_LOGS_KEY = 'chaptermind_activity_logs_v1';
 const OR_USAGE_KEY = 'chaptermind_or_usage';
 const OR_MODELS_KEY = 'chaptermind_or_free_models';
+const GH_SYNC_STATE_KEY = 'chaptermind_gh_sync_state';
 const OR_MODELS_TTL_MS = 6 * 60 * 60 * 1000;
 const OR_KEYINFO_TTL_MS = 10 * 60 * 1000;
 const EXTENSION_ORIGIN = chrome.runtime.getURL('');
@@ -199,7 +208,7 @@ function sanitizeSettingsPatch(partial: Partial<ExtensionSettings>): Partial<Ext
   if (out.apiProvider && !['openrouter', 'deepseek', 'gemini', 'openai', 'anthropic', 'custom'].includes(out.apiProvider)) {
     delete out.apiProvider;
   }
-  for (const k of ['apiKey', 'apiModel', 'customBaseUrl', 'githubToken', 'githubRepo'] as const) {
+  for (const k of ['apiKey', 'apiModel', 'customBaseUrl', 'githubToken', 'githubRepo', 'ragEndpointUrl', 'ragApiKey'] as const) {
     if (typeof out[k] === 'string') out[k] = (out[k] as string).trim().slice(0, 500);
   }
   return out;
@@ -549,6 +558,47 @@ function enqueueGithubTask<T>(fn: () => Promise<T>): Promise<T> {
   return next;
 }
 
+interface GithubSyncState {
+  lastSyncedAt: number;
+  hashes: Record<string, string>;
+}
+
+async function loadGithubSyncState(): Promise<GithubSyncState> {
+  const stored = await chrome.storage.local.get(GH_SYNC_STATE_KEY);
+  const raw = stored[GH_SYNC_STATE_KEY] as Partial<GithubSyncState> | undefined;
+  return {
+    lastSyncedAt: typeof raw?.lastSyncedAt === 'number' ? raw.lastSyncedAt : 0,
+    hashes: raw?.hashes && typeof raw.hashes === 'object' ? raw.hashes : {},
+  };
+}
+
+async function saveGithubSyncState(hashes: Record<string, string>) {
+  await chrome.storage.local.set({
+    [GH_SYNC_STATE_KEY]: { lastSyncedAt: Date.now(), hashes },
+  });
+}
+
+async function maybeAutoIndexRag(settings: ExtensionSettings, entry: KnowledgeEntry): Promise<void> {
+  if (!settings.ragEnabled || !settings.ragAutoIndex || !settings.ragEndpointUrl.trim()) return;
+  try {
+    const res = await indexEntryToRag(settings.ragEndpointUrl, settings.ragApiKey, entry);
+    if (!res.skipped) {
+      addActivityLog('ai', 'success', `RAG indexed ${res.chunkCount} chunks`, entry.videoId);
+    }
+  } catch (err) {
+    addActivityLog('ai', 'warn', `RAG index skipped: ${err instanceof Error ? err.message : String(err)}`, entry.videoId);
+  }
+}
+
+async function maybeDeleteFromRag(settings: ExtensionSettings, videoId: string): Promise<void> {
+  if (!settings.ragEnabled || !settings.ragEndpointUrl.trim()) return;
+  try {
+    await deleteVideoFromRag(settings.ragEndpointUrl, settings.ragApiKey, videoId);
+  } catch {
+    // Non-blocking cleanup
+  }
+}
+
 async function maybeAutoPushGithub(settings: ExtensionSettings): Promise<void> {
   if (!settings.githubAutoPush || !settings.githubRepo.trim() || !settings.githubToken.trim()) {
     return;
@@ -568,11 +618,20 @@ async function maybeAutoPushGithub(settings: ExtensionSettings): Promise<void> {
       }
       const allEntries = await getAllEntries();
       addActivityLog('github', 'info', `Auto-pushing KB (${allEntries.filter((e) => !e.trashedAt).length} active)...`);
-      const res = await pushKnowledgeBaseToGithub(latestSettings, allEntries);
+      let res;
+      try {
+        res = await pushKnowledgeBaseToGithub(latestSettings, allEntries);
+      } catch (firstErr) {
+        // 1 automatic retry after 2s for transient network/GitHub blips
+        await new Promise((r) => setTimeout(r, 2000));
+        res = await pushKnowledgeBaseToGithub(latestSettings, allEntries);
+        if (!res) throw firstErr;
+      }
+      await saveGithubSyncState(res.syncedHashes);
       addActivityLog(
         'github',
         'success',
-        `Auto-push done: ${res.pushedFiles} pushed, ${res.skippedFiles} unchanged`
+        `Auto-push done: ${res.pushedFiles} pushed, ${res.deltaSkippedVideos} delta-skipped`
       );
     });
   } finally {
@@ -664,6 +723,8 @@ async function handleMessage(
         updatedAt: Date.now(),
       };
       await putEntry(updated);
+      const settings = await loadSettings();
+      void maybeAutoIndexRag(settings, updated);
       return { ok: true, entry: updated };
     }
 
@@ -679,6 +740,8 @@ async function handleMessage(
         updatedAt: Date.now(),
       };
       await putEntry(updated);
+      const settings = await loadSettings();
+      void maybeAutoIndexRag(settings, updated);
       return { ok: true, entry: updated };
     }
 
@@ -686,14 +749,17 @@ async function handleMessage(
       const category = normalizeCategoryPath(msg.category);
       let updatedCount = 0;
       const now = Date.now();
+      const settings = await loadSettings();
       for (const vid of msg.videoIds ?? []) {
         const entry = await getEntry(vid);
         if (!entry) continue;
-        await putEntry({
+        const updated = {
           ...entry,
           category: category || undefined,
           updatedAt: now,
-        });
+        };
+        await putEntry(updated);
+        void maybeAutoIndexRag(settings, updated);
         updatedCount += 1;
       }
       return { ok: true, updatedCount };
@@ -709,6 +775,8 @@ async function handleMessage(
       };
       await putEntry(updated);
       await broadcastQueueUpdated();
+      const settings = await loadSettings();
+      void maybeDeleteFromRag(settings, msg.videoId);
       return { ok: true, entry: updated };
     }
 
@@ -805,6 +873,7 @@ async function handleMessage(
           `Saved ${entry.chapters.length} ch, ${entry.entities.length} ent in ${elapsedSec}s`,
           msg.meta.videoId
         );
+        void maybeAutoIndexRag(settings, entry);
         void maybeAutoPushGithub(settings).catch((err) => {
           addActivityLog('github', 'warn', err instanceof Error ? err.message : String(err));
         });
@@ -974,11 +1043,53 @@ async function handleMessage(
       if (allEntries.length === 0) {
         throw new Error('Your Knowledge Base is empty. Save at least one video first.');
       }
-      const ranked = searchKnowledgeBase(allEntries, msg.question).slice(0, 6);
-      const entries = ranked.length > 0 ? ranked.map((r) => r.entry) : allEntries.slice(0, 5);
-      const prompt = buildKbQuestionPrompt(msg.question, entries);
+
+      let prompt = '';
+      let entries: KnowledgeEntry[] = [];
+      let ragUsed = false;
+
+      if (settings.ragEnabled && settings.ragEndpointUrl.trim()) {
+        try {
+          const hits = await searchRag(
+            settings.ragEndpointUrl,
+            settings.ragApiKey,
+            msg.question,
+            {
+              category: msg.categoryFilter,
+              tag: msg.tagFilter,
+              entityType: msg.entityTypeFilter,
+            },
+            10
+          );
+          if (hits.length > 0) {
+            prompt = buildRagQuestionPrompt(msg.question, hits);
+            const hitIds = new Set(hits.map((h) => h.chunk.videoId));
+            entries = allEntries.filter((e) => hitIds.has(e.videoId));
+            ragUsed = true;
+          }
+        } catch (err) {
+          addActivityLog(
+            'ai',
+            'warn',
+            `RAG search fallback to local: ${err instanceof Error ? err.message : String(err)}`
+          );
+        }
+      }
+
+      if (!prompt) {
+        const ranked = searchKnowledgeBase(
+          allEntries,
+          msg.question,
+          msg.entityTypeFilter ?? 'all',
+          msg.categoryFilter ?? 'all',
+          msg.tagFilter ?? 'all'
+        ).slice(0, 6);
+        entries = ranked.length > 0 ? ranked.map((r) => r.entry) : allEntries.slice(0, 5);
+        prompt = buildKbQuestionPrompt(msg.question, entries);
+      }
+
       const { text: answer } = await runAi(settings, prompt, false);
-      return { ok: true, answer, entries };
+      return { ok: true, answer, entries, ragUsed };
     }
 
     case 'TEST_API_CONNECTION': {
@@ -1037,11 +1148,14 @@ async function handleMessage(
         const entries = await getAllEntries();
         addActivityLog('github', 'info', 'Manual Push All started...');
         try {
-          const res = await pushKnowledgeBaseToGithub(settings, entries);
+          const res = await pushKnowledgeBaseToGithub(settings, entries, fetch, {
+            forceFull: Boolean(msg.forceFull),
+          });
+          await saveGithubSyncState(res.syncedHashes);
           addActivityLog(
             'github',
             'success',
-            `Manual Push done: ${res.pushedFiles} pushed, ${res.skippedFiles} skipped`
+            `Manual Push done: ${res.pushedFiles} pushed, ${res.deltaSkippedVideos} delta-skipped`
           );
           return res;
         } catch (err) {
@@ -1061,6 +1175,16 @@ async function handleMessage(
         for (const entry of result.entriesToSave) {
           await putEntry(entry);
         }
+        // Sync remote Trash state
+        if (result.remoteTrashed?.length) {
+          for (const t of result.remoteTrashed) {
+            const local = await getEntry(t.videoId);
+            if (local && !local.trashedAt && t.trashedAt > (local.updatedAt ?? 0)) {
+              await putEntry({ ...local, trashedAt: t.trashedAt, updatedAt: t.trashedAt });
+            }
+          }
+        }
+        // Sync full profile: interests + categories + category icons/colors
         if (result.remoteInterests) {
           const mergedIgnore = Array.from(
             new Set([...settings.topicsIgnore, ...(result.remoteInterests.topicsIgnore ?? [])])
@@ -1068,8 +1192,25 @@ async function handleMessage(
           const mergedCare = Array.from(
             new Set([...settings.topicsCare, ...(result.remoteInterests.topicsCare ?? [])])
           );
-          await saveSettings({ topicsIgnore: mergedIgnore, topicsCare: mergedCare });
+          const mergedAllow = Array.from(
+            new Set([...settings.topicsAllow, ...(result.remoteInterests.topicsAllow ?? [])])
+          );
+          const mergedCats = Array.from(
+            new Set([...settings.kbCategories, ...(result.remoteInterests.kbCategories ?? [])])
+          );
+          const mergedMeta = {
+            ...(result.remoteInterests.kbCategoryMeta ?? {}),
+            ...(settings.kbCategoryMeta ?? {}),
+          };
+          await saveSettings({
+            topicsIgnore: mergedIgnore,
+            topicsCare: mergedCare,
+            topicsAllow: mergedAllow,
+            kbCategories: mergedCats,
+            kbCategoryMeta: mergedMeta,
+          });
         }
+        await saveGithubSyncState(result.syncedHashes);
         addActivityLog(
           'github',
           'success',
@@ -1084,6 +1225,58 @@ async function handleMessage(
         addActivityLog('github', 'error', err instanceof Error ? err.message : String(err));
         throw err;
       }
+    }
+
+    case 'GITHUB_SYNC_STATUS': {
+      const settings = await loadSettings();
+      const configured = Boolean(settings.githubRepo.trim() && settings.githubToken.trim());
+      if (!configured) {
+        return { ok: true, configured: false, unsyncedCount: 0, lastSyncedAt: 0 };
+      }
+      const [syncState, allEntries] = await Promise.all([loadGithubSyncState(), getAllEntries()]);
+      const active = getActiveEntries(allEntries);
+      let unsyncedCount = 0;
+      for (const e of active) {
+        const h = await computeEntryContentHash(e);
+        if (syncState.hashes[e.videoId] !== h) unsyncedCount += 1;
+      }
+      return {
+        ok: true,
+        configured: true,
+        unsyncedCount,
+        lastSyncedAt: syncState.lastSyncedAt,
+      };
+    }
+
+    case 'RAG_TEST_CONNECTION': {
+      const settings = await loadSettings();
+      const url = (msg.endpointUrl ?? settings.ragEndpointUrl).trim();
+      const key = (msg.apiKey ?? settings.ragApiKey).trim();
+      const health = await testRagConnection(url, key);
+      return { ok: true, health };
+    }
+
+    case 'RAG_INDEX_ALL': {
+      const settings = await loadSettings();
+      if (!settings.ragEndpointUrl.trim()) {
+        throw new Error('Configure a RAG Endpoint URL in Settings → Semantic RAG first.');
+      }
+      const active = getActiveEntries(await getAllEntries());
+      let indexed = 0;
+      let skipped = 0;
+      let totalChunks = 0;
+      for (const entry of active) {
+        const res = await indexEntryToRag(settings.ragEndpointUrl, settings.ragApiKey, entry);
+        if (res.skipped) skipped += 1;
+        else indexed += 1;
+        totalChunks += res.chunkCount;
+      }
+      addActivityLog(
+        'ai',
+        'success',
+        `RAG indexed ${indexed} video(s) (${skipped} unchanged, ${totalChunks} chunks)`
+      );
+      return { ok: true, indexed, skipped, totalChunks, totalVideos: active.length };
     }
 
     case 'OPEN_SIDEPANEL': {

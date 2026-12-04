@@ -177,6 +177,10 @@ export interface ExtensionSettings {
   kbCategories: string[];
   kbCategoryMeta: Record<string, CategoryStyle>;
   trashRetentionDays: number;
+  ragEnabled: boolean;
+  ragEndpointUrl: string;
+  ragApiKey: string;
+  ragAutoIndex: boolean;
 }
 
 export const DEFAULT_CATEGORY_RULES: Record<SponsorCategory, CategoryRule> = {
@@ -246,6 +250,10 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
     Personal: { icon: '🌿', color: '#f59e0b' },
   },
   trashRetentionDays: 30,
+  ragEnabled: false,
+  ragEndpointUrl: '',
+  ragApiKey: '',
+  ragAutoIndex: true,
 };
 
 export interface BridgeTask {
@@ -310,6 +318,9 @@ export type RuntimeMessage =
       sponsorSegments?: SponsorSegment[];
       question?: string;
       tabId?: number;
+      categoryFilter?: string;
+      tagFilter?: string;
+      entityTypeFilter?: string;
     }
   | {
       type: 'PARSE_MANUAL_ANALYSIS';
@@ -322,14 +333,23 @@ export type RuntimeMessage =
   | { type: 'GET_BRIDGE_TASK'; provider?: SubscriptionProvider }
   | { type: 'CLEAR_BRIDGE_TASK'; provider?: SubscriptionProvider }
   | { type: 'IMPORT_BRIDGE_RESPONSE'; taskId: string; rawText: string }
-  | { type: 'ASK_KB_API'; question: string }
+  | {
+      type: 'ASK_KB_API';
+      question: string;
+      categoryFilter?: string;
+      tagFilter?: string;
+      entityTypeFilter?: string;
+    }
   | { type: 'TEST_API_CONNECTION'; settings?: ExtensionSettings }
   | { type: 'OPENROUTER_MODELS'; forceRefresh?: boolean }
   | { type: 'OPENROUTER_STATUS'; apiKey?: string; forceRefresh?: boolean }
   | { type: 'OPENROUTER_OAUTH_CONNECT' }
   | { type: 'GITHUB_TEST_CONNECTION'; settings?: ExtensionSettings }
-  | { type: 'GITHUB_PUSH_ALL' }
+  | { type: 'GITHUB_PUSH_ALL'; forceFull?: boolean }
   | { type: 'GITHUB_FETCH_ALL' }
+  | { type: 'GITHUB_SYNC_STATUS' }
+  | { type: 'RAG_TEST_CONNECTION'; endpointUrl?: string; apiKey?: string }
+  | { type: 'RAG_INDEX_ALL' }
   | { type: 'OPEN_SIDEPANEL' }
   | { type: 'QUEUE_ADD'; urlOrId: string; title?: string; channelName?: string }
   | {
@@ -375,7 +395,7 @@ export type RuntimeMessage =
 
 /** Returns a copy of settings with every secret blanked — safe to hand to content scripts. */
 export function redactSecrets(settings: ExtensionSettings): ExtensionSettings {
-  return { ...settings, apiKey: '', githubToken: '', providerKeys: {} };
+  return { ...settings, apiKey: '', githubToken: '', providerKeys: {}, ragApiKey: '' };
 }
 
 export type LogLevel = 'info' | 'warn' | 'error' | 'success';

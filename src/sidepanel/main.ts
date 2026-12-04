@@ -1580,6 +1580,13 @@ function renderSettingsTab() {
   (document.getElementById('set-gh-token') as HTMLInputElement).value = settings.githubToken;
   (document.getElementById('set-gh-autopush') as HTMLInputElement).checked =
     settings.githubAutoPush;
+  (document.getElementById('set-rag-enabled') as HTMLInputElement).checked = Boolean(
+    settings.ragEnabled
+  );
+  (document.getElementById('set-rag-autoindex') as HTMLInputElement).checked =
+    settings.ragAutoIndex !== false;
+  (document.getElementById('set-rag-url') as HTMLInputElement).value = settings.ragEndpointUrl ?? '';
+  (document.getElementById('set-rag-key') as HTMLInputElement).value = settings.ragApiKey ?? '';
 
   renderSettingsInterestChips();
   renderInterestFilterBar();
@@ -1615,11 +1622,42 @@ function renderSettingsTab() {
   }
 }
 
+async function refreshGithubSyncPill() {
+  const pill = document.getElementById('git-sync-pill');
+  if (!pill) return;
+  try {
+    const res = await sendMessage<{
+      configured: boolean;
+      unsyncedCount: number;
+      lastSyncedAt: number;
+    }>({ type: 'GITHUB_SYNC_STATUS' });
+    if (!res.configured) {
+      pill.classList.add('hidden');
+      return;
+    }
+    pill.classList.remove('hidden');
+    if (res.unsyncedCount > 0) {
+      pill.classList.add('unsynced');
+      pill.textContent = `↑ ${res.unsyncedCount} unsynced`;
+      pill.title = `${res.unsyncedCount} video(s) changed since last push — click to push now`;
+    } else {
+      pill.classList.remove('unsynced');
+      pill.textContent = '✓ Synced';
+      pill.title = res.lastSyncedAt
+        ? `Last synced at ${new Date(res.lastSyncedAt).toLocaleTimeString()}`
+        : 'All videos synced with GitHub';
+    }
+  } catch {
+    pill.classList.add('hidden');
+  }
+}
+
 async function loadKb() {
   const res = await sendMessage<{ entries: KnowledgeEntry[] }>({ type: 'KB_LIST' });
   kbEntries = res.entries ?? [];
   renderKbTab();
   renderOpenTabsBar();
+  void refreshGithubSyncPill();
 }
 
 async function syncActiveYouTubeTab() {
@@ -1715,6 +1753,10 @@ function collectSettingsFromForm(): Partial<ExtensionSettings> {
       'knowledge-base',
     githubToken: (document.getElementById('set-gh-token') as HTMLInputElement).value.trim(),
     githubAutoPush: (document.getElementById('set-gh-autopush') as HTMLInputElement).checked,
+    ragEnabled: (document.getElementById('set-rag-enabled') as HTMLInputElement).checked,
+    ragAutoIndex: (document.getElementById('set-rag-autoindex') as HTMLInputElement).checked,
+    ragEndpointUrl: (document.getElementById('set-rag-url') as HTMLInputElement).value.trim(),
+    ragApiKey: (document.getElementById('set-rag-key') as HTMLInputElement).value.trim(),
     categoryRules,
   };
 }
@@ -2469,10 +2511,21 @@ function bindEvents() {
     btn.disabled = true;
     const ansBox = document.getElementById('kb-answer-box') as HTMLElement;
     ansBox.classList.remove('hidden');
-    ansBox.textContent = 'Searching Knowledge Base & querying AI API...';
+    ansBox.textContent = settings.ragEnabled
+      ? 'Searching Hybrid RAG index & querying AI...'
+      : 'Searching Knowledge Base & querying AI API...';
     try {
-      const res = await sendMessage<{ answer: string }>({ type: 'ASK_KB_API', question: q });
+      const res = await sendMessage<{ answer: string; ragUsed?: boolean }>({
+        type: 'ASK_KB_API',
+        question: q,
+        categoryFilter: kbCategoryFilter,
+        tagFilter: kbTagFilter,
+        entityTypeFilter: kbEntityFilter,
+      });
       ansBox.textContent = res.answer;
+      if (res.ragUsed) {
+        showBanner('Answered using Hybrid Semantic RAG (D1 FTS5 + vectors)!', 'success');
+      }
     } catch (err) {
       ansBox.textContent = err instanceof Error ? err.message : 'Query failed';
     } finally {
@@ -2514,14 +2567,103 @@ function bindEvents() {
       const res = await sendMessage<{
         pushedFiles: number;
         skippedFiles: number;
+        deltaSkippedVideos?: number;
         videoCount: number;
       }>({ type: 'GITHUB_PUSH_ALL' });
+      const deltaMsg = res.deltaSkippedVideos ? `, ${res.deltaSkippedVideos} delta-skipped` : '';
       showBanner(
-        `Synced ${res.videoCount} video(s) to GitHub (${res.pushedFiles} updated, ${res.skippedFiles} unchanged).`,
+        `Synced ${res.videoCount} video(s) to GitHub (${res.pushedFiles} updated${deltaMsg}).`,
+        'success'
+      );
+      void refreshGithubSyncPill();
+    } catch (err) {
+      showBanner(err instanceof Error ? err.message : 'GitHub push failed', 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  document.getElementById('git-sync-pill')?.addEventListener('click', () => {
+    (document.getElementById('git-push-btn') as HTMLButtonElement | null)?.click();
+  });
+
+  // Semantic RAG Settings
+  document.getElementById('toggle-rag-key-btn')?.addEventListener('click', (e) => {
+    const input = document.getElementById('set-rag-key') as HTMLInputElement | null;
+    const btn = e.currentTarget as HTMLButtonElement;
+    if (!input) return;
+    const revealing = input.type === 'password';
+    input.type = revealing ? 'text' : 'password';
+    btn.textContent = revealing ? 'Hide' : 'Show';
+  });
+
+  document.getElementById('deploy-cf-rag-link')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    const href = (e.currentTarget as HTMLAnchorElement).href;
+    if (/^https:\/\//.test(href)) void chrome.tabs.create({ url: href });
+  });
+
+  document.getElementById('save-rag-settings-btn')?.addEventListener('click', async () => {
+    const partial = collectSettingsFromForm();
+    if (partial.ragEndpointUrl) {
+      if (!(await ensureCustomHostPermission(partial.ragEndpointUrl))) {
+        showBanner('Permission to reach that RAG server was not granted.', 'error');
+        return;
+      }
+    }
+    const res = await sendMessage<{ settings: ExtensionSettings }>({
+      type: 'SETTINGS_SAVE',
+      settings: partial,
+    });
+    settings = res.settings;
+    showBanner('Semantic RAG settings saved!', 'success');
+  });
+
+  document.getElementById('rag-test-btn')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget as HTMLButtonElement;
+    btn.disabled = true;
+    const partial = collectSettingsFromForm();
+    showBanner('Testing Semantic RAG endpoint (/health)...', 'info');
+    try {
+      if (partial.ragEndpointUrl) {
+        await ensureCustomHostPermission(partial.ragEndpointUrl);
+      }
+      const res = await sendMessage<{
+        health: { backend: string; embeddingModel: string; dims: number; chunkCount: number; videoCount?: number };
+      }>({
+        type: 'RAG_TEST_CONNECTION',
+        endpointUrl: partial.ragEndpointUrl,
+        apiKey: partial.ragApiKey,
+      });
+      const h = res.health;
+      showBanner(
+        `RAG connected! ${h.backend} · ${h.embeddingModel} (${h.dims}d) · ${h.chunkCount} chunks`,
         'success'
       );
     } catch (err) {
-      showBanner(err instanceof Error ? err.message : 'GitHub push failed', 'error');
+      showBanner(err instanceof Error ? err.message : 'RAG connection failed', 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  document.getElementById('rag-index-all-btn')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget as HTMLButtonElement;
+    btn.disabled = true;
+    showBanner('Indexing Library videos into Semantic RAG...', 'info');
+    try {
+      const res = await sendMessage<{
+        indexed: number;
+        skipped: number;
+        totalChunks: number;
+        totalVideos: number;
+      }>({ type: 'RAG_INDEX_ALL' });
+      showBanner(
+        `Indexed ${res.indexed}/${res.totalVideos} video(s) (${res.skipped} unchanged, ${res.totalChunks} chunks)!`,
+        'success'
+      );
+    } catch (err) {
+      showBanner(err instanceof Error ? err.message : 'RAG indexing failed', 'error');
     } finally {
       btn.disabled = false;
     }

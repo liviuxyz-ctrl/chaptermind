@@ -1,5 +1,6 @@
-import type { ExtensionSettings, KnowledgeEntry } from './types';
+import type { CategoryStyle, ExtensionSettings, KnowledgeEntry } from './types';
 import { exportEntryToMarkdown } from './kb-storage';
+import { computeEntryContentHash } from './chunker';
 
 const GITHUB_API_BASE = 'https://api.github.com';
 
@@ -216,10 +217,17 @@ export interface GithubIndexDocument {
   updatedAt: number;
   topicsIgnore: string[];
   topicsCare: string[];
+  topicsAllow?: string[];
+  kbCategories?: string[];
+  kbCategoryMeta?: Record<string, CategoryStyle>;
+  trashedVideos?: Array<{ videoId: string; trashedAt: number }>;
   videos: Array<{
     videoId: string;
     title: string;
     channelName: string;
+    category?: string;
+    tags?: string[];
+    contentHash?: string;
     updatedAt: number;
   }>;
 }
@@ -227,7 +235,9 @@ export interface GithubIndexDocument {
 export interface GithubPushResult {
   pushedFiles: number;
   skippedFiles: number;
+  deltaSkippedVideos: number;
   videoCount: number;
+  syncedHashes: Record<string, string>;
   repoUrl: string;
 }
 
@@ -235,9 +245,11 @@ export async function pushKnowledgeBaseToGithub(
   settings: Pick<
     ExtensionSettings,
     'githubRepo' | 'githubBranch' | 'githubFolder' | 'githubToken' | 'topicsIgnore' | 'topicsCare'
-  >,
+  > &
+    Partial<Pick<ExtensionSettings, 'topicsAllow' | 'kbCategories' | 'kbCategoryMeta'>>,
   entries: KnowledgeEntry[],
-  fetchFn: typeof fetch = fetch
+  fetchFn: typeof fetch = fetch,
+  options: { forceFull?: boolean } = {}
 ): Promise<GithubPushResult> {
   const token = normalizeGithubToken(settings.githubToken);
   if (!token) {
@@ -248,11 +260,58 @@ export async function pushKnowledgeBaseToGithub(
   const branch = settings.githubBranch.trim() || 'main';
   const folder = normalizeFolder(settings.githubFolder);
   const activeEntries = entries.filter((e) => !e.trashedAt);
+  const trashedEntries = entries.filter((e) => Boolean(e.trashedAt));
+
+  // Read remote index.json once for Incremental Delta Push
+  const remoteHashes = new Map<string, { contentHash?: string; updatedAt: number }>();
+  if (!options.forceFull) {
+    try {
+      const existingIndex = await getRemoteFile(
+        owner,
+        repo,
+        branch,
+        `${folder}/index.json`,
+        token,
+        fetchFn
+      );
+      if (existingIndex?.text) {
+        const parsed = JSON.parse(existingIndex.text) as Partial<GithubIndexDocument>;
+        for (const v of parsed.videos ?? []) {
+          if (v?.videoId) {
+            remoteHashes.set(v.videoId, {
+              contentHash: v.contentHash,
+              updatedAt: v.updatedAt ?? 0,
+            });
+          }
+        }
+      }
+    } catch {
+      // Proceed with full upload if remote index cannot be parsed
+    }
+  }
 
   let pushedFiles = 0;
   let skippedFiles = 0;
+  let deltaSkippedVideos = 0;
+  const syncedHashes: Record<string, string> = {};
 
   for (const entry of activeEntries) {
+    const contentHash = await computeEntryContentHash(entry);
+    syncedHashes[entry.videoId] = contentHash;
+
+    const remoteMeta = remoteHashes.get(entry.videoId);
+    const unchangedByHash =
+      !options.forceFull &&
+      remoteMeta &&
+      ((remoteMeta.contentHash && remoteMeta.contentHash === contentHash) ||
+        (!remoteMeta.contentHash && remoteMeta.updatedAt >= (entry.updatedAt ?? 0) && remoteMeta.updatedAt > 0));
+
+    if (unchangedByHash) {
+      deltaSkippedVideos += 1;
+      skippedFiles += 2;
+      continue;
+    }
+
     const jsonPath = `${folder}/videos/${entry.videoId}.json`;
     const jsonRes = await upsertRemoteFile(
       owner,
@@ -283,14 +342,24 @@ export async function pushKnowledgeBaseToGithub(
   }
 
   const indexDoc: GithubIndexDocument = {
-    version: 1,
+    version: 2,
     updatedAt: Date.now(),
     topicsIgnore: settings.topicsIgnore,
     topicsCare: settings.topicsCare,
+    topicsAllow: settings.topicsAllow ?? [],
+    kbCategories: settings.kbCategories ?? [],
+    kbCategoryMeta: settings.kbCategoryMeta ?? {},
+    trashedVideos: trashedEntries.map((e) => ({
+      videoId: e.videoId,
+      trashedAt: e.trashedAt ?? Date.now(),
+    })),
     videos: activeEntries.map((e) => ({
       videoId: e.videoId,
       title: e.title,
       channelName: e.channelName,
+      category: e.category,
+      tags: e.tags,
+      contentHash: syncedHashes[e.videoId],
       updatedAt: e.updatedAt,
     })),
   };
@@ -311,7 +380,9 @@ export async function pushKnowledgeBaseToGithub(
   return {
     pushedFiles,
     skippedFiles,
+    deltaSkippedVideos,
     videoCount: activeEntries.length,
+    syncedHashes,
     repoUrl: `https://github.com/${owner}/${repo}`,
   };
 }
@@ -321,7 +392,12 @@ export interface GithubFetchResult {
   remoteInterests?: {
     topicsIgnore?: string[];
     topicsCare?: string[];
+    topicsAllow?: string[];
+    kbCategories?: string[];
+    kbCategoryMeta?: Record<string, CategoryStyle>;
   };
+  remoteTrashed?: Array<{ videoId: string; trashedAt: number }>;
+  syncedHashes: Record<string, string>;
   fetchedCount: number;
   totalRemote: number;
 }
@@ -345,6 +421,8 @@ export async function fetchKnowledgeBaseFromGithub(
 
   let videoIds: string[] = [];
   let remoteInterests: GithubFetchResult['remoteInterests'];
+  let remoteTrashed: Array<{ videoId: string; trashedAt: number }> | undefined;
+  const syncedHashes: Record<string, string> = {};
 
   const indexFile = await getRemoteFile(
     owner,
@@ -358,15 +436,36 @@ export async function fetchKnowledgeBaseFromGithub(
   if (indexFile?.text) {
     const parsed = JSON.parse(indexFile.text) as Partial<GithubIndexDocument>;
     if (Array.isArray(parsed.videos)) {
-      videoIds = parsed.videos
-        .map((v) => v?.videoId)
-        .filter((id): id is string => typeof id === 'string' && id.length > 0);
+      for (const v of parsed.videos) {
+        if (typeof v?.videoId === 'string' && v.videoId.length > 0) {
+          videoIds.push(v.videoId);
+          if (v.contentHash) syncedHashes[v.videoId] = v.contentHash;
+        }
+      }
     }
-    if (Array.isArray(parsed.topicsIgnore) || Array.isArray(parsed.topicsCare)) {
+    if (
+      Array.isArray(parsed.topicsIgnore) ||
+      Array.isArray(parsed.topicsCare) ||
+      Array.isArray(parsed.topicsAllow) ||
+      Array.isArray(parsed.kbCategories) ||
+      parsed.kbCategoryMeta
+    ) {
       remoteInterests = {
         topicsIgnore: Array.isArray(parsed.topicsIgnore) ? parsed.topicsIgnore : undefined,
         topicsCare: Array.isArray(parsed.topicsCare) ? parsed.topicsCare : undefined,
+        topicsAllow: Array.isArray(parsed.topicsAllow) ? parsed.topicsAllow : undefined,
+        kbCategories: Array.isArray(parsed.kbCategories) ? parsed.kbCategories : undefined,
+        kbCategoryMeta:
+          parsed.kbCategoryMeta && typeof parsed.kbCategoryMeta === 'object'
+            ? parsed.kbCategoryMeta
+            : undefined,
       };
+    }
+    if (Array.isArray(parsed.trashedVideos)) {
+      remoteTrashed = parsed.trashedVideos.filter(
+        (t): t is { videoId: string; trashedAt: number } =>
+          Boolean(t && typeof t.videoId === 'string' && typeof t.trashedAt === 'number')
+      );
     }
   } else {
     // Fallback: list {folder}/videos directory directly
@@ -375,7 +474,7 @@ export async function fetchKnowledgeBaseFromGithub(
     )}?ref=${encodeURIComponent(branch)}`;
     const res = await fetchFn(dirUrl, { headers: buildHeaders(token), cache: 'no-store' });
     if (res.status === 404) {
-      return { entriesToSave: [], fetchedCount: 0, totalRemote: 0 };
+      return { entriesToSave: [], syncedHashes: {}, fetchedCount: 0, totalRemote: 0 };
     }
     if (!res.ok) {
       const errText = await res.text();
@@ -403,6 +502,10 @@ export async function fetchKnowledgeBaseFromGithub(
     const remoteEntry = JSON.parse(remoteFile.text) as KnowledgeEntry;
     if (!remoteEntry?.videoId) continue;
 
+    if (!syncedHashes[remoteEntry.videoId]) {
+      syncedHashes[remoteEntry.videoId] = await computeEntryContentHash(remoteEntry);
+    }
+
     const local = localById.get(remoteEntry.videoId);
     if (!local || (remoteEntry.updatedAt ?? 0) > (local.updatedAt ?? 0)) {
       entriesToSave.push(remoteEntry);
@@ -412,6 +515,8 @@ export async function fetchKnowledgeBaseFromGithub(
   return {
     entriesToSave,
     remoteInterests,
+    remoteTrashed,
+    syncedHashes,
     fetchedCount: entriesToSave.length,
     totalRemote: videoIds.length,
   };

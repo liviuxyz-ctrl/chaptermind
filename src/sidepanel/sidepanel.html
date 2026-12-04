@@ -212,6 +212,7 @@
             <span><strong id="stat-entities">0</strong> entities</span>
             <span class="meta-sep">·</span>
             <span><strong id="stat-saved-time">0m</strong> saved</span>
+            <button id="git-sync-pill" class="sync-pill hidden" type="button" title="GitHub Sync status — click to push changes">✓ Synced</button>
           </div>
           <div class="export-btns">
             <button id="git-push-btn" class="btn btn-xs" title="Push Knowledge Base to GitHub">↑ Push</button>
@@ -519,6 +520,64 @@
               <button id="open-gh-repo-btn" type="button" class="btn btn-ghost btn-sm">Open ↗</button>
               <button id="test-gh-btn" class="btn btn-ghost btn-sm">Test Git</button>
               <button id="save-gh-settings-btn" class="btn btn-primary btn-sm">Save Git</button>
+            </div>
+          </div>
+        </details>
+
+        <details class="accordion" id="rag-settings-card">
+          <summary class="accordion-summary">
+            <span class="chevron">▸</span>
+            <span>Semantic RAG (Cloudflare D1 / Remote)</span>
+          </summary>
+          <div class="accordion-body stack-sm">
+            <label class="toggle-row">
+              <input type="checkbox" id="set-rag-enabled" />
+              <span class="toggle-text">
+                <b>Enable Hybrid Semantic RAG</b>
+                <small>Uses D1 FTS5 + int8 vectors for "Ask Your Library" (falls back to local if offline)</small>
+              </span>
+            </label>
+            <label class="toggle-row">
+              <input type="checkbox" id="set-rag-autoindex" />
+              <span>Auto-index newly analyzed or edited videos</span>
+            </label>
+            <label class="field">
+              <div class="field-label-row">
+                <span>RAG Endpoint URL <small>(https:// or localhost)</small></span>
+                <a
+                  id="deploy-cf-rag-link"
+                  class="link"
+                  href="https://deploy.workers.cloudflare.com/?url=https://github.com/liviuxyz-ctrl/chaptermind/tree/main/cloudflare-rag"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >Deploy CF 1-Click ↗</a>
+              </div>
+              <input
+                id="set-rag-url"
+                class="input input-sm mono"
+                type="text"
+                spellcheck="false"
+                placeholder="https://chaptermind-rag.your-name.workers.dev"
+              />
+            </label>
+            <div class="field">
+              <span>RAG API Key (Bearer secret, stored locally)</span>
+              <div class="inline-add">
+                <input
+                  id="set-rag-key"
+                  class="input input-sm mono"
+                  type="password"
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="your-rag-secret"
+                />
+                <button id="toggle-rag-key-btn" type="button" class="btn btn-xs">Show</button>
+              </div>
+            </div>
+            <div class="row-end">
+              <button id="rag-test-btn" type="button" class="btn btn-ghost btn-sm">Test RAG</button>
+              <button id="rag-index-all-btn" type="button" class="btn btn-ghost btn-sm">Index Library</button>
+              <button id="save-rag-settings-btn" type="button" class="btn btn-primary btn-sm">Save RAG</button>
             </div>
           </div>
         </details>

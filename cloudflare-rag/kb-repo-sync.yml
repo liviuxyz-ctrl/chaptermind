@@ -1,0 +1,176 @@
+# Copy this file to `.github/workflows/sync-rag.yml` inside your ChapterMind KB repo.
+# Add two Repository Secrets in your KB repo:
+#   - RAG_ENDPOINT_URL (e.g. https://chaptermind-rag.<your-subdomain>.workers.dev)
+#   - RAG_API_KEY      (the same secret you set via `wrangler secret put RAG_API_KEY`)
+#
+# Any push to `knowledge-base/videos/*.json` or `knowledge-base/notes/*.md` (including Obsidian edits!)
+# will automatically update your Cloudflare D1 Hybrid RAG index.
+
+name: Sync ChapterMind KB to Cloudflare RAG
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'knowledge-base/videos/**'
+      - 'knowledge-base/notes/**'
+      - 'knowledge-base/index.json'
+  workflow_dispatch:
+
+jobs:
+  index:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout KB repo
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Index changed videos into Cloudflare RAG
+        env:
+          RAG_ENDPOINT_URL: ${{ secrets.RAG_ENDPOINT_URL }}
+          RAG_API_KEY: ${{ secrets.RAG_API_KEY }}
+        run: |
+          node - <<'EOF'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import crypto from 'node:crypto';
+          import { execSync } from 'node:child_process';
+
+          const baseUrl = (process.env.RAG_ENDPOINT_URL || '').replace(/\/+$/, '');
+          const apiKey = (process.env.RAG_API_KEY || '').trim();
+          if (!baseUrl || !apiKey) {
+            console.log('RAG_ENDPOINT_URL or RAG_API_KEY secret not set — skipping.');
+            process.exit(0);
+          }
+
+          const videosDir = 'knowledge-base/videos';
+          if (!fs.existsSync(videosDir)) process.exit(0);
+
+          let files = fs.readdirSync(videosDir).filter((f) => f.endsWith('.json'));
+          if (process.env.GITHUB_EVENT_NAME === 'push') {
+            try {
+              const diff = execSync('git diff --name-only HEAD~1 HEAD', { encoding: 'utf8' });
+              const changed = new Set(
+                diff.split('\n').filter((l) => l.startsWith(videosDir + '/') && l.endsWith('.json')).map((l) => path.basename(l))
+              );
+              if (changed.size > 0) files = files.filter((f) => changed.has(f));
+            } catch {}
+          }
+
+          function fmtTs(s) {
+            const sec = Math.max(0, Math.floor(s || 0));
+            const m = Math.floor(sec / 60);
+            const r = sec % 60;
+            return `${m}:${String(r).padStart(2, '0')}`;
+          }
+
+          function buildChunks(entry) {
+            const chunks = [];
+            const cat = entry.category || '';
+            const tags = entry.tags || [];
+            const entityTypes = [...new Set((entry.entities || []).map((e) => e.type))];
+            const hdr = (chTitle, ts) =>
+              `[Video: ${entry.title} | Channel: ${entry.channelName} | Category: ${cat || 'Uncategorized'} | Tags: ${tags.join(', ') || 'none'} | Chapter: ${chTitle} @ ${fmtTs(ts)}]`;
+
+            const ovBody = [
+              entry.tldr ? `TL;DR: ${entry.tldr}` : '',
+              (entry.entities || []).slice(0, 20).map((e) => `${e.name} (${e.type}): ${e.note}`).join('; '),
+            ].filter(Boolean).join('\n');
+            if (ovBody) {
+              chunks.push({
+                id: `${entry.videoId}:ov:0`,
+                kind: 'overview',
+                startSec: 0,
+                endSec: Math.round(entry.durationSec || 0),
+                category: cat,
+                tags,
+                entityTypes,
+                text: ovBody,
+                embedText: `${hdr('Overview', 0)}\n${ovBody}`,
+              });
+            }
+
+            (entry.chapters || []).forEach((ch, idx) => {
+              const body = ch.summary || ch.title;
+              chunks.push({
+                id: `${entry.videoId}:ch:${idx}`,
+                kind: 'chapter',
+                startSec: Math.floor(ch.startTime || 0),
+                endSec: Math.ceil(ch.endTime || 0),
+                category: cat,
+                tags,
+                entityTypes,
+                text: body,
+                embedText: `${hdr(ch.title, ch.startTime)}\n${body}`,
+              });
+            });
+
+            const cues = entry.cleanedTranscript || [];
+            let txIdx = 0;
+            for (let i = 0; i < cues.length; ) {
+              const startSec = Math.floor(cues[i].startSec || 0);
+              let endSec = startSec;
+              const parts = [];
+              let chars = 0;
+              let j = i;
+              while (j < cues.length) {
+                const c = cues[j];
+                const t = (c.text || '').replace(/\s+/g, ' ').trim();
+                const ce = Math.ceil((c.startSec || 0) + (c.durationSec || 2));
+                if (parts.length > 0 && (ce - startSec > 75 || chars + t.length > 1400)) break;
+                if (t) { parts.push(t); chars += t.length + 1; }
+                endSec = Math.max(endSec, ce);
+                j++;
+              }
+              const body = parts.join(' ').trim();
+              if (body) {
+                chunks.push({
+                  id: `${entry.videoId}:tx:${txIdx++}`,
+                  kind: 'transcript',
+                  startSec,
+                  endSec,
+                  category: cat,
+                  tags,
+                  entityTypes,
+                  text: body,
+                  embedText: `${hdr('Transcript', startSec)}\n${body}`,
+                });
+              }
+              i = j;
+            }
+            return chunks;
+          }
+
+          let indexed = 0;
+          let skipped = 0;
+          for (const file of files) {
+            const raw = fs.readFileSync(path.join(videosDir, file), 'utf8');
+            const entry = JSON.parse(raw);
+            if (!entry?.videoId || entry.trashedAt) continue;
+            const contentHash = crypto.createHash('sha256').update(raw).digest('hex');
+            const res = await fetch(`${baseUrl}/index`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${apiKey}`,
+              },
+              body: JSON.stringify({
+                videoId: entry.videoId,
+                title: entry.title,
+                channelName: entry.channelName,
+                contentHash,
+                chunks: buildChunks(entry),
+              }),
+            });
+            const out = await res.json();
+            if (!res.ok) throw new Error(`Index failed for ${entry.videoId}: ${JSON.stringify(out)}`);
+            if (out.skipped) skipped++; else indexed++;
+          }
+          console.log(`Done: indexed=${indexed}, skipped=${skipped}`);
+          EOF

@@ -1852,3 +1852,27 @@ textarea:focus,
   color: #fcd34d;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
+
+.sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  margin-left: 4px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 650;
+  font-family: inherit;
+  border: 1px solid rgba(16, 185, 129, 0.4);
+  background: rgba(16, 185, 129, 0.12);
+  color: #6ee7b7;
+  cursor: pointer;
+}
+.sync-pill.unsynced {
+  border-color: rgba(245, 158, 11, 0.5);
+  background: rgba(245, 158, 11, 0.14);
+  color: #fde68a;
+}
+.sync-pill:hover {
+  filter: brightness(1.15);
+}

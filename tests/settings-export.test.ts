@@ -12,6 +12,7 @@ describe('settings-export', () => {
     apiKey: 'AIzaSecretKey123',
     providerKeys: { openrouter: 'sk-or-v1-secret789' },
     githubToken: 'ghp_SecretToken456',
+    ragApiKey: 'rag_secret_999',
     githubRepo: 'liviuxyz-ctrl/chaptermind-kb',
     topicsIgnore: ['crypto', 'image models'],
   };
@@ -21,6 +22,7 @@ describe('settings-export', () => {
     expect(safe).not.toHaveProperty('apiKey');
     expect(safe).not.toHaveProperty('providerKeys');
     expect(safe).not.toHaveProperty('githubToken');
+    expect(safe).not.toHaveProperty('ragApiKey');
     expect(safe.githubRepo).toBe('liviuxyz-ctrl/chaptermind-kb');
     expect(safe.topicsIgnore).toEqual(['crypto', 'image models']);
   });
@@ -31,6 +33,7 @@ describe('settings-export', () => {
       apiKey: 'AIzaSecretKey123',
       providerKeys: { openrouter: 'sk-or-v1-secret789' },
       githubToken: 'ghp_SecretToken456',
+      ragApiKey: 'rag_secret_999',
     });
   });
 
