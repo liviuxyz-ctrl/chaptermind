@@ -29,6 +29,7 @@ import {
   buildAutoFreeCandidates,
   buildOpenRouterAuthUrl,
   checkBudget,
+  checkPaidBudget,
   effectiveDailyLimit,
   emptyUsage,
   exchangeOpenRouterAuthCode,
@@ -52,6 +53,8 @@ import {
   getEntry,
   getExpiredTrashIds,
   getTrashedEntries,
+  normalizeCategoryPath,
+  normalizeTag,
   putEntry,
   searchKnowledgeBase,
 } from '../shared/kb-storage';
@@ -163,6 +166,10 @@ async function loadSettings(): Promise<ExtensionSettings> {
       Array.isArray(partial.kbCategories) && partial.kbCategories.length > 0
         ? partial.kbCategories
         : [...DEFAULT_SETTINGS.kbCategories],
+    kbCategoryMeta: {
+      ...DEFAULT_SETTINGS.kbCategoryMeta,
+      ...(partial.kbCategoryMeta ?? {}),
+    },
     trashRetentionDays:
       typeof partial.trashRetentionDays === 'number' && partial.trashRetentionDays > 0
         ? partial.trashRetentionDays
@@ -185,6 +192,10 @@ function sanitizeSettingsPatch(partial: Partial<ExtensionSettings>): Partial<Ext
     const n = Math.floor(Number(out.openrouterDailyCap));
     out.openrouterDailyCap = Number.isFinite(n) ? Math.min(Math.max(n, 0), 1000) : 0;
   }
+  if (out.openrouterPaidDailyCap !== undefined) {
+    const n = Math.floor(Number(out.openrouterPaidDailyCap));
+    out.openrouterPaidDailyCap = Number.isFinite(n) ? Math.min(Math.max(n, 0), 10000) : 0;
+  }
   if (out.apiProvider && !['openrouter', 'deepseek', 'gemini', 'openai', 'anthropic', 'custom'].includes(out.apiProvider)) {
     delete out.apiProvider;
   }
@@ -201,6 +212,10 @@ async function saveSettings(rawPartial: Partial<ExtensionSettings>): Promise<Ext
     ...current,
     ...partial,
     providerKeys: { ...current.providerKeys, ...(partial.providerKeys ?? {}) },
+    kbCategoryMeta: {
+      ...current.kbCategoryMeta,
+      ...(partial.kbCategoryMeta ?? {}),
+    },
     categoryRules: {
       ...current.categoryRules,
       ...(partial.categoryRules ?? {}),
@@ -294,6 +309,7 @@ async function buildOpenRouterStatus(apiKey: string, forceRefresh = false) {
     ok: true,
     usage,
     dailyLimit,
+    paidDailyCap: settings.openrouterPaidDailyCap ?? 0,
     resetAt: nextUtcMidnight(),
     keyInfo,
     keyError,
@@ -323,18 +339,19 @@ async function runAi(
     /* fall back to the conservative free-tier limit */
   }
   const isFreeRequest = settings.openrouterAutoFree || isFreeModelId(settings.apiModel);
-  const dailyLimit = isFreeRequest
-    ? effectiveDailyLimit(settings.openrouterDailyCap, keyInfo)
-    : settings.openrouterDailyCap > 0
-      ? settings.openrouterDailyCap
-      : Number.POSITIVE_INFINITY;
-  const budget = checkBudget(usage, dailyLimit);
-  if (!budget.ok) throw new Error(budget.reason);
-  if (isFreeRequest && budget.waitMs > 0) {
-    if (budget.waitMs > 30_000) {
-      throw new Error(`Free models allow 20 requests/minute — try again in ${Math.ceil(budget.waitMs / 1000)}s.`);
+  if (isFreeRequest) {
+    const dailyLimit = effectiveDailyLimit(settings.openrouterDailyCap, keyInfo);
+    const budget = checkBudget(usage, dailyLimit);
+    if (!budget.ok) throw new Error(budget.reason);
+    if (budget.waitMs > 0) {
+      if (budget.waitMs > 30_000) {
+        throw new Error(`Free models allow 20 requests/minute — try again in ${Math.ceil(budget.waitMs / 1000)}s.`);
+      }
+      await new Promise((r) => setTimeout(r, budget.waitMs));
     }
-    await new Promise((r) => setTimeout(r, budget.waitMs));
+  } else {
+    const paidBudget = checkPaidBudget(usage, settings.openrouterPaidDailyCap ?? 0);
+    if (!paidBudget.ok) throw new Error(paidBudget.reason);
   }
 
   let chain: string[] | undefined;
@@ -351,13 +368,19 @@ async function runAi(
     const res = await callAiProviderDetailed(settings, prompt, expectJson, fetch, {
       openrouterModels: chain,
     });
-    usage = recordRequest(await loadUsage(), { ok: true, model: res.model, rateLimit: res.rateLimit });
+    usage = recordRequest(await loadUsage(), {
+      ok: true,
+      isFree: isFreeRequest,
+      model: res.model,
+      rateLimit: res.rateLimit,
+    });
     await saveUsage(usage);
     return { text: res.text, label: `openrouter:${res.model}` };
   } catch (err) {
     if (err instanceof AiProviderError && err.status > 0 && err.status !== 401) {
       usage = recordRequest(await loadUsage(), {
         ok: false,
+        isFree: isFreeRequest,
         cooldownUntil: err.status === 429 ? err.resetAt : undefined,
       });
       await saveUsage(usage);
@@ -428,9 +451,10 @@ function buildKnowledgeEntryFromAnalysis(
   sponsorBlockCount: number,
   sponsorTimeStrippedSec: number,
   rawText: string,
-  aiProviderUsed: string
+  aiProviderUsed: string,
+  allowedCategories?: string[]
 ): KnowledgeEntry {
-  const parsed = parseAiAnalysisResponse(rawText, meta.durationSec);
+  const parsed = parseAiAnalysisResponse(rawText, meta.durationSec, allowedCategories);
   const now = Date.now();
 
   const chapters: Chapter[] = parsed.chapters.map((c, idx) => ({
@@ -465,6 +489,7 @@ function buildKnowledgeEntryFromAnalysis(
     savedAt: now,
     updatedAt: now,
     aiProviderUsed,
+    category: parsed.category ? normalizeCategoryPath(parsed.category) : undefined,
     tldr: parsed.tldr,
     chapters,
     aiSponsors,
@@ -632,7 +657,7 @@ async function handleMessage(
     case 'KB_SET_CATEGORY': {
       const entry = await getEntry(msg.videoId);
       if (!entry) return { ok: false, error: 'Library entry not found.' };
-      const category = msg.category.trim();
+      const category = normalizeCategoryPath(msg.category);
       const updated: KnowledgeEntry = {
         ...entry,
         category: category || undefined,
@@ -640,6 +665,38 @@ async function handleMessage(
       };
       await putEntry(updated);
       return { ok: true, entry: updated };
+    }
+
+    case 'KB_SET_TAGS': {
+      const entry = await getEntry(msg.videoId);
+      if (!entry) return { ok: false, error: 'Library entry not found.' };
+      const cleanTags = Array.from(
+        new Set((msg.tags ?? []).map((t) => normalizeTag(String(t))).filter(Boolean))
+      ).slice(0, 20);
+      const updated: KnowledgeEntry = {
+        ...entry,
+        tags: cleanTags,
+        updatedAt: Date.now(),
+      };
+      await putEntry(updated);
+      return { ok: true, entry: updated };
+    }
+
+    case 'KB_BULK_SET_CATEGORY': {
+      const category = normalizeCategoryPath(msg.category);
+      let updatedCount = 0;
+      const now = Date.now();
+      for (const vid of msg.videoIds ?? []) {
+        const entry = await getEntry(vid);
+        if (!entry) continue;
+        await putEntry({
+          ...entry,
+          category: category || undefined,
+          updatedAt: now,
+        });
+        updatedCount += 1;
+      }
+      return { ok: true, updatedCount };
     }
 
     case 'KB_TRASH': {
@@ -710,6 +767,7 @@ async function handleMessage(
       const prompt = buildVideoAnalysisPrompt(msg.meta, formatted.text, msg.youtubeChapters, sbCount, {
         topicsCare: settings.topicsCare,
         topicsIgnore: settings.topicsIgnore,
+        categories: settings.kbCategories,
       });
       const providerLabel =
         settings.apiProvider === 'openrouter' && settings.openrouterAutoFree
@@ -730,7 +788,8 @@ async function handleMessage(
           sbCount,
           stripped.removedDurationSec,
           rawReply,
-          label
+          label,
+          settings.kbCategories
         );
         if (!settings.aiFallbackSponsorDetection) {
           entry.aiSponsors = [];
@@ -769,7 +828,8 @@ async function handleMessage(
         sbCount,
         stripped.removedDurationSec,
         msg.rawText,
-        msg.providerLabel || 'subscription-manual'
+        msg.providerLabel || 'subscription-manual',
+        settings.kbCategories
       );
       await putEntry(entry);
       await pushAnalysisToYouTubeTabs(entry);
@@ -804,6 +864,7 @@ async function handleMessage(
           {
             topicsCare: settings.topicsCare,
             topicsIgnore: settings.topicsIgnore,
+            categories: settings.kbCategories,
           }
         );
         task = {
@@ -873,7 +934,8 @@ async function handleMessage(
           task.sponsorBlockCount ?? 0,
           task.sponsorTimeStrippedSec ?? 0,
           msg.rawText,
-          `subscription:${task.provider}`
+          `subscription:${task.provider}`,
+          settings.kbCategories
         );
         await putEntry(entry);
         await pushAnalysisToYouTubeTabs(entry, task.tabId);
@@ -1578,6 +1640,7 @@ async function runSingleHeadlessJob(videoId: string): Promise<void> {
       {
         topicsCare: settings.topicsCare,
         topicsIgnore: settings.topicsIgnore,
+        categories: settings.kbCategories,
       }
     );
 
@@ -1602,7 +1665,8 @@ async function runSingleHeadlessJob(videoId: string): Promise<void> {
       sponsorSegments.filter((s) => s.category !== 'chapter').length,
       stripped.removedDurationSec,
       rawResponse,
-      actualLabel
+      actualLabel,
+      settings.kbCategories
     );
 
     await putEntry(entry);

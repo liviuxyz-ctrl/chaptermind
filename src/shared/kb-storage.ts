@@ -110,29 +110,87 @@ export function getExpiredTrashIds(
     .map((e) => e.videoId);
 }
 
+export function normalizeCategoryPath(raw?: string): string {
+  if (!raw) return '';
+  return raw
+    .split('/')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .join(' / ');
+}
+
+export function getCategoryDepth(cat: string): number {
+  const norm = normalizeCategoryPath(cat);
+  if (!norm) return 0;
+  return norm.split(' / ').length - 1;
+}
+
+export function getCategoryLeaf(cat: string): string {
+  const parts = normalizeCategoryPath(cat).split(' / ');
+  return parts[parts.length - 1] ?? cat;
+}
+
+/** Hierarchical category match: "AI & Tech" matches both "AI & Tech" and "AI & Tech / Coding Agents". */
+export function matchesCategoryFilter(entryCategory: string | undefined, filter: string): boolean {
+  if (!filter || filter === 'all') return true;
+  const entryNorm = normalizeCategoryPath(entryCategory).toLowerCase();
+  if (filter === 'uncategorized') return !entryNorm;
+  const filterNorm = normalizeCategoryPath(filter).toLowerCase();
+  return entryNorm === filterNorm || entryNorm.startsWith(`${filterNorm} / `);
+}
+
+export function normalizeTag(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/^#+/, '')
+    .replace(/\s+/g, '-')
+    .replace(/[^a-z0-9._-]/g, '')
+    .slice(0, 40);
+}
+
+export function collectTagCounts(entries: KnowledgeEntry[]): Array<{ tag: string; count: number }> {
+  const map = new Map<string, number>();
+  for (const e of entries) {
+    const seen = new Set<string>();
+    for (const raw of e.tags ?? []) {
+      const t = raw.trim().toLowerCase();
+      if (!t || seen.has(t)) continue;
+      seen.add(t);
+      map.set(t, (map.get(t) ?? 0) + 1);
+    }
+  }
+  return Array.from(map.entries())
+    .map(([tag, count]) => ({ tag, count }))
+    .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
+}
+
 export function searchKnowledgeBase(
   entries: KnowledgeEntry[],
   query: string,
   entityTypeFilter = 'all',
-  categoryFilter = 'all'
+  categoryFilter = 'all',
+  tagFilter = 'all'
 ): KbSearchResult[] {
-  const filteredByCategory =
-    categoryFilter === 'uncategorized'
-      ? entries.filter((entry) => !entry.category?.trim())
-      : categoryFilter && categoryFilter !== 'all'
-        ? entries.filter(
-            (entry) => entry.category?.trim().toLowerCase() === categoryFilter.trim().toLowerCase()
-          )
-        : entries;
+  const filteredByCategory = entries.filter((entry) =>
+    matchesCategoryFilter(entry.category, categoryFilter)
+  );
 
   const filteredByEntity =
     entityTypeFilter && entityTypeFilter !== 'all'
       ? filteredByCategory.filter((entry) => entry.entities.some((e) => e.type === entityTypeFilter))
       : filteredByCategory;
 
+  const tagNorm = tagFilter && tagFilter !== 'all' ? tagFilter.trim().toLowerCase() : '';
+  const filteredByTag = tagNorm
+    ? filteredByEntity.filter((entry) =>
+        (entry.tags ?? []).some((t) => t.trim().toLowerCase() === tagNorm)
+      )
+    : filteredByEntity;
+
   const trimmed = query.trim().toLowerCase();
   if (!trimmed) {
-    return filteredByEntity.map((entry) => ({
+    return filteredByTag.map((entry) => ({
       entry,
       score: 1,
       bestTimestampSec: entry.chapters[0]?.startTime ?? 0,
@@ -143,7 +201,7 @@ export function searchKnowledgeBase(
   const tokens = tokenizeQuery(trimmed);
   const results: KbSearchResult[] = [];
 
-  for (const entry of filteredByEntity) {
+  for (const entry of filteredByTag) {
     let score = 0;
     let bestTimestampSec = 0;
     let bestFieldScore = -1;

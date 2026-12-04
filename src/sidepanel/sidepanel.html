@@ -301,7 +301,10 @@
           />
           <div class="kb-cat-bar">
             <div class="chip-group" id="kb-category-chips"></div>
-            <button id="kb-trash-tab-btn" class="chip chip-trash" type="button" title="Recycle Bin (kept 30 days)">🗑 Trash (0)</button>
+            <div class="kb-cat-bar-right">
+              <button id="kb-bulk-toggle-btn" class="chip" type="button" title="Bulk categorize multiple videos">☑ Select</button>
+              <button id="kb-trash-tab-btn" class="chip chip-trash" type="button" title="Recycle Bin (kept 30 days)">🗑 Trash (0)</button>
+            </div>
           </div>
           <div class="chip-group" id="kb-entity-chips">
             <button class="chip active" data-entity="all">All</button>
@@ -311,6 +314,14 @@
             <button class="chip" data-entity="paper">Papers</button>
             <button class="chip" data-entity="concept">Concepts</button>
           </div>
+          <div id="kb-tag-chips" class="chip-group kb-tag-bar hidden"></div>
+        </div>
+
+        <div id="kb-bulk-bar" class="bulk-bar hidden">
+          <span id="kb-bulk-count" class="muted-small">0 selected</span>
+          <button id="kb-bulk-all-btn" class="btn btn-ghost btn-xs" type="button">All</button>
+          <select id="kb-bulk-cat-select" class="input input-sm kb-bulk-select"></select>
+          <button id="kb-bulk-apply-btn" class="btn btn-primary btn-xs" type="button">Apply</button>
         </div>
 
         <div id="kb-trash-banner" class="trash-banner hidden">
@@ -405,6 +416,7 @@
                   <span id="or-usage-reset">Resets at 00:00 UTC</span>
                   <span id="or-key-status" class="key-status">No key</span>
                 </div>
+                <div id="or-usage-paid" class="usage-paid hidden"></div>
                 <div id="or-last-model" class="usage-model hidden"></div>
               </div>
 
@@ -423,8 +435,12 @@
                 </span>
               </label>
               <label class="field field-inline">
-                <span>Personal daily cap <small>(0 = OpenRouter limit)</small></span>
+                <span>Free daily cap <small>(0 = OpenRouter limit)</small></span>
                 <input id="set-or-daily-cap" class="input input-sm num-input" type="number" min="0" max="1000" step="1" />
+              </label>
+              <label class="field field-inline">
+                <span>Paid daily cap <small>(0 = no cap)</small></span>
+                <input id="set-or-paid-cap" class="input input-sm num-input" type="number" min="0" max="10000" step="1" />
               </label>
 
               <div class="or-models">

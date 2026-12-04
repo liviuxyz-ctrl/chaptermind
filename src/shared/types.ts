@@ -89,6 +89,7 @@ export interface DetectedSponsor {
 
 export interface AiAnalysisResult {
   tldr: string;
+  category?: string;
   chapters: Array<{
     title: string;
     startSec: number;
@@ -131,6 +132,11 @@ export type AiProvider = 'openrouter' | 'deepseek' | 'gemini' | 'openai' | 'anth
 export type SubscriptionProvider = 'gemini' | 'chatgpt' | 'claude';
 export type ChapterFilterMode = 'best' | 'ai' | 'youtube' | 'sponsorblock' | 'all';
 
+export interface CategoryStyle {
+  icon?: string;
+  color?: string;
+}
+
 export interface ExtensionSettings {
   sponsorBlockEnabled: boolean;
   usePrivacyPrefix: boolean;
@@ -148,8 +154,10 @@ export interface ExtensionSettings {
   openrouterAutoFree: boolean;
   /** OpenRouter: hard guard — refuse any model that is not $0 (never billed). */
   openrouterFreeOnly: boolean;
-  /** OpenRouter: personal daily request cap (0 = use OpenRouter's own free-tier limit). */
+  /** OpenRouter: personal daily request cap for free models (0 = OpenRouter's free-tier limit). */
   openrouterDailyCap: number;
+  /** OpenRouter: personal daily request cap for paid/non-free models (0 = no cap). */
+  openrouterPaidDailyCap: number;
   subscriptionProvider: SubscriptionProvider;
   bridgePillEnabled: boolean;
   inPageHudEnabled: boolean;
@@ -167,6 +175,7 @@ export interface ExtensionSettings {
   githubToken: string;
   githubAutoPush: boolean;
   kbCategories: string[];
+  kbCategoryMeta: Record<string, CategoryStyle>;
   trashRetentionDays: number;
 }
 
@@ -200,6 +209,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   openrouterAutoFree: true,
   openrouterFreeOnly: true,
   openrouterDailyCap: 0,
+  openrouterPaidDailyCap: 0,
   subscriptionProvider: 'gemini',
   bridgePillEnabled: true,
   inPageHudEnabled: true,
@@ -227,7 +237,14 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   githubFolder: 'knowledge-base',
   githubToken: '',
   githubAutoPush: false,
-  kbCategories: ['Work', 'AI & Tech', 'Learning', 'Personal'],
+  kbCategories: ['Work', 'AI & Tech', 'AI & Tech / Coding Agents', 'Learning', 'Personal'],
+  kbCategoryMeta: {
+    Work: { icon: '💼', color: '#38bdf8' },
+    'AI & Tech': { icon: '🤖', color: '#10b981' },
+    'AI & Tech / Coding Agents': { icon: '⚡', color: '#34d399' },
+    Learning: { icon: '📚', color: '#a78bfa' },
+    Personal: { icon: '🌿', color: '#f59e0b' },
+  },
   trashRetentionDays: 30,
 };
 
@@ -333,6 +350,8 @@ export type RuntimeMessage =
     }
   | { type: 'KB_IDS_GET' }
   | { type: 'KB_SET_CATEGORY'; videoId: string; category: string }
+  | { type: 'KB_SET_TAGS'; videoId: string; tags: string[] }
+  | { type: 'KB_BULK_SET_CATEGORY'; videoIds: string[]; category: string }
   | { type: 'KB_TRASH'; videoId: string }
   | { type: 'KB_RESTORE'; videoId: string }
   | { type: 'KB_EMPTY_TRASH' }

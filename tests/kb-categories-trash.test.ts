@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
+  collectTagCounts,
   exportEntryToMarkdown,
   getActiveEntries,
   getExpiredTrashIds,
   getTrashedEntries,
+  matchesCategoryFilter,
+  normalizeCategoryPath,
+  normalizeTag,
   searchKnowledgeBase,
 } from '../src/shared/kb-storage';
+import { parseAiAnalysisResponse } from '../src/shared/prompts';
 import type { KnowledgeEntry } from '../src/shared/types';
 
 function makeEntry(overrides: Partial<KnowledgeEntry> = {}): KnowledgeEntry {
@@ -59,5 +64,47 @@ describe('Library Categories and 30-day Recycle Bin', () => {
 
     const md = exportEntryToMarkdown(workEntry);
     expect(md).toContain('category: "Work"');
+  });
+
+  it('supports hierarchical categories, tag filtering, tag counts, and AI auto-categorization', () => {
+    expect(normalizeCategoryPath(' AI & Tech /  Coding Agents ')).toBe('AI & Tech / Coding Agents');
+    expect(matchesCategoryFilter('AI & Tech / Coding Agents', 'AI & Tech')).toBe(true);
+    expect(matchesCategoryFilter('AI & Tech', 'AI & Tech / Coding Agents')).toBe(false);
+    expect(normalizeTag('#Coding Agents!')).toBe('coding-agents');
+
+    const parentEntry = makeEntry({
+      videoId: 'p1',
+      category: 'AI & Tech',
+      tags: ['llm', 'ai-news'],
+    });
+    const childEntry = makeEntry({
+      videoId: 'c1',
+      category: 'AI & Tech / Coding Agents',
+      tags: ['coding-agents', 'llm'],
+    });
+    const list = [parentEntry, childEntry];
+
+    expect(searchKnowledgeBase(list, '', 'all', 'AI & Tech').map((r) => r.entry.videoId)).toEqual([
+      'p1',
+      'c1',
+    ]);
+    expect(
+      searchKnowledgeBase(list, '', 'all', 'AI & Tech / Coding Agents').map((r) => r.entry.videoId)
+    ).toEqual(['c1']);
+    expect(searchKnowledgeBase(list, '', 'all', 'all', 'coding-agents').map((r) => r.entry.videoId)).toEqual([
+      'c1',
+    ]);
+    expect(collectTagCounts(list)).toEqual([
+      { tag: 'llm', count: 2 },
+      { tag: 'ai-news', count: 1 },
+      { tag: 'coding-agents', count: 1 },
+    ]);
+
+    const parsed = parseAiAnalysisResponse(
+      '```json\n{"tldr":"Great video","category":"ai & tech / coding agents","chapters":[],"detectedSponsors":[],"keyTakeaways":[],"entities":[],"tags":["agents"]}\n```',
+      300,
+      ['Work', 'AI & Tech / Coding Agents']
+    );
+    expect(parsed.category).toBe('AI & Tech / Coding Agents');
   });
 });

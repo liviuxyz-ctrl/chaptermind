@@ -24,10 +24,15 @@ import {
   mergeChapters,
 } from '../shared/chapters';
 import {
+  collectTagCounts,
   exportAllToMarkdown,
   exportEntryToMarkdown,
   getActiveEntries,
+  getCategoryDepth,
+  getCategoryLeaf,
   getTrashedEntries,
+  normalizeCategoryPath,
+  normalizeTag,
   searchKnowledgeBase,
 } from '../shared/kb-storage';
 import type { ActivityLogEntry, QueueJob } from '../shared/types';
@@ -65,6 +70,7 @@ type AiProviderId = ExtensionSettings['apiProvider'];
 interface OpenRouterStatus {
   usage: OpenRouterUsageState;
   dailyLimit: number;
+  paidDailyCap?: number;
   resetAt: number;
   keyInfo: OpenRouterKeyInfo | null;
   keyError?: string;
@@ -144,8 +150,29 @@ let transcriptSearch = '';
 let kbSearch = '';
 let kbEntityFilter = 'all';
 let kbCategoryFilter = 'all';
+let kbTagFilter = 'all';
 let kbViewingTrash = false;
 let addingCategoryInline = false;
+let kbBulkMode = false;
+const selectedKbIds = new Set<string>();
+let lastVisibleKbIds: string[] = [];
+
+const CATEGORY_ICON_CHOICES = ['📁', '🤖', '⚡', '💼', '📚', '🌿', '🔥', '🧪'];
+const CATEGORY_COLOR_CHOICES = ['#10b981', '#38bdf8', '#a78bfa', '#f59e0b', '#f43f5e', '#ec4899'];
+
+function getCategoryStyle(cat: string): { icon: string; color: string } {
+  const norm = normalizeCategoryPath(cat);
+  const direct = settings.kbCategoryMeta?.[norm];
+  if (direct?.icon || direct?.color) {
+    return { icon: direct.icon || '📁', color: direct.color || '#38bdf8' };
+  }
+  const parent = norm.split(' / ')[0] ?? '';
+  const parentMeta = parent ? settings.kbCategoryMeta?.[parent] : undefined;
+  return {
+    icon: parentMeta?.icon || '📁',
+    color: parentMeta?.color || '#38bdf8',
+  };
+}
 let lastWatchingRenderSig = '';
 
 function sendMessage<T = unknown>(msg: RuntimeMessage): Promise<T> {
@@ -914,13 +941,20 @@ function renderCategoryChips() {
 
   const categories = settings.kbCategories?.length
     ? settings.kbCategories
-    : ['Work', 'AI & Tech', 'Learning', 'Personal'];
+    : ['Work', 'AI & Tech', 'AI & Tech / Coding Agents', 'Learning', 'Personal'];
 
-  const makeChip = (label: string, value: string) => {
+  const makeChip = (label: string, value: string, opts?: { color?: string; icon?: string; isSub?: boolean; title?: string }) => {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = `chip${!kbViewingTrash && kbCategoryFilter === value ? ' active' : ''}`;
-    btn.textContent = label;
+    btn.className = `chip${opts?.isSub ? ' chip-subcat' : ''}${!kbViewingTrash && kbCategoryFilter === value ? ' active' : ''}`;
+    if (opts?.title) btn.title = opts.title;
+    if (opts?.color) {
+      const dot = document.createElement('span');
+      dot.className = 'cat-dot';
+      dot.style.background = opts.color;
+      btn.appendChild(dot);
+    }
+    btn.appendChild(document.createTextNode(opts?.icon ? `${opts.icon} ${label}` : label));
     btn.addEventListener('click', () => {
       kbViewingTrash = false;
       kbCategoryFilter = value;
@@ -931,54 +965,191 @@ function renderCategoryChips() {
 
   wrap.appendChild(makeChip('All', 'all'));
   for (const cat of categories) {
-    wrap.appendChild(makeChip(cat, cat));
+    const style = getCategoryStyle(cat);
+    const depth = getCategoryDepth(cat);
+    const displayLabel = depth > 0 ? `↳ ${getCategoryLeaf(cat)}` : cat;
+    wrap.appendChild(
+      makeChip(displayLabel, cat, {
+        color: style.color,
+        icon: style.icon,
+        isSub: depth > 0,
+        title: depth > 0 ? `${cat} (nested subcategory)` : `${cat} (includes subcategories)`,
+      })
+    );
   }
   wrap.appendChild(makeChip('Uncategorized', 'uncategorized'));
 
   if (addingCategoryInline) {
+    const creator = document.createElement('div');
+    creator.className = 'cat-creator';
+
+    let pickedIcon = CATEGORY_ICON_CHOICES[0]!;
+    let pickedColor = CATEGORY_COLOR_CHOICES[0]!;
+
+    const nameRow = document.createElement('div');
+    nameRow.className = 'inline-add';
     const input = document.createElement('input');
     input.type = 'text';
     input.className = 'input input-sm';
-    input.placeholder = 'New category...';
-    input.style.width = '110px';
-    input.style.padding = '2px 6px';
+    input.placeholder = 'Name or Parent / Sub (e.g. Work / AI)';
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'btn btn-primary btn-xs';
+    saveBtn.textContent = 'Add';
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'btn btn-ghost btn-xs';
+    cancelBtn.textContent = '✕';
+    nameRow.append(input, saveBtn, cancelBtn);
+
+    const iconRow = document.createElement('div');
+    iconRow.className = 'cat-creator-row';
+    const iconBtns: HTMLButtonElement[] = [];
+    for (const ico of CATEGORY_ICON_CHOICES) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `icon-pick-btn${ico === pickedIcon ? ' active' : ''}`;
+      b.textContent = ico;
+      b.addEventListener('click', () => {
+        pickedIcon = ico;
+        iconBtns.forEach((x) => x.classList.toggle('active', x === b));
+      });
+      iconBtns.push(b);
+      iconRow.appendChild(b);
+    }
+
+    const colorRow = document.createElement('div');
+    colorRow.className = 'cat-creator-row';
+    const colorBtns: HTMLButtonElement[] = [];
+    for (const col of CATEGORY_COLOR_CHOICES) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `swatch-btn${col === pickedColor ? ' active' : ''}`;
+      b.style.background = col;
+      b.title = col;
+      b.addEventListener('click', () => {
+        pickedColor = col;
+        colorBtns.forEach((x) => x.classList.toggle('active', x === b));
+      });
+      colorBtns.push(b);
+      colorRow.appendChild(b);
+    }
+
+    const commit = () => {
+      const val = normalizeCategoryPath(input.value);
+      addingCategoryInline = false;
+      if (val) {
+        const nextCats = addUniqueTopic(categories, val);
+        const nextMeta = {
+          ...(settings.kbCategoryMeta ?? {}),
+          [val]: { icon: pickedIcon, color: pickedColor },
+        };
+        kbCategoryFilter = val;
+        kbViewingTrash = false;
+        void saveInterestUpdate({ kbCategories: nextCats, kbCategoryMeta: nextMeta }).then(() => {
+          renderKbTab();
+        });
+      } else {
+        renderKbTab();
+      }
+    };
+
+    saveBtn.addEventListener('click', commit);
+    cancelBtn.addEventListener('click', () => {
+      addingCategoryInline = false;
+      renderKbTab();
+    });
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
-        const val = input.value.trim();
-        addingCategoryInline = false;
-        if (val) {
-          const nextCats = addUniqueTopic(categories, val);
-          kbCategoryFilter = val;
-          kbViewingTrash = false;
-          void saveInterestUpdate({ kbCategories: nextCats }).then(() => {
-            renderKbTab();
-          });
-        } else {
-          renderKbTab();
-        }
+        commit();
       } else if (e.key === 'Escape') {
         addingCategoryInline = false;
         renderKbTab();
       }
     });
-    input.addEventListener('blur', () => {
-      addingCategoryInline = false;
-      renderKbTab();
-    });
-    wrap.appendChild(input);
+
+    creator.append(nameRow, iconRow, colorRow);
+    wrap.appendChild(creator);
     window.setTimeout(() => input.focus(), 0);
   } else {
     const addBtn = document.createElement('button');
     addBtn.type = 'button';
     addBtn.className = 'chip';
     addBtn.textContent = '+';
-    addBtn.title = 'Add custom Library category (e.g. Work)';
+    addBtn.title = 'Add category or nested subcategory (e.g. AI & Tech / Agents)';
     addBtn.addEventListener('click', () => {
       addingCategoryInline = true;
       renderKbTab();
     });
     wrap.appendChild(addBtn);
+  }
+}
+
+function renderTagFilterBar(activeEntries: KnowledgeEntry[]) {
+  const bar = document.getElementById('kb-tag-chips');
+  if (!bar) return;
+  bar.textContent = '';
+  const counts = collectTagCounts(activeEntries).slice(0, 14);
+  if (counts.length === 0) {
+    bar.classList.add('hidden');
+    return;
+  }
+  bar.classList.remove('hidden');
+  if (kbTagFilter !== 'all') {
+    const clear = document.createElement('button');
+    clear.type = 'button';
+    clear.className = 'kb-tag-filter-chip active';
+    clear.textContent = `#${kbTagFilter} ×`;
+    clear.title = 'Clear tag filter';
+    clear.addEventListener('click', () => {
+      kbTagFilter = 'all';
+      renderKbTab();
+    });
+    bar.appendChild(clear);
+  }
+  for (const { tag, count } of counts) {
+    if (tag === kbTagFilter) continue;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'kb-tag-filter-chip';
+    btn.textContent = `#${tag} (${count})`;
+    btn.addEventListener('click', () => {
+      kbViewingTrash = false;
+      kbTagFilter = tag;
+      renderKbTab();
+    });
+    bar.appendChild(btn);
+  }
+}
+
+function renderBulkBar(categories: string[]) {
+  const bar = document.getElementById('kb-bulk-bar');
+  const toggleBtn = document.getElementById('kb-bulk-toggle-btn');
+  toggleBtn?.classList.toggle('active', kbBulkMode);
+  if (!bar) return;
+  bar.classList.toggle('hidden', !kbBulkMode || kbViewingTrash);
+  if (!kbBulkMode || kbViewingTrash) return;
+
+  const countEl = document.getElementById('kb-bulk-count');
+  if (countEl) countEl.textContent = `${selectedKbIds.size} selected`;
+
+  const sel = document.getElementById('kb-bulk-cat-select') as HTMLSelectElement | null;
+  if (sel) {
+    const prev = sel.value;
+    sel.textContent = '';
+    const none = document.createElement('option');
+    none.value = '';
+    none.textContent = 'Uncategorized';
+    sel.appendChild(none);
+    for (const c of categories) {
+      const st = getCategoryStyle(c);
+      const opt = document.createElement('option');
+      opt.value = c;
+      opt.textContent = `${st.icon} ${c}`;
+      sel.appendChild(opt);
+    }
+    if (prev && categories.includes(prev)) sel.value = prev;
   }
 }
 
@@ -1078,7 +1249,19 @@ function renderKbTab() {
     return;
   }
 
-  const results = searchKnowledgeBase(activeEntries, kbSearch, kbEntityFilter, kbCategoryFilter);
+  const results = searchKnowledgeBase(
+    activeEntries,
+    kbSearch,
+    kbEntityFilter,
+    kbCategoryFilter,
+    kbTagFilter
+  );
+  const categories = settings.kbCategories?.length
+    ? settings.kbCategories
+    : ['Work', 'AI & Tech', 'AI & Tech / Coding Agents', 'Learning', 'Personal'];
+  renderTagFilterBar(activeEntries);
+  lastVisibleKbIds = results.map((r) => r.entry.videoId);
+  renderBulkBar(categories);
   if (results.length === 0) {
     const p = document.createElement('p');
     p.className = 'muted-small';
@@ -1090,10 +1273,6 @@ function renderKbTab() {
     return;
   }
 
-  const categories = settings.kbCategories?.length
-    ? settings.kbCategories
-    : ['Work', 'AI & Tech', 'Learning', 'Personal'];
-
   for (const { entry, bestTimestampSec, matchSnippet } of results) {
     const card = document.createElement('div');
     card.className = 'item-card';
@@ -1103,6 +1282,20 @@ function renderKbTab() {
 
     const left = document.createElement('div');
     left.className = 'item-left';
+
+    if (kbBulkMode) {
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.className = 'kb-bulk-check';
+      cb.checked = selectedKbIds.has(entry.videoId);
+      cb.addEventListener('click', (e) => e.stopPropagation());
+      cb.addEventListener('change', () => {
+        if (cb.checked) selectedKbIds.add(entry.videoId);
+        else selectedKbIds.delete(entry.videoId);
+        renderBulkBar(categories);
+      });
+      left.appendChild(cb);
+    }
 
     const ts = document.createElement('span');
     ts.className = 'ts-badge';
@@ -1123,9 +1316,13 @@ function renderKbTab() {
     rowActions.className = 'kb-row-actions';
 
     if (entry.category?.trim()) {
+      const st = getCategoryStyle(entry.category);
       const catBadge = document.createElement('span');
       catBadge.className = 'kb-cat-badge';
-      catBadge.textContent = entry.category;
+      catBadge.style.borderColor = st.color;
+      catBadge.style.color = st.color;
+      catBadge.textContent = `${st.icon} ${getCategoryLeaf(entry.category)}`;
+      catBadge.title = entry.category;
       rowActions.appendChild(catBadge);
     }
 
@@ -1192,25 +1389,58 @@ function renderKbTab() {
         detail.appendChild(entWrap);
       }
 
-      if (entry.tags.length > 0) {
-        const tagWrap = document.createElement('div');
-        tagWrap.className = 'chip-group';
-        for (const tag of entry.tags) {
-          const tagChip = document.createElement('button');
-          tagChip.type = 'button';
-          tagChip.className = 'kb-tag-chip';
-          tagChip.textContent = `#${tag}`;
-          tagChip.title = `Filter Knowledge Base by #${tag}`;
-          tagChip.addEventListener('click', () => {
-            kbSearch = tag;
-            const searchInput = document.getElementById('kb-search-input') as HTMLInputElement | null;
-            if (searchInput) searchInput.value = tag;
-            renderKbTab();
-          });
-          tagWrap.appendChild(tagChip);
-        }
-        detail.appendChild(tagWrap);
+      // Interactive inline tag editor (filter, remove, add)
+      const tagWrap = document.createElement('div');
+      tagWrap.className = 'chip-group';
+      for (const tag of entry.tags) {
+        const pill = document.createElement('span');
+        pill.className = 'kb-tag-editable';
+
+        const textBtn = document.createElement('button');
+        textBtn.type = 'button';
+        textBtn.className = 'kb-tag-text';
+        textBtn.textContent = `#${tag}`;
+        textBtn.title = `Filter Library by #${tag}`;
+        textBtn.addEventListener('click', () => {
+          kbTagFilter = tag;
+          renderKbTab();
+        });
+
+        const rmBtn = document.createElement('button');
+        rmBtn.type = 'button';
+        rmBtn.className = 'kb-tag-rm';
+        rmBtn.textContent = '×';
+        rmBtn.title = `Remove #${tag}`;
+        rmBtn.addEventListener('click', async () => {
+          const nextTags = entry.tags.filter((t) => t !== tag);
+          await sendMessage({ type: 'KB_SET_TAGS', videoId: entry.videoId, tags: nextTags });
+          await loadKb();
+        });
+
+        pill.append(textBtn, rmBtn);
+        tagWrap.appendChild(pill);
       }
+
+      const addTagInput = document.createElement('input');
+      addTagInput.type = 'text';
+      addTagInput.className = 'kb-tag-add-input';
+      addTagInput.placeholder = '+ tag';
+      addTagInput.title = 'Type a tag and press Enter';
+      addTagInput.addEventListener('keydown', async (e) => {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        const clean = normalizeTag(addTagInput.value);
+        addTagInput.value = '';
+        if (!clean || entry.tags.includes(clean)) return;
+        await sendMessage({
+          type: 'KB_SET_TAGS',
+          videoId: entry.videoId,
+          tags: [...entry.tags, clean],
+        });
+        await loadKb();
+      });
+      tagWrap.appendChild(addTagInput);
+      detail.appendChild(tagWrap);
 
       if (entry.keyTakeaways.length > 0) {
         const tkList = document.createElement('div');
@@ -1321,6 +1551,9 @@ function renderSettingsTab() {
   (document.getElementById('set-or-freeonly') as HTMLInputElement).checked = settings.openrouterFreeOnly;
   (document.getElementById('set-or-daily-cap') as HTMLInputElement).value = String(
     settings.openrouterDailyCap ?? 0
+  );
+  (document.getElementById('set-or-paid-cap') as HTMLInputElement).value = String(
+    settings.openrouterPaidDailyCap ?? 0
   );
   applyProviderUi(settings.apiProvider);
   renderEngineChip();
@@ -1440,6 +1673,7 @@ function collectSettingsFromForm(): Partial<ExtensionSettings> {
     .value as AiProviderId;
   const apiKey = (document.getElementById('set-api-key') as HTMLInputElement).value.trim();
   const capRaw = Number((document.getElementById('set-or-daily-cap') as HTMLInputElement).value);
+  const paidCapRaw = Number((document.getElementById('set-or-paid-cap') as HTMLInputElement).value);
   const providerKeys: Partial<Record<AiProviderId, string>> = {};
   for (const [p, v] of Object.entries(keyDrafts)) providerKeys[p as AiProviderId] = (v ?? '').trim();
   providerKeys[provider] = apiKey;
@@ -1453,6 +1687,9 @@ function collectSettingsFromForm(): Partial<ExtensionSettings> {
     openrouterAutoFree: (document.getElementById('set-or-autofree') as HTMLInputElement).checked,
     openrouterFreeOnly: (document.getElementById('set-or-freeonly') as HTMLInputElement).checked,
     openrouterDailyCap: Number.isFinite(capRaw) ? Math.min(Math.max(Math.floor(capRaw), 0), 1000) : 0,
+    openrouterPaidDailyCap: Number.isFinite(paidCapRaw)
+      ? Math.min(Math.max(Math.floor(paidCapRaw), 0), 10000)
+      : 0,
     subscriptionProvider: (document.getElementById('set-sub-provider') as HTMLSelectElement)
       .value as SubscriptionProvider,
     bridgePillEnabled: (document.getElementById('set-bridge-pill') as HTMLInputElement).checked,
@@ -1678,6 +1915,18 @@ function renderOpenRouterPanel() {
     connectBtn.textContent = orStatus?.hasKey
       ? '↻ Reconnect OpenRouter (OAuth)'
       : '⚡ Connect with OpenRouter (OAuth)';
+  }
+
+  const paidEl = document.getElementById('or-usage-paid');
+  if (paidEl) {
+    const paidUsed = orStatus?.usage.paidRequests ?? 0;
+    const paidCap = orStatus?.paidDailyCap ?? settings.openrouterPaidDailyCap ?? 0;
+    const freeOnlyChecked = (document.getElementById('set-or-freeonly') as HTMLInputElement | null)?.checked ?? true;
+    const showPaid = paidUsed > 0 || paidCap > 0 || !freeOnlyChecked;
+    paidEl.classList.toggle('hidden', !showPaid);
+    if (showPaid) {
+      paidEl.textContent = paidCap > 0 ? `Paid today: ${paidUsed} / ${paidCap}` : `Paid today: ${paidUsed} (uncapped)`;
+    }
   }
 
   const lastModel = document.getElementById('or-last-model');
@@ -2377,6 +2626,46 @@ function bindEvents() {
     } catch (err) {
       showBanner(err instanceof Error ? err.message : 'JSON import failed', 'error');
     }
+  });
+
+  // Bulk categorize controls in Library
+  document.getElementById('kb-bulk-toggle-btn')?.addEventListener('click', () => {
+    kbBulkMode = !kbBulkMode;
+    if (!kbBulkMode) selectedKbIds.clear();
+    renderKbTab();
+  });
+
+  document.getElementById('kb-bulk-all-btn')?.addEventListener('click', () => {
+    const allSelected =
+      lastVisibleKbIds.length > 0 && lastVisibleKbIds.every((id) => selectedKbIds.has(id));
+    if (allSelected) {
+      lastVisibleKbIds.forEach((id) => selectedKbIds.delete(id));
+    } else {
+      lastVisibleKbIds.forEach((id) => selectedKbIds.add(id));
+    }
+    renderKbTab();
+  });
+
+  document.getElementById('kb-bulk-apply-btn')?.addEventListener('click', async () => {
+    if (selectedKbIds.size === 0) {
+      showBanner('Select at least one video first.', 'error');
+      return;
+    }
+    const sel = document.getElementById('kb-bulk-cat-select') as HTMLSelectElement | null;
+    const cat = sel?.value ?? '';
+    const ids = Array.from(selectedKbIds);
+    const res = await sendMessage<{ updatedCount: number }>({
+      type: 'KB_BULK_SET_CATEGORY',
+      videoIds: ids,
+      category: cat,
+    });
+    selectedKbIds.clear();
+    kbBulkMode = false;
+    await loadKb();
+    showBanner(
+      `Categorized ${res.updatedCount} video(s) as "${cat || 'Uncategorized'}".`,
+      'success'
+    );
   });
 
   // Settings tab — AI engine

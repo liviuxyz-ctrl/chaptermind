@@ -12,6 +12,7 @@ import { formatTimestamp, parseTimestamp } from './chapters';
 export interface InterestProfileInput {
   topicsCare: string[];
   topicsIgnore: string[];
+  categories?: string[];
 }
 
 export function buildVideoAnalysisPrompt(
@@ -34,6 +35,9 @@ export function buildVideoAnalysisPrompt(
   const ignoreList = interests?.topicsIgnore?.length
     ? interests.topicsIgnore.join(', ')
     : 'None specified';
+  const categoryList = interests?.categories?.length
+    ? interests.categories.join(', ')
+    : 'Work, AI & Tech, Learning, Personal';
 
   return `You are ChapterMind, an expert AI video analyst building a personal AI knowledge base and fast-skip chapter navigator.
 
@@ -49,6 +53,7 @@ VIEWER INTEREST PROFILE (VERY IMPORTANT):
 - Topics the viewer CARES ABOUT (mark chapter "relevance": "must_watch"): ${careList}
 - Topics the viewer DOES NOT CARE ABOUT and wants AUTO-SKIPPED (mark chapter "relevance": "skip" with a short "relevanceReason"): ${ignoreList}
 - Everything else: mark "relevance": "normal".
+- Library Categories (pick the SINGLE best match for "category", or "" if none fit): ${categoryList}
 
 EXISTING YOUTUBE CHAPTERS (for reference only — improve/split vague ones into crisp topic chapters):
 ${existingChapStr}
@@ -67,6 +72,7 @@ INSTRUCTIONS:
 \`\`\`json
 {
   "tldr": "2-3 sentence high-signal summary of the video.",
+  "category": "AI & Tech",
   "chapters": [
     {
       "title": "Short clickable chapter title",
@@ -141,7 +147,8 @@ function clampSec(val: unknown, durationSec: number): number {
 
 export function parseAiAnalysisResponse(
   rawText: string,
-  videoDurationSec: number
+  videoDurationSec: number,
+  allowedCategories?: string[]
 ): AiAnalysisResult {
   const candidate = extractJsonCandidate(rawText);
   let parsed: Record<string, unknown>;
@@ -257,8 +264,22 @@ export function parseAiAnalysisResponse(
         .filter(Boolean)
     : [];
 
+  const rawCategory = typeof parsed.category === 'string' ? parsed.category.trim() : '';
+  let category: string | undefined;
+  if (rawCategory) {
+    if (allowedCategories?.length) {
+      const match = allowedCategories.find(
+        (c) => c.trim().toLowerCase() === rawCategory.toLowerCase()
+      );
+      category = match ?? rawCategory;
+    } else {
+      category = rawCategory;
+    }
+  }
+
   return {
     tldr,
+    category,
     chapters,
     detectedSponsors,
     keyTakeaways,

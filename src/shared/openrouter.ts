@@ -48,14 +48,17 @@ export interface OpenRouterKeyInfo {
 export interface OpenRouterUsageState {
   /** UTC day key YYYY-MM-DD the counters belong to */
   day: string;
+  /** Free-model requests today */
   requests: number;
+  /** Paid/non-free requests today */
+  paidRequests: number;
   failed: number;
   lastModel?: string;
   lastRequestAt?: number;
   /** epoch ms; set when OpenRouter answers 429 */
   cooldownUntil?: number;
   rateLimit?: RateLimitSnapshot;
-  /** sliding window of request timestamps (last minute) for RPM pacing */
+  /** sliding window of free-model request timestamps (last minute) for RPM pacing */
   recent: number[];
 }
 
@@ -263,7 +266,7 @@ export function nextUtcMidnight(now = Date.now()): number {
 }
 
 export function emptyUsage(now = Date.now()): OpenRouterUsageState {
-  return { day: utcDayKey(now), requests: 0, failed: 0, recent: [] };
+  return { day: utcDayKey(now), requests: 0, paidRequests: 0, failed: 0, recent: [] };
 }
 
 /** Resets counters when the UTC day rolls over and trims the RPM window. */
@@ -273,6 +276,7 @@ export function rollUsage(state: OpenRouterUsageState | null | undefined, now = 
   }
   return {
     ...state,
+    paidRequests: Number.isFinite(state.paidRequests) ? state.paidRequests : 0,
     recent: (state.recent ?? []).filter((t) => now - t < 60_000),
     cooldownUntil: state.cooldownUntil && state.cooldownUntil > now ? state.cooldownUntil : undefined,
   };
@@ -324,16 +328,45 @@ export function checkBudget(
   return { ok: true, waitMs: 0 };
 }
 
+export function checkPaidBudget(
+  state: OpenRouterUsageState,
+  paidDailyCap: number,
+  now = Date.now()
+): BudgetCheck {
+  const cap = Number.isFinite(paidDailyCap) && paidDailyCap > 0 ? Math.floor(paidDailyCap) : 0;
+  const used = Number.isFinite(state.paidRequests) ? state.paidRequests : 0;
+  if (cap > 0 && used >= cap) {
+    const resetAt = nextUtcMidnight(now);
+    return {
+      ok: false,
+      reason: `Paid daily cap reached (${used}/${cap}). Resets at ${formatClock(resetAt)} (00:00 UTC).`,
+      resetAt,
+    };
+  }
+  return { ok: true, waitMs: 0 };
+}
+
 export function recordRequest(
   state: OpenRouterUsageState,
-  result: { ok: boolean; model?: string; rateLimit?: RateLimitSnapshot | null; cooldownUntil?: number },
+  result: {
+    ok: boolean;
+    isFree?: boolean;
+    model?: string;
+    rateLimit?: RateLimitSnapshot | null;
+    cooldownUntil?: number;
+  },
   now = Date.now()
 ): OpenRouterUsageState {
   const next = rollUsage(state, now);
-  next.requests += 1;
+  const isFree = result.isFree !== false;
+  if (isFree) {
+    next.requests += 1;
+    next.recent = [...next.recent, now].slice(-FREE_MODEL_RPM * 2);
+  } else {
+    next.paidRequests += 1;
+  }
   if (!result.ok) next.failed += 1;
   next.lastRequestAt = now;
-  next.recent = [...next.recent, now].slice(-FREE_MODEL_RPM * 2);
   if (result.model) next.lastModel = result.model;
   if (result.rateLimit) next.rateLimit = result.rateLimit;
   if (result.cooldownUntil && result.cooldownUntil > now) next.cooldownUntil = result.cooldownUntil;

@@ -7,6 +7,7 @@ import {
   buildAutoFreeCandidates,
   buildOpenRouterAuthUrl,
   checkBudget,
+  checkPaidBudget,
   effectiveDailyLimit,
   emptyUsage,
   estimateParamsB,
@@ -173,6 +174,18 @@ describe('OpenRouter rate limits & daily budget', () => {
     const rolled = rollUsage(maxed, nextDay);
     expect(rolled.requests).toBe(0);
     expect(checkBudget(rolled, 50, nextDay).ok).toBe(true);
+  });
+
+  it('tracks paid requests separately from free requests and enforces paid daily cap', () => {
+    const now = Date.UTC(2026, 11, 4, 12, 0, 0);
+    let usage = emptyUsage(now);
+    usage = recordRequest(usage, { ok: true, isFree: false, model: 'deepseek/deepseek-chat' }, now);
+    usage = recordRequest(usage, { ok: true, isFree: false, model: 'deepseek/deepseek-chat' }, now + 1000);
+    expect(usage.requests).toBe(0);
+    expect(usage.paidRequests).toBe(2);
+    expect(checkPaidBudget(usage, 0, now).ok).toBe(true);
+    expect(checkPaidBudget(usage, 3, now).ok).toBe(true);
+    expect(checkPaidBudget(usage, 2, now).ok).toBe(false);
   });
 
   it('validates OpenRouter key prefix format', () => {
