@@ -5,13 +5,13 @@
 <br />
 
 [![Manifest V3](https://img.shields.io/badge/Chrome%20%7C%20Brave%20%7C%20Edge-Manifest%20V3-10b981?style=for-the-badge)](manifest.json)
-[![OpenRouter Auto-Free](https://img.shields.io/badge/OpenRouter-Auto--Free%20Models-34d399?style=for-the-badge)](src/shared/openrouter.ts)
+[![OpenRouter Auto-Free](https://img.shields.io/badge/OpenRouter-Auto--Free%20%2B%20OAuth-34d399?style=for-the-badge)](src/shared/openrouter.ts)
+[![Cloudflare Hybrid RAG](https://img.shields.io/badge/Cloudflare%20RAG-D1%20FTS5%20%2B%20int8-f38020?style=for-the-badge)](cloudflare-rag/README.md)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178c6?style=for-the-badge&logo=typescript&logoColor=white)](tsconfig.json)
-[![SponsorBlock API](https://img.shields.io/badge/SponsorBlock-SHA--256%20Privacy-00d400?style=for-the-badge)](src/shared/sponsorblock.ts)
-[![Vitest](https://img.shields.io/badge/Tests-Passing-22c55e?style=for-the-badge)](tests)
+[![Vitest](https://img.shields.io/badge/Tests-61%20Passing-22c55e?style=for-the-badge)](tests)
 [![License: MIT](https://img.shields.io/badge/License-MIT-f59e0b?style=for-the-badge)](LICENSE)
 
-[Screenshots](#-live-screenshots) • [Architecture](#-system-architecture) • [Auto-Skip Pipeline](#-smart-auto-skip-and-ai-pipeline) • [Headless Queue](#-headless-background-queue) • [OpenRouter Free](#-openrouter-auto-free--rate-limit-guard) • [GitHub KB Sync](#-github-knowledge-base-sync) • [Security](#-privacy-security--credits) • [Install](#-installation-chrome--brave--edge)
+[Screenshots](#-live-screenshots) • [Architecture](#-system-architecture) • [Auto-Skip Pipeline](#-smart-auto-skip-and-ai-pipeline) • [Headless Queue](#-headless-background-queue) • [OpenRouter Free](#-openrouter-auto-free--rate-limit-guard) • [GitHub KB Sync](#-github-knowledge-base-sync) • [Cloudflare RAG](#-1-click-cloudflare-hybrid-rag-0-free-tier) • [Security](#-privacy-security--credits) • [Install](#-installation-chrome--brave--edge)
 
 </div>
 
@@ -21,7 +21,7 @@ ChapterMind is built for people who watch **high-density AI & tech videos** on Y
 1. **Never sit through sponsor reads or filler** — SponsorBlock skips/mutes ads *and* strips sponsor cues from the transcript before AI ever reads it.
 2. **Jump straight to the exact chapter** — clickable chapter pills right under the player, timeline bars, keyboard shortcuts, and AI-split topic chapters when creators don't add them.
 3. **Auto-skip topics you don't care about** — tell ChapterMind once (`image models`, `video generation`, `useless small models`, `crypto`, or click **`⊘`** / **`↩`** on any chapter pill or card) to ignore or 1-click un-ignore topics with live sync between the **`Auto-Skip ON/OFF`** + **`Filters (N)`** strip controls and the Side Panel, plus a **`Watch Anyway`** undo toast.
-4. **Build a personal, searchable AI Knowledge Base** — transcript-only (zero audio processing), works for **$0 with OpenRouter auto-free models**, direct AI APIs (Gemini, OpenAI, Claude, Ollama), *or* your existing **Claude / ChatGPT / Gemini subscriptions**, and syncs JSON + Obsidian-ready Markdown straight to your own **GitHub repository**.
+4. **Build a personal, searchable AI Knowledge Base** — transcript-only (zero audio processing), works for **$0 with OpenRouter auto-free models (1-click OAuth PKCE)**, DeepSeek, Gemini, OpenAI, Claude, Ollama, *or* your existing **Claude / ChatGPT / Gemini subscriptions** — with hierarchical categories, inline tag editing, 30-day Recycle Bin, **delta GitHub sync**, and optional **1-click Cloudflare Hybrid RAG**.
 5. **Queue videos headlessly without opening them** — right-click any YouTube video (`ChapterMind: Queue & Analyze (Headless)`) or click **`+ CM`** on YouTube feed/sidebar thumbnails to extract transcripts, strip sponsors, analyze, and save to your Knowledge Base and GitHub in the background.
 
 ---
@@ -216,12 +216,13 @@ npm run test:e2e    # Playwright Chromium live YouTube + Side Panel E2E suite
 ```text
 chaptermind/
 ├── manifest.json                 # Chrome Extension Manifest V3 definition
+├── cloudflare-rag/               # 1-Click Cloudflare Worker (D1 FTS5 + int8 + Workers AI) & KB Action template
 ├── docs/                         # Vector SVG diagrams & live screenshots
 ├── scripts/
 │   ├── build.mjs                 # Bundles 5 entrypoints + generates icons into dist/
 │   └── e2e-test.mjs              # Live Chromium E2E test against YouTube & Side Panel
 ├── src/
-│   ├── background/index.ts       # Service worker: SponsorBlock cache, headless queue, context menu, AI calls, Bridge, GitHub sync
+│   ├── background/index.ts       # Service worker: SponsorBlock cache, headless queue, AI calls, RAG, Bridge, GitHub delta sync
 │   ├── content/
 │   │   ├── main-world.ts         # MAIN-world extractor (captionTracks, SPA chapters, 2026 transcript drawer fallback)
 │   │   ├── youtube-content.ts    # Shadow DOM chapter strip, `+ CM` thumbnail buttons, `&cm_headless=1` capture, auto-skipper & toast
@@ -232,14 +233,18 @@ chaptermind/
 │   │   ├── chapters.ts           # Description parser, source merger & adjacent chapter logic
 │   │   ├── interests.ts          # Semantic "Don't Care" / "Care" matcher, `topicsAllow` un-ignore overrides & topic extractor
 │   │   ├── youtube-url.ts        # Canonical YouTube video ID extractor (watch, shorts, youtu.be)
-│   │   ├── prompts.ts            # Interest-aware analysis & KB Q&A prompts + JSON recovery parser
-│   │   ├── ai-client.ts          # OpenRouter, Gemini, OpenAI, Anthropic & Ollama client + retries
-│   │   ├── openrouter.ts         # Free-model ranker, fallback chain, key status & daily budget guard
-│   │   ├── kb-storage.ts         # IndexedDB storage, ranked search & Markdown/Obsidian exporter
-│   │   ├── github-sync.ts        # GitHub Contents API push/fetch sync & token validator
-│   │   └── types.ts              # Shared TypeScript interfaces & defaults
+│   │   ├── prompts.ts            # Interest & category-aware analysis & KB Q&A prompts + JSON recovery parser
+│   │   ├── ai-client.ts          # OpenRouter, DeepSeek, Gemini, OpenAI, Anthropic & Ollama client + retries
+│   │   ├── openrouter.ts         # Free-model ranker, OAuth PKCE, separate free/paid daily budget guards
+│   │   ├── chunker.ts            # Layer A/B contextual chunker, SHA-256 contentHash & scalar int8 quantization
+│   │   ├── rag-client.ts         # Hybrid RAG HTTP client (/health, /index, /search, /video/:id)
+│   │   ├── kb-storage.ts         # IndexedDB storage, hierarchical categories, tag counts, 30d Trash & Markdown exporter
+│   │   ├── github-sync.ts        # Incremental delta push/fetch sync, full v2 profile & token validator
+│   │   ├── settings-export.ts    # Separate non-sensitive & sensitive settings JSON export/import
+│   │   ├── logs.ts               # Live Activity Logs ring buffer
+│   │   └── types.ts              # Shared TypeScript interfaces, defaults & secret redaction
 │   └── sidepanel/                # 4-tab Side Panel UI (Now, Transcript, Library, Settings)
-└── tests/                        # Vitest unit tests
+└── tests/                        # Vitest unit tests (61 tests across 13 files)
 ```
 
 ---
