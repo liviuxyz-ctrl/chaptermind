@@ -1416,7 +1416,31 @@ function renderTagFilterBar(activeEntries: KnowledgeEntry[]) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'kb-tag-filter-chip';
-    btn.textContent = `#${tag} (${count})`;
+    btn.appendChild(document.createTextNode(`#${tag} (${count}) `));
+
+    const del = document.createElement('span');
+    del.textContent = '×';
+    del.title = `Remove #${tag} from all ${count} video(s) in Library`;
+    del.style.opacity = '0.65';
+    del.style.marginLeft = '2px';
+    del.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      if (
+        count > 1 &&
+        !window.confirm(`Remove #${tag} from all ${count} videos in your Library?`)
+      ) {
+        return;
+      }
+      const res = await sendMessage<{ updatedCount: number }>({
+        type: 'KB_DELETE_TAG_GLOBAL',
+        tag,
+      });
+      if (kbTagFilter === tag) kbTagFilter = 'all';
+      await loadKb();
+      showBanner(`Removed #${tag} from ${res.updatedCount} video(s).`, 'info');
+    });
+
+    btn.appendChild(del);
     btn.addEventListener('click', () => {
       kbViewingTrash = false;
       kbTagFilter = tag;
@@ -3019,6 +3043,38 @@ function bindEvents() {
       .join('\n');
     await navigator.clipboard.writeText(text);
     showBanner(`Copied ${stripped.cleanedCues.length} sponsor-free transcript lines!`, 'success');
+  });
+
+  document.getElementById('kb-autotag-btn')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget as HTMLButtonElement;
+    const activeEntries = getActiveEntries(kbEntries);
+    if (activeEntries.length === 0) return;
+    if (
+      !window.confirm(
+        `AI will standardize tags across all ${activeEntries.length} videos (merging duplicates and dropping generic/unneeded tags). Continue?`
+      )
+    ) {
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = '🏷 Tagging…';
+    showBanner(`Bulk auto-tagging & cleaning ${activeEntries.length} video(s)…`, 'info');
+    try {
+      const res = await sendMessage<{ updated: number; total: number }>({
+        type: 'KB_AUTO_TAG_ALL',
+      });
+      kbTagFilter = 'all';
+      await loadKb();
+      showBanner(
+        `Auto-tagged & cleaned ${res.updated}/${res.total} video(s)!`,
+        'success'
+      );
+    } catch (err) {
+      showBanner(err instanceof Error ? err.message : 'Auto-tag failed', 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '🏷 Auto-Tags';
+    }
   });
 
   document.getElementById('kb-autocat-btn')?.addEventListener('click', async (e) => {

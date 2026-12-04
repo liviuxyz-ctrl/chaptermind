@@ -927,6 +927,120 @@ async function handleMessage(
       return { ok: true, categorized, totalCandidates: candidates.length };
     }
 
+    case 'KB_AUTO_TAG_ALL': {
+      const settings = await loadSettings();
+      const active = getActiveEntries(await getAllEntries());
+      if (active.length === 0) return { ok: true, updated: 0, total: 0 };
+
+      // Build existing tag vocabulary summary so AI normalizes & merges duplicates cleanly
+      const tagFreq = new Map<string, number>();
+      for (const e of active) {
+        for (const t of e.tags ?? []) {
+          const norm = normalizeTag(t);
+          if (norm) tagFreq.set(norm, (tagFreq.get(norm) ?? 0) + 1);
+        }
+      }
+      const topExistingTags = [...tagFreq.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 35)
+        .map(([t]) => t);
+
+      const BATCH_SIZE = 20;
+      let updated = 0;
+      const now = Date.now();
+
+      for (let i = 0; i < active.length; i += BATCH_SIZE) {
+        const batch = active.slice(i, i + BATCH_SIZE);
+        const itemsText = batch
+          .map(
+            (e) =>
+              `- id: ${e.videoId}\n  title: ${e.title}\n  category: ${e.category || 'Uncategorized'}\n  current_tags: ${(e.tags ?? []).join(', ') || 'none'}\n  tldr: ${(e.tldr || '').slice(0, 200)}`
+          )
+          .join('\n');
+
+        const prompt = [
+          'Clean up and standardize tags for these YouTube Knowledge Base videos.',
+          'Rules:',
+          '- Assign 3 to 5 crisp, high-signal lowercase-hyphenated tags per video (e.g. "coding-agents", "benchmarks", "local-llms").',
+          '- Reuse consistent canonical tags across videos (merge duplicates like "llm"/"llms" -> "llms", "ai-agent"/"agents" -> "ai-agents").',
+          '- DROP generic, vague, or unneeded tags (e.g. "video", "youtube", "tech", "tutorial", "general", "misc", "review", "news").',
+          '- Return STRICT JSON ONLY: {"tags":{"<videoId>":["tag-1","tag-2","tag-3"]}}',
+          '',
+          topExistingTags.length > 0 ? `Existing common tags to reuse/merge: ${topExistingTags.join(', ')}` : '',
+          '',
+          'Videos:',
+          itemsText,
+        ]
+          .filter(Boolean)
+          .join('\n');
+
+        const { text: raw } = await runAi(settings, prompt, true);
+        const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+        const start = cleaned.indexOf('{');
+        const end = cleaned.lastIndexOf('}');
+        if (start === -1 || end <= start) continue;
+
+        let parsed: { tags?: Record<string, unknown> } = {};
+        try {
+          parsed = JSON.parse(cleaned.slice(start, end + 1)) as {
+            tags?: Record<string, unknown>;
+          };
+        } catch {
+          continue;
+        }
+
+        const tagMap = parsed.tags ?? (parsed as unknown as Record<string, unknown>);
+        for (const entry of batch) {
+          const rawTags = tagMap?.[entry.videoId];
+          if (!Array.isArray(rawTags)) continue;
+          const cleanTags = Array.from(
+            new Set(rawTags.map((t) => normalizeTag(String(t))).filter(Boolean))
+          ).slice(0, 8);
+          if (cleanTags.length === 0) continue;
+          const prevKey = [...(entry.tags ?? [])].sort().join(',');
+          const nextKey = [...cleanTags].sort().join(',');
+          if (prevKey === nextKey) continue;
+          const nextEntry: KnowledgeEntry = {
+            ...entry,
+            tags: cleanTags,
+            updatedAt: now,
+          };
+          await putEntry(nextEntry);
+          updated += 1;
+        }
+      }
+
+      if (updated > 0) {
+        addActivityLog('ai', 'success', `Auto-tagged & cleaned ${updated}/${active.length} Library video(s)`);
+        void maybeAutoPushGithub(settings).catch(() => {});
+      }
+      return { ok: true, updated, total: active.length };
+    }
+
+    case 'KB_DELETE_TAG_GLOBAL': {
+      const target = normalizeTag(msg.tag);
+      if (!target) return { ok: true, updatedCount: 0 };
+      const settings = await loadSettings();
+      const active = getActiveEntries(await getAllEntries());
+      let updatedCount = 0;
+      const now = Date.now();
+      for (const entry of active) {
+        const nextTags = (entry.tags ?? []).filter((t) => normalizeTag(t) !== target);
+        if (nextTags.length === (entry.tags ?? []).length) continue;
+        await putEntry({
+          ...entry,
+          tags: nextTags,
+          updatedAt: now,
+        });
+        updatedCount += 1;
+      }
+      if (updatedCount > 0) {
+        addActivityLog('system', 'info', `Removed #${target} from ${updatedCount} video(s)`);
+        void maybeAutoPushGithub(settings).catch(() => {});
+      }
+      return { ok: true, updatedCount };
+    }
+
     case 'KB_TRASH': {
       const entry = await getEntry(msg.videoId);
       if (!entry) return { ok: false, error: 'Library entry not found.' };

@@ -334,6 +334,8 @@ export type RuntimeMessage =
   | { type: 'KB_SAVE'; entry: KnowledgeEntry }
   | { type: 'KB_DELETE'; videoId: string }
   | { type: 'KB_AUTO_CATEGORIZE_ALL'; onlyUncategorized?: boolean }
+  | { type: 'KB_AUTO_TAG_ALL' }
+  | { type: 'KB_DELETE_TAG_GLOBAL'; tag: string }
   | { type: 'KB_IMPORT_BULK'; entries: KnowledgeEntry[] }
   | {
       type: 'ANALYZE_VIDEO_API';
