@@ -29,7 +29,8 @@ function pushMarker(markers: RawMarker[], startMsVal: unknown, durMsVal: unknown
 export function extractMostReplayedPeaks(
   root: unknown,
   maxPeaks = 6,
-  minIntensity = 0.6
+  minIntensity = 0.6,
+  expectedVideoId?: string
 ): HeatmapPeak[] {
   if (!root || typeof root !== 'object') return [];
 
@@ -43,6 +44,13 @@ export function extractMostReplayedPeaks(
   for (const mut of mutations) {
     const payload = (mut as Record<string, unknown>)?.payload as Record<string, unknown> | undefined;
     const entity = payload?.macroMarkersListEntity as Record<string, unknown> | undefined;
+    if (
+      expectedVideoId &&
+      typeof entity?.externalVideoId === 'string' &&
+      entity.externalVideoId !== expectedVideoId
+    ) {
+      continue;
+    }
     const list = entity?.markersList as Record<string, unknown> | undefined;
     if (list?.markerType === 'MARKER_TYPE_HEATMAP' && Array.isArray(list.markers)) {
       for (const m of list.markers) {

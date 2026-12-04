@@ -309,10 +309,24 @@ function collectVideoPayload(): {
         ? extractChaptersFromYtInitialData(durationSec, videoId)
         : [];
   const captionTracks = matchesCurrent ? extractCaptionTracks(playerResponse) : [];
-  let heatmapPeaks: HeatmapPeak[] =
-    matchesCurrent || flexyMatches
-      ? extractMostReplayedPeaks(getYtInitialDataForVideo(videoId))
-      : [];
+  let heatmapPeaks: HeatmapPeak[] = [];
+  if (matchesCurrent || flexyMatches) {
+    const ytdApp = document.querySelector('ytd-app') as {
+      data?: { response?: unknown };
+      __data?: { data?: { response?: unknown } };
+    } | null;
+    const appResp = ytdApp?.data?.response ?? ytdApp?.__data?.data?.response;
+    const winInit = (window as unknown as { ytInitialData?: unknown }).ytInitialData;
+    const candidates = [appResp, winInit, getYtInitialDataForVideo(videoId)];
+    for (const root of candidates) {
+      if (!root) continue;
+      const found = extractMostReplayedPeaks(root, 6, 0.6, videoId);
+      if (found.length > 0) {
+        heatmapPeaks = found;
+        break;
+      }
+    }
+  }
   if (heatmapPeaks.length === 0 && durationSec > 10) {
     const svgPath = document.querySelector('.ytp-heat-map-path')?.getAttribute('d');
     if (svgPath) {
