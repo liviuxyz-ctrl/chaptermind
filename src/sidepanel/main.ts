@@ -1734,6 +1734,8 @@ function renderSettingsTab() {
     settings.aiFallbackSponsorDetection;
   (document.getElementById('set-inpage-hud') as HTMLInputElement).checked =
     settings.inPageHudEnabled;
+  (document.getElementById('set-default-theater') as HTMLInputElement).checked =
+    settings.defaultTheaterMode !== false;
   (document.getElementById('set-shortcuts') as HTMLInputElement).checked =
     settings.shortcutsEnabled;
   (document.getElementById('set-autopace-enabled') as HTMLInputElement).checked = Boolean(
@@ -1913,6 +1915,7 @@ function collectSettingsFromForm(): Partial<ExtensionSettings> {
       document.getElementById('set-ai-sponsors') as HTMLInputElement
     ).checked,
     inPageHudEnabled: (document.getElementById('set-inpage-hud') as HTMLInputElement).checked,
+    defaultTheaterMode: (document.getElementById('set-default-theater') as HTMLInputElement).checked,
     shortcutsEnabled: (document.getElementById('set-shortcuts') as HTMLInputElement).checked,
     autoPaceEnabled: (document.getElementById('set-autopace-enabled') as HTMLInputElement).checked,
     targetWpm: Math.min(

@@ -191,6 +191,8 @@ export interface ExtensionSettings {
   dynamicPaceEnabled: boolean;
   /** Real-time Web Audio voice clarity EQ + compressor for sped-up speech. */
   crispVoiceEnabled: boolean;
+  /** Automatically switch YouTube watch pages into Theater Mode by default. */
+  defaultTheaterMode: boolean;
 }
 
 export const DEFAULT_CATEGORY_RULES: Record<SponsorCategory, CategoryRule> = {
@@ -270,6 +272,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   autoPaceEnabled: false,
   dynamicPaceEnabled: false,
   crispVoiceEnabled: false,
+  defaultTheaterMode: true,
 };
 
 export interface BridgeTask {

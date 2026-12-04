@@ -62,6 +62,7 @@ let filtersExpanded = false;
 let toastTimer: number | null = null;
 let lastBroadcastTime = 0;
 let lastDynamicPaceAdjustAt = 0;
+let theaterAppliedForVideoId: string | null = null;
 
 function sendRuntimeMessage<T = unknown>(message: RuntimeMessage): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -544,19 +545,37 @@ function ensureHudMounted(): ShadowRoot | null {
     return null;
   }
 
-  const anchor =
-    document.querySelector('#below') ??
+  // Mount inside #below (above ytd-watch-metadata) so we share #below's stacking
+  // context and never get covered by YouTube's #cinematics ambient-mode overlay.
+  const below = document.querySelector('#below');
+  const metadata =
+    below?.querySelector('ytd-watch-metadata') ??
     document.querySelector('ytd-watch-metadata') ??
     document.querySelector('#primary-inner #info');
 
-  if (!anchor || !anchor.parentElement) return null;
+  const parent = below ?? metadata?.parentElement ?? null;
+  if (!parent) return null;
 
-  if (!hudHost || !document.contains(hudHost)) {
-    hudHost = document.createElement('div');
-    hudHost.id = 'chaptermind-inpage-host';
-    hudHost.style.margin = '10px 0 4px 0';
-    hudShadow = hudHost.attachShadow({ mode: 'open' });
-    anchor.parentElement.insertBefore(hudHost, anchor);
+  if (!hudHost || !document.contains(hudHost) || hudHost.parentElement !== parent) {
+    if (!hudHost) {
+      hudHost = document.createElement('div');
+      hudHost.id = 'chaptermind-inpage-host';
+      hudShadow = hudHost.attachShadow({ mode: 'open' });
+    }
+    Object.assign(hudHost.style, {
+      display: 'block',
+      position: 'relative',
+      zIndex: '25',
+      margin: '10px 0 6px 0',
+      opacity: '1',
+      visibility: 'visible',
+      isolation: 'isolate',
+    });
+    if (metadata && metadata.parentElement === parent) {
+      parent.insertBefore(hudHost, metadata);
+    } else {
+      parent.prepend(hudHost);
+    }
   }
   return hudShadow;
 }
@@ -579,6 +598,13 @@ function renderInPageStrip() {
 
   const style = document.createElement('style');
   style.textContent = `
+    :host {
+      display: block !important;
+      position: relative !important;
+      z-index: 25 !important;
+      opacity: 1 !important;
+      visibility: visible !important;
+    }
     .cm-bar {
       font-family: "YouTube Sans", "Roboto", system-ui, -apple-system, sans-serif;
       background: #0f0f0f;
@@ -1104,6 +1130,29 @@ function broadcastStateToPanel(force = false) {
   });
 }
 
+function ensureTheaterMode(attempt = 0) {
+  if (IS_HEADLESS_TAB || !settings.defaultTheaterMode) return;
+  if (window.location.pathname !== '/watch') return;
+  if (!currentVideoId || theaterAppliedForVideoId === currentVideoId) return;
+
+  const flexy = document.querySelector('ytd-watch-flexy');
+  if (!flexy) {
+    if (attempt < 8) window.setTimeout(() => ensureTheaterMode(attempt + 1), 350);
+    return;
+  }
+  if (flexy.hasAttribute('theater')) {
+    theaterAppliedForVideoId = currentVideoId;
+    return;
+  }
+  const sizeBtn = document.querySelector<HTMLButtonElement>('.ytp-size-button');
+  if (!sizeBtn) {
+    if (attempt < 8) window.setTimeout(() => ensureTheaterMode(attempt + 1), 350);
+    return;
+  }
+  theaterAppliedForVideoId = currentVideoId;
+  sizeBtn.click();
+}
+
 async function loadVideoContext(videoId: string, forceRefresh = false) {
   currentVideoId = videoId;
   headlessReportedVideoId = null;
@@ -1112,6 +1161,7 @@ async function loadVideoContext(videoId: string, forceRefresh = false) {
   skippedChapterIds.clear();
   undoneChapterIds.clear();
   activeMutedUuid = null;
+  ensureTheaterMode(0);
 
   state.meta = null;
   state.youtubeChapters = [];
@@ -1337,6 +1387,9 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
       syncCrispVoice(video, Boolean(settings.crispVoiceEnabled), video?.playbackRate ?? state.playbackRate ?? 1);
       if (settings.dynamicPaceEnabled && !wasDynamic) {
         maybeApplyDynamicPace(video, true);
+      }
+      if (settings.defaultTheaterMode) {
+        ensureTheaterMode(0);
       }
       renderTimelineOverlay();
       renderInPageStrip();
