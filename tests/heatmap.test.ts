@@ -26,6 +26,36 @@ describe('extractMostReplayedPeaks', () => {
     expect(peaks[1]).toEqual({ startSec: 120, endSec: 135, intensity: 1 });
   });
 
+  it('extracts YouTube frameworkUpdates MARKER_TYPE_HEATMAP peaks', () => {
+    const modernYtData = {
+      frameworkUpdates: {
+        entityBatchUpdate: {
+          mutations: [
+            {
+              payload: {
+                macroMarkersListEntity: {
+                  markersList: {
+                    markerType: 'MARKER_TYPE_HEATMAP',
+                    markers: [
+                      { startMillis: '0', durationMillis: '30000', intensityScoreNormalized: 0.15 },
+                      { startMillis: '30000', durationMillis: '30000', intensityScoreNormalized: 0.85 },
+                      { startMillis: '60000', durationMillis: '30000', intensityScoreNormalized: 0.3 },
+                      { startMillis: '300000', durationMillis: '30000', intensityScoreNormalized: 1.0 },
+                    ],
+                  },
+                },
+              },
+            },
+          ],
+        },
+      },
+    };
+    const peaks = extractMostReplayedPeaks(modernYtData);
+    expect(peaks).toHaveLength(2);
+    expect(peaks[0]).toEqual({ startSec: 30, endSec: 60, intensity: 0.85 });
+    expect(peaks[1]).toEqual({ startSec: 300, endSec: 330, intensity: 1 });
+  });
+
   it('returns empty array when no heatmap data exists', () => {
     expect(extractMostReplayedPeaks({})).toEqual([]);
     expect(extractMostReplayedPeaks(null)).toEqual([]);
