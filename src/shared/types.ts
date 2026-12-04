@@ -15,6 +15,7 @@ export type SponsorCategory =
 export type SponsorActionType = 'skip' | 'mute' | 'full' | 'poi' | 'chapter';
 
 export type CategoryRule = 'skip' | 'mute' | 'show' | 'ignore';
+export type PaceMode = 'off' | 'auto' | 'window' | 'chapter' | 'silence';
 
 export interface SponsorSegment {
   uuid: string;
@@ -189,6 +190,14 @@ export interface ExtensionSettings {
   autoPaceEnabled: boolean;
   /** Dynamically adapt playback speed per section based on local speaker WPM. */
   dynamicPaceEnabled: boolean;
+  /** Active Smart Pace mode: off, whole-video auto, rolling window, per-chapter, or live audio silence boost. */
+  paceMode: PaceMode;
+  /** Rolling window duration in seconds for Windowed Dynamic Pace (default 60s). */
+  dynamicWindowSec: number;
+  /** Playback speed during detected audio silence in Silence Boost mode (default 2.5x). */
+  silenceBoostRate: number;
+  /** RMS dB threshold below which audio is treated as silence (default -38 dB). */
+  silenceThresholdDb: number;
   /** Real-time Web Audio voice clarity EQ + compressor for sped-up speech. */
   crispVoiceEnabled: boolean;
   /** Automatically switch YouTube watch pages into Theater Mode by default. */
@@ -271,6 +280,10 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   targetWpm: 185,
   autoPaceEnabled: false,
   dynamicPaceEnabled: false,
+  paceMode: 'off',
+  dynamicWindowSec: 60,
+  silenceBoostRate: 2.5,
+  silenceThresholdDb: -38,
   crispVoiceEnabled: false,
   defaultTheaterMode: true,
 };

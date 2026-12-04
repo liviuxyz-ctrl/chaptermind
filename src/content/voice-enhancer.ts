@@ -13,6 +13,8 @@
 interface VoiceChain {
   ctx: AudioContext;
   source: MediaElementAudioSourceNode;
+  analyser: AnalyserNode;
+  rmsBuffer: Float32Array<ArrayBuffer>;
   highpass: BiquadFilterNode;
   deMud: BiquadFilterNode;
   presence: BiquadFilterNode;
@@ -36,6 +38,13 @@ function ensureChain(video: HTMLVideoElement): VoiceChain | null {
   try {
     const ctx = new AudioCtx();
     const source = ctx.createMediaElementSource(video);
+
+    // Lightweight time-domain analyser for live RMS silence detection
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 1024;
+    analyser.smoothingTimeConstant = 0.2;
+    const rmsBuffer = new Float32Array(new ArrayBuffer(analyser.fftSize * 4));
+    source.connect(analyser);
 
     // 1. Cut sub-bass rumble / desk hum that gets smeared by time-stretching
     const highpass = ctx.createBiquadFilter();
@@ -93,6 +102,8 @@ function ensureChain(video: HTMLVideoElement): VoiceChain | null {
     const chain: VoiceChain = {
       ctx,
       source,
+      analyser,
+      rmsBuffer,
       highpass,
       deMud,
       presence,
@@ -157,4 +168,27 @@ export function syncCrispVoice(
   chain.dryGain.gain.setTargetAtTime(enabled ? 0.0 : 1.0, now, 0.025);
 
   return enabled;
+}
+
+/**
+ * Measure live audio loudness in dBFS from the `<video>` stream via Web Audio AnalyserNode.
+ * Attaches the audio graph in dry-bypass mode if not yet attached (so Crisp Voice stays off
+ * unless enabled). Returns `null` if audio cannot be inspected.
+ */
+export function measureAudioRmsDb(video: HTMLVideoElement | null): number | null {
+  if (!video) return null;
+  const chain = chains.get(video) ?? ensureChain(video);
+  if (!chain) return null;
+  if (chain.ctx.state === 'suspended') {
+    void chain.ctx.resume().catch(() => {});
+  }
+  chain.analyser.getFloatTimeDomainData(chain.rmsBuffer);
+  let sumSq = 0;
+  for (let i = 0; i < chain.rmsBuffer.length; i++) {
+    const s = chain.rmsBuffer[i] ?? 0;
+    sumSq += s * s;
+  }
+  const rms = Math.sqrt(sumSq / chain.rmsBuffer.length);
+  if (rms <= 1e-6) return -100;
+  return 20 * Math.log10(rms);
 }

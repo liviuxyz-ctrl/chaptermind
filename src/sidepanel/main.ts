@@ -47,7 +47,12 @@ import {
   toggleChapterIgnore,
 } from '../shared/interests';
 import { parseGithubRepo } from '../shared/github-sync';
-import { estimateLocalPace, estimateSpeakerPace, normalizePlaybackRate } from '../shared/pace';
+import {
+  estimateChapterPace,
+  estimateLocalPace,
+  estimateSpeakerPace,
+  normalizePlaybackRate,
+} from '../shared/pace';
 import {
   exportNonSensitiveSettings,
   exportSensitiveSettings,
@@ -268,18 +273,29 @@ async function resolveTargetYouTubeTabId(): Promise<number | null> {
   return null;
 }
 
+function getEffectivePaceMode(): 'off' | 'auto' | 'window' | 'chapter' | 'silence' {
+  if (settings.paceMode && settings.paceMode !== 'off') return settings.paceMode;
+  return settings.dynamicPaceEnabled ? 'window' : 'off';
+}
+
+async function setPaceMode(mode: 'off' | 'auto' | 'window' | 'chapter' | 'silence') {
+  try {
+    const res = await sendMessage<{ settings: ExtensionSettings }>({
+      type: 'SETTINGS_SAVE',
+      settings: { paceMode: mode, dynamicPaceEnabled: mode === 'window' },
+    });
+    settings = res.settings;
+    renderPaceBar();
+  } catch {
+    showBanner('Could not update pace mode.', 'error');
+  }
+}
+
 async function setVideoPlaybackRate(rate: number) {
   const clamped = normalizePlaybackRate(rate);
-  if (settings.dynamicPaceEnabled) {
-    try {
-      const res = await sendMessage<{ settings: ExtensionSettings }>({
-        type: 'SETTINGS_SAVE',
-        settings: { dynamicPaceEnabled: false },
-      });
-      settings = res.settings;
-    } catch {
-      settings.dynamicPaceEnabled = false;
-    }
+  const mode = getEffectivePaceMode();
+  if (mode === 'window' || mode === 'chapter') {
+    await setPaceMode('off');
   }
   const tabId = await resolveTargetYouTubeTabId();
   if (!tabId) return;
@@ -296,11 +312,16 @@ function renderPaceBar() {
   const badge = document.getElementById('pace-wpm-badge');
   const autoBtn = document.getElementById('pace-auto-btn') as HTMLButtonElement | null;
   const dynBtn = document.getElementById('pace-dynamic-btn') as HTMLButtonElement | null;
+  const chBtn = document.getElementById('pace-chapter-btn') as HTMLButtonElement | null;
+  const silBtn = document.getElementById('pace-silence-btn') as HTMLButtonElement | null;
   const crispBtn = document.getElementById('pace-crisp-btn') as HTMLButtonElement | null;
   const rateInput = document.getElementById('pace-rate-input') as HTMLInputElement | null;
   if (!badge || !autoBtn || !rateInput) return;
 
-  const dynOn = Boolean(settings.dynamicPaceEnabled);
+  const mode = getEffectivePaceMode();
+  const winSec = Math.min(180, Math.max(15, settings.dynamicWindowSec ?? 60));
+  const silBoost = normalizePlaybackRate(settings.silenceBoostRate ?? 2.5, 1.5, 3.0);
+  const silDb = settings.silenceThresholdDb ?? -38;
   const currentRate = normalizePlaybackRate(videoState?.playbackRate ?? 1);
   if (document.activeElement !== rateInput) {
     rateInput.value = currentRate.toFixed(2);
@@ -320,22 +341,44 @@ function renderPaceBar() {
         videoState.transcript,
         videoState.sponsorSegments,
         videoState.currentTimeSec,
+        settings.targetWpm ?? 185,
+        2.25,
+        Math.round(winSec / 3),
+        Math.round((winSec * 2) / 3)
+      )
+    : null;
+  const chPace = videoState
+    ? estimateChapterPace(
+        videoState.transcript,
+        videoState.sponsorSegments,
+        getMergedChapters(),
+        videoState.currentTimeSec,
         settings.targetWpm ?? 185
       )
     : null;
-  const displayPace = dynOn ? localPace : globalPace;
+  const displayPace =
+    mode === 'window' ? localPace : mode === 'chapter' ? chPace : globalPace;
 
   if (dynBtn) {
-    dynBtn.classList.toggle('active', dynOn);
-    dynBtn.setAttribute('aria-pressed', String(dynOn));
-    const dynSpeed = dynOn ? currentRate : localPace?.recommendedRate;
-    dynBtn.textContent = dynSpeed
-      ? `🌊 Dynamic ${dynSpeed.toFixed(2)}x`
-      : dynOn
-        ? '🌊 Dynamic ON'
-        : '🌊 Dynamic';
+    const on = mode === 'window';
+    dynBtn.classList.toggle('active', on);
+    dynBtn.setAttribute('aria-pressed', String(on));
+    const speed = on ? currentRate : localPace?.recommendedRate;
+    dynBtn.textContent = speed ? `🌊 ${winSec}s ${speed.toFixed(2)}x` : `🌊 ${winSec}s`;
   }
-
+  if (chBtn) {
+    const on = mode === 'chapter';
+    chBtn.classList.toggle('active', on);
+    chBtn.setAttribute('aria-pressed', String(on));
+    const speed = on ? currentRate : chPace?.recommendedRate;
+    chBtn.textContent = speed ? `📑 Ch ${speed.toFixed(2)}x` : '📑 Ch';
+  }
+  if (silBtn) {
+    const on = mode === 'silence';
+    silBtn.classList.toggle('active', on);
+    silBtn.setAttribute('aria-pressed', String(on));
+    silBtn.textContent = on ? `🔇 Sil ${silBoost.toFixed(1)}x ON` : `🔇 Sil ${silBoost.toFixed(1)}x`;
+  }
   if (crispBtn) {
     const crispOn = Boolean(settings.crispVoiceEnabled);
     crispBtn.classList.toggle('active', crispOn);
@@ -343,22 +386,43 @@ function renderPaceBar() {
     crispBtn.textContent = crispOn ? '🎙 Crisp ON' : '🎙 Crisp';
   }
 
+  document.getElementById('pace-window-cfg')?.classList.toggle('hidden', mode !== 'window');
+  document.getElementById('pace-silence-cfg')?.classList.toggle('hidden', mode !== 'silence');
+  document.querySelectorAll<HTMLButtonElement>('[data-pace-win]').forEach((b) => {
+    b.classList.toggle('active', Number(b.dataset.paceWin) === winSec);
+  });
+  document.querySelectorAll<HTMLButtonElement>('[data-sil-rate]').forEach((b) => {
+    b.classList.toggle('active', Math.abs(Number(b.dataset.silRate) - silBoost) < 0.05);
+  });
+  document.querySelectorAll<HTMLButtonElement>('[data-sil-db]').forEach((b) => {
+    b.classList.toggle('active', Number(b.dataset.silDb) === silDb);
+  });
+
   badge.classList.remove('is-slow', 'is-fast');
   if (!displayPace || !globalPace) {
     badge.textContent =
-      videoState?.transcriptStatus === 'loading' ? 'Pace: analyzing…' : 'Pace: no transcript';
+      mode === 'silence'
+        ? `🔇 Live Audio Silence Boost (< ${silDb} dB → ${silBoost.toFixed(1)}x)`
+        : videoState?.transcriptStatus === 'loading'
+          ? 'Pace: analyzing…'
+          : 'Pace: no transcript';
     autoBtn.textContent = '⚡ 1.50x';
     autoBtn.title = 'Apply 1.50x speed (transcript needed for WPM estimate)';
     return;
   }
 
-  const ico = dynOn
-    ? '🌊'
-    : displayPace.label === 'Very Slow' || displayPace.label === 'Slow'
-      ? '🐢'
-      : displayPace.label === 'Fast'
-        ? '🐇'
-        : '🎙';
+  const ico =
+    mode === 'window'
+      ? '🌊'
+      : mode === 'chapter'
+        ? '📑'
+        : mode === 'silence'
+          ? '🔇'
+          : displayPace.label === 'Very Slow' || displayPace.label === 'Slow'
+            ? '🐢'
+            : displayPace.label === 'Fast'
+              ? '🐇'
+              : '🎙';
   const silentLabel =
     globalPace.silentSec >= 60
       ? `${Math.round(globalPace.silentSec / 60)}m silent`
@@ -370,12 +434,15 @@ function renderPaceBar() {
     globalPace.recommendedRate > 1
       ? Math.round(globalPace.totalSec * (1 - 1 / globalPace.recommendedRate))
       : 0;
-  badge.title = dynOn
-    ? `Live 60s section: ${displayPace.wpm} WPM (${displayPace.speechEfficiencyPct}% spoken) → ${displayPace.recommendedRate.toFixed(2)}x · Video: ${formatTimestamp(globalPace.spokenSec)} spoken / ${formatTimestamp(globalPace.totalSec)} total (${silentLabel}) · Click to show silent gaps`
-    : `${globalPace.wordCount} words · ${formatTimestamp(globalPace.spokenSec)} spoken / ${formatTimestamp(globalPace.totalSec)} total (${globalPace.speechEfficiencyPct}% speech, ${silentLabel})${savedAtRecSec > 0 ? ` · Saves ~${formatTimestamp(savedAtRecSec)} at ${globalPace.recommendedRate.toFixed(2)}x` : ''} · Click to show silent gaps`;
+  badge.title =
+    mode === 'window'
+      ? `Live ${winSec}s window: ${displayPace.wpm} WPM → ${displayPace.recommendedRate.toFixed(2)}x · Click to show silent gaps`
+      : mode === 'chapter'
+        ? `Active chapter${chPace?.chapterTitle ? ` ("${chPace.chapterTitle}")` : ''}: ${displayPace.wpm} WPM → ${displayPace.recommendedRate.toFixed(2)}x · Click to show silent gaps`
+        : `${globalPace.wordCount} words · ${formatTimestamp(globalPace.spokenSec)} spoken / ${formatTimestamp(globalPace.totalSec)} total (${globalPace.speechEfficiencyPct}% speech, ${silentLabel})${savedAtRecSec > 0 ? ` · Saves ~${formatTimestamp(savedAtRecSec)} at ${globalPace.recommendedRate.toFixed(2)}x` : ''} · Click to show silent gaps`;
 
   autoBtn.textContent = `⚡ Auto ${globalPace.recommendedRate.toFixed(2)}x`;
-  autoBtn.title = `Set fixed whole-video speed to ${globalPace.recommendedRate.toFixed(2)}x to reach ${globalPace.targetWpm} WPM`;
+  autoBtn.title = `Mode 1: Set fixed whole-video speed to ${globalPace.recommendedRate.toFixed(2)}x to reach ${globalPace.targetWpm} WPM`;
 
   const gapsEl = document.getElementById('pace-gaps-list');
   if (gapsEl) {
@@ -440,7 +507,10 @@ function getWatchingRenderSignature(): string {
     settings.autoSkipIgnoredChapters ? 1 : 0,
     settings.hideIgnoredChapters ? 1 : 0,
     settings.targetWpm ?? 185,
-    settings.dynamicPaceEnabled ? 1 : 0,
+    settings.paceMode ?? 'off',
+    settings.dynamicWindowSec ?? 60,
+    settings.silenceBoostRate ?? 2.5,
+    settings.silenceThresholdDb ?? -38,
     settings.crispVoiceEnabled ? 1 : 0,
     chapterSearch,
   ].join('|');
@@ -2580,23 +2650,75 @@ function bindEvents() {
   });
 
   document.getElementById('pace-dynamic-btn')?.addEventListener('click', async () => {
-    const nextEnabled = !settings.dynamicPaceEnabled;
-    try {
+    const next = getEffectivePaceMode() === 'window' ? 'off' : 'window';
+    await setPaceMode(next);
+    showBanner(
+      next === 'window'
+        ? `Windowed Dynamic Pace ON (${settings.dynamicWindowSec ?? 60}s rolling window).`
+        : 'Windowed Dynamic Pace OFF.',
+      'info'
+    );
+  });
+
+  document.getElementById('pace-chapter-btn')?.addEventListener('click', async () => {
+    const next = getEffectivePaceMode() === 'chapter' ? 'off' : 'chapter';
+    await setPaceMode(next);
+    showBanner(
+      next === 'chapter'
+        ? 'Per-Chapter Pace ON — speed adapts automatically for each chapter.'
+        : 'Per-Chapter Pace OFF.',
+      'info'
+    );
+  });
+
+  document.getElementById('pace-silence-btn')?.addEventListener('click', async () => {
+    const next = getEffectivePaceMode() === 'silence' ? 'off' : 'silence';
+    await setPaceMode(next);
+    showBanner(
+      next === 'silence'
+        ? `Live Audio Silence Boost ON — pauses < ${settings.silenceThresholdDb ?? -38} dB speed up to ${(settings.silenceBoostRate ?? 2.5).toFixed(1)}x!`
+        : 'Live Audio Silence Boost OFF.',
+      'info'
+    );
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-pace-win]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const win = Number(btn.dataset.paceWin);
+      if (!Number.isFinite(win)) return;
       const res = await sendMessage<{ settings: ExtensionSettings }>({
         type: 'SETTINGS_SAVE',
-        settings: { dynamicPaceEnabled: nextEnabled },
+        settings: { dynamicWindowSec: win },
       });
       settings = res.settings;
       renderPaceBar();
-      showBanner(
-        nextEnabled
-          ? 'Dynamic Pace ON — speed smoothly adapts per 60s section so fast parts are never over-sped.'
-          : 'Dynamic Pace OFF — keeping current playback speed fixed.',
-        'info'
-      );
-    } catch {
-      showBanner('Could not toggle Dynamic Pace.', 'error');
-    }
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-sil-rate]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const rate = Number(btn.dataset.silRate);
+      if (!Number.isFinite(rate)) return;
+      const res = await sendMessage<{ settings: ExtensionSettings }>({
+        type: 'SETTINGS_SAVE',
+        settings: { silenceBoostRate: rate },
+      });
+      settings = res.settings;
+      renderPaceBar();
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-sil-db]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const db = Number(btn.dataset.silDb);
+      if (!Number.isFinite(db)) return;
+      const res = await sendMessage<{ settings: ExtensionSettings }>({
+        type: 'SETTINGS_SAVE',
+        settings: { silenceThresholdDb: db },
+      });
+      settings = res.settings;
+      renderPaceBar();
+    });
   });
 
   document.getElementById('pace-crisp-btn')?.addEventListener('click', async () => {

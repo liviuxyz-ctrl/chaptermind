@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  estimateChapterPace,
   estimateLocalPace,
   estimateSpeakerPace,
   normalizePlaybackRate,
   stepDynamicPlaybackRate,
 } from '../src/shared/pace';
-import type { SponsorSegment, TranscriptCue } from '../src/shared/types';
+import type { Chapter, SponsorSegment, TranscriptCue } from '../src/shared/types';
 
 function makeTranscript(wordsPerCue: number, durationSecPerCue: number, count: number): TranscriptCue[] {
   const text = Array.from({ length: wordsPerCue }, (_, i) => `word${i}`).join(' ');
@@ -153,5 +154,28 @@ describe('estimateLocalPace & stepDynamicPlaybackRate', () => {
     // Larger difference -> moves by at most maxStep (0.10x)
     expect(stepDynamicPlaybackRate(1.2, 1.85, 0.1, 0.08)).toBe(1.3);
     expect(stepDynamicPlaybackRate(1.8, 1.0, 0.1, 0.08)).toBe(1.7);
+  });
+
+  it('estimates pace per chapter independently', () => {
+    const slowCh: TranscriptCue[] = Array.from({ length: 15 }, (_, i) => ({
+      startSec: i * 3,
+      durationSec: 3,
+      text: 'one two three four five',
+    }));
+    const fastCh: TranscriptCue[] = Array.from({ length: 15 }, (_, i) => ({
+      startSec: 60 + i * 3,
+      durationSec: 3,
+      text: 'one two three four five six seven eight nine ten',
+    }));
+    const chapters: Chapter[] = [
+      { id: 'c1', title: 'Slow Intro', startTime: 0, endTime: 60, source: 'youtube' },
+      { id: 'c2', title: 'Fast Q&A', startTime: 60, endTime: 120, source: 'youtube' },
+    ];
+    const est1 = estimateChapterPace([...slowCh, ...fastCh], [], chapters, 10, 185);
+    const est2 = estimateChapterPace([...slowCh, ...fastCh], [], chapters, 75, 185);
+    expect(est1?.chapterTitle).toBe('Slow Intro');
+    expect(est1?.recommendedRate).toBe(1.85);
+    expect(est2?.chapterTitle).toBe('Fast Q&A');
+    expect(est2?.recommendedRate).toBe(1);
   });
 });

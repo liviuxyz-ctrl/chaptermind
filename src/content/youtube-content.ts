@@ -3,6 +3,7 @@ import type {
   Chapter,
   ExtensionSettings,
   KnowledgeEntry,
+  PaceMode,
   QueueJob,
   RuntimeMessage,
   SponsorSegment,
@@ -12,12 +13,13 @@ import type {
 import { extractYouTubeVideoId } from '../shared/youtube-url';
 import { DEFAULT_SETTINGS } from '../shared/types';
 import {
+  estimateChapterPace,
   estimateLocalPace,
   estimateSpeakerPace,
   normalizePlaybackRate,
   stepDynamicPlaybackRate,
 } from '../shared/pace';
-import { syncCrispVoice } from './voice-enhancer';
+import { measureAudioRmsDb, syncCrispVoice } from './voice-enhancer';
 import {
   CATEGORY_COLORS,
   CATEGORY_LABELS,
@@ -63,6 +65,15 @@ let toastTimer: number | null = null;
 let lastBroadcastTime = 0;
 let lastDynamicPaceAdjustAt = 0;
 let theaterAppliedForVideoId: string | null = null;
+let silenceLoopTimer: number | null = null;
+let silenceBaseRate = 1.0;
+let silenceStartedAt: number | null = null;
+let inSilenceBoost = false;
+
+function getEffectivePaceMode(): PaceMode {
+  if (settings.paceMode && settings.paceMode !== 'off') return settings.paceMode;
+  return settings.dynamicPaceEnabled ? 'window' : 'off';
+}
 
 function sendRuntimeMessage<T = unknown>(message: RuntimeMessage): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -119,6 +130,9 @@ function getAllSkipSegments(): SponsorSegment[] {
 
 function setPlaybackRate(rate: number) {
   const clamped = normalizePlaybackRate(rate);
+  if (!inSilenceBoost) {
+    silenceBaseRate = clamped;
+  }
   const video = getVideoElement();
   if (video) {
     video.playbackRate = clamped;
@@ -129,23 +143,99 @@ function setPlaybackRate(rate: number) {
   broadcastStateToPanel(true);
 }
 
+function syncSilenceBoostLoop() {
+  const active = getEffectivePaceMode() === 'silence';
+  if (!active) {
+    if (silenceLoopTimer !== null) {
+      window.clearInterval(silenceLoopTimer);
+      silenceLoopTimer = null;
+    }
+    if (inSilenceBoost) {
+      inSilenceBoost = false;
+      silenceStartedAt = null;
+      const video = getVideoElement();
+      if (video) {
+        video.playbackRate = silenceBaseRate;
+        syncCrispVoice(video, Boolean(settings.crispVoiceEnabled), silenceBaseRate);
+      }
+      state.playbackRate = silenceBaseRate;
+      broadcastStateToPanel(true);
+    }
+    return;
+  }
+
+  if (silenceLoopTimer !== null) return;
+  const initVideo = getVideoElement();
+  if (initVideo && !inSilenceBoost) {
+    silenceBaseRate = normalizePlaybackRate(initVideo.playbackRate || 1);
+  }
+
+  silenceLoopTimer = window.setInterval(() => {
+    const video = getVideoElement();
+    if (!video || video.paused || getEffectivePaceMode() !== 'silence') {
+      silenceStartedAt = null;
+      return;
+    }
+    const db = measureAudioRmsDb(video);
+    if (db === null) return;
+
+    const thresh = settings.silenceThresholdDb ?? -38;
+    const boostRate = normalizePlaybackRate(settings.silenceBoostRate ?? 2.5, 1.5, 3.0);
+
+    if (db < thresh) {
+      if (silenceStartedAt === null) {
+        silenceStartedAt = Date.now();
+      } else if (!inSilenceBoost && Date.now() - silenceStartedAt >= 280) {
+        inSilenceBoost = true;
+        video.playbackRate = boostRate;
+        syncCrispVoice(video, Boolean(settings.crispVoiceEnabled), boostRate);
+        state.playbackRate = boostRate;
+        broadcastStateToPanel(false);
+      }
+    } else if (db >= thresh + 3) {
+      silenceStartedAt = null;
+      if (inSilenceBoost) {
+        inSilenceBoost = false;
+        video.playbackRate = silenceBaseRate;
+        syncCrispVoice(video, Boolean(settings.crispVoiceEnabled), silenceBaseRate);
+        state.playbackRate = silenceBaseRate;
+        broadcastStateToPanel(false);
+      }
+    }
+  }, 80);
+}
+
 function maybeApplyDynamicPace(video: HTMLVideoElement | null, force = false) {
-  if (!video || !settings.dynamicPaceEnabled || state.transcript.length === 0) return;
+  const mode = getEffectivePaceMode();
+  if (!video || (mode !== 'window' && mode !== 'chapter') || state.transcript.length === 0) return;
   const now = Date.now();
   if (!force && now - lastDynamicPaceAdjustAt < 2000) return;
 
-  const localPace = estimateLocalPace(
-    state.transcript,
-    state.sponsorSegments,
-    video.currentTime,
-    settings.targetWpm ?? 185
-  );
-  if (!localPace) return;
+  const winSec = Math.min(180, Math.max(15, settings.dynamicWindowSec ?? 60));
+  const targetPace =
+    mode === 'chapter'
+      ? estimateChapterPace(
+          state.transcript,
+          state.sponsorSegments,
+          getEffectiveChapters(),
+          video.currentTime,
+          settings.targetWpm ?? 185
+        )
+      : estimateLocalPace(
+          state.transcript,
+          state.sponsorSegments,
+          video.currentTime,
+          settings.targetWpm ?? 185,
+          2.25,
+          Math.round(winSec / 3),
+          Math.round((winSec * 2) / 3)
+        );
+  if (!targetPace) return;
 
   const currentRate = normalizePlaybackRate(video.playbackRate || 1);
   const nextRate = force
-    ? localPace.recommendedRate
-    : stepDynamicPlaybackRate(currentRate, localPace.recommendedRate);
+    ? targetPace.recommendedRate
+    : stepDynamicPlaybackRate(currentRate, targetPace.recommendedRate);
 
   lastDynamicPaceAdjustAt = now;
   if (Math.abs(nextRate - currentRate) >= 0.025) {
@@ -357,7 +447,8 @@ function handlePlaybackTick() {
     syncCrispVoice(video, true, video.playbackRate);
   }
 
-  if (settings.dynamicPaceEnabled && !video.paused) {
+  const activePaceMode = getEffectivePaceMode();
+  if ((activePaceMode === 'window' || activePaceMode === 'chapter') && !video.paused) {
     maybeApplyDynamicPace(video, false);
   }
 
@@ -947,27 +1038,66 @@ function renderInPageStrip() {
     });
   }
 
+  const paceMode = getEffectivePaceMode();
+  const winSec = Math.min(180, Math.max(15, settings.dynamicWindowSec ?? 60));
   const localPace = estimateLocalPace(
     state.transcript,
     state.sponsorSegments,
     state.currentTimeSec,
+    settings.targetWpm ?? 185,
+    2.25,
+    Math.round(winSec / 3),
+    Math.round((winSec * 2) / 3)
+  );
+  const chPace = estimateChapterPace(
+    state.transcript,
+    state.sponsorSegments,
+    chapters,
+    state.currentTimeSec,
     settings.targetWpm ?? 185
   );
+
   const dynBtn = document.createElement('button');
   dynBtn.type = 'button';
-  dynBtn.className = `cm-btn ${settings.dynamicPaceEnabled ? 'cm-btn-on' : ''}`;
-  const dynDisplayRate = settings.dynamicPaceEnabled
-    ? currentRate
-    : (localPace?.recommendedRate ?? currentRate);
-  dynBtn.textContent = `🌊 Dyn ${dynDisplayRate.toFixed(2)}x`;
-  dynBtn.title = 'Dynamic Pace: smoothly adapts speed per section (60s window) so fast parts are not over-sped';
+  dynBtn.className = `cm-btn ${paceMode === 'window' ? 'cm-btn-on' : ''}`;
+  const dynDisplayRate =
+    paceMode === 'window' ? currentRate : (localPace?.recommendedRate ?? currentRate);
+  dynBtn.textContent = `🌊 ${winSec}s ${dynDisplayRate.toFixed(2)}x`;
+  dynBtn.title = `Windowed Dynamic Pace (${winSec}s rolling window): adapts smoothly per section`;
   dynBtn.addEventListener('click', () => {
-    const nextEnabled = !settings.dynamicPaceEnabled;
-    settings = { ...settings, dynamicPaceEnabled: nextEnabled };
-    if (nextEnabled) {
-      maybeApplyDynamicPace(getVideoElement(), true);
-    }
-    void savePartialSettings({ dynamicPaceEnabled: nextEnabled });
+    const nextMode: PaceMode = paceMode === 'window' ? 'off' : 'window';
+    settings = { ...settings, paceMode: nextMode, dynamicPaceEnabled: nextMode === 'window' };
+    syncSilenceBoostLoop();
+    if (nextMode === 'window') maybeApplyDynamicPace(getVideoElement(), true);
+    void savePartialSettings({ paceMode: nextMode, dynamicPaceEnabled: nextMode === 'window' });
+  });
+
+  const chPaceBtn = document.createElement('button');
+  chPaceBtn.type = 'button';
+  chPaceBtn.className = `cm-btn ${paceMode === 'chapter' ? 'cm-btn-on' : ''}`;
+  const chDisplayRate =
+    paceMode === 'chapter' ? currentRate : (chPace?.recommendedRate ?? currentRate);
+  chPaceBtn.textContent = `📑 Ch ${chDisplayRate.toFixed(2)}x`;
+  chPaceBtn.title = 'Per-Chapter Pace: sets optimal speed for each YouTube/AI chapter';
+  chPaceBtn.addEventListener('click', () => {
+    const nextMode: PaceMode = paceMode === 'chapter' ? 'off' : 'chapter';
+    settings = { ...settings, paceMode: nextMode, dynamicPaceEnabled: false };
+    syncSilenceBoostLoop();
+    if (nextMode === 'chapter') maybeApplyDynamicPace(getVideoElement(), true);
+    void savePartialSettings({ paceMode: nextMode, dynamicPaceEnabled: false });
+  });
+
+  const silBtn = document.createElement('button');
+  silBtn.type = 'button';
+  silBtn.className = `cm-btn ${paceMode === 'silence' ? 'cm-btn-on' : ''}`;
+  const boostVal = normalizePlaybackRate(settings.silenceBoostRate ?? 2.5, 1.5, 3.0);
+  silBtn.textContent = `🔇 Sil ${boostVal.toFixed(1)}x`;
+  silBtn.title = `Live Audio Silence Boost: detects silence directly from audio stream (< ${settings.silenceThresholdDb ?? -38} dB) & speeds through pauses at ${boostVal.toFixed(1)}x`;
+  silBtn.addEventListener('click', () => {
+    const nextMode: PaceMode = paceMode === 'silence' ? 'off' : 'silence';
+    settings = { ...settings, paceMode: nextMode, dynamicPaceEnabled: false };
+    syncSilenceBoostLoop();
+    void savePartialSettings({ paceMode: nextMode, dynamicPaceEnabled: false });
   });
 
   const crispBtn = document.createElement('button');
@@ -982,7 +1112,7 @@ function renderInPageStrip() {
     void savePartialSettings({ crispVoiceEnabled: nextEnabled });
   });
 
-  actions.append(prevBtn, nextBtn, paceBtn, dynBtn, crispBtn, autoSkipBtn, filtersBtn, panelBtn, collapseBtn);
+  actions.append(prevBtn, nextBtn, paceBtn, dynBtn, chPaceBtn, silBtn, crispBtn, autoSkipBtn, filtersBtn, panelBtn, collapseBtn);
   top.append(left, actions);
   bar.appendChild(top);
 
@@ -1389,12 +1519,14 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
   }
 
   if (msg.type === 'SETTINGS_UPDATED') {
-    const wasDynamic = settings.dynamicPaceEnabled;
+    const prevMode = getEffectivePaceMode();
     settings = msg.settings;
+    const nextMode = getEffectivePaceMode();
     if (!IS_HEADLESS_TAB) {
       const video = getVideoElement();
       syncCrispVoice(video, Boolean(settings.crispVoiceEnabled), video?.playbackRate ?? state.playbackRate ?? 1);
-      if (settings.dynamicPaceEnabled && !wasDynamic) {
+      syncSilenceBoostLoop();
+      if ((nextMode === 'window' || nextMode === 'chapter') && nextMode !== prevMode) {
         maybeApplyDynamicPace(video, true);
       }
       if (settings.defaultTheaterMode) {

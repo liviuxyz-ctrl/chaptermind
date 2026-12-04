@@ -211,6 +211,21 @@ function sanitizeSettingsPatch(partial: Partial<ExtensionSettings>): Partial<Ext
     const n = Math.round(Number(out.targetWpm));
     out.targetWpm = Number.isFinite(n) ? Math.min(Math.max(n, 120), 280) : 185;
   }
+  if (out.dynamicWindowSec !== undefined) {
+    const n = Math.round(Number(out.dynamicWindowSec));
+    out.dynamicWindowSec = Number.isFinite(n) ? Math.min(Math.max(n, 15), 180) : 60;
+  }
+  if (out.silenceBoostRate !== undefined) {
+    const n = Number(out.silenceBoostRate);
+    out.silenceBoostRate = Number.isFinite(n) ? Math.min(Math.max(Math.round(n * 20) / 20, 1.5), 3.0) : 2.5;
+  }
+  if (out.silenceThresholdDb !== undefined) {
+    const n = Math.round(Number(out.silenceThresholdDb));
+    out.silenceThresholdDb = Number.isFinite(n) ? Math.min(Math.max(n, -55), -20) : -38;
+  }
+  if (out.paceMode && !['off', 'auto', 'window', 'chapter', 'silence'].includes(out.paceMode)) {
+    delete out.paceMode;
+  }
   if (out.apiProvider && !['openrouter', 'deepseek', 'gemini', 'openai', 'anthropic', 'custom'].includes(out.apiProvider)) {
     delete out.apiProvider;
   }
@@ -724,6 +739,10 @@ async function handleMessage(
           'hideIgnoredChapters',
           'chapterFilterMode',
           'dynamicPaceEnabled',
+          'paceMode',
+          'dynamicWindowSec',
+          'silenceBoostRate',
+          'silenceThresholdDb',
           'crispVoiceEnabled',
         ]);
         patch = Object.fromEntries(

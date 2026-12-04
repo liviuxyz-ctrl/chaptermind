@@ -1,4 +1,4 @@
-import type { SponsorSegment, TranscriptCue } from './types';
+import type { Chapter, SponsorSegment, TranscriptCue } from './types';
 import { stripSponsorSegmentsFromTranscript } from './sponsorblock';
 
 export interface SilentGap {
@@ -294,4 +294,44 @@ export function stepDynamicPlaybackRate(
   if (Math.abs(diff) < deadband) return cur;
   const delta = Math.sign(diff) * Math.min(Math.abs(diff), maxStep);
   return normalizePlaybackRate(cur + delta, 1.0, MAX_PLAYBACK_RATE);
+}
+
+/**
+ * Estimate speaker pace specifically for the active chapter at `currentTimeSec`,
+ * falling back to whole-video pace if no chapter covers that timestamp or the
+ * chapter has too few words.
+ */
+export function estimateChapterPace(
+  transcript: TranscriptCue[],
+  sponsorSegments: SponsorSegment[] = [],
+  chapters: Chapter[] = [],
+  currentTimeSec = 0,
+  targetWpm = DEFAULT_TARGET_WPM,
+  maxAutoRate = 2.25
+): (PaceEstimate & { chapterTitle?: string }) | null {
+  if (!transcript || transcript.length < 3) return null;
+
+  const { cleanedCues } =
+    sponsorSegments.length > 0
+      ? stripSponsorSegmentsFromTranscript(transcript, sponsorSegments)
+      : { cleanedCues: transcript };
+  const cues = cleanedCues.length >= 3 ? cleanedCues : transcript;
+
+  const activeChapter = chapters.find(
+    (ch) => currentTimeSec >= ch.startTime && currentTimeSec < ch.endTime
+  );
+  if (activeChapter) {
+    const chCues = cues.filter(
+      (c) => c.startSec >= activeChapter.startTime - 1 && c.startSec < activeChapter.endTime
+    );
+    if (chCues.length >= 3) {
+      const chDuration = Math.max(15, activeChapter.endTime - activeChapter.startTime);
+      const chEst = estimateSpeakerPace(chCues, [], targetWpm, maxAutoRate, chDuration);
+      if (chEst) {
+        return { ...chEst, chapterTitle: activeChapter.title };
+      }
+    }
+  }
+
+  return estimateSpeakerPace(cues, [], targetWpm, maxAutoRate);
 }

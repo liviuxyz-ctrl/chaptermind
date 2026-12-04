@@ -1973,14 +1973,66 @@ textarea:focus,
 /* Smart Pace / Custom Speed Bar */
 .pace-bar {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 5px 7px;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 7px;
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--surface);
+}
+.pace-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
   flex-wrap: wrap;
+}
+.pace-modes-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.pace-sub-cfg {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+  border-top: 1px dashed var(--border);
+}
+.pace-opt-btn {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--muted);
+  cursor: pointer;
+}
+.pace-opt-btn.active {
+  border-color: rgba(167, 139, 250, 0.55);
+  background: rgba(167, 139, 250, 0.16);
+  color: #c4b5fd;
+}
+.pace-chapter-btn,
+.pace-silence-btn,
+.pace-crisp-btn,
+.pace-dynamic-btn {
+  border-color: var(--border);
+  background: var(--bg);
+  color: var(--muted);
+}
+.pace-chapter-btn.active {
+  border-color: rgba(251, 191, 36, 0.55);
+  background: rgba(251, 191, 36, 0.14);
+  color: #fde68a;
+}
+.pace-silence-btn.active {
+  border-color: rgba(244, 63, 94, 0.55);
+  background: rgba(244, 63, 94, 0.14);
+  color: #fda4af;
 }
 .pace-left {
   display: flex;
