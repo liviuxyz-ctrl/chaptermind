@@ -343,7 +343,11 @@ export async function callAiProviderDetailed(
     const data = (await res.json()) as {
       model?: string;
       error?: { message?: string; code?: number };
-      choices?: Array<{ message?: { content?: string }; finish_reason?: string; error?: { message?: string } }>;
+      choices?: Array<{
+        message?: { content?: string | Array<{ type?: string; text?: string }> | null };
+        finish_reason?: string;
+        error?: { message?: string };
+      }>;
     };
     if (data.error) {
       throw new AiProviderError(
@@ -355,11 +359,17 @@ export async function callAiProviderDetailed(
     if (choice?.error?.message) {
       throw new AiProviderError(`Model error: ${choice.error.message.slice(0, 300)}`, 502);
     }
-    const text = choice?.message?.content ?? '';
-    if (!text) throw new Error('API returned an empty completion.');
-    // Note: the free router reports the concrete model it picked (may lack ":free"); we only
-    // ever *request* free ids when "Free models only" is on, so nothing is billed.
     const usedModel = typeof data.model === 'string' && data.model ? data.model : primaryModel;
+    const rawContent = choice?.message?.content;
+    const text =
+      typeof rawContent === 'string'
+        ? rawContent
+        : Array.isArray(rawContent)
+          ? rawContent.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('')
+          : '';
+    if (!text.trim()) {
+      throw new AiProviderError(`API returned an empty completion (${usedModel}).`, 502);
+    }
     return { text, model: usedModel, rateLimit: parseRateLimitHeaders(res.headers) };
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {

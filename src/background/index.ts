@@ -428,9 +428,9 @@ async function runAi(
   }
 
   const failedModels: string[] = [];
-  const maxJsonAttempts = expectJson && settings.openrouterAutoFree ? 3 : 1;
+  const maxAttempts = settings.openrouterAutoFree ? 3 : 1;
 
-  for (let attempt = 0; attempt < maxJsonAttempts; attempt++) {
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const rawChain = settings.openrouterAutoFree
       ? buildAutoFreeCandidates(rankedFree, failedModels)
       : undefined;
@@ -467,16 +467,38 @@ async function runAi(
         addActivityLog(
           'ai',
           'warn',
-          `OpenRouter ${res.model} returned invalid JSON (attempt ${attempt + 1}/${maxJsonAttempts})${attempt + 1 < maxJsonAttempts ? ' — failing over to next model' : ''}`
+          `OpenRouter ${res.model} returned invalid JSON (attempt ${attempt + 1}/${maxAttempts})${attempt + 1 < maxAttempts ? ' — failing over to next model' : ''}`
         );
-        if (attempt + 1 < maxJsonAttempts) continue;
+        if (attempt + 1 < maxAttempts) continue;
         throw new Error(
-          `OpenRouter failed strict JSON validation after ${maxJsonAttempts} model(s) (${failedModels.join(', ')}).`
+          `OpenRouter failed strict JSON validation after ${maxAttempts} model(s) (${failedModels.join(', ')}).`
         );
       }
 
       return { text: res.text, label: `openrouter:${res.model}` };
     } catch (err) {
+      const status = err instanceof AiProviderError ? err.status : 0;
+      const isRetryableFreeModelError =
+        settings.openrouterAutoFree &&
+        attempt + 1 < maxAttempts &&
+        (status === 502 ||
+          status === 503 ||
+          status === 504 ||
+          status === 500 ||
+          status === 404 ||
+          (err instanceof Error && /empty completion/i.test(err.message)));
+
+      if (isRetryableFreeModelError) {
+        if (chain?.[0]) failedModels.push(chain[0]);
+        const msg = err instanceof Error ? err.message : String(err);
+        addActivityLog(
+          'ai',
+          'warn',
+          `${msg} (attempt ${attempt + 1}/${maxAttempts}) — failing over to next free model`
+        );
+        continue;
+      }
+
       if (err instanceof AiProviderError && err.status > 0 && err.status !== 401) {
         usage = recordRequest(await loadUsage(), {
           ok: false,
