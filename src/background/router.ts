@@ -7,6 +7,7 @@ import type { RuntimeMessage, SubscriptionProvider } from '../shared/types';
 import type { SenderContext } from '../shared/sender-policy';
 import { analysisHandlers } from './handlers/analysis';
 import { bridgeHandlers } from './handlers/bridge';
+import { featuresAnalysisHandlers } from './handlers/features-analysis';
 import { libraryHandlers } from './handlers/library';
 import { logsHandlers } from './handlers/logs';
 import { openrouterHandlers } from './handlers/openrouter';
@@ -84,6 +85,7 @@ const noDuplicateHandlers: NoDuplicateKeys<
     typeof syncHandlers,
     typeof queueHandlers,
     typeof youtubeHandlers,
+    typeof featuresAnalysisHandlers,
     typeof notForWorkerHandlers,
   ]
 > = true;
@@ -101,6 +103,7 @@ export const handlers = {
   ...syncHandlers,
   ...queueHandlers,
   ...youtubeHandlers,
+  ...featuresAnalysisHandlers,
   ...notForWorkerHandlers,
 } satisfies HandlerRegistry;
 

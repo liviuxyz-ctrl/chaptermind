@@ -207,6 +207,11 @@ export interface ExtensionSettings {
    * never applied when the viewer's own speed is already slower.
    */
   focusPlaybackRate: number;
+  /**
+   * F4: when true (default, today's behaviour) Analyze saves to the Library. When false the panel
+   * sends ANALYZE_EPHEMERAL and the result is kept for this session until "Keep in Library".
+   */
+  analyzeSavesByDefault: boolean;
 }
 
 export const DEFAULT_CATEGORY_RULES: Record<SponsorCategory, CategoryRule> = {
@@ -292,6 +297,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   crispVoiceEnabled: false,
   defaultTheaterMode: true,
   focusPlaybackRate: 1.0,
+  analyzeSavesByDefault: true,
 };
 
 export interface BridgeTask {
@@ -386,6 +392,24 @@ export type RuntimeMessage =
       sponsorSegments: SponsorSegment[];
       /** Optional client-chosen id; CANCEL_JOB { jobId } cancels the run. */
       jobId?: string;
+    }
+  | {
+      /** F4: same pipeline as ANALYZE_VIDEO_API, kept in session storage only (nothing saved or indexed). */
+      type: 'ANALYZE_EPHEMERAL';
+      meta: VideoMetadata;
+      transcript: TranscriptCue[];
+      youtubeChapters: Chapter[];
+      sponsorSegments: SponsorSegment[];
+    }
+  | { type: 'GET_EPHEMERAL'; videoId: string }
+  | { type: 'KEEP_EPHEMERAL'; videoId: string }
+  | { type: 'DISCARD_EPHEMERAL'; videoId: string }
+  | {
+      /** F1: answer a question from this video's transcript with validated [m:ss] citations. */
+      type: 'ASK_VIDEO';
+      meta: VideoMetadata;
+      transcript: TranscriptCue[];
+      question: string;
     }
   | {
       type: 'DEEP_SKIP_SCAN';

@@ -116,14 +116,18 @@ export async function saveValidatedAnalysis(
   opts: SaveAnalysisOptions
 ): Promise<KnowledgeEntry> {
   throwIfCancelled(opts.signal);
-  const startedAt = opts.startedAt ?? Date.now();
-  const videoId = input.meta.videoId;
+  const entry = buildValidatedEntry(settings, input);
+  await persistAnalyzedEntry(settings, entry, opts);
+  return entry;
+}
+
+/** Strict validation -> entry build -> aiFallbackSponsorDetection. No side effects. Throws on a non-analysis reply. */
+export function buildValidatedEntry(settings: ExtensionSettings, input: AnalysisReplyInput): KnowledgeEntry {
   if (!isStrictValidAnalysisJson(input.rawReply)) {
     throw new Error(
       `AI reply from ${input.label} failed strict analysis validation (no chapters or summary) — nothing saved.`
     );
   }
-
   const entry = buildKnowledgeEntryFromAnalysis(
     input.meta,
     input.cleanedCues,
@@ -136,7 +140,16 @@ export async function saveValidatedAnalysis(
   if (!settings.aiFallbackSponsorDetection) {
     entry.aiSponsors = [];
   }
+  return entry;
+}
 
+/** The normal save path: Library save (+ index outbox), push to YouTube tabs, broadcast, log, GitHub auto-push. */
+export async function persistAnalyzedEntry(
+  settings: ExtensionSettings,
+  entry: KnowledgeEntry,
+  opts: SaveAnalysisOptions
+): Promise<void> {
+  const startedAt = opts.startedAt ?? Date.now();
   await saveEntry(entry, settings);
   await pushAnalysisToYouTubeTabs(entry, opts.preferredTabId);
   chrome.runtime
@@ -147,11 +160,10 @@ export async function saveValidatedAnalysis(
     opts.logScope,
     'success',
     `Saved ${entry.chapters.length} ch, ${entry.entities.length} ent in ${elapsedSec}s`,
-    videoId
+    entry.videoId
   );
   // maybeAutoPushGithub never rejects; it logs its own failures.
   void maybeAutoPushGithub(settings);
-  return entry;
 }
 
 /**
@@ -165,6 +177,28 @@ export async function analyzeAndSave(
   opts: { logScope: LogScope; startedAt?: number; signal?: AbortSignal }
 ): Promise<KnowledgeEntry> {
   const startedAt = opts.startedAt ?? Date.now();
+  const reply = await requestAnalysisReply(settings, input, opts.signal);
+  return saveValidatedAnalysis(settings, reply, { logScope: opts.logScope, startedAt, signal: opts.signal });
+}
+
+/**
+ * The same strict pipeline without touching the Library (Try without saving):
+ * sponsor strip -> prompt -> AI call -> strict validation -> entry build.
+ */
+export async function buildAnalyzedEntry(
+  settings: ExtensionSettings,
+  input: AnalyzeInput,
+  signal?: AbortSignal
+): Promise<KnowledgeEntry> {
+  return buildValidatedEntry(settings, await requestAnalysisReply(settings, input, signal));
+}
+
+/** Sponsor strip (per settings) -> prompt -> AI call with the strict 'analysis' schema. */
+async function requestAnalysisReply(
+  settings: ExtensionSettings,
+  input: AnalyzeInput,
+  signal?: AbortSignal
+): Promise<AnalysisReplyInput> {
   const videoId = input.meta.videoId;
   const stripped = settings.stripSponsorsFromAi
     ? stripSponsorSegmentsFromTranscript(input.transcript, input.sponsorSegments)
@@ -193,21 +227,17 @@ export async function analyzeAndSave(
     videoId
   );
 
-  throwIfCancelled(opts.signal);
-  const { text: rawReply, label } = await runAi(settings, prompt, true, 'analysis', opts.signal);
-  // runAi validates OpenRouter replies; saveValidatedAnalysis validates every provider the same way.
-  return saveValidatedAnalysis(
-    settings,
-    {
-      meta: input.meta,
-      cleanedCues: stripped.cleanedCues,
-      sponsorBlockCount: sbCount,
-      sponsorTimeStrippedSec: stripped.removedDurationSec,
-      rawReply,
-      label,
-    },
-    { logScope: opts.logScope, startedAt, signal: opts.signal }
-  );
+  throwIfCancelled(signal);
+  const { text: rawReply, label } = await runAi(settings, prompt, true, 'analysis', signal);
+  // runAi validates OpenRouter replies; buildValidatedEntry validates every provider the same way.
+  return {
+    meta: input.meta,
+    cleanedCues: stripped.cleanedCues,
+    sponsorBlockCount: sbCount,
+    sponsorTimeStrippedSec: stripped.removedDurationSec,
+    rawReply,
+    label,
+  };
 }
 
 export async function pushAnalysisToYouTubeTabs(entry: KnowledgeEntry, preferredTabId?: number) {

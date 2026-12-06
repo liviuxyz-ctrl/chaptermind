@@ -35,6 +35,8 @@ export const YOUTUBE_ALLOWED: ReadonlySet<MessageType> = new Set<MessageType>([
   // #21: pinned spans ("Keep watching" / "Watch Anyway" in the player pin the span).
   'PROTECTED_SPANS_GET',
   'PROTECTED_SPAN_SET',
+  // F4: the player may re-read this session's unsaved analysis (read-only; Keep/Discard stay panel-only).
+  'GET_EPHEMERAL',
 ]);
 
 /** Messages the AI-site bridge script (chatgpt.com / claude.ai / gemini.google.com) may send. */
