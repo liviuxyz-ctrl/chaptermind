@@ -8,7 +8,7 @@
 [![OpenRouter Auto-Free](https://img.shields.io/badge/OpenRouter-Auto--Free%20%2B%20OAuth-34d399?style=for-the-badge)](src/shared/openrouter.ts)
 [![Cloudflare Hybrid RAG](https://img.shields.io/badge/Cloudflare%20RAG-D1%20FTS5%20%2B%20int8-f38020?style=for-the-badge)](cloudflare-rag/README.md)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178c6?style=for-the-badge&logo=typescript&logoColor=white)](tsconfig.json)
-[![Vitest](https://img.shields.io/badge/Tests-61%20Passing-22c55e?style=for-the-badge)](tests)
+[![Vitest](https://img.shields.io/badge/Tests-224%20Passing-22c55e?style=for-the-badge)](tests)
 [![License: MIT](https://img.shields.io/badge/License-MIT-f59e0b?style=for-the-badge)](LICENSE)
 
 [Screenshots](#-live-screenshots) • [Architecture](#-system-architecture) • [Auto-Skip Pipeline](#-smart-auto-skip-and-ai-pipeline) • [Headless Queue](#-headless-background-queue) • [OpenRouter Free](#-openrouter-auto-free--rate-limit-guard) • [GitHub KB Sync](#-github-knowledge-base-sync) • [Cloudflare RAG](#-1-click-cloudflare-hybrid-rag-0-free-tier) • [Security](#-privacy-security--credits) • [Install](#-installation-chrome--brave--edge)
@@ -212,7 +212,8 @@ Power **"Ask Your Library"** with hybrid **Dense `int8` Cosine + D1 FTS5 BM25 (R
 npm run typecheck   # Strict TypeScript check (tsc --noEmit)
 npm run test        # Vitest unit test suite
 npm run build       # esbuild bundler + PNG icon generator + manifest check
-npm run check       # Runs typecheck + unit tests + build
+npm run check       # Runs typecheck (extension + Worker) + unit tests + build
+npm run test:e2e:offline  # Playwright E2E against a mocked YouTube page (no network; runs in CI)
 npm run test:e2e    # Playwright Chromium live YouTube + Side Panel E2E suite
 ```
 
@@ -224,6 +225,7 @@ chaptermind/
 ├── docs/                         # Vector SVG diagrams & live screenshots
 ├── scripts/
 │   ├── build.mjs                 # Bundles 5 entrypoints + generates icons into dist/
+│   ├── e2e-offline.mjs           # Offline E2E: mocked YouTube page + Side Panel (CI)
 │   └── e2e-test.mjs              # Live Chromium E2E test against YouTube & Side Panel
 ├── src/
 │   ├── background/index.ts       # Service worker: SponsorBlock cache, headless queue, AI calls, RAG, Bridge, GitHub delta sync
@@ -248,13 +250,13 @@ chaptermind/
 │   │   ├── logs.ts               # Live Activity Logs ring buffer
 │   │   └── types.ts              # Shared TypeScript interfaces, defaults & secret redaction
 │   └── sidepanel/                # 4-tab Side Panel UI (Now, Transcript, Library, Settings)
-└── tests/                        # Vitest unit tests (61 tests across 13 files)
+└── tests/                        # Vitest unit tests (224 tests across 26 files)
 ```
 
 ---
 
 ## 🔒 Privacy, Security & Credits
 - **SponsorBlock Privacy**: Uses SHA-256 4-char prefixes (`usePrivacyPrefix`) by default so the SponsorBlock server never sees the exact video ID you're watching. Powered by [ajayyy/SponsorBlock](https://github.com/ajayyy/SponsorBlock).
-- **Local-First & Redacted Secrets**: API keys, per-provider keys, and GitHub tokens stay in `chrome.storage.local` and are **redacted before ever reaching content scripts** on YouTube tabs. Gemini keys are sent via `x-goog-api-key` header (never in URLs), error messages are scrubbed of keys, and every `fetch` uses `credentials: 'omit'`.
+- **Local-First & Redacted Secrets**: API keys, per-provider keys, and GitHub tokens stay in `chrome.storage.local` and are **redacted before ever reaching content scripts** on YouTube tabs. Gemini keys are sent via `x-goog-api-key` header (never in URLs), error messages are scrubbed of keys, and provider `fetch` calls use `credentials: 'omit'`. The one exception is the optional RAG Worker client, which sends `credentials: 'include'` so a Cloudflare Access session can be reused.
 - **Strict Message & URL Boundaries**: The background service worker rejects privileged runtime messages from web-page content scripts, enforces strict extension CSP (`script-src 'self'; object-src 'none'; base-uri 'none'`), and requires `https://` for custom endpoints (plain `http://` only for `localhost`).
 - **License**: [MIT](LICENSE)

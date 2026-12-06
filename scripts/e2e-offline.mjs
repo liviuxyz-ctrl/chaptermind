@@ -1,0 +1,600 @@
+// Offline end-to-end test: loads the built extension into Chromium, serves a
+// route-mocked YouTube watch page (no real network), and drives the in-page
+// strip and the side panel. Runs on Windows, macOS and Linux (CI uses xvfb).
+//
+//   npm run build && npm run test:e2e:offline
+//
+// Screenshots are written to E2E_OUT_DIR (default: <tmp>/chaptermind-e2e-offline).
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright-core';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(__dirname, '..');
+const distDir = path.join(rootDir, 'dist');
+const outDir = path.resolve(
+  process.env.E2E_OUT_DIR || path.join(os.tmpdir(), 'chaptermind-e2e-offline')
+);
+
+const VIDEO_ID = 'cmFixture01';
+const DURATION_SEC = 600;
+const WATCH_URL = `https://www.youtube.com/watch?v=${VIDEO_ID}`;
+
+// ---------------------------------------------------------------- fixtures
+
+/** A silent PCM WAV of DURATION_SEC seconds so <video> has a real, seekable timeline. */
+function buildSilentWav() {
+  const sampleRate = 8000;
+  const dataLen = sampleRate * DURATION_SEC;
+  const buf = Buffer.alloc(44 + dataLen, 128); // 8-bit unsigned silence = 128
+  buf.write('RIFF', 0, 'ascii');
+  buf.writeUInt32LE(36 + dataLen, 4);
+  buf.write('WAVEfmt ', 8, 'ascii');
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20); // PCM
+  buf.writeUInt16LE(1, 22); // mono
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate, 28); // byte rate
+  buf.writeUInt16LE(1, 32); // block align
+  buf.writeUInt16LE(8, 34); // bits per sample
+  buf.write('data', 36, 'ascii');
+  buf.writeUInt32LE(dataLen, 40);
+  return buf;
+}
+
+const TOPICS = [
+  'frontier model release notes and benchmark results',
+  'coding agents that open pull requests on their own',
+  'crypto token prices and blockchain airdrops',
+  'reasoning models and how they plan long tasks',
+  'developer tools for evaluating language models',
+];
+
+/** 120 cues, 5 s each, covering the whole fixture video. */
+function buildJson3Transcript() {
+  const events = [];
+  for (let i = 0; i < DURATION_SEC / 5; i++) {
+    const topic = TOPICS[Math.floor((i * 5) / 120) % TOPICS.length];
+    events.push({
+      tStartMs: i * 5000,
+      dDurationMs: 5000,
+      segs: [{ utf8: `Segment ${i + 1}: we talk about ${topic} in some detail here.` }],
+    });
+  }
+  return JSON.stringify({ events });
+}
+
+function buildWatchHtml() {
+  const playerResponse = {
+    videoDetails: {
+      videoId: VIDEO_ID,
+      title: 'Frontier models, coding agents and crypto: weekly roundup',
+      author: 'Fixture Channel',
+      lengthSeconds: String(DURATION_SEC),
+      shortDescription: 'Offline fixture video used by the ChapterMind end-to-end test.',
+    },
+    captions: {
+      playerCaptionsTracklistRenderer: {
+        captionTracks: [
+          {
+            baseUrl: `https://www.youtube.com/api/timedtext?v=${VIDEO_ID}&lang=en`,
+            languageCode: 'en',
+            name: { simpleText: 'English' },
+            vssId: '.en',
+          },
+        ],
+      },
+    },
+  };
+  return `<!doctype html>
+<html><head><meta charset="utf-8"><title>ChapterMind fixture - YouTube</title>
+<style>
+  body{margin:0;background:#fff;font-family:Roboto,Arial,sans-serif}
+  #player{width:960px;margin:16px auto 0}
+  #movie_player{position:relative;width:960px;height:360px;background:#000}
+  video{width:100%;height:100%}
+  .ytp-progress-bar{position:absolute;left:12px;right:12px;bottom:40px;height:5px;background:#555}
+  #below{width:960px;margin:0 auto}
+  h1{font-size:20px;margin:12px 0}
+</style>
+<script>var ytInitialPlayerResponse = ${JSON.stringify(playerResponse)};</script>
+</head>
+<body>
+<ytd-app>
+  <ytd-watch-flexy video-id="${VIDEO_ID}">
+    <div id="player">
+      <div id="movie_player" class="html5-video-player">
+        <video class="html5-main-video" src="https://www.youtube.com/fixture-media.wav" preload="auto" muted></video>
+        <div class="ytp-progress-bar"></div>
+      </div>
+    </div>
+    <div id="below">
+      <ytd-watch-metadata>
+        <h1 class="ytd-watch-metadata"><yt-formatted-string>Frontier models, coding agents and crypto: weekly roundup</yt-formatted-string></h1>
+        <div id="owner"><div id="channel-name"><a href="https://www.youtube.com/@fixture">Fixture Channel</a></div></div>
+      </ytd-watch-metadata>
+    </div>
+  </ytd-watch-flexy>
+</ytd-app>
+<script>
+  (function () {
+    var player = document.getElementById('movie_player');
+    var video = document.querySelector('video');
+    player.getPlayerResponse = function () { return ytInitialPlayerResponse; };
+    player.getVideoData = function () {
+      return { video_id: '${VIDEO_ID}', title: ytInitialPlayerResponse.videoDetails.title, author: 'Fixture Channel' };
+    };
+    player.getDuration = function () { return ${DURATION_SEC}; };
+    player.getCurrentTime = function () { return video.currentTime; };
+    player.seekTo = function (sec) { video.currentTime = sec; };
+    player.getPlaybackRate = function () { return video.playbackRate; };
+    player.setPlaybackRate = function (r) { video.playbackRate = r; };
+    player.playVideo = function () { return video.play(); };
+    player.pauseVideo = function () { video.pause(); };
+  })();
+</script>
+</body></html>`;
+}
+
+async function installRoutes(context) {
+  const wav = buildSilentWav();
+  const transcript = buildJson3Transcript();
+  const html = buildWatchHtml();
+  const blocked = [];
+  const served = [];
+
+  await context.route('**/*', async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (url.protocol === 'chrome-extension:') return route.continue();
+    if (url.hostname === 'www.youtube.com') served.push(url.pathname);
+
+    if (url.hostname === 'www.youtube.com' && url.pathname === '/watch') {
+      return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: html });
+    }
+    if (url.hostname === 'www.youtube.com' && url.pathname === '/api/timedtext') {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: transcript });
+    }
+    if (url.hostname === 'www.youtube.com' && url.pathname === '/fixture-media.wav') {
+      const range = /bytes=(\d+)-(\d*)/.exec(req.headers()['range'] || '');
+      if (range) {
+        const start = Number(range[1]);
+        const end = range[2] ? Math.min(Number(range[2]), wav.length - 1) : wav.length - 1;
+        return route.fulfill({
+          status: 206,
+          headers: {
+            'content-type': 'audio/wav',
+            'accept-ranges': 'bytes',
+            'content-range': `bytes ${start}-${end}/${wav.length}`,
+          },
+          body: wav.subarray(start, end + 1),
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        headers: { 'content-type': 'audio/wav', 'accept-ranges': 'bytes' },
+        body: wav,
+      });
+    }
+    blocked.push(req.url());
+    return route.abort('blockedbyclient');
+  });
+  return { blocked, served };
+}
+
+// ---------------------------------------------------------------- browser
+
+function findExecutable() {
+  if (process.env.CHROMIUM_PATH && fs.existsSync(process.env.CHROMIUM_PATH)) {
+    return process.env.CHROMIUM_PATH;
+  }
+  try {
+    const p = chromium.executablePath();
+    if (p && fs.existsSync(p)) return p;
+  } catch {
+    // fall through to manual discovery
+  }
+  const bases = [
+    process.env.PLAYWRIGHT_BROWSERS_PATH,
+    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'ms-playwright'),
+    path.join(os.homedir(), '.cache', 'ms-playwright'),
+    path.join(os.homedir(), 'Library', 'Caches', 'ms-playwright'),
+  ].filter(Boolean);
+  const subs = [
+    'chrome-win64/chrome.exe',
+    'chrome-win/chrome.exe',
+    'chrome-linux64/chrome',
+    'chrome-linux/chrome',
+    'chrome-mac/Chromium.app/Contents/MacOS/Chromium',
+  ];
+  for (const base of bases) {
+    if (!fs.existsSync(base)) continue;
+    const dirs = fs.readdirSync(base).filter((d) => /^chromium-\d+/.test(d)).sort().reverse();
+    for (const d of dirs) {
+      for (const sub of subs) {
+        const candidate = path.join(base, d, sub);
+        if (fs.existsSync(candidate)) return candidate;
+      }
+    }
+  }
+  throw new Error('No Chromium found. Run: npx playwright-core install chromium');
+}
+
+async function launch(headlessNew) {
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'chaptermind-e2e-'));
+  const args = [
+    `--disable-extensions-except=${distDir}`,
+    `--load-extension=${distDir}`,
+    '--mute-audio',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--autoplay-policy=no-user-gesture-required',
+    // Nothing may reach the real network: service-worker fetches (SponsorBlock,
+    // AI providers) fail fast instead of depending on live services.
+    '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost',
+  ];
+  if (headlessNew) args.push('--headless=new');
+  const context = await chromium.launchPersistentContext(userDataDir, {
+    executablePath: findExecutable(),
+    headless: false, // --headless=new is passed explicitly so MV3 extensions load
+    args,
+    viewport: { width: 1366, height: 900 },
+  });
+  return { context, userDataDir };
+}
+
+async function getServiceWorker(context, timeoutMs) {
+  const existing = context.serviceWorkers();
+  if (existing.length > 0) return existing[0];
+  try {
+    return await context.waitForEvent('serviceworker', { timeout: timeoutMs });
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------- helpers
+
+const results = [];
+async function step(name, fn) {
+  try {
+    await fn();
+    results.push({ name, ok: true });
+    console.log(`  ok   ${name}`);
+  } catch (err) {
+    results.push({ name, ok: false, error: String(err?.message || err) });
+    console.error(`  FAIL ${name}\n       ${String(err?.stack || err).split('\n').join('\n       ')}`);
+  }
+}
+
+async function shot(page, name) {
+  const file = path.join(outDir, name);
+  await page.screenshot({ path: file });
+  console.log(`       screenshot: ${file}`);
+}
+
+const videoTime = (page) => page.evaluate(() => document.querySelector('video')?.currentTime ?? -1);
+
+// ---------------------------------------------------------------- test
+
+async function run() {
+  assert.ok(fs.existsSync(path.join(distDir, 'manifest.json')), 'dist/ missing — run npm run build first');
+  fs.mkdirSync(outDir, { recursive: true });
+
+  let { context, userDataDir } = await launch(process.env.E2E_HEADED !== '1');
+  let sw = await getServiceWorker(context, 8000);
+  if (!sw) {
+    console.log('Service worker not visible in --headless=new; retrying headed...');
+    await context.close();
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+    ({ context, userDataDir } = await launch(false));
+    sw = await getServiceWorker(context, 15000);
+  }
+  assert.ok(sw, 'MV3 service worker must start');
+  const extensionId = new URL(sw.url()).host;
+  console.log(`Extension loaded: ${extensionId}`);
+
+  const { served } = await installRoutes(context);
+  // Hosts that actually answered (attempts the resolver rule kills never finish).
+  const requestedHosts = new Set();
+  context.on('requestfinished', (r) => {
+    const u = new URL(r.url());
+    if (u.protocol === 'http:' || u.protocol === 'https:') requestedHosts.add(u.hostname);
+  });
+  const pageErrors = { yt: [], panel: [] };
+  let yt;
+  let panel;
+  let ytTabId;
+
+  try {
+    // ------------------------------------------------------------ YouTube page
+    yt = await context.newPage();
+    yt.on('pageerror', (e) => pageErrors.yt.push(e.message));
+    await yt.goto(WATCH_URL, { waitUntil: 'domcontentloaded' });
+
+    await step('in-page strip and timeline overlay mount on the watch page', async () => {
+      await yt.waitForSelector('#chaptermind-inpage-host', { timeout: 20000 });
+      await yt.waitForSelector('#chaptermind-timeline-overlay', { state: 'attached', timeout: 20000 });
+      const hasShadow = await yt.evaluate(
+        () => Boolean(document.getElementById('chaptermind-inpage-host')?.shadowRoot)
+      );
+      assert.ok(hasShadow, 'strip must render inside a shadow root');
+    });
+
+    // ------------------------------------------------------------ side panel
+    panel = await context.newPage();
+    await panel.setViewportSize({ width: 400, height: 900 });
+    panel.on('pageerror', (e) => pageErrors.panel.push(e.message));
+    await panel.goto(`chrome-extension://${extensionId}/sidepanel.html`, { waitUntil: 'domcontentloaded' });
+    await panel.waitForTimeout(800);
+
+    let state = null;
+    await step('transcript is captured from the mocked caption track', async () => {
+      for (let i = 0; i < 40; i++) {
+        const res = await panel.evaluate(async () => {
+          const tabs = await chrome.tabs.query({ url: 'https://www.youtube.com/*' });
+          const tab = tabs[0];
+          if (!tab?.id) return null;
+          const r = await chrome.tabs.sendMessage(tab.id, { type: 'GET_ACTIVE_VIDEO_STATE' });
+          return { tabId: tab.id, state: r?.state ?? null };
+        });
+        if (res?.state?.meta && res.state.transcriptStatus === 'ready') {
+          ytTabId = res.tabId;
+          state = res.state;
+          break;
+        }
+        await panel.waitForTimeout(500);
+      }
+      assert.ok(state, 'video state with a ready transcript was never reported');
+      assert.equal(state.meta.videoId, VIDEO_ID);
+      assert.equal(state.meta.durationSec, DURATION_SEC);
+      assert.equal(state.transcript.length, DURATION_SEC / 5);
+    });
+
+    await runPanelAndPlaybackChecks({ yt, panel });
+
+    await step('no uncaught page errors on the watch page or in the panel', async () => {
+      assert.deepEqual(pageErrors.yt, [], 'watch page errors');
+      assert.deepEqual(pageErrors.panel, [], 'panel errors');
+    });
+
+    await step('pages only talked to the mocked youtube.com; the service worker cannot reach the network', async () => {
+      assert.ok(served.includes('/watch') && served.includes('/api/timedtext'), 'fixture routes were used');
+      assert.deepEqual([...requestedHosts].filter((h) => h !== 'www.youtube.com'), [], 'a host other than the mocked youtube.com answered');
+      // context.route does not see service-worker fetches; the resolver rule must stop them.
+      const swFetch = await sw.evaluate(async () => {
+        try {
+          await fetch('https://sponsor.ajay.app/api/skipSegments?videoID=x', { cache: 'no-store' });
+          return 'reached';
+        } catch (e) {
+          return 'failed';
+        }
+      });
+      assert.equal(swFetch, 'failed', 'service worker reached a real host');
+    });
+  } finally {
+    await context.close().catch(() => {});
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+  }
+
+  const failed = results.filter((r) => !r.ok);
+  fs.writeFileSync(path.join(outDir, 'results.json'), JSON.stringify(results, null, 2));
+  console.log(`\n${results.length - failed.length}/${results.length} steps passed. Screenshots: ${outDir}`);
+  if (failed.length > 0) process.exit(1);
+}
+
+// Scenario checks; kept separate so the launch/fixture plumbing stays readable.
+async function runPanelAndPlaybackChecks({ yt, panel }) {
+  const selectedTab = () =>
+    panel.$eval('.tab[aria-selected="true"]', (el) => el.getAttribute('data-tab'));
+  const seekFromPanel = (seconds) =>
+    panel.evaluate(async (sec) => {
+      const [tab] = await chrome.tabs.query({ url: 'https://www.youtube.com/*' });
+      await chrome.tabs.sendMessage(tab.id, { type: 'SEEK_TO', seconds: sec });
+    }, seconds);
+  const tick = () =>
+    yt.evaluate(() => document.querySelector('video')?.dispatchEvent(new Event('timeupdate')));
+  const trashCount = async () =>
+    Number(/\((\d+)\)/.exec((await panel.textContent('#kb-trash-tab-btn')) ?? '')?.[1] ?? -1);
+
+  await step('tabs expose tab roles and move with the arrow keys (U-4)', async () => {
+    const tabs = await panel.$$eval('.tab', (els) =>
+      els.map((t) => ({ role: t.getAttribute('role'), tabindex: t.getAttribute('tabindex') }))
+    );
+    assert.equal(tabs.length, 4);
+    assert.ok(tabs.every((t) => t.role === 'tab'), 'every tab needs role="tab"');
+    assert.equal(tabs.filter((t) => t.tabindex === '0').length, 1, 'exactly one tab in the Tab order');
+    assert.equal(await selectedTab(), 'watching');
+    await panel.focus('.tab[aria-selected="true"]');
+    await panel.keyboard.press('ArrowRight');
+    assert.equal(await selectedTab(), 'transcript');
+    await panel.keyboard.press('End');
+    assert.equal(await selectedTab(), 'settings');
+    await panel.keyboard.press('Home');
+    assert.equal(await selectedTab(), 'watching');
+  });
+
+  await step('without an AI key, Analyze reads "Set up AI" and opens Settings (U-2)', async () => {
+    const label = (await panel.textContent('#analyze-api-btn'))?.trim() ?? '';
+    assert.match(label, /Set up AI/);
+    await shot(panel, '01-now-no-key.png');
+    await panel.click('#analyze-api-btn');
+    await panel.waitForTimeout(300);
+    assert.equal(await selectedTab(), 'settings');
+    await shot(panel, '02-settings-ai-engine.png');
+    await panel.click('.tab[data-tab="watching"]');
+  });
+
+  await step('transcript tab lists the cues instead of "unavailable" (U-11)', async () => {
+    await panel.click('.tab[data-tab="transcript"]');
+    await panel.waitForTimeout(300);
+    const text = (await panel.textContent('#tab-transcript')) ?? '';
+    assert.ok(text.includes('Segment 1:'), 'first cue rendered');
+    assert.ok(!/Transcript unavailable/i.test(text), 'must not claim the transcript is unavailable');
+    await shot(panel, '03-transcript.png');
+    await panel.click('.tab[data-tab="watching"]');
+  });
+
+  await step('a pasted analysis is saved and its chapters reach the page', async () => {
+    const chapter = (title, startSec, relevance, tag) => ({
+      title,
+      startSec,
+      endSec: startSec + 120,
+      summary: `About ${tag}`,
+      relevance,
+      topicTags: [tag],
+    });
+    const analysis = {
+      tldr: 'Weekly roundup: frontier models, coding agents, a crypto detour, reasoning models and developer tools.',
+      chapters: [
+        chapter('Frontier model releases', 0, 'must_watch', 'frontier LLMs'),
+        chapter('Coding agents', 120, 'must_watch', 'coding agents'),
+        chapter('Crypto airdrops', 240, 'skip', 'crypto'),
+        chapter('Reasoning models', 360, 'normal', 'reasoning models'),
+        chapter('Developer tools', 480, 'normal', 'developer tools'),
+      ],
+      detectedSponsors: [],
+      keyTakeaways: [{ text: 'Coding agents now open pull requests on their own', timestampSec: 130 }],
+      entities: [{ name: 'Fixture Model 5', type: 'model', note: 'Made up', timestampSec: 10 }],
+      tags: ['ai-news'],
+    };
+    const res = await panel.evaluate(async (rawText) => {
+      const [tab] = await chrome.tabs.query({ url: 'https://www.youtube.com/*' });
+      const { state } = await chrome.tabs.sendMessage(tab.id, { type: 'GET_ACTIVE_VIDEO_STATE' });
+      return chrome.runtime.sendMessage({
+        type: 'PARSE_MANUAL_ANALYSIS',
+        rawText,
+        meta: state.meta,
+        transcript: state.transcript,
+        sponsorSegments: state.sponsorSegments,
+        providerLabel: 'subscription:e2e',
+      });
+    }, '```json\n' + JSON.stringify(analysis) + '\n```');
+    assert.ok(res?.ok && res.entry, `PARSE_MANUAL_ANALYSIS failed: ${JSON.stringify(res)?.slice(0, 300)}`);
+    assert.equal(res.entry.chapters.length, 5);
+    await yt.waitForFunction(
+      () =>
+        Array.from(
+          document.getElementById('chaptermind-inpage-host')?.shadowRoot?.querySelectorAll('.cm-pill') ?? []
+        ).some((p) => p.textContent?.includes('Coding agents')),
+      null,
+      { timeout: 8000 }
+    );
+    await panel.waitForTimeout(500);
+    await shot(panel, '04-now-with-chapters.png');
+  });
+
+  await step('a "crypto" chapter is auto-skipped and Alt+Z on the page undoes it (G-2)', async () => {
+    await yt.bringToFront();
+    await seekFromPanel(245);
+    await yt.waitForTimeout(500);
+    await tick();
+    await yt.waitForFunction(() => (document.querySelector('video')?.currentTime ?? 0) >= 358, null, {
+      timeout: 8000,
+    });
+    await yt.waitForSelector('#chaptermind-toast-stack #chaptermind-skip-toast', { timeout: 5000 });
+    await shot(yt, '05-youtube-skip-toast.png');
+    await yt.keyboard.press('Alt+z');
+    await yt.waitForFunction(
+      () => {
+        const t = document.querySelector('video')?.currentTime ?? 0;
+        return t >= 240 && t < 262;
+      },
+      null,
+      { timeout: 5000 }
+    );
+  });
+
+  await step('a panel "Jump past" is undoable, and Alt+Z works inside the side panel (U-21)', async () => {
+    // An undone chapter is deliberately not auto-skipped again, so use the panel's own skip path.
+    await seekFromPanel(20);
+    await yt.waitForTimeout(400);
+    await panel.evaluate(async () => {
+      const [tab] = await chrome.tabs.query({ url: 'https://www.youtube.com/*' });
+      await chrome.tabs.sendMessage(tab.id, { type: 'SEEK_TO', seconds: 90, skipReason: 'Jumped past segment' });
+    });
+    await yt.waitForFunction(() => (document.querySelector('video')?.currentTime ?? 0) >= 89, null, {
+      timeout: 5000,
+    });
+    await panel.bringToFront();
+    await panel.click('.tab[data-tab="watching"]');
+    await panel.locator('body').press('Alt+z');
+    await yt.waitForFunction(
+      () => {
+        const t = document.querySelector('video')?.currentTime ?? 0;
+        return t >= 19 && t < 40;
+      },
+      null,
+      { timeout: 5000 }
+    );
+  });
+
+  await step('Library: trash shows Undo, permanent delete asks first (U-3, R-1)', async () => {
+    await panel.bringToFront();
+    await panel.click('.tab[data-tab="kb"]');
+    await panel.waitForSelector('#kb-list .item-card', { timeout: 5000 });
+    await shot(panel, '06-library.png');
+
+    await panel.locator('#kb-list .kb-trash-btn').first().click();
+    const undo = panel.locator('.banner-action', { hasText: /undo/i });
+    await undo.waitFor({ timeout: 3000 });
+    await shot(panel, '07-library-trash-undo.png');
+    await undo.click();
+    await panel.waitForSelector('#kb-list .item-card', { timeout: 5000 });
+    assert.equal(await trashCount(), 0, 'Undo restored the entry');
+
+    await panel.locator('#kb-list .kb-trash-btn').first().click();
+    await panel.waitForFunction(
+      () => /\(1\)/.test(document.getElementById('kb-trash-tab-btn')?.textContent ?? ''),
+      null,
+      { timeout: 5000 }
+    );
+    await panel.click('#kb-trash-tab-btn');
+    const deleteBtn = panel.locator('#kb-list button', { hasText: /^Delete$/ }).first();
+    await deleteBtn.click();
+    const dialog = panel.locator('.confirm-dialog');
+    await dialog.waitFor({ timeout: 3000 });
+    await shot(panel, '08-confirm-permanent-delete.png');
+
+    await panel.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached', timeout: 3000 });
+    assert.equal(await trashCount(), 1, 'Esc must not delete');
+
+    await deleteBtn.click();
+    await dialog.waitFor({ timeout: 3000 });
+    await dialog.locator('button', { hasText: /^Delete$/ }).click();
+    await panel.waitForFunction(
+      () => /\(0\)/.test(document.getElementById('kb-trash-tab-btn')?.textContent ?? ''),
+      null,
+      { timeout: 5000 }
+    );
+    const kb = await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'KB_IDS_GET' }));
+    assert.ok(!JSON.stringify(kb).includes('cmFixture01'), 'entry is gone from the Library');
+  });
+
+  await step('glyph-only buttons have accessible names and focus is visible (U-6, U-17)', async () => {
+    await panel.click('.tab[data-tab="watching"]');
+    const unnamed = await panel.$$eval('button', (els) =>
+      els
+        .filter((b) => b.offsetParent !== null)
+        .filter((b) => !/[\p{L}\p{N}]/u.test(b.textContent ?? '') && !b.getAttribute('aria-label'))
+        .map((b) => b.outerHTML.slice(0, 120))
+    );
+    assert.deepEqual(unnamed, [], 'visible glyph-only buttons without aria-label');
+    await panel.focus('.tab[aria-selected="true"]');
+    await panel.keyboard.press('Tab');
+    const outline = await panel.evaluate(() => getComputedStyle(document.activeElement).outlineStyle);
+    assert.notEqual(outline, 'none', 'focused control shows an outline');
+  });
+
+  await yt.bringToFront();
+  await shot(yt, '09-youtube-strip.png');
+}
+
+run().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
