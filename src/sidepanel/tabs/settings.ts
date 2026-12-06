@@ -1,4 +1,8 @@
-/** Settings tab: AI engine, interest profile, sync / RAG / GitHub forms, settings import/export. */
+/**
+ * Settings tab: grouped sections (AI engine, Skip topics, Playback, Library and sync, Search index,
+ * Privacy and data, Advanced). Simple toggles save on change; sections with keys or servers keep an
+ * explicit Save (permission prompts need the click, and the keep-keys question needs an answer).
+ */
 import type {
   CategoryRule,
   ExtensionSettings,
@@ -12,6 +16,7 @@ import {
 } from '../../shared/sponsorblock';
 import { addUniqueTopic, removeTopic } from '../../shared/interests';
 import { parseImportedSettingsJson } from '../../shared/settings-export';
+import { parseGithubRepo } from '../../shared/github-sync';
 import { applyOriginSecretPolicy } from '../../shared/settings-security';
 import {
   buildSettingsExport,
@@ -34,7 +39,10 @@ import {
   type OpenRouterModel,
   type OpenRouterUsageState,
 } from '../../shared/openrouter';
-import { originPatternForUrl } from '../ui-logic';
+import { DATA_DISCLOSURE, matchesSettingsQuery, originPatternForUrl, parseThemePreference } from '../ui-logic';
+import { S } from '../strings';
+import { icon } from '../icons';
+import { getThemePreference, setThemePreference } from '../theme';
 import { type AiProviderId, formProvider, settings, setFormProvider, setSettings } from '../store';
 import { sendMessage } from '../messaging';
 import { downloadTextFile } from '../dom-utils';
@@ -46,14 +54,14 @@ import {
   ensureCustomHostPermission,
   refreshPermissionBanner,
 } from '../components/permission-banner';
-import { renderSetupCard } from '../components/setup-card';
+import { renderSetupCard, resetSetupCard } from '../components/setup-card';
 import {
   updateAnalyzeButtonState,
   saveInterestUpdate,
   renderTopicChips,
   renderInterestFilterBar,
 } from './now';
-import { runCloudPush, runCloudPull, openConfiguredGithubRepo } from './library';
+import { runCloudPush, runCloudPull, openConfiguredGithubRepo, openLogsPanel } from './library';
 
 interface OpenRouterStatus {
   usage: OpenRouterUsageState;
@@ -195,7 +203,14 @@ export function renderSettingsTab() {
   (document.getElementById('set-rag-cf-secret') as HTMLInputElement).value =
     settings.ragCfAccessClientSecret ?? '';
   const cfReady = Boolean(settings.ragEnabled && settings.ragEndpointUrl?.trim());
-  document.getElementById('cf-sync-group')?.classList.toggle('hidden', !cfReady);
+  document.querySelectorAll('.cf-only').forEach((el) => el.classList.toggle('hidden', !cfReady));
+
+  const disclosure = document.getElementById('privacy-disclosure');
+  if (disclosure) disclosure.textContent = DATA_DISCLOSURE;
+  const themeSel = document.getElementById('theme-select') as HTMLSelectElement | null;
+  if (themeSel) themeSel.value = getThemePreference();
+  const ver = document.getElementById('app-version');
+  if (ver) ver.textContent = chrome.runtime?.getManifest?.().version ?? '';
 
   renderSettingsInterestChips();
   renderInterestFilterBar();
@@ -206,29 +221,36 @@ export function renderSettingsTab() {
     const row = document.createElement('div');
     row.className = 'rule-row';
 
-    const left = document.createElement('div');
+    const left = document.createElement('label');
     left.className = 'rule-left';
+    left.htmlFor = `rule-${cat}`;
     const dot = document.createElement('span');
     dot.className = 'seg-dot';
     dot.style.background = CATEGORY_COLORS[cat];
+    dot.setAttribute('aria-hidden', 'true');
     const lbl = document.createElement('span');
     lbl.textContent = CATEGORY_LABELS[cat];
     left.append(dot, lbl);
 
     const sel = document.createElement('select');
     sel.className = 'input rule-select';
+    sel.id = `rule-${cat}`;
     sel.dataset.category = cat;
     for (const optVal of ['skip', 'mute', 'show', 'ignore'] as CategoryRule[]) {
       const opt = document.createElement('option');
       opt.value = optVal;
-      opt.textContent = optVal[0]!.toUpperCase() + optVal.slice(1);
+      opt.textContent = S.ruleLabels[optVal] ?? optVal;
       sel.appendChild(opt);
     }
     sel.value = settings.categoryRules[cat] ?? 'show';
+    sel.addEventListener('change', () => {
+      void autosave({ categoryRules: { ...settings.categoryRules, [cat]: sel.value as CategoryRule } }, sel);
+    });
 
     row.append(left, sel);
     rulesGrid.appendChild(row);
   }
+  renderSectionSummaries();
 }
 
 /**
@@ -395,11 +417,11 @@ function applyProviderUi(provider: AiProviderId) {
   const keyInput = document.getElementById('set-api-key') as HTMLInputElement;
   keyInput.placeholder = meta.keyPlaceholder;
   const label = document.getElementById('api-key-label');
-  if (label) label.textContent = provider === 'custom' ? 'API Key (optional)' : `${meta.label} API Key`;
+  if (label) label.textContent = provider === 'custom' ? 'API key (optional)' : `${meta.label} API key`;
   const link = document.getElementById('get-key-link') as HTMLAnchorElement | null;
   if (link) {
     link.href = meta.keyUrl;
-    link.textContent = provider === 'custom' ? 'Get Ollama ↗' : 'Get a key ↗';
+    link.textContent = provider === 'custom' ? 'Get Ollama' : 'Get a key';
   }
   const modelInput = document.getElementById('set-api-model') as HTMLInputElement;
   modelInput.placeholder = isOr ? 'deepseek/deepseek-chat, anthropic/claude-sonnet-4, ...' : meta.defaultModel;
@@ -430,7 +452,7 @@ function updateKeyHint() {
   hint.textContent =
     formProvider === 'custom'
       ? 'Only needed if your server requires one.'
-      : `🔒 Stored locally in this browser and only sent to ${PROVIDER_META[formProvider].keyHost}.`;
+      : `Stored in this browser and only sent to ${PROVIDER_META[formProvider].keyHost}.`;
 }
 
 function switchFormProvider(next: AiProviderId) {
@@ -522,7 +544,7 @@ export function renderOpenRouterPanel() {
     const now = Date.now();
     const cooldown = orStatus?.usage.cooldownUntil;
     if (cooldown && cooldown > now) {
-      reset.textContent = `⏳ Rate-limited until ${formatClock(cooldown)}`;
+      reset.textContent = `Rate-limited until ${formatClock(cooldown)}`;
       reset.className = 'warn-text';
     } else {
       const resetAt = orStatus?.resetAt ?? now;
@@ -533,23 +555,28 @@ export function renderOpenRouterPanel() {
 
   const keyStatus = document.getElementById('or-key-status');
   if (keyStatus) {
-    keyStatus.className = 'key-status';
+    keyStatus.className = 'pill key-status';
+    keyStatus.textContent = '';
     if (!orStatus?.hasKey) {
       keyStatus.textContent = 'No key';
-      keyStatus.classList.add('muted');
+      keyStatus.classList.add('pill-neutral');
     } else if (orStatus.keyError) {
-      keyStatus.textContent = '✕ Key rejected';
-      keyStatus.classList.add('bad');
+      keyStatus.append(icon('alert', 12), document.createTextNode('Key rejected'));
+      keyStatus.classList.add('pill-danger');
       keyStatus.title = orStatus.keyError;
     } else if (orStatus.keyInfo) {
       const ki = orStatus.keyInfo;
-      keyStatus.textContent = ki.isFreeTier
-        ? '✓ Free tier'
-        : `✓ Credits${ki.limitRemaining !== null ? ` · $${ki.limitRemaining.toFixed(2)} left` : ''}`;
-      keyStatus.classList.add('good');
+      keyStatus.append(
+        icon('check', 12),
+        document.createTextNode(
+          ki.isFreeTier ? 'Free tier' : `Credits${ki.limitRemaining !== null ? ` · $${ki.limitRemaining.toFixed(2)} left` : ''}`
+        )
+      );
+      keyStatus.classList.add('pill-ok');
       keyStatus.title = ki.label ? `Key: ${ki.label}` : '';
     } else {
       keyStatus.textContent = 'Key saved';
+      keyStatus.classList.add('pill-neutral');
     }
   }
 
@@ -557,9 +584,7 @@ export function renderOpenRouterPanel() {
   disconnectBtn?.classList.toggle('hidden', !orStatus?.hasKey);
   const connectBtn = document.getElementById('or-oauth-connect-btn');
   if (connectBtn && !(connectBtn as HTMLButtonElement).disabled) {
-    connectBtn.textContent = orStatus?.hasKey
-      ? '↻ Reconnect OpenRouter (OAuth)'
-      : '⚡ Connect with OpenRouter (OAuth)';
+    connectBtn.textContent = orStatus?.hasKey ? 'Reconnect OpenRouter' : 'Connect with OpenRouter';
   }
 
   const paidEl = document.getElementById('or-usage-paid');
@@ -621,7 +646,7 @@ function renderModelsList() {
     badges.className = 'model-badges';
     for (const b of opts.badges) {
       const el = document.createElement('span');
-      el.className = 'mini-badge';
+      el.className = `pill pill-xs ${b === 'Paid' ? 'pill-warn' : b === 'Recommended' ? 'pill-ok' : 'pill-neutral'}`;
       el.textContent = b;
       badges.appendChild(el);
     }
@@ -633,9 +658,9 @@ function renderModelsList() {
   const chain = buildAutoFreeCandidates(orModels);
   makeRow({
     id: 'auto',
-    title: '⚡ Auto — best free models',
-    sub: chain.map(shortModelName).join(' → '),
-    badges: ['RECOMMENDED'],
+    title: 'Auto: best free models',
+    sub: chain.map(shortModelName).join(', then '),
+    badges: ['Recommended'],
     active: autoOn,
     onPick: () => void pickOpenRouterModel(null),
   });
@@ -648,7 +673,7 @@ function renderModelsList() {
       empty.title = orModelsError;
       const retry = document.createElement('button');
       retry.type = 'button';
-      retry.className = 'btn btn-xs';
+      retry.className = 'btn btn-secondary btn-sm';
       retry.textContent = 'Retry';
       retry.addEventListener('click', () => void loadOpenRouterModels(true));
       empty.appendChild(retry);
@@ -661,7 +686,7 @@ function renderModelsList() {
   makeRow({
     id: OPENROUTER_FREE_ROUTER,
     title: 'OpenRouter Free Router',
-    sub: 'openrouter/free — OpenRouter picks any available free model',
+    sub: 'openrouter/free: OpenRouter picks any available free model',
     badges: [],
     active: !autoOn && selectedModel === OPENROUTER_FREE_ROUTER,
     onPick: () => void pickOpenRouterModel(OPENROUTER_FREE_ROUTER),
@@ -690,7 +715,7 @@ function renderModelsList() {
         id: p.id,
         title: p.title,
         sub: p.sub,
-        badges: ['PAID'],
+        badges: ['Paid'],
         active: !autoOn && selectedModel === p.id,
         onPick: () => void pickOpenRouterModel(p.id),
       });
@@ -713,8 +738,8 @@ function renderModelsList() {
     makeRow({
       id: selectedModel,
       title: shortModelName(selectedModel),
-      sub: `${selectedModel}${!isFreeModelId(selectedModel) ? (freeOnly ? ' — blocked: not free' : ' — PAID') : ''}`,
-      badges: isFreeModelId(selectedModel) ? [] : ['PAID'],
+      sub: `${selectedModel}${!isFreeModelId(selectedModel) ? (freeOnly ? ' (blocked: not free)' : ' (paid)') : ''}`,
+      badges: isFreeModelId(selectedModel) ? [] : ['Paid'],
       active: true,
       onPick: () => {},
     });
@@ -774,11 +799,12 @@ function renderEngineChip() {
             ? 'auto-picked free models'
             : shortModelName(settings.apiModel)
         }`
-      : 'No AI key yet. Click "Set up AI →", or use Claude / ChatGPT / Gemini beside it (web subscription).';
+      : 'No AI key yet. Press "Set up AI", or use More to analyze in a Claude, ChatGPT or Gemini web tab.';
     hint.classList.toggle('warn', !ready);
   }
   updateAnalyzeButtonState();
   renderSetupCard();
+  renderSectionSummaries();
 }
 
 /**
@@ -794,7 +820,7 @@ export async function connectOpenRouterOAuth() {
     b.disabled = true;
     b.textContent = 'Opening OpenRouter…';
   }
-  showBanner('Complete sign-in in the OpenRouter window (you can pick an Org/Project there)…', 'info');
+  showBanner('Finish signing in in the OpenRouter window (you can pick an organization or project there).', 'info');
   try {
     const res = await sendMessage<{ settings: ExtensionSettings; status: OpenRouterStatus }>({
       type: 'OPENROUTER_OAUTH_CONNECT',
@@ -806,7 +832,7 @@ export async function connectOpenRouterOAuth() {
     updateKeyHint();
     renderOpenRouterPanel();
     renderEngineChip();
-    showBanner('Connected to OpenRouter via OAuth PKCE!', 'success');
+    showBanner('Connected to OpenRouter.', 'success');
   } catch (err) {
     showErrorBanner(err, 'OpenRouter sign-in failed', { retry: () => void connectOpenRouterOAuth() });
   } finally {
@@ -854,6 +880,7 @@ function setInlineMsg(id: string, msg: string | null) {
 }
 
 export function bindSettingsEvents() {
+  bindSettingsUx();
   // Settings Interest Profile add controls
   const addSetIgnore = () => {
     const input = document.getElementById('set-ignore-input') as HTMLInputElement | null;
@@ -863,6 +890,9 @@ export function bindSettingsEvents() {
     void saveInterestUpdate({
       topicsIgnore: addUniqueTopic(settings.topicsIgnore, val),
       topicsCare: removeTopic(settings.topicsCare, val),
+    }).then(() => {
+      flashSaved('interests-save-status');
+      renderSectionSummaries();
     });
   };
   document.getElementById('set-ignore-add-btn')?.addEventListener('click', addSetIgnore);
@@ -881,6 +911,9 @@ export function bindSettingsEvents() {
     void saveInterestUpdate({
       topicsCare: addUniqueTopic(settings.topicsCare, val),
       topicsIgnore: removeTopic(settings.topicsIgnore, val),
+    }).then(() => {
+      flashSaved('interests-save-status');
+      renderSectionSummaries();
     });
   };
   document.getElementById('set-care-add-btn')?.addEventListener('click', addSetCare);
@@ -898,7 +931,8 @@ export function bindSettingsEvents() {
     if (!input) return;
     const revealing = input.type === 'password';
     input.type = revealing ? 'text' : 'password';
-    btn.textContent = revealing ? 'Hide' : 'Show';
+    btn.textContent = revealing ? S.hide : S.show;
+    btn.setAttribute('aria-pressed', String(revealing));
   });
 
   document.getElementById('deploy-cf-rag-link')?.addEventListener('click', (e) => {
@@ -910,33 +944,23 @@ export function bindSettingsEvents() {
   document.getElementById('save-rag-settings-btn')?.addEventListener('click', async () => {
     const partial = collectSettingsFromForm();
     if (partial.ragEndpointUrl) {
-      const statusEl = document.getElementById('rag-status-msg');
-      const showRagError = (msg: string) => {
-        showBanner(msg, 'error');
-        if (statusEl) {
-          statusEl.classList.remove('hidden');
-          statusEl.textContent = msg;
-          statusEl.style.color = '#fca5a5';
-        }
-      };
+      setFieldError('set-rag-url', null);
       if (!originPatternForUrl(partial.ragEndpointUrl)) {
-        showRagError('RAG Endpoint URL must be https:// (http only for localhost / 127.0.0.1).');
+        setFieldError('set-rag-url', S.urlInvalid);
         return;
       }
       // S-8: request the exact origin from this click (user gesture) before saving.
       if (!(await ensureCustomHostPermission(partial.ragEndpointUrl))) {
-        showRagError(
-          'Chrome access to that RAG server was not granted, so settings were not saved. Click Save again and choose Allow.'
-        );
+        setFieldError('set-rag-url', S.accessDenied);
         return;
       }
-      statusEl?.classList.add('hidden');
     }
     const keepSecrets = await askKeepSecretsForNewServer(partial);
     const saved = await saveSettingsForm(partial, keepSecrets);
     renderSettingsTab();
     void refreshPermissionBanner();
-    showBanner(settingsSavedMessage('Cloudflare Sync & RAG settings saved!', saved.clearedSecrets), 'success');
+    flashSaved('rag-save-status');
+    if (saved.clearedSecrets.length > 0) showBanner(settingsSavedMessage('Search index saved.', saved.clearedSecrets), 'success');
   });
   document.getElementById('cf-sync-push-settings-btn')?.addEventListener('click', (e) => {
     void runCloudPush(e.currentTarget as HTMLButtonElement);
@@ -953,18 +977,18 @@ export function bindSettingsEvents() {
       if (statusEl) {
         statusEl.classList.remove('hidden');
         statusEl.textContent = msg;
-        statusEl.style.color =
-          kind === 'error' ? '#fca5a5' : kind === 'success' ? '#6ee7b7' : 'var(--muted)';
+        statusEl.classList.toggle('inline-alert-danger', kind === 'error');
+        statusEl.classList.toggle('inline-alert-ok', kind === 'success');
       }
     };
     btn.disabled = true;
     const partial = collectSettingsFromForm();
     if (!partial.ragEndpointUrl) {
-      setRagStatus('Enter your Cloudflare Worker URL first.', 'error');
+      setRagStatus('Enter your Worker URL first.', 'error');
       btn.disabled = false;
       return;
     }
-    setRagStatus('Testing Cloudflare Worker (/health)...', 'info');
+    setRagStatus('Testing the Worker (/health)…', 'info');
     try {
       if (!(await ensureCustomHostPermission(partial.ragEndpointUrl))) {
         setRagStatus(
@@ -991,11 +1015,11 @@ export function bindSettingsEvents() {
       });
       const h = res.health;
       setRagStatus(
-        `Connected! ${h.backend} · ${h.syncedVideos ?? 0} videos · ${h.chunkCount} chunks (${h.dims}d)`,
+        `Connected: ${h.backend} · ${h.syncedVideos ?? 0} videos · ${h.chunkCount} chunks (${h.dims}d)`,
         'success'
       );
     } catch (err) {
-      setRagStatus(err instanceof Error ? err.message : 'RAG connection failed', 'error');
+      setRagStatus(err instanceof Error ? err.message : 'Search index connection failed', 'error');
     } finally {
       btn.disabled = false;
     }
@@ -1015,11 +1039,11 @@ export function bindSettingsEvents() {
           }>({ type: 'RAG_INDEX_ALL' })
       );
       showBanner(
-        `Indexed ${res.indexed}/${res.totalVideos} video(s) (${res.skipped} unchanged, ${res.totalChunks} chunks)!`,
+        `Indexed ${res.indexed} of ${res.totalVideos} videos (${res.skipped} unchanged, ${res.totalChunks} chunks).`,
         'success'
       );
     } catch (err) {
-      showErrorBanner(err, 'RAG indexing failed', { retry: () => btn.click() });
+      showErrorBanner(err, 'Indexing failed', { retry: () => btn.click() });
     }
   });
   document.getElementById('open-gh-repo-btn')?.addEventListener('click', openConfiguredGithubRepo);
@@ -1045,7 +1069,8 @@ export function bindSettingsEvents() {
     const btn = e.currentTarget as HTMLButtonElement;
     const revealing = input.type === 'password';
     input.type = revealing ? 'text' : 'password';
-    btn.textContent = revealing ? 'Hide' : 'Show';
+    btn.textContent = revealing ? S.hide : S.show;
+    btn.setAttribute('aria-pressed', String(revealing));
   });
 
   document.getElementById('get-key-link')?.addEventListener('click', (e) => {
@@ -1117,19 +1142,15 @@ export function bindSettingsEvents() {
   document.getElementById('save-settings-btn')?.addEventListener('click', async () => {
     const partial = collectSettingsFromForm();
     setInlineMsg('ai-settings-msg', null);
+    setFieldError('set-custom-url', null);
     if (partial.apiProvider === 'custom' && partial.customBaseUrl) {
       if (!originPatternForUrl(partial.customBaseUrl)) {
-        const msg = 'Custom Base URL must be a valid https:// URL (http only for localhost / 127.0.0.1).';
-        setInlineMsg('ai-settings-msg', msg);
-        showBanner(msg, 'error');
+        setFieldError('set-custom-url', S.urlInvalid);
         return;
       }
       // S-8: localhost is no longer a required permission; ask for the exact host on this click.
       if (!(await ensureCustomHostPermission(partial.customBaseUrl))) {
-        const msg =
-          'Chrome access to that server was not granted, so settings were not saved. Click Save again and choose Allow.';
-        setInlineMsg('ai-settings-msg', msg);
-        showBanner(msg, 'error');
+        setFieldError('set-custom-url', S.accessDenied);
         return;
       }
     }
@@ -1139,21 +1160,22 @@ export function bindSettingsEvents() {
     renderEngineChip();
     if (settings.apiProvider === 'openrouter') void loadOpenRouterStatus(true);
     void refreshPermissionBanner();
-    showBanner(settingsSavedMessage('Settings saved!', saved.clearedSecrets), 'success');
+    flashSaved('ai-save-status');
+    if (saved.clearedSecrets.length > 0) showBanner(settingsSavedMessage('AI engine saved.', saved.clearedSecrets), 'success');
   });
 
   // S-7: exports leave secrets out unless the user explicitly asks for them.
   document.getElementById('export-settings-safe-btn')?.addEventListener('click', async () => {
     const payload = await exportSettingsPayload(false);
     downloadTextFile('chaptermind-settings.json', JSON.stringify(payload, null, 2), 'application/json');
-    showBanner('Exported settings without API keys, tokens or RAG secrets.', 'success');
+    showBanner('Exported settings without API keys, tokens or search-index secrets.', 'success');
   });
 
   document.getElementById('export-settings-secrets-btn')?.addEventListener('click', async () => {
     const ok = await confirmAction({
       title: 'Export with secrets?',
       message:
-        'The file will contain your AI API keys, GitHub token and RAG / Cloudflare Access secrets in plain text. Anyone who gets the file can use them. Store it somewhere private.',
+        'The file will contain your AI API keys, GitHub token and search-index secrets in plain text. Anyone who gets the file can use them. Store it somewhere private.',
       confirmLabel: 'Export with secrets',
     });
     if (!ok) return;
@@ -1239,9 +1261,12 @@ export function bindSettingsEvents() {
 
   document.getElementById('save-gh-settings-btn')?.addEventListener('click', async () => {
     const partial = collectSettingsFromForm();
+    if (!validateRepoField()) return;
     const keepSecrets = await askKeepSecretsForNewServer(partial);
     const saved = await saveSettingsForm(partial, keepSecrets);
-    showBanner(settingsSavedMessage('GitHub Sync settings saved!', saved.clearedSecrets), 'success');
+    flashSaved('gh-save-status');
+    renderSectionSummaries();
+    if (saved.clearedSecrets.length > 0) showBanner(settingsSavedMessage('Library and sync saved.', saved.clearedSecrets), 'success');
   });
 
   document.getElementById('toggle-gh-token-btn')?.addEventListener('click', (e) => {
@@ -1250,18 +1275,20 @@ export function bindSettingsEvents() {
     if (!input) return;
     const revealing = input.type === 'password';
     input.type = revealing ? 'text' : 'password';
-    btn.textContent = revealing ? 'Hide' : 'Show';
+    btn.textContent = revealing ? S.hide : S.show;
+    btn.setAttribute('aria-pressed', String(revealing));
   });
 
   document.getElementById('test-gh-btn')?.addEventListener('click', async () => {
     const partial = collectSettingsFromForm();
+    if (!validateRepoField()) return;
     // Ask before the test: a token the viewer clears is not tried against the new repository.
     const keepSecrets = await askKeepSecretsForNewServer(partial);
     const candidate = {
       ...settings,
       ...applyOriginSecretPolicy(settings, partial, secretSaveFlags(keepSecrets)).patch,
     };
-    showBanner('Testing GitHub repository access...', 'info');
+    showBanner('Testing GitHub repository access…', 'info');
     try {
       const res = await sendMessage<{
         info: { fullName: string; isPrivate: boolean; canPush: boolean; defaultBranch: string };
@@ -1270,10 +1297,10 @@ export function bindSettingsEvents() {
         settings: candidate,
       });
       const saved = await saveSettingsForm(partial, keepSecrets);
-      const access = res.info.canPush ? 'Read & Write' : 'Read-only';
+      const access = res.info.canPush ? 'read and write' : 'read only';
       showBanner(
         settingsSavedMessage(
-          `Connected & saved! ${res.info.fullName} (${res.info.isPrivate ? 'Private' : 'Public'}, ${access})`,
+          `Connected and saved: ${res.info.fullName} (${res.info.isPrivate ? 'private' : 'public'}, ${access}).`,
           saved.clearedSecrets
         ),
         'success'
@@ -1289,21 +1316,19 @@ export function bindSettingsEvents() {
     // S-8: a local/custom server needs its optional host permission (requested on this click).
     if (candidate.apiProvider === 'custom' && candidate.customBaseUrl?.trim()) {
       if (!(await ensureCustomHostPermission(candidate.customBaseUrl))) {
-        const msg = 'Chrome access to that server was not granted (or the URL is not https / localhost).';
-        setInlineMsg('ai-settings-msg', msg);
-        showBanner(msg, 'error');
+        setFieldError('set-custom-url', S.accessDenied);
         return;
       }
     }
     btn.disabled = true;
-    showBanner(`Testing ${PROVIDER_META[candidate.apiProvider].label} connection...`, 'info');
+    showBanner(`Testing the ${PROVIDER_META[candidate.apiProvider].label} connection…`, 'info');
     try {
       const res = await sendMessage<{ reply: string; model?: string }>({
         type: 'TEST_API_CONNECTION',
         settings: candidate,
       });
       showBanner(
-        `Connected! ${res.model ? `${res.model.replace(/^[a-z]+:/, '')} replied` : 'Reply'}: "${res.reply}"`,
+        `Connected. ${res.model ? `${res.model.replace(/^[a-z]+:/, '')} replied` : 'Reply'}: "${res.reply}"`,
         'success'
       );
     } catch (err) {
@@ -1312,5 +1337,190 @@ export function bindSettingsEvents() {
       btn.disabled = false;
       if (candidate.apiProvider === 'openrouter') void loadOpenRouterStatus(false);
     }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Section status, autosave, inline validation, settings search, theme
+// ---------------------------------------------------------------------------
+
+const savedTimers = new Map<string, number>();
+
+/** Shows "Saved" (with a check icon, not colour alone) in a section's status slot for a few seconds. */
+function flashSaved(statusId: string, ok = true) {
+  const el = document.getElementById(statusId);
+  if (!el) return;
+  el.textContent = '';
+  el.classList.toggle('is-error', !ok);
+  el.classList.add('is-visible');
+  el.append(icon(ok ? 'check' : 'alert', 13), document.createTextNode(ok ? S.saved : S.saveFailed));
+  const prev = savedTimers.get(statusId);
+  if (prev) window.clearTimeout(prev);
+  savedTimers.set(
+    statusId,
+    window.setTimeout(() => {
+      el.classList.remove('is-visible');
+      el.textContent = '';
+    }, 4000)
+  );
+}
+
+/** Inline field error next to the input (aria-invalid + the #<id>-error element). */
+function setFieldError(inputId: string, msg: string | null, focus = true) {
+  const input = document.getElementById(inputId);
+  const err = document.getElementById(`${inputId}-error`);
+  if (input) {
+    if (msg) input.setAttribute('aria-invalid', 'true');
+    else input.removeAttribute('aria-invalid');
+  }
+  if (err) {
+    err.textContent = msg ?? '';
+    err.classList.toggle('hidden', !msg);
+  }
+  if (msg && focus) {
+    const section = input?.closest('details');
+    if (section) (section as HTMLDetailsElement).open = true;
+    input?.focus();
+  }
+}
+
+function repoError(): string | null {
+  const val = (document.getElementById('set-gh-repo') as HTMLInputElement | null)?.value.trim() ?? '';
+  if (!val) return null;
+  try {
+    parseGithubRepo(val);
+    return null;
+  } catch {
+    return S.repoInvalid;
+  }
+}
+
+function validateRepoField(): boolean {
+  const err = repoError();
+  setFieldError('set-gh-repo', err);
+  return !err;
+}
+
+function statusIdFor(el: Element): string | null {
+  return el.closest('.settings-section')?.querySelector('.save-status')?.id ?? null;
+}
+
+/** Saves one simple setting at once and flashes "Saved" in its section. */
+async function autosave(partial: Partial<ExtensionSettings>, source: Element) {
+  const statusId = statusIdFor(source);
+  try {
+    const res = await sendMessage<{ settings: ExtensionSettings }>({ type: 'SETTINGS_SAVE', settings: partial });
+    setSettings(res.settings);
+    if (statusId) flashSaved(statusId);
+    renderSectionSummaries();
+    renderInterestFilterBar();
+  } catch (err) {
+    if (statusId) flashSaved(statusId, false);
+    showErrorBanner(err, S.saveFailed);
+  }
+}
+
+function hostOf(url: string | undefined): string {
+  try {
+    return url ? new URL(url).host : '';
+  } catch {
+    return '';
+  }
+}
+
+/** G-11: one-line live status on each section header. */
+export function renderSectionSummaries() {
+  const set = (id: string, text: string) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = text;
+  };
+  const eng = engineLabel();
+  set('sum-ai', eng.text === 'Set up AI' ? S.sumAiNone : eng.text);
+  set('sum-interests', S.sumInterests(settings.topicsIgnore.length, settings.topicsCare.length));
+  set('sum-playback', S.sumPlayback(settings.sponsorBlockEnabled, settings.targetWpm ?? 185));
+  set('sum-library', S.sumLibrary(settings.githubRepo));
+  set('sum-search', S.sumSearch(Boolean(settings.ragEnabled), hostOf(settings.ragEndpointUrl)));
+  set('sum-privacy', S.sumPrivacy(settings.usePrivacyPrefix));
+  set('sum-advanced', S.sumAdvanced(settings.aiFallbackSponsorDetection));
+}
+
+function filterSettingsSections(query: string) {
+  const q = query.trim();
+  let shown = 0;
+  document.querySelectorAll<HTMLDetailsElement>('#tab-settings details.settings-section').forEach((sec) => {
+    const match = !q || matchesSettingsQuery(sec.textContent ?? '', q);
+    sec.classList.toggle('hidden', !match);
+    if (match) shown += 1;
+    if (q && match && !sec.open) {
+      sec.open = true;
+      sec.dataset.searchOpened = '1';
+    } else if (!q && sec.dataset.searchOpened) {
+      sec.open = false;
+      delete sec.dataset.searchOpened;
+    }
+  });
+  document.getElementById('settings-search-empty')?.classList.toggle('hidden', shown > 0);
+}
+
+function bindSettingsUx() {
+  // Simple toggles and selects save on change.
+  document.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-autosave]').forEach((el) => {
+    el.addEventListener('change', () => {
+      const key = el.dataset.autosave as keyof ExtensionSettings;
+      const value = el instanceof HTMLInputElement && el.type === 'checkbox' ? el.checked : el.value;
+      void autosave({ [key]: value } as Partial<ExtensionSettings>, el);
+    });
+  });
+
+  // Words-per-minute target: inline range check, then save.
+  const wpm = document.getElementById('set-target-wpm') as HTMLInputElement | null;
+  wpm?.addEventListener('change', () => {
+    const n = Number(wpm.value);
+    if (!Number.isFinite(n) || n < 120 || n > 280) {
+      setFieldError('set-target-wpm', S.wpmRange, false);
+      return;
+    }
+    setFieldError('set-target-wpm', null);
+    void autosave({ targetWpm: Math.round(n) }, wpm);
+  });
+
+  // URL and repository fields: validate as soon as the user leaves the field.
+  for (const id of ['set-rag-url', 'set-custom-url']) {
+    const input = document.getElementById(id) as HTMLInputElement | null;
+    input?.addEventListener('blur', () => {
+      const v = input.value.trim();
+      setFieldError(id, v && !originPatternForUrl(v) ? S.urlInvalid : null, false);
+    });
+  }
+  document.getElementById('set-gh-repo')?.addEventListener('blur', () => {
+    setFieldError('set-gh-repo', repoError(), false);
+  });
+
+  // Toggles in sections with an explicit Save say so until saved.
+  for (const id of ['set-gh-autopush', 'set-rag-enabled', 'set-rag-autoindex', 'set-or-autofree', 'set-or-freeonly']) {
+    document.getElementById(id)?.addEventListener('change', (e) => {
+      const statusId = statusIdFor(e.currentTarget as Element);
+      const el = statusId ? document.getElementById(statusId) : null;
+      if (el) {
+        el.textContent = 'Not saved yet';
+        el.classList.add('is-visible');
+        el.classList.remove('is-error');
+      }
+    });
+  }
+
+  document.getElementById('settings-search')?.addEventListener('input', (e) => {
+    filterSettingsSections((e.target as HTMLInputElement).value);
+  });
+
+  document.getElementById('theme-select')?.addEventListener('change', (e) => {
+    setThemePreference(parseThemePreference((e.target as HTMLSelectElement).value));
+  });
+
+  document.getElementById('settings-open-logs-btn')?.addEventListener('click', () => openLogsPanel());
+  document.getElementById('reset-setup-btn')?.addEventListener('click', async () => {
+    await resetSetupCard();
+    flashSaved('advanced-save-status');
+    showBanner(S.setupShownAgain, 'success');
   });
 }

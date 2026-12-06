@@ -19,7 +19,7 @@ import {
 
 /** Settings that decide where data or stored secrets are sent, as the dialog names them. */
 export const ENDPOINT_SETTING_LABELS = {
-  ragEndpointUrl: 'Cloudflare Sync & RAG server',
+  ragEndpointUrl: 'Search index server',
   customBaseUrl: 'Local / Custom AI server',
   githubRepo: 'GitHub repository',
   apiProvider: 'AI provider',
@@ -27,7 +27,7 @@ export const ENDPOINT_SETTING_LABELS = {
 type EndpointLabelKey = keyof typeof ENDPOINT_SETTING_LABELS;
 
 const SECRET_LABELS: Record<string, string> = {
-  ragApiKey: 'RAG API key',
+  ragApiKey: 'Search index API key',
   ragCfAccessClientId: 'Cloudflare Access client ID',
   ragCfAccessClientSecret: 'Cloudflare Access secret',
   'providerKeys.custom': 'Local / Custom AI key',

@@ -123,7 +123,7 @@ export function friendlyAiError(message: string, labels: Record<string, string>)
   const m = /No API key configured for ([a-z0-9_-]+)/i.exec(message);
   if (!m) return message;
   const label = labels[m[1]!] ?? m[1]!;
-  return `No ${label} API key yet. Add one in Settings → AI Engine, or use the Claude / ChatGPT / Gemini buttons beside Analyze.`;
+  return `No ${label} API key yet. Add one in Settings, AI engine, or analyze in a Claude, ChatGPT or Gemini web tab (More, on the Now tab).`;
 }
 
 // ---------------------------------------------------------------------------
@@ -321,4 +321,98 @@ export function nextTrapIndex(current: number, count: number, dir: 'next' | 'pre
   if (count <= 0) return 0;
   if (current < 0 || current >= count) return dir === 'next' ? 0 : count - 1;
   return (current + (dir === 'next' ? 1 : -1) + count) % count;
+}
+
+// ---------------------------------------------------------------------------
+// Menus (components/menu.ts)
+// ---------------------------------------------------------------------------
+
+/**
+ * Item to focus for a key pressed inside an open menu: Up / Down wrap, Home / End jump.
+ * `current` is -1 when no item has focus. Returns null for other keys.
+ */
+export function menuKeyTarget(current: number, count: number, key: string): number | null {
+  if (count <= 0) return null;
+  switch (key) {
+    case 'ArrowDown':
+      return current < 0 ? 0 : (current + 1) % count;
+    case 'ArrowUp':
+      return current < 0 ? count - 1 : (current - 1 + count) % count;
+    case 'Home':
+      return 0;
+    case 'End':
+      return count - 1;
+    default:
+      return null;
+  }
+}
+
+/** First-letter type-ahead: next label after `current` that starts with `char` (wraps). */
+export function typeaheadIndex(labels: string[], current: number, char: string): number | null {
+  const c = char.toLowerCase();
+  const n = labels.length;
+  for (let step = 1; step <= n; step++) {
+    const i = (Math.max(current, -1) + step + n) % n;
+    if ((labels[i] ?? '').trim().toLowerCase().startsWith(c)) return i;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Theme (theme.ts)
+// ---------------------------------------------------------------------------
+
+export type ThemePreference = 'system' | 'light' | 'dark';
+
+export function parseThemePreference(raw: unknown): ThemePreference {
+  return raw === 'light' || raw === 'dark' ? raw : 'system';
+}
+
+/** The theme to render for a stored preference and the OS colour scheme. */
+export function resolveTheme(pref: ThemePreference, systemPrefersLight: boolean): 'light' | 'dark' {
+  if (pref === 'light' || pref === 'dark') return pref;
+  return systemPrefersLight ? 'light' : 'dark';
+}
+
+// ---------------------------------------------------------------------------
+// Settings search (tabs/settings.ts)
+// ---------------------------------------------------------------------------
+
+/** True when every word of `query` occurs in `text` (case-insensitive). Empty query matches. */
+export function matchesSettingsQuery(text: string, query: string): boolean {
+  const hay = text.toLowerCase();
+  return query
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+    .every((w) => hay.includes(w));
+}
+
+// ---------------------------------------------------------------------------
+// Transcript follow-playback (tabs/transcript.ts)
+// ---------------------------------------------------------------------------
+
+/**
+ * Index of the cue playing at `timeSec` in cues sorted by start time: the last cue that started
+ * at or before it. -1 before the first cue or for an empty list.
+ */
+export function currentCueIndex(starts: number[], timeSec: number): number {
+  let lo = 0;
+  let hi = starts.length - 1;
+  let found = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if ((starts[mid] ?? Infinity) <= timeSec) {
+      found = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return found;
+}
+
+/** "1 chapter" / "3 chapters". */
+export function countLabel(n: number, singular: string, plural = `${singular}s`): string {
+  return `${n} ${n === 1 ? singular : plural}`;
 }

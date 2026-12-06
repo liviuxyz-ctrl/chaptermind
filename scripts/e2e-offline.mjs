@@ -276,6 +276,35 @@ async function shot(page, name) {
   console.log(`       screenshot: ${file}`);
 }
 
+/**
+ * Visible interactive controls on the Now tab (buttons, inputs, selects, textareas, links,
+ * summaries, role=button / tabindex=0 elements). `aboveChapters` counts those above the first
+ * chapter row; `total` includes the per-row chapter controls.
+ */
+const countNowControls = (page) =>
+  page.evaluate(() => {
+    const root = document.getElementById('tab-watching');
+    const sel =
+      'button, input:not([type=hidden]), select, textarea, a[href], summary, [role="button"], [tabindex="0"]';
+    const seen = new Set();
+    const visible = [];
+    for (const el of root.querySelectorAll(sel)) {
+      if (seen.has(el)) continue;
+      seen.add(el);
+      const r = el.getBoundingClientRect();
+      const cs = getComputedStyle(el);
+      if (r.width === 0 || r.height === 0 || cs.visibility === 'hidden' || el.closest('.hidden')) continue;
+      if (el.closest('[hidden]')) continue;
+      visible.push({ el, top: r.top + window.scrollY });
+    }
+    const firstRow = root.querySelector('#chapters-list [data-chapter-id]');
+    const rowTop = firstRow ? firstRow.getBoundingClientRect().top + window.scrollY : Infinity;
+    return {
+      total: visible.length,
+      aboveChapters: visible.filter((v) => v.top < rowTop - 1 && !v.el.closest('#chapters-list')).length,
+    };
+  });
+
 const videoTime = (page) => page.evaluate(() => document.querySelector('video')?.currentTime ?? -1);
 
 // ---------------------------------------------------------------- test
@@ -485,6 +514,9 @@ async function runPanelAndPlaybackChecks({ yt, panel }) {
     );
     await panel.waitForTimeout(500);
     await shot(panel, '04-now-with-chapters.png');
+    const counts = await countNowControls(panel);
+    console.log(`       Now tab visible controls: ${JSON.stringify(counts)}`);
+    fs.writeFileSync(path.join(outDir, 'now-control-count.json'), JSON.stringify(counts, null, 2));
   });
 
   await step('a "crypto" chapter is auto-skipped and Alt+Z on the page undoes it (G-2)', async () => {
@@ -663,12 +695,139 @@ async function runPanelAndPlaybackChecks({ yt, panel }) {
     );
   });
 
+  await step('skip topics editor opens from "edit" and an added topic persists', async () => {
+    await panel.bringToFront();
+    await panel.click('.tab[data-tab="watching"]');
+    const editBtn = panel.locator('#skip-topics-edit-btn');
+    assert.equal(await editBtn.getAttribute('aria-expanded'), 'false');
+    await editBtn.click();
+    await panel.waitForSelector('#skip-topics-editor:not(.hidden)', { timeout: 3000 });
+    assert.equal(await editBtn.getAttribute('aria-expanded'), 'true');
+    assert.equal(await panel.evaluate(() => document.activeElement?.id), 'quick-ignore-input', 'focus moves into the editor');
+    await panel.keyboard.type('image models');
+    await panel.keyboard.press('Enter');
+    await panel.waitForFunction(
+      () => document.getElementById('quick-ignore-chips')?.textContent?.includes('image models'),
+      null,
+      { timeout: 5000 }
+    );
+    const saved = await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'SETTINGS_GET' }));
+    assert.ok(saved?.settings?.topicsIgnore?.includes('image models'), 'topic stored in settings');
+    // A fresh panel load shows it too (persisted, not just rendered).
+    await panel.reload({ waitUntil: 'domcontentloaded' });
+    await panel.waitForTimeout(800);
+    await panel.click('#skip-topics-edit-btn');
+    await panel.waitForFunction(
+      () => document.getElementById('quick-ignore-chips')?.textContent?.includes('image models'),
+      null,
+      { timeout: 5000 }
+    );
+    await shot(panel, '13-skip-topics-editor.png');
+    // Esc closes the editor and returns focus to "edit".
+    await panel.focus('#quick-ignore-input');
+    await panel.keyboard.press('Escape');
+    await panel.waitForSelector('#skip-topics-editor.hidden', { state: 'attached', timeout: 3000 });
+    assert.equal(await panel.evaluate(() => document.activeElement?.id), 'skip-topics-edit-btn');
+  });
+
+  await step('a menu opens with the keyboard and Esc closes it and returns focus', async () => {
+    await panel.click('.tab[data-tab="watching"]');
+    await panel.waitForSelector('#chapters-list [data-chapter-id]', { timeout: 5000 });
+    await panel.focus('#now-more-btn');
+    await panel.keyboard.press('ArrowDown');
+    await panel.waitForSelector('#now-more-menu:not([hidden])', { timeout: 3000 });
+    assert.equal(await panel.getAttribute('#now-more-btn', 'aria-expanded'), 'true');
+    const first = await panel.evaluate(() => ({
+      role: document.activeElement?.getAttribute('role'),
+      inMenu: Boolean(document.activeElement?.closest('#now-more-menu')),
+    }));
+    assert.deepEqual(first, { role: 'menuitem', inMenu: true }, 'focus is on the first menu item');
+    await panel.keyboard.press('ArrowDown');
+    const second = await panel.evaluate(() => document.activeElement?.textContent?.trim());
+    assert.match(second ?? '', /ChatGPT/);
+    await shot(panel, '14-now-more-menu.png');
+    await panel.keyboard.press('Escape');
+    await panel.waitForSelector('#now-more-menu[hidden]', { state: 'attached', timeout: 3000 });
+    assert.equal(await panel.evaluate(() => document.activeElement?.id), 'now-more-btn', 'focus returns to the trigger');
+    assert.equal(await panel.getAttribute('#now-more-btn', 'aria-expanded'), 'false');
+    // Enter opens the same menu (button activation); Esc again closes it.
+    await panel.keyboard.press('Enter');
+    await panel.waitForSelector('#now-more-menu:not([hidden])', { timeout: 3000 });
+    await panel.keyboard.press('Escape');
+    await panel.waitForSelector('#now-more-menu[hidden]', { state: 'attached', timeout: 3000 });
+  });
+
+  await step('light theme renders (system preference and manual choice) with readable tokens', async () => {
+    const theme = () => panel.evaluate(() => document.documentElement.dataset.theme);
+    // System preference: "System" follows prefers-color-scheme.
+    await panel.click('.tab[data-tab="settings"]');
+    await panel.selectOption('#theme-select', 'system');
+    await panel.emulateMedia({ colorScheme: 'light' });
+    await panel.waitForFunction(() => document.documentElement.dataset.theme === 'light', null, { timeout: 3000 });
+    await panel.emulateMedia({ colorScheme: 'dark' });
+    await panel.waitForFunction(() => document.documentElement.dataset.theme === 'dark', null, { timeout: 3000 });
+    // Manual override wins over the system setting and survives a reload.
+    await panel.selectOption('#theme-select', 'light');
+    assert.equal(await theme(), 'light');
+    await panel.reload({ waitUntil: 'domcontentloaded' });
+    await panel.waitForTimeout(800);
+    assert.equal(await theme(), 'light', 'manual choice persists');
+    const colors = await panel.evaluate(() => {
+      const cs = getComputedStyle(document.body);
+      return { bg: cs.backgroundColor, fg: cs.color };
+    });
+    assert.notEqual(colors.bg, colors.fg);
+    assert.equal(colors.bg, 'rgb(244, 244, 245)', 'light background applied');
+    await panel.click('.tab[data-tab="watching"]');
+    await panel.waitForSelector('#chapters-list [data-chapter-id]', { timeout: 5000 });
+    await panel.waitForTimeout(300);
+    await shot(panel, '15-now-light.png');
+    await panel.click('.tab[data-tab="settings"]');
+    await panel.evaluate(() => {
+      document.getElementById('ai-config-card').open = true;
+    });
+    await panel.waitForTimeout(200);
+    await shot(panel, '16-settings-light.png');
+    await panel.click('.tab[data-tab="transcript"]');
+    // Follow playback: the line being spoken is highlighted and scrolled into view on open.
+    await panel.waitForFunction(() => {
+      const row = document.querySelector('#transcript-list .cue-row.is-current');
+      if (!row || row.getAttribute('aria-current') !== 'true') return false;
+      const r = row.getBoundingClientRect();
+      return r.top >= 0 && r.bottom <= window.innerHeight;
+    }, null, { timeout: 5000 });
+    await panel.waitForTimeout(600);
+    await shot(panel, '15c-transcript-light.png');
+    await panel.click('.tab[data-tab="settings"]');
+    await panel.selectOption('#theme-select', 'dark');
+    assert.equal(await theme(), 'dark');
+    await shot(panel, '17-settings-dark.png');
+    await panel.click('.tab[data-tab="watching"]');
+    await panel.waitForTimeout(200);
+    await shot(panel, '15b-now-dark.png');
+    await panel.click('.tab[data-tab="settings"]');
+    await panel.evaluate(() => {
+      document.getElementById('ai-config-card').open = false;
+      document.getElementById('playback-card').open = true;
+    });
+    await panel.waitForTimeout(200);
+    await shot(panel, '18-settings-playback-dark.png');
+    await panel.evaluate(() => {
+      document.getElementById('playback-card').open = false;
+    });
+    await panel.click('.tab[data-tab="watching"]');
+  });
+
   await step('Library: trash shows Undo, permanent delete asks first (U-3, R-1)', async () => {
     await panel.bringToFront();
     await panel.click('.tab[data-tab="kb"]');
     await panel.waitForSelector('#kb-list .item-card', { timeout: 5000 });
     await shot(panel, '06-library.png');
 
+    // "Move to Trash" lives in the card's "More actions" menu.
+    await panel.locator('#kb-list .lib-card-menu-btn').first().click();
+    await panel.locator('#kb-list .kb-trash-btn').first().waitFor({ state: 'visible', timeout: 3000 });
+    await shot(panel, '06b-library-card-menu.png');
     await panel.locator('#kb-list .kb-trash-btn').first().click();
     const undo = panel.locator('.banner-action', { hasText: /undo/i });
     await undo.waitFor({ timeout: 3000 });
@@ -677,6 +836,7 @@ async function runPanelAndPlaybackChecks({ yt, panel }) {
     await panel.waitForSelector('#kb-list .item-card', { timeout: 5000 });
     assert.equal(await trashCount(), 0, 'Undo restored the entry');
 
+    await panel.locator('#kb-list .lib-card-menu-btn').first().click();
     await panel.locator('#kb-list .kb-trash-btn').first().click();
     await panel.waitForFunction(
       () => /\(1\)/.test(document.getElementById('kb-trash-tab-btn')?.textContent ?? ''),

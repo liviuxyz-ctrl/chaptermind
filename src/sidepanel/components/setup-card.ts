@@ -8,6 +8,7 @@ import {
 } from '../ui-logic';
 import { videoState, settings, kbEntries, kbLoaded } from '../store';
 import { openAiEngineSettings } from './tab-nav';
+import { icon } from '../icons';
 import { PROVIDER_META, connectOpenRouterOAuth } from '../tabs/settings';
 
 /** U-1: first-run card closed by the user (persisted under SETUP_CARD_DISMISSED_KEY). */
@@ -30,7 +31,11 @@ export function renderSetupCard() {
     if (!li) return;
     li.dataset.done = String(done);
     const num = li.querySelector('.setup-num');
-    if (num) num.textContent = done ? '✓' : id === 'setup-step-engine' ? '1' : '2';
+    if (num) {
+      num.textContent = '';
+      if (done) num.appendChild(icon('check', 14));
+      else num.textContent = id === 'setup-step-engine' ? '1' : '2';
+    }
     const sr = li.querySelector('.setup-state');
     if (sr) sr.textContent = done ? '(done)' : '(to do)';
   };
@@ -56,6 +61,17 @@ async function dismissSetupCard() {
   }
   // Keep keyboard users in the Now tab rather than losing focus to <body>.
   document.getElementById('tabbtn-watching')?.focus();
+}
+
+/** Settings, Advanced: "Show setup steps again". */
+export async function resetSetupCard() {
+  setupCardDismissed = false;
+  try {
+    await chrome.storage.local.remove(SETUP_CARD_DISMISSED_KEY);
+  } catch {
+    // ignore
+  }
+  renderSetupCard();
 }
 
 export async function loadSetupCardDismissed() {

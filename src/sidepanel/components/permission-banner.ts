@@ -20,7 +20,7 @@ export async function requestConfiguredEndpointAccess() {
     granted = false;
   }
   showBanner(
-    granted ? 'Access granted. Try again.' : 'Access not granted. Sync and RAG to that server stay off.',
+    granted ? 'Access granted. Try again.' : 'Access not granted. Sync and the search index on that server stay off.',
     granted ? 'success' : 'info'
   );
   void refreshPermissionBanner();
@@ -47,7 +47,7 @@ function configuredEndpointPatterns(): Array<{ label: string; pattern: string }>
   const rag = settings.ragEnabled ? settings.ragEndpointUrl?.trim() : '';
   if (rag) {
     const p = originPatternForUrl(rag);
-    if (p) out.push({ label: 'RAG / Cloud Sync server', pattern: p });
+    if (p) out.push({ label: 'Search index and cloud sync server', pattern: p });
   }
   const custom = settings.customBaseUrl?.trim();
   if (settings.apiProvider === 'custom' && custom) {
@@ -103,7 +103,7 @@ export function bindPermissionBannerEvents() {
       showBanner('Access granted. Cloud Sync / custom AI server can be reached again.', 'success');
     } else {
       showBanner(
-        'Access not granted. Sync and RAG to that server stay off until you click "Grant access".',
+        'Access not granted. Sync and the search index on that server stay off until you click "Grant access".',
         'error'
       );
     }

@@ -75,7 +75,7 @@ export function friendlyError(
     const label = opts.labels?.[noKey[1]!] ?? noKey[1]!;
     return out(
       'no-key',
-      `No ${label} API key yet. Add one in Settings → AI Engine, or use the Claude / ChatGPT / Gemini buttons beside Analyze.`,
+      `No ${label} API key yet. Add one in Settings, AI engine, or analyze in a Claude, ChatGPT or Gemini web tab (More, on the Now tab).`,
       'open-ai-settings'
     );
   }
@@ -116,16 +116,16 @@ export function friendlyError(
     if (isSearchSource(raw)) {
       return out(
         'auth-search',
-        'Your search server rejected the API key. Check it in Settings → Cloudflare Sync & RAG.',
+        'Your search server rejected the API key. Check it in Settings, Search index.',
         'open-search-settings'
       );
     }
     if (isGithubSource(raw)) {
-      return out('auth-github', 'GitHub rejected the token. Check it in Settings → GitHub Knowledge Base Sync.');
+      return out('auth-github', 'GitHub rejected the token. Check it in Settings, Library and sync.');
     }
     return out(
       'auth-ai',
-      'The AI provider rejected the key. Check or reconnect it in Settings → AI Engine.',
+      'The AI provider rejected the key. Check or reconnect it in Settings, AI engine.',
       'open-ai-settings'
     );
   }
@@ -133,7 +133,7 @@ export function friendlyError(
   if (/\b402\b|insufficient (credits|balance)|negative balance/i.test(raw)) {
     return out(
       'credits',
-      'The AI account is out of credits. Top it up, or switch to a free model in Settings → AI Engine.',
+      'The AI account is out of credits. Top it up, or switch to a free model in Settings, AI engine.',
       'open-ai-settings'
     );
   }

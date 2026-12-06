@@ -50,7 +50,7 @@ export async function runLongJob<T>(
   if (opts.onCancel) {
     const cancel = document.createElement('button');
     cancel.type = 'button';
-    cancel.className = 'btn btn-ghost btn-xs';
+    cancel.className = 'btn btn-ghost btn-sm';
     cancel.textContent = 'Cancel';
     cancel.addEventListener('click', () => opts.onCancel?.());
     row.appendChild(cancel);

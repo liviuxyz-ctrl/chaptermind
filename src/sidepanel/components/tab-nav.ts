@@ -2,12 +2,19 @@
 import { nextTabIndex } from '../ui-logic';
 import { hideBanner } from './banner';
 import { loadKb } from '../tabs/library';
+import { closeOpenMenu } from './menu';
+import { updateTranscriptPlayback } from '../tabs/transcript';
 
 const TAB_ORDER = ['watching', 'transcript', 'kb', 'settings'] as const;
+/** The panel document scrolls as a whole; keep one scroll position per tab. */
+const scrollByTab = new Map<string, number>();
 
 /** Switches tabs, keeping role=tab state (aria-selected + roving tabindex) in sync (U-4). */
 function activateTab(target: string, opts: { focus?: boolean } = {}) {
   hideBanner();
+  closeOpenMenu();
+  const current = document.querySelector<HTMLElement>('.tab.active')?.dataset.tab;
+  if (current && current !== target) scrollByTab.set(current, window.scrollY);
   document.querySelectorAll<HTMLElement>('.tab').forEach((b) => {
     const on = b.dataset.tab === target;
     b.classList.toggle('active', on);
@@ -17,10 +24,13 @@ function activateTab(target: string, opts: { focus?: boolean } = {}) {
   });
   document.querySelectorAll('.panel').forEach((p) => p.classList.remove('active'));
   document.getElementById(`tab-${target}`)?.classList.add('active');
+  if (current !== target) window.scrollTo(0, scrollByTab.get(target) ?? 0);
   if (target === 'kb') void loadKb();
+  // Follow playback: opening the Transcript tab brings the line being spoken into view.
+  if (target === 'transcript') updateTranscriptPlayback(true);
 }
 
-/** U-2: route "Set up AI →" to Settings, open the AI Engine section and focus it. */
+/** U-2: route "Set up AI" to Settings, open the AI engine section and focus it. */
 export function openAiEngineSettings() {
   activateTab('settings');
   const card = document.getElementById('ai-config-card') as HTMLDetailsElement | null;
@@ -34,7 +44,7 @@ export function openAiEngineSettings() {
   focusTarget?.focus({ preventScroll: true });
 }
 
-/** U-10 action "open search-index settings": Settings → Cloudflare Sync & RAG. */
+/** U-10 action "open search-index settings": Settings, Search index. */
 export function openSearchIndexSettings() {
   activateTab('settings');
   const card = document.getElementById('rag-settings-card') as HTMLDetailsElement | null;

@@ -5,6 +5,7 @@ import { PanelWaitTimeout } from './job-row';
 import { openAiEngineSettings, openSearchIndexSettings } from './tab-nav';
 import { requestConfiguredEndpointAccess } from './permission-banner';
 import { aiProviderLabels } from '../tabs/settings';
+import { icon } from '../icons';
 
 let bannerHideTimer: number | null = null;
 
@@ -21,22 +22,23 @@ export function showBanner(
   const el = document.getElementById('banner');
   if (!el) return;
   el.textContent = '';
+  // Kind is shown by an icon as well as colour.
+  el.appendChild(icon(kind === 'error' ? 'alert' : kind === 'success' ? 'check' : 'info', 15));
+  const msg = document.createElement('span');
+  msg.className = 'banner-text';
+  msg.textContent = text;
+  el.appendChild(msg);
   if (action) {
-    const msg = document.createElement('span');
-    msg.className = 'banner-text';
-    msg.textContent = text;
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'btn btn-xs banner-action';
+    btn.className = 'btn btn-secondary btn-sm banner-action';
     btn.textContent = action.label;
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       hideBanner();
       void action.onClick();
     });
-    el.append(msg, btn);
-  } else {
-    el.textContent = text;
+    el.appendChild(btn);
   }
   el.className = `banner ${kind}`;
   if (bannerHideTimer) window.clearTimeout(bannerHideTimer);

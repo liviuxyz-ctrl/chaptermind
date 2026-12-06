@@ -73,12 +73,12 @@ export function confirmDialog(opts: {
 
     const cancelBtn = document.createElement('button');
     cancelBtn.type = 'button';
-    cancelBtn.className = 'btn btn-ghost btn-sm';
+    cancelBtn.className = 'btn btn-ghost btn-md';
     cancelBtn.textContent = opts.cancelLabel ?? 'Cancel';
 
     const okBtn = document.createElement('button');
     okBtn.type = 'button';
-    okBtn.className = `btn btn-sm ${opts.danger === false ? 'btn-primary' : 'btn-danger-solid'}`;
+    okBtn.className = `btn btn-md ${opts.danger === false ? 'btn-primary' : 'btn-danger-solid'}`;
     okBtn.textContent = opts.confirmLabel;
 
     actions.append(cancelBtn, okBtn);

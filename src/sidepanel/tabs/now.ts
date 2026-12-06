@@ -1,5 +1,6 @@
-/** Now tab: video workspace, pace controls, watch plan, novelty report, open-tabs bar. */
+/** Now tab: video header, speed and voice, plan, chapters, segments, open-tabs bar. */
 import type {
+  Chapter,
   ChapterFilterMode,
   ExtensionSettings,
   KnowledgeEntry,
@@ -34,7 +35,6 @@ import {
 } from '../../shared/pace';
 import {
   applyProtectedSpansToPlan,
-  cutActionLabel,
   formatPlanMinutes,
   formatWatchPlanSummary,
   migrateWatchPlan,
@@ -43,6 +43,7 @@ import {
   summarizeWatchPlan,
   unpinPlanSegments,
   type WatchPlan,
+  type WatchPlanSegment,
 } from '../../shared/watch-plan';
 import type { ProtectedSpan } from '../../shared/protected-spans';
 import type { NoveltyReport } from '../../shared/novelty';
@@ -69,12 +70,18 @@ import {
   openOrSeekVideo,
   syncActiveYouTubeTab,
 } from '../messaging';
-import { escapeHtmlBasic } from '../dom-utils';
+import { escapeHtmlBasic, preserveFocus } from '../dom-utils';
+import { S } from '../strings';
+import { icon } from '../icons';
 import { showBanner, hideBanner, showErrorBanner } from '../components/banner';
 import { JOB_WAIT_MS, runLongJob } from '../components/job-row';
-import { makeActivatable } from '../components/glyph-buttons';
 import { openAiEngineSettings } from '../components/tab-nav';
 import { renderSetupCard } from '../components/setup-card';
+import { button, iconButton, setButtonLabel } from '../components/button';
+import { chip, pill, removableChip, setChipPressed, setPill } from '../components/chip';
+import { bindMenu, createMenu, setMenuItemChecked, type MenuEntry } from '../components/menu';
+import { bindDisclosure, type DisclosureController } from '../components/disclosure';
+import { emptyState } from '../components/empty-state';
 import { renderTranscriptTab } from './transcript';
 import { loadKb, renderQueueCard } from './library';
 import { renderSettingsInterestChips, loadOpenRouterStatus, engineName } from './settings';
@@ -85,13 +92,21 @@ let draftWatchPlan: WatchPlan | null = null;
 let currentNoveltyReport: NoveltyReport | null = null;
 /** G-6: `${videoId}|${durationSec}` the "Target:" presets were last built for. */
 let cutPresetKey = '';
+/** Whether the "Most replayed" list is expanded (kept across re-renders). */
+let peaksOpen = false;
 
-function getEffectivePaceMode(): 'off' | 'auto' | 'window' | 'chapter' | 'silence' {
+let paceCtrl: DisclosureController | null = null;
+let sbCtrl: DisclosureController | null = null;
+let skipEditorCtrl: DisclosureController | null = null;
+
+type PaceMode = 'off' | 'auto' | 'window' | 'chapter' | 'silence';
+
+function getEffectivePaceMode(): PaceMode {
   if (settings.paceMode && settings.paceMode !== 'off') return settings.paceMode;
   return settings.dynamicPaceEnabled ? 'window' : 'off';
 }
 
-async function setPaceMode(mode: 'off' | 'auto' | 'window' | 'chapter' | 'silence') {
+async function setPaceMode(mode: PaceMode) {
   try {
     const res = await sendMessage<{ settings: ExtensionSettings }>({
       type: 'SETTINGS_SAVE',
@@ -100,7 +115,7 @@ async function setPaceMode(mode: 'off' | 'auto' | 'window' | 'chapter' | 'silenc
     setSettings(res.settings);
     renderPaceBar();
   } catch {
-    showBanner('Could not update pace mode.', 'error');
+    showBanner(S.paceModeFailed, 'error');
   }
 }
 
@@ -117,8 +132,12 @@ async function setVideoPlaybackRate(rate: number) {
     if (videoState) videoState.playbackRate = clamped;
     renderPaceBar();
   } catch {
-    showBanner('Could not change playback speed on YouTube tab.', 'error');
+    showBanner(S.speedFailed, 'error');
   }
+}
+
+function setPressed(el: HTMLElement | null, on: boolean) {
+  if (el) setChipPressed(el, on);
 }
 
 function renderPaceBar() {
@@ -136,13 +155,16 @@ function renderPaceBar() {
   const silBoost = normalizePlaybackRate(settings.silenceBoostRate ?? 2.5, 1.5, 3.0);
   const silDb = settings.silenceThresholdDb ?? -38;
   const currentRate = normalizePlaybackRate(videoState?.playbackRate ?? 1);
+  const crispOn = Boolean(settings.crispVoiceEnabled);
 
+  const pillLabel = document.getElementById('speed-pill-label');
   const speedPill = document.getElementById('pace-popover-toggle');
-  if (speedPill) {
-    const crispOn = Boolean(settings.crispVoiceEnabled);
-    const modeTag =
-      mode === 'window' ? '🌊' : mode === 'chapter' ? '📑' : mode === 'silence' ? '🔇' : '⚡';
-    speedPill.textContent = `${modeTag} ${currentRate.toFixed(2)}x${crispOn ? ' · 🎙' : ''}`;
+  if (pillLabel && speedPill) {
+    const parts = [`${currentRate.toFixed(2)}x`];
+    const modeName = S.speedPillMode[mode];
+    if (modeName) parts.push(modeName);
+    if (crispOn) parts.push(S.crisp);
+    pillLabel.textContent = parts.join(' · ');
     speedPill.classList.toggle('is-active', currentRate !== 1 || mode !== 'off' || crispOn);
   }
   if (document.activeElement !== rateInput) {
@@ -178,93 +200,66 @@ function renderPaceBar() {
         settings.targetWpm ?? 185
       )
     : null;
-  const displayPace =
-    mode === 'window' ? localPace : mode === 'chapter' ? chPace : globalPace;
+  const displayPace = mode === 'window' ? localPace : mode === 'chapter' ? chPace : globalPace;
 
   if (dynBtn) {
     const on = mode === 'window';
-    dynBtn.classList.toggle('active', on);
-    dynBtn.setAttribute('aria-pressed', String(on));
-    const speed = on ? currentRate : localPace?.recommendedRate;
-    dynBtn.textContent = speed ? `🌊 ${winSec}s ${speed.toFixed(2)}x` : `🌊 ${winSec}s`;
+    setPressed(dynBtn, on);
+    dynBtn.textContent = S.paceWindow(winSec, on ? currentRate : localPace?.recommendedRate);
   }
   if (chBtn) {
     const on = mode === 'chapter';
-    chBtn.classList.toggle('active', on);
-    chBtn.setAttribute('aria-pressed', String(on));
-    const speed = on ? currentRate : chPace?.recommendedRate;
-    chBtn.textContent = speed ? `📑 Ch ${speed.toFixed(2)}x` : '📑 Ch';
+    setPressed(chBtn, on);
+    chBtn.textContent = S.paceChapter(on ? currentRate : chPace?.recommendedRate);
   }
   if (silBtn) {
-    const on = mode === 'silence';
-    silBtn.classList.toggle('active', on);
-    silBtn.setAttribute('aria-pressed', String(on));
-    silBtn.textContent = on ? `🔇 Sil ${silBoost.toFixed(1)}x ON` : `🔇 Sil ${silBoost.toFixed(1)}x`;
+    setPressed(silBtn, mode === 'silence');
+    silBtn.textContent = S.paceSilence(silBoost);
   }
-  if (crispBtn) {
-    const crispOn = Boolean(settings.crispVoiceEnabled);
-    crispBtn.classList.toggle('active', crispOn);
-    crispBtn.setAttribute('aria-pressed', String(crispOn));
-    crispBtn.textContent = crispOn ? '🎙 Crisp ON' : '🎙 Crisp';
-  }
+  if (crispBtn) setPressed(crispBtn, crispOn);
 
   document.getElementById('pace-window-cfg')?.classList.toggle('hidden', mode !== 'window');
   document.getElementById('pace-silence-cfg')?.classList.toggle('hidden', mode !== 'silence');
   document.querySelectorAll<HTMLButtonElement>('[data-pace-win]').forEach((b) => {
-    b.classList.toggle('active', Number(b.dataset.paceWin) === winSec);
+    setPressed(b, Number(b.dataset.paceWin) === winSec);
   });
   document.querySelectorAll<HTMLButtonElement>('[data-sil-rate]').forEach((b) => {
-    b.classList.toggle('active', Math.abs(Number(b.dataset.silRate) - silBoost) < 0.05);
+    setPressed(b, Math.abs(Number(b.dataset.silRate) - silBoost) < 0.05);
   });
   document.querySelectorAll<HTMLButtonElement>('[data-sil-db]').forEach((b) => {
-    b.classList.toggle('active', Number(b.dataset.silDb) === silDb);
+    setPressed(b, Number(b.dataset.silDb) === silDb);
   });
 
-  badge.classList.remove('is-slow', 'is-fast');
   if (!displayPace || !globalPace) {
     badge.textContent =
       mode === 'silence'
-        ? `🔇 Live Audio Silence Boost (< ${silDb} dB → ${silBoost.toFixed(1)}x)`
+        ? S.paceSilenceInfo(silDb, silBoost)
         : videoState?.transcriptStatus === 'loading'
-          ? 'Pace: analyzing…'
-          : 'Pace: no transcript';
-    autoBtn.textContent = '⚡ 1.50x';
-    autoBtn.title = 'Apply 1.50x speed (transcript needed for WPM estimate)';
+          ? S.paceAnalyzing
+          : S.paceNoTranscript;
+    autoBtn.textContent = S.paceAuto(1.5);
+    autoBtn.title = 'Set 1.50x (a transcript is needed to measure words per minute)';
     return;
   }
 
-  const ico =
-    mode === 'window'
-      ? '🌊'
-      : mode === 'chapter'
-        ? '📑'
-        : mode === 'silence'
-          ? '🔇'
-          : displayPace.label === 'Very Slow' || displayPace.label === 'Slow'
-            ? '🐢'
-            : displayPace.label === 'Fast'
-              ? '🐇'
-              : '🎙';
   const silentLabel =
     globalPace.silentSec >= 60
       ? `${Math.round(globalPace.silentSec / 60)}m silent`
       : `${globalPace.silentSec}s silent`;
-  badge.textContent = `${ico} ${displayPace.wpm} WPM · ${globalPace.speechEfficiencyPct}% talk (${silentLabel})`;
-  badge.classList.toggle('is-slow', displayPace.label === 'Very Slow' || displayPace.label === 'Slow');
-  badge.classList.toggle('is-fast', displayPace.label === 'Fast');
+  badge.textContent = S.paceBadge(displayPace.wpm, globalPace.speechEfficiencyPct, silentLabel);
   const savedAtRecSec =
     globalPace.recommendedRate > 1
       ? Math.round(globalPace.totalSec * (1 - 1 / globalPace.recommendedRate))
       : 0;
   badge.title =
     mode === 'window'
-      ? `Live ${winSec}s window: ${displayPace.wpm} WPM → ${displayPace.recommendedRate.toFixed(2)}x · Click to show silent gaps`
+      ? `Live ${winSec}s window: ${displayPace.wpm} words/min, suggests ${displayPace.recommendedRate.toFixed(2)}x`
       : mode === 'chapter'
-        ? `Active chapter${chPace?.chapterTitle ? ` ("${chPace.chapterTitle}")` : ''}: ${displayPace.wpm} WPM → ${displayPace.recommendedRate.toFixed(2)}x · Click to show silent gaps`
-        : `${globalPace.wordCount} words · ${formatTimestamp(globalPace.spokenSec)} spoken / ${formatTimestamp(globalPace.totalSec)} total (${globalPace.speechEfficiencyPct}% speech, ${silentLabel})${savedAtRecSec > 0 ? ` · Saves ~${formatTimestamp(savedAtRecSec)} at ${globalPace.recommendedRate.toFixed(2)}x` : ''} · Click to show silent gaps`;
+        ? `Current chapter${chPace?.chapterTitle ? ` ("${chPace.chapterTitle}")` : ''}: ${displayPace.wpm} words/min, suggests ${displayPace.recommendedRate.toFixed(2)}x`
+        : `${globalPace.wordCount} words · ${formatTimestamp(globalPace.spokenSec)} spoken of ${formatTimestamp(globalPace.totalSec)}${savedAtRecSec > 0 ? ` · saves about ${formatTimestamp(savedAtRecSec)} at ${globalPace.recommendedRate.toFixed(2)}x` : ''}`;
 
-  autoBtn.textContent = `⚡ Auto ${globalPace.recommendedRate.toFixed(2)}x`;
-  autoBtn.title = `Mode 1: Set fixed whole-video speed to ${globalPace.recommendedRate.toFixed(2)}x to reach ${globalPace.targetWpm} WPM`;
+  autoBtn.textContent = S.paceAuto(globalPace.recommendedRate);
+  autoBtn.title = `Set the whole video to ${globalPace.recommendedRate.toFixed(2)}x to reach ${globalPace.targetWpm} words per minute`;
 
   const gapsEl = document.getElementById('pace-gaps-list');
   if (gapsEl) {
@@ -272,23 +267,26 @@ function renderPaceBar() {
     if (globalPace.silentGaps.length === 0) {
       const none = document.createElement('span');
       none.className = 'muted-small';
-      none.textContent = 'No silent/non-speaking gaps ≥ 3s detected.';
+      none.textContent = S.noGaps;
       gapsEl.appendChild(none);
     } else {
       const hdr = document.createElement('span');
       hdr.className = 'muted-small';
-      hdr.textContent = `${globalPace.silentGaps.length} silent/non-speech gaps (click to jump):`;
+      hdr.textContent = S.gapsHeader(globalPace.silentGaps.length);
       gapsEl.appendChild(hdr);
+      const row = document.createElement('div');
+      row.className = 'chip-row';
       for (const gap of globalPace.silentGaps.slice(0, 24)) {
-        const chip = document.createElement('button');
-        chip.type = 'button';
-        chip.className = 'pace-gap-chip mono';
-        const tag = gap.kind === 'non_speech' ? '🎵' : '🔇';
-        chip.textContent = `${tag} ${formatTimestamp(gap.startSec)} (${gap.durationSec}s)`;
-        chip.title = `${gap.kind}: ${formatTimestamp(gap.startSec)}–${formatTimestamp(gap.endSec)} (${gap.durationSec}s)`;
-        chip.addEventListener('click', () => void seekVideo(gap.startSec));
-        gapsEl.appendChild(chip);
+        row.appendChild(
+          chip({
+            label: `${formatTimestamp(gap.startSec)} (${gap.durationSec}s)`,
+            className: 'chip-sm mono',
+            title: `${gap.kind === 'non_speech' ? 'Music or other sound' : 'Silence'}: ${formatTimestamp(gap.startSec)}–${formatTimestamp(gap.endSec)}`,
+            onClick: () => void seekVideo(gap.startSec),
+          })
+        );
       }
+      gapsEl.appendChild(row);
     }
   }
 }
@@ -296,29 +294,20 @@ function renderPaceBar() {
 function openWideSideBySideDiff(report: NoveltyReport, videoTitle: string) {
   const rowsHtml = report.items
     .map((item) => {
-      const kindLbl =
-        item.kind === 'contradiction'
-          ? '⚡ Contradicts KB'
-          : item.kind === 'new_demo'
-            ? '🔥 New Demo'
-            : item.kind === 'new_benchmark'
-              ? '📊 New Benchmark'
-              : item.kind === 'already_covered'
-                ? '♻ Already Covered'
-                : '✨ New Insight';
+      const kindLbl = S.noveltyKind[item.kind] ?? S.noveltyKind.new_insight!;
       const kbSide = item.kbTitle
-        ? `<div class="col-title">${escapeHtmlBasic(item.kbTitle)}${item.kbTimestampSec !== undefined ? ` <span class="ts">@ ${formatTimestamp(item.kbTimestampSec)}</span>` : ''}</div><p>${escapeHtmlBasic(item.kbQuote || 'Covered in kept Library entry.')}</p>`
-        : `<div class="col-title muted">Your Library (${report.comparedCount} kept videos)</div><p class="muted">No prior kept clip covers this section.</p>`;
+        ? `<div class="col-title">${escapeHtmlBasic(item.kbTitle)}${item.kbTimestampSec !== undefined ? ` <span class="ts">@ ${formatTimestamp(item.kbTimestampSec)}</span>` : ''}</div><p>${escapeHtmlBasic(item.kbQuote || 'Covered in a saved Library entry.')}</p>`
+        : `<div class="col-title muted">Your Library (${report.comparedCount} saved videos)</div><p class="muted">No saved clip covers this part.</p>`;
       return `
-        <div class="diff-card kind-${item.kind}">
+        <div class="diff-card kind-${escapeHtmlBasic(item.kind)}">
           <div class="diff-head">
-            <span class="badge">${kindLbl}</span>
+            <span class="badge">${escapeHtmlBasic(kindLbl)}</span>
             <strong>${escapeHtmlBasic(item.title)}</strong>
             <span class="verdict">${escapeHtmlBasic(item.verdict)}</span>
           </div>
           <div class="split">
             <div class="col col-this">
-              <div class="col-title">This Video <span class="ts">${formatTimestamp(item.timestampSec)}–${formatTimestamp(item.endSec)}</span></div>
+              <div class="col-title">This video <span class="ts">${formatTimestamp(item.timestampSec)}–${formatTimestamp(item.endSec)}</span></div>
               <p>${escapeHtmlBasic(item.thisQuote || item.title)}</p>
             </div>
             <div class="col col-kb">${kbSide}</div>
@@ -328,15 +317,16 @@ function openWideSideBySideDiff(report: NoveltyReport, videoTitle: string) {
     .join('\n');
 
   const html = `<!DOCTYPE html>
-<html lang="en"><head><meta charset="UTF-8"><title>Side-by-Side Diff — ${escapeHtmlBasic(videoTitle)}</title>
+<html lang="en"><head><meta charset="UTF-8"><title>Side by side: ${escapeHtmlBasic(videoTitle)}</title>
 <style>
   body{margin:0;padding:24px;background:#0b0d12;color:#e5e7eb;font-family:system-ui,-apple-system,sans-serif;line-height:1.45}
+  @media (prefers-color-scheme: light){body{background:#f6f6f7;color:#18181b}.diff-card{background:#fff!important;border-color:#d4d4d8!important}.col{background:#fafafa!important;border-color:#e4e4e7!important}.badge{background:#e4e4e7!important}.muted,.sub,.verdict{color:#52525b!important}.ts{color:#0369a1!important}}
   .wrap{max-width:1080px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
   h1{font-size:18px;margin:0} .sub{font-size:13px;color:#9ca3af;margin:4px 0 0}
   .diff-card{background:#131720;border:1px solid #262c3a;border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:10px}
   .kind-contradiction{border-color:rgba(244,63,94,.5)} .kind-new_demo,.kind-new_benchmark{border-color:rgba(16,185,129,.45)}
   .diff-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px}
-  .badge{padding:2px 8px;border-radius:999px;background:#1f2937;font-weight:600;font-size:11.5px}
+  .badge{padding:2px 8px;border-radius:999px;background:#1f2937;font-weight:600;font-size:12px}
   .verdict{margin-left:auto;color:#9ca3af;font-size:12px}
   .split{display:grid;grid-template-columns:1fr 1fr;gap:12px}
   .col{padding:12px;border-radius:9px;background:#0f131b;border:1px solid #1f2533}
@@ -345,9 +335,9 @@ function openWideSideBySideDiff(report: NoveltyReport, videoTitle: string) {
   .ts{font-family:ui-monospace,monospace;color:#7dd3fc} .muted{color:#9ca3af}
   p{margin:0;font-size:13px}
 </style></head><body><div class="wrap">
-  <div><h1>Side-by-Side Novelty Diff · ${escapeHtmlBasic(videoTitle)}</h1>
-  <div class="sub">${report.noveltyScore}% New to You · Compared against ${report.comparedCount} kept Library videos</div></div>
-  ${rowsHtml || '<p class="muted">No items to compare.</p>'}
+  <div><h1>Side by side: ${escapeHtmlBasic(videoTitle)}</h1>
+  <div class="sub">${report.noveltyScore}% new to you · compared with ${report.comparedCount} saved Library videos</div></div>
+  ${rowsHtml || '<p class="muted">Nothing to compare.</p>'}
 </div></body></html>`;
 
   const blob = new Blob([html], { type: 'text/html' });
@@ -416,16 +406,12 @@ async function setSpanPinned(span: ProtectedSpan, on: boolean) {
       videoState.protectedSpans = res.spans;
       renderWatchingTab();
     }
-    showBanner(
-      on
-        ? `Pinned "${span.title || formatTimestamp(span.startSec)}": it is never skipped or suggested for skipping.`
-        : `Unpinned "${span.title || formatTimestamp(span.startSec)}".`,
-      'success'
-    );
+    const name = span.title || formatTimestamp(span.startSec);
+    showBanner(on ? S.pinSaved(name) : S.unpinSaved(name), 'success');
   } catch (err) {
     if (videoState?.meta?.videoId === videoId) videoState.protectedSpans = before;
     renderWatchingTab();
-    showErrorBanner(err, 'Could not save the pin');
+    showErrorBanner(err, S.pinFailed);
   }
 }
 
@@ -435,178 +421,158 @@ async function stopActivePlan() {
   if (videoState) videoState.activeWatchPlan = null;
 }
 
+function cyclePlanSegment(seg: WatchPlanSegment) {
+  if (!draftWatchPlan || seg.protected) return;
+  const nextAction = nextCutAction(seg);
+  draftWatchPlan = recalculateWatchPlanTotals({
+    ...draftWatchPlan,
+    segments: draftWatchPlan.segments.map((s) => (s.id === seg.id ? { ...s, action: nextAction } : s)),
+  });
+  void pushDraftPlanIfApplied();
+  renderWatchingTab();
+}
+
+/** Labelled Focus / Normal / Skip? pill that cycles the span's action on click. */
+function planPill(seg: WatchPlanSegment, focusKey: string): HTMLButtonElement {
+  const label = S.planAction(seg.action, settings.focusPlaybackRate ?? 1);
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = `plan-action-pill is-${seg.action}`;
+  btn.dataset.focusKey = focusKey;
+  if (seg.action === 'focus') btn.appendChild(icon('target', 12));
+  else if (seg.action === 'suggest_skip') btn.appendChild(icon('skip-forward', 12));
+  btn.appendChild(document.createTextNode(label));
+  btn.title = seg.protected ? S.planPinnedLocked : S.planCycleHint;
+  btn.setAttribute('aria-label', `${label}. ${btn.title}`);
+  btn.disabled = seg.protected;
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    cyclePlanSegment(seg);
+  });
+  return btn;
+}
+
 function renderWatchPlanPreview() {
   const box = document.getElementById('watch-plan-preview');
   if (!box) return;
-  box.textContent = '';
 
   if (!draftWatchPlan || !videoState?.meta || draftWatchPlan.videoId !== videoState.meta.videoId) {
+    box.textContent = '';
     box.classList.add('hidden');
     return;
   }
   box.classList.remove('hidden');
 
-  const plan = draftWatchPlan;
-  const isApplied = isPlanApplied();
-  const baseRate = viewerBaseRate();
-  const focusRate = settings.focusPlaybackRate ?? 1;
-  const summaryNums = summarizeWatchPlan(plan, baseRate);
+  preserveFocus(box, () => {
+    box.textContent = '';
+    const plan = draftWatchPlan!;
+    const isApplied = isPlanApplied();
+    const baseRate = viewerBaseRate();
+    const summaryNums = summarizeWatchPlan(plan, baseRate);
 
-  const head = document.createElement('div');
-  head.className = 'cut-preview-head';
+    const head = document.createElement('div');
+    head.className = 'plan-summary-row';
 
-  const summaryWrap = document.createElement('div');
-  summaryWrap.className = 'plan-summary';
-  const summary = document.createElement('span');
-  summary.className = 'plan-summary-main';
-  summary.id = 'plan-summary-text';
-  summary.textContent = formatWatchPlanSummary(summaryNums, baseRate);
-  const sub = document.createElement('span');
-  sub.className = 'muted-small';
-  sub.textContent =
-    `Target ${formatPlanMinutes(plan.budgetSec)} · Skip? spans are only suggested — nothing is skipped unless you click Skip` +
-    (plan.focusExceedsBudget ? ' · Focus spans alone exceed the target' : '');
-  summaryWrap.append(summary, sub);
+    const summaryWrap = document.createElement('div');
+    summaryWrap.className = 'plan-summary';
+    const summary = document.createElement('span');
+    summary.className = 'plan-summary-main';
+    summary.id = 'plan-summary-text';
+    summary.textContent = formatWatchPlanSummary(summaryNums, baseRate);
+    const sub = document.createElement('span');
+    sub.className = 'muted-small';
+    sub.textContent = S.planSub(formatPlanMinutes(plan.budgetSec), plan.focusExceedsBudget);
+    summaryWrap.append(summary, sub);
 
-  const headBtns = document.createElement('div');
-  headBtns.className = 'hero-cut-btns';
-
-  const applyBtn = document.createElement('button');
-  applyBtn.type = 'button';
-  applyBtn.id = 'plan-start-btn';
-  applyBtn.className = `btn btn-xs ${isApplied ? 'btn-danger' : 'btn-primary'}`;
-  applyBtn.textContent = isApplied ? '⏹ Stop' : '▶ Start';
-  applyBtn.title = isApplied
-    ? 'Stop following the plan and return to your own speed'
-    : 'Follow the plan: Focus spans slow to 1.0x, Normal spans keep your speed, Skip? spans ask first';
-  applyBtn.addEventListener('click', async () => {
-    const tabId = await resolveTargetYouTubeTabId();
-    if (!tabId) return;
-    const nextPlan = isApplied ? null : draftWatchPlan;
-    await sendTabMessage(tabId, { type: 'SET_WATCH_PLAN', plan: nextPlan });
-    if (videoState) videoState.activeWatchPlan = nextPlan;
-    renderWatchingTab();
-    showBanner(
-      nextPlan
-        ? 'Plan started: Focus spans play at 1.0x, everything else at your speed. Skip? spans only ask.'
-        : 'Plan stopped. Playback stays at your own speed.',
-      'success'
-    );
-  });
-
-  headBtns.append(applyBtn);
-  head.append(summaryWrap, headBtns);
-  box.appendChild(head);
-
-  const pinned = currentPinnedSpans();
-  for (const seg of plan.segments) {
-    const card = document.createElement('div');
-    card.className = `cut-seg-card is-${seg.action}`;
-    card.dataset.segId = seg.id;
-    card.dataset.action = seg.action;
-
-    const top = document.createElement('div');
-    top.className = 'item-top';
-
-    const left = document.createElement('div');
-    left.className = 'item-left';
-    const ts = document.createElement('span');
-    ts.className = 'ts-badge';
-    ts.textContent = `${formatTimestamp(seg.startSec)}–${formatTimestamp(seg.endSec)}`;
-    const title = document.createElement('span');
-    title.className = 'item-title';
-    title.textContent = `${seg.protected ? '📌 ' : ''}${seg.title}`;
-    left.append(ts, title);
-
-    const actions = document.createElement('div');
-    actions.className = 'hero-cut-btns';
-
-    const cycleBtn = document.createElement('button');
-    cycleBtn.type = 'button';
-    cycleBtn.className = `btn btn-xs plan-action-pill is-${seg.action}`;
-    cycleBtn.textContent = cutActionLabel(seg.action, focusRate);
-    cycleBtn.title = seg.protected
-      ? 'Pinned spans always play in Focus (unpin to change)'
-      : 'Click to change: Focus → Normal → Skip?';
-    cycleBtn.setAttribute('aria-label', `${cycleBtn.textContent}: ${cycleBtn.title}`);
-    cycleBtn.disabled = seg.protected;
-    cycleBtn.addEventListener('click', () => {
-      if (!draftWatchPlan || seg.protected) return;
-      const nextAction = nextCutAction(seg);
-      draftWatchPlan = recalculateWatchPlanTotals({
-        ...draftWatchPlan,
-        segments: draftWatchPlan.segments.map((s) => (s.id === seg.id ? { ...s, action: nextAction } : s)),
-      });
-      void pushDraftPlanIfApplied();
-      renderWatchingTab();
+    const applyBtn = button({
+      label: isApplied ? S.planStop : S.planStart,
+      icon: isApplied ? 'stop' : 'play',
+      variant: isApplied ? 'danger' : 'primary',
+      size: 'md',
+      id: 'plan-start-btn',
+      title: isApplied ? S.planStopTitle : S.planStartTitle,
+      focusKey: 'plan:start',
+      onClick: async () => {
+        const tabId = await resolveTargetYouTubeTabId();
+        if (!tabId) return;
+        const nextPlan = isApplied ? null : draftWatchPlan;
+        await sendTabMessage(tabId, { type: 'SET_WATCH_PLAN', plan: nextPlan });
+        if (videoState) videoState.activeWatchPlan = nextPlan;
+        renderWatchingTab();
+        showBanner(nextPlan ? S.planBannerStarted : S.planBannerStopped, 'success');
+      },
     });
+    head.append(summaryWrap, applyBtn);
+    box.appendChild(head);
 
-    const jumpBtn = document.createElement('button');
-    jumpBtn.type = 'button';
-    jumpBtn.className = 'btn btn-ghost btn-xs';
-    if (seg.action === 'suggest_skip') {
-      jumpBtn.textContent = 'Jump past ⏭';
-      jumpBtn.title = `Skip to ${formatTimestamp(seg.endSec)} (Alt+Z undoes)`;
-      jumpBtn.addEventListener('click', () =>
-        void seekVideo(seg.endSec, { reason: `Jumped past "${seg.title}"` })
-      );
-    } else {
-      jumpBtn.textContent = 'Jump';
-      jumpBtn.title = `Play from ${formatTimestamp(seg.startSec)}`;
-      jumpBtn.addEventListener('click', () => void seekVideo(seg.startSec));
+    const list = document.createElement('div');
+    list.className = 'plan-rows';
+    list.setAttribute('role', 'list');
+    const pinned = currentPinnedSpans();
+    for (const seg of plan.segments) {
+      const row = document.createElement('div');
+      row.className = `plan-row is-${seg.action}`;
+      row.setAttribute('role', 'listitem');
+      row.dataset.segId = seg.id;
+      row.dataset.action = seg.action;
+
+      const ts = document.createElement('span');
+      ts.className = 'ts-badge';
+      ts.textContent = `${formatTimestamp(seg.startSec)}–${formatTimestamp(seg.endSec)}`;
+      const textWrap = document.createElement('span');
+      textWrap.className = 'plan-row-text';
+      const title = document.createElement('span');
+      title.className = 'item-title';
+      title.textContent = seg.title;
+      textWrap.appendChild(title);
+      if (seg.protected) {
+        const p = pill({ label: S.pinned, tone: 'info', icon: 'pin', className: 'pill-xs' });
+        textWrap.appendChild(p);
+      }
+      if (seg.reason) {
+        const reason = document.createElement('span');
+        reason.className = 'item-sub';
+        reason.textContent = `${seg.relevanceScore}% · ${seg.reason}`;
+        textWrap.appendChild(reason);
+      }
+
+      const isPinned = pinned.some((s) => s.id === seg.id) || seg.protected;
+      const menu = createMenu({
+        label: S.spanMenu(seg.title),
+        focusKey: `plan:${seg.id}:menu`,
+        items: [
+          seg.action === 'suggest_skip'
+            ? {
+                label: S.jumpPast,
+                icon: 'skip-forward',
+                title: S.jumpPastTo(formatTimestamp(seg.endSec)),
+                onSelect: () => void seekVideo(seg.endSec, { reason: `Jumped past "${seg.title}"` }),
+              }
+            : {
+                label: S.jump,
+                icon: 'play',
+                title: S.jumpTo(formatTimestamp(seg.startSec)),
+                onSelect: () => void seekVideo(seg.startSec),
+              },
+          {
+            label: isPinned ? S.unpinTitle : S.pin,
+            icon: 'pin',
+            className: 'plan-pin-btn',
+            title: isPinned ? S.unpinTitle : S.pinTitle,
+            onSelect: () =>
+              void setSpanPinned(
+                { id: seg.id, startSec: seg.startSec, endSec: seg.endSec, title: seg.title },
+                !isPinned
+              ),
+          },
+        ],
+      });
+
+      row.append(ts, textWrap, planPill(seg, `plan:${seg.id}:pill`), menu.wrap);
+      list.appendChild(row);
     }
-
-    const isPinned = pinned.some((s) => s.id === seg.id) || seg.protected;
-    const pinBtn = document.createElement('button');
-    pinBtn.type = 'button';
-    pinBtn.className = `btn btn-ghost btn-xs plan-pin-btn${isPinned ? ' is-pinned' : ''}`;
-    pinBtn.textContent = isPinned ? '📌 Pinned' : 'Pin';
-    pinBtn.title = isPinned ? 'Unpin this span' : 'Pin: always Focus, never skipped or suggested for skipping';
-    pinBtn.setAttribute('aria-pressed', String(isPinned));
-    pinBtn.addEventListener('click', () =>
-      void setSpanPinned({ id: seg.id, startSec: seg.startSec, endSec: seg.endSec, title: seg.title }, !isPinned)
-    );
-
-    actions.append(cycleBtn, jumpBtn, pinBtn);
-    top.append(left, actions);
-    card.appendChild(top);
-
-    if (seg.reason) {
-      const reason = document.createElement('div');
-      reason.className = 'item-sub';
-      reason.textContent = `${seg.relevanceScore}% · ${seg.reason}`;
-      card.appendChild(reason);
-    }
-    box.appendChild(card);
-  }
-
-  // Footer: Undo and Clear plan stay reachable below a long list.
-  const foot = document.createElement('div');
-  foot.className = 'plan-footer';
-  const undoBtn = document.createElement('button');
-  undoBtn.type = 'button';
-  undoBtn.className = 'btn btn-xs';
-  undoBtn.textContent = '↩ Undo skip';
-  undoBtn.title = videoState.lastSkipInfo
-    ? `Undo last skip (Alt+Z): ${videoState.lastSkipInfo.reason}`
-    : 'Undo last skip (Alt+Z) — nothing to undo yet';
-  undoBtn.setAttribute('aria-keyshortcuts', 'Alt+Z');
-  undoBtn.disabled = !videoState.lastSkipInfo;
-  undoBtn.addEventListener('click', () => void undoLastSkipFromPanel());
-
-  const clearBtn = document.createElement('button');
-  clearBtn.type = 'button';
-  clearBtn.id = 'plan-clear-btn';
-  clearBtn.className = 'btn btn-ghost btn-xs';
-  clearBtn.textContent = 'Clear plan';
-  clearBtn.title = 'Stop and discard this plan (your speed is restored)';
-  clearBtn.addEventListener('click', async () => {
-    if (isPlanApplied()) await stopActivePlan();
-    draftWatchPlan = null;
-    renderWatchingTab();
+    box.appendChild(list);
   });
-  foot.append(undoBtn, clearBtn);
-  box.appendChild(foot);
 }
 
 function renderNoveltyReport() {
@@ -624,155 +590,139 @@ function renderNoveltyReport() {
   const meta = videoState.meta;
 
   const head = document.createElement('div');
-  head.className = 'cut-preview-head';
+  head.className = 'novelty-head';
 
   const summary = document.createElement('span');
-  summary.className = 'muted-small';
-  summary.textContent = `🆕 ${report.noveltyScore}% New to You (vs ${report.comparedCount} kept videos)`;
+  summary.className = 'section-title';
+  summary.textContent = S.noveltyHead(report.noveltyScore, report.comparedCount);
 
   const headBtns = document.createElement('div');
-  headBtns.className = 'hero-cut-btns';
+  headBtns.className = 'btn-row';
 
   const repeats = report.items.filter((i) => i.kind === 'already_covered');
   if (repeats.length > 0) {
-    const skipRepBtn = document.createElement('button');
-    skipRepBtn.type = 'button';
-    skipRepBtn.className = 'btn btn-xs';
-    skipRepBtn.textContent = `⏭ Suggest Skip (${repeats.length})`;
-    skipRepBtn.title = 'Add already-covered sections as Skip? suggestions on the player (never skipped automatically)';
-    skipRepBtn.addEventListener('click', async () => {
-      const tabId = await resolveTargetYouTubeTabId();
-      if (!tabId || !videoState) return;
-      const repeatSegs: SponsorSegment[] = repeats.map((r, idx) => ({
-        uuid: `nov-rep-${idx}-${r.timestampSec}`,
-        category: 'filler',
-        actionType: 'skip',
-        startTime: r.timestampSec,
-        endTime: r.endSec,
-        source: 'ai',
-        description: `Already covered in "${r.kbTitle || 'Library'}"`,
-      }));
-      const merged = [...(videoState.aiSponsors ?? []), ...repeatSegs];
-      videoState.aiSponsors = merged;
-      await sendTabMessage(tabId, {
-        type: 'APPLY_AI_SPONSORS',
-        videoId: meta.videoId,
-        segments: merged,
-      });
-      renderWatchingTab();
-      showBanner(`Marked ${repeats.length} repeat section(s) as Skip? suggestions.`, 'success');
-    });
-    headBtns.appendChild(skipRepBtn);
+    headBtns.appendChild(
+      button({
+        label: S.noveltySuggestSkip(repeats.length),
+        icon: 'skip-forward',
+        title: S.noveltySuggestSkipTitle,
+        onClick: async () => {
+          const tabId = await resolveTargetYouTubeTabId();
+          if (!tabId || !videoState) return;
+          const repeatSegs: SponsorSegment[] = repeats.map((r, idx) => ({
+            uuid: `nov-rep-${idx}-${r.timestampSec}`,
+            category: 'filler',
+            actionType: 'skip',
+            startTime: r.timestampSec,
+            endTime: r.endSec,
+            source: 'ai',
+            description: `Already covered in "${r.kbTitle || 'Library'}"`,
+          }));
+          const merged = [...(videoState.aiSponsors ?? []), ...repeatSegs];
+          videoState.aiSponsors = merged;
+          await sendTabMessage(tabId, { type: 'APPLY_AI_SPONSORS', videoId: meta.videoId, segments: merged });
+          renderWatchingTab();
+          showBanner(S.noveltySuggested(repeats.length), 'success');
+        },
+      })
+    );
   }
-
-  const popBtn = document.createElement('button');
-  popBtn.type = 'button';
-  popBtn.className = 'btn btn-xs';
-  popBtn.textContent = '⤢ Side-by-Side';
-  popBtn.title = 'Open full-width Side-by-Side Diff in a new tab';
-  popBtn.addEventListener('click', () => openWideSideBySideDiff(report, meta.title));
-
-  const closeBtn = document.createElement('button');
-  closeBtn.type = 'button';
-  closeBtn.className = 'btn btn-ghost btn-xs';
-  closeBtn.textContent = '✕';
-  closeBtn.title = 'Close comparison';
-  closeBtn.setAttribute('aria-label', "Close What's New comparison");
-  closeBtn.addEventListener('click', () => {
-    currentNoveltyReport = null;
-    renderNoveltyReport();
-  });
-
-  headBtns.append(popBtn, closeBtn);
+  headBtns.appendChild(
+    button({
+      label: S.noveltySideBySide,
+      icon: 'compare',
+      variant: 'ghost',
+      title: S.noveltySideBySideTitle,
+      onClick: () => openWideSideBySideDiff(report, meta.title),
+    })
+  );
+  headBtns.appendChild(
+    iconButton({
+      icon: 'close',
+      label: S.noveltyClose,
+      onClick: () => {
+        currentNoveltyReport = null;
+        renderNoveltyReport();
+        document.getElementById('now-more-btn')?.focus();
+      },
+    })
+  );
   head.append(summary, headBtns);
   box.appendChild(head);
 
   for (const item of report.items) {
     const card = document.createElement('div');
-    card.className = `novelty-card ${
-      item.kind === 'contradiction'
-        ? 'is-contradiction'
-        : item.kind === 'new_demo' || item.kind === 'new_benchmark'
-          ? 'is-new'
-          : ''
-    }`;
+    card.className = `novelty-card kind-${item.kind}`;
 
     const top = document.createElement('div');
-    top.className = 'item-top';
+    top.className = 'novelty-top';
 
-    const left = document.createElement('div');
-    left.className = 'item-left';
+    const seek = document.createElement('button');
+    seek.type = 'button';
+    seek.className = 'novelty-seek';
     const ts = document.createElement('span');
     ts.className = 'ts-badge';
     ts.textContent = formatTimestamp(item.timestampSec);
-    const ico =
-      item.kind === 'contradiction'
-        ? '⚡'
-        : item.kind === 'new_demo'
-          ? '🔥'
-          : item.kind === 'new_benchmark'
-            ? '📊'
-            : item.kind === 'already_covered'
-              ? '♻'
-              : '✨';
     const title = document.createElement('span');
     title.className = 'item-title';
-    title.textContent = `${ico} ${item.title}`;
-    left.append(ts, title);
-    left.style.cursor = 'pointer';
-    left.addEventListener('click', () => void seekVideo(item.timestampSec));
+    title.textContent = item.title;
+    seek.append(ts, title);
+    seek.setAttribute('aria-label', S.seekTo(formatTimestamp(item.timestampSec), item.title));
+    seek.addEventListener('click', () => void seekVideo(item.timestampSec));
 
-    const acts = document.createElement('div');
-    acts.className = 'hero-cut-btns';
-
-    const hlBtn = document.createElement('button');
-    hlBtn.type = 'button';
-    hlBtn.className = 'btn btn-xs';
-    hlBtn.textContent = '☆ Clip';
-    hlBtn.title = 'Save this clip highlight to your Library';
-    hlBtn.addEventListener('click', async () => {
-      await sendMessage({
-        type: 'SAVE_CLIP_HIGHLIGHT',
-        meta,
-        timestampSec: item.timestampSec,
-        text: `${item.title}: ${item.thisQuote || item.verdict}`,
-      });
-      hlBtn.textContent = '★ Saved';
-      hlBtn.disabled = true;
-      await loadKb();
-      showBanner(`Saved clip highlight @ ${formatTimestamp(item.timestampSec)} to Library!`, 'success');
+    const kind = pill({
+      label: S.noveltyKind[item.kind] ?? S.noveltyKind.new_insight!,
+      tone: item.kind === 'contradiction' ? 'danger' : item.kind === 'already_covered' ? 'neutral' : 'ok',
+      className: 'pill-xs',
     });
 
-    acts.appendChild(hlBtn);
-    top.append(left, acts);
+    const clipBtn = button({
+      label: S.clip,
+      icon: 'clip',
+      variant: 'ghost',
+      title: S.clipTitle,
+      onClick: async () => {
+        await sendMessage({
+          type: 'SAVE_CLIP_HIGHLIGHT',
+          meta,
+          timestampSec: item.timestampSec,
+          text: `${item.title}: ${item.thisQuote || item.verdict}`,
+        });
+        setButtonLabel(clipBtn, S.clipSaved);
+        clipBtn.disabled = true;
+        await loadKb();
+        showBanner(S.clipDone(formatTimestamp(item.timestampSec)), 'success');
+      },
+    });
+
+    top.append(seek, kind, clipBtn);
     card.appendChild(top);
 
-    // Stacked vertical diff (readable inside 380px Side Panel!)
     const stack = document.createElement('div');
     stack.className = 'novelty-diff-stack';
-
     const rowThis = document.createElement('div');
     rowThis.className = 'novelty-diff-row';
-    rowThis.textContent = `This video (${formatTimestamp(item.timestampSec)}): ${item.thisQuote || item.verdict}`;
+    rowThis.textContent = `${S.thisVideo(formatTimestamp(item.timestampSec))}: ${item.thisQuote || item.verdict}`;
     stack.appendChild(rowThis);
 
     if (item.kbTitle || item.kbQuote) {
-      const rowKb = document.createElement('div');
-      rowKb.className = 'novelty-diff-row is-kb';
       const kbLabel = item.kbTitle
         ? `${item.kbTitle}${item.kbTimestampSec !== undefined ? ` @ ${formatTimestamp(item.kbTimestampSec)}` : ''}`
-        : 'Your Library';
-      rowKb.textContent = `${kbLabel}: ${item.kbQuote || item.verdict}`;
+        : S.yourLibrary;
+      const text = `${kbLabel}: ${item.kbQuote || item.verdict}`;
+      let rowKb: HTMLElement;
       if (item.kbVideoId) {
-        rowKb.style.cursor = 'pointer';
-        rowKb.title = 'Open kept video at this timestamp';
-        rowKb.addEventListener('click', () => {
-          void openOrSeekVideo(item.kbVideoId!, item.kbTimestampSec ?? 0);
-        });
+        rowKb = document.createElement('button');
+        (rowKb as HTMLButtonElement).type = 'button';
+        rowKb.title = S.openSaved;
+        rowKb.addEventListener('click', () => void openOrSeekVideo(item.kbVideoId!, item.kbTimestampSec ?? 0));
+      } else {
+        rowKb = document.createElement('div');
       }
+      rowKb.className = 'novelty-diff-row is-kb';
+      rowKb.textContent = text;
       stack.appendChild(rowKb);
     }
-
     card.appendChild(stack);
     box.appendChild(card);
   }
@@ -781,10 +731,9 @@ function renderNoveltyReport() {
 export async function seekVideo(seconds: number, skip?: { reason: string; segmentUuid?: string }) {
   const tabId = await resolveTargetYouTubeTabId();
   if (!tabId) {
-    showBanner('No YouTube video tab found — open the video tab and click ↻.', 'error');
+    showBanner(S.noYouTubeTab, 'error');
     return;
   }
-
   try {
     await sendTabMessage(tabId, {
       type: 'SEEK_TO',
@@ -796,7 +745,7 @@ export async function seekVideo(seconds: number, skip?: { reason: string; segmen
       updateWatchingPlaybackOnly();
     }
   } catch {
-    showBanner('Refresh the YouTube tab once (F5) so ChapterMind reconnects.', 'error');
+    showBanner(S.reconnect, 'error');
   }
 }
 
@@ -836,27 +785,33 @@ export function updateWatchingPlaybackOnly() {
   if (!videoState?.meta) return;
   const duration = Math.max(1, videoState.meta.durationSec);
   const currentEl = document.getElementById('timeline-current');
-  if (currentEl) {
-    currentEl.textContent = formatTimestamp(videoState.currentTimeSec);
+  if (currentEl) currentEl.textContent = formatTimestamp(videoState.currentTimeSec);
+  const timeline = document.getElementById('visual-timeline');
+  if (timeline) {
+    timeline.setAttribute('aria-valuenow', String(Math.round(videoState.currentTimeSec)));
+    timeline.setAttribute(
+      'aria-valuetext',
+      S.timelineValue(formatTimestamp(videoState.currentTimeSec), formatTimestamp(videoState.meta.durationSec))
+    );
   }
   const playhead = document.querySelector('#visual-timeline .vt-playhead') as HTMLElement | null;
   if (playhead) {
     playhead.style.left = `${Math.min(100, (videoState.currentTimeSec / duration) * 100)}%`;
   }
   const activeCh = getActiveChapter(getMergedChapters(), videoState.currentTimeSec);
-  document.querySelectorAll('#chapters-list .item-card[data-chapter-id]').forEach((card) => {
-    const id = (card as HTMLElement).dataset.chapterId;
-    card.classList.toggle('active', Boolean(activeCh && id === activeCh.id));
+  document.querySelectorAll<HTMLElement>('#chapters-list .item-card[data-chapter-id]').forEach((card) => {
+    const on = Boolean(activeCh && card.dataset.chapterId === activeCh.id);
+    card.classList.toggle('active', on);
+    const seek = card.querySelector('.ch-seek');
+    if (on) seek?.setAttribute('aria-current', 'true');
+    else seek?.removeAttribute('aria-current');
   });
   renderPaceBar();
 }
 
 function getMergedChapters() {
   if (!videoState || !videoState.meta) return [];
-  const sbChapters = extractSponsorBlockChapters(
-    videoState.sponsorSegments,
-    videoState.meta.durationSec
-  );
+  const sbChapters = extractSponsorBlockChapters(videoState.sponsorSegments, videoState.meta.durationSec);
   const aiChapters = videoState.kbEntry?.chapters ?? [];
   return mergeChapters(
     videoState.youtubeChapters,
@@ -881,16 +836,21 @@ export function updateAnalyzeButtonState() {
   if (!btn) return;
   const vid = videoState?.meta?.videoId;
   const state = analyzeButtonState(settings, Boolean(vid && analyzingVideoIds.has(vid)));
+  const hasAnalysis = Boolean(videoState?.kbEntry);
   btn.disabled = state.disabled;
-  btn.textContent = state.label;
+  btn.textContent = state.mode === 'ready' && hasAnalysis ? S.reanalyze : state.label;
   btn.dataset.mode = state.mode;
-  // U-2: without an engine the button routes to Settings instead of failing.
-  btn.classList.toggle('btn-primary', state.mode !== 'setup');
+  // U-2: without an engine the button routes to Settings instead of failing. With an analysis
+  // present, Plan is the primary action and Analyze steps down to secondary.
+  btn.classList.toggle('btn-primary', state.mode !== 'setup' && !hasAnalysis);
+  btn.classList.toggle('btn-secondary', state.mode !== 'setup' && hasAnalysis);
   btn.classList.toggle('btn-setup', state.mode === 'setup');
   btn.title =
     state.mode === 'setup'
-      ? 'No AI engine configured yet. Opens Settings, AI Engine.'
-      : 'Analyze this video with your configured AI engine';
+      ? 'No AI engine configured yet. Opens Settings, AI engine.'
+      : hasAnalysis
+        ? 'Analyze this video again with your AI engine (replaces the saved chapters)'
+        : 'Analyze this video with your AI engine';
 }
 
 export function renderOpenTabsBar() {
@@ -901,12 +861,11 @@ export function renderOpenTabsBar() {
 
   if (openYouTubeTabs.length < 2) {
     bar.classList.add('hidden');
-    list.innerHTML = '';
+    list.textContent = '';
     return;
   }
-
   bar.classList.remove('hidden');
-  list.innerHTML = '';
+  list.textContent = '';
 
   const savedIds = new Set(kbEntries.map((e) => e.videoId));
   let unsavedCount = 0;
@@ -916,20 +875,24 @@ export function renderOpenTabsBar() {
     const isBusy = isVideoBusyInQueue(t.videoId);
     if (!isSaved && !isBusy) unsavedCount += 1;
 
-    const pill = document.createElement('button');
-    pill.type = 'button';
-    pill.className = `open-tab-pill${t.id === activeTabId ? ' is-active' : ''}`;
-    pill.title = `${t.title}\nClick to switch to this YouTube tab`;
+    const tabPill = document.createElement('button');
+    tabPill.type = 'button';
+    tabPill.className = `open-tab-pill${t.id === activeTabId ? ' is-active' : ''}`;
+    tabPill.title = S.openTabTitle(t.title);
+    if (t.id === activeTabId) tabPill.setAttribute('aria-current', 'true');
 
     const dot = document.createElement('span');
     dot.className = `open-tab-dot${isBusy ? ' is-busy' : isSaved ? ' is-kb' : ''}`;
-
+    dot.setAttribute('aria-hidden', 'true');
     const label = document.createElement('span');
     label.className = 'open-tab-title';
     label.textContent = t.title;
+    const state = document.createElement('span');
+    state.className = 'sr-only';
+    state.textContent = isBusy ? ' (analyzing)' : isSaved ? ' (in Library)' : '';
 
-    pill.append(dot, label);
-    pill.addEventListener('click', () => {
+    tabPill.append(dot, label, state);
+    tabPill.addEventListener('click', () => {
       setActiveTabId(t.id);
       const cached = tabStateByTabId.get(t.id);
       if (cached) {
@@ -948,19 +911,196 @@ export function renderOpenTabsBar() {
           void syncActiveYouTubeTab();
         });
     });
-
-    list.appendChild(pill);
+    list.appendChild(tabPill);
   }
 
   if (queueAllBtn) {
-    if (unsavedCount > 0) {
-      queueAllBtn.textContent = `Queue All (${unsavedCount})`;
-      queueAllBtn.disabled = false;
-    } else {
-      queueAllBtn.textContent = 'All in KB';
-      queueAllBtn.disabled = false;
-    }
+    queueAllBtn.textContent = S.queueAll(unsavedCount);
+    queueAllBtn.disabled = false;
   }
+}
+
+function legendItem(cls: string, label: string): HTMLSpanElement {
+  const item = document.createElement('span');
+  item.className = 'legend-item';
+  const sw = document.createElement('span');
+  sw.className = `legend-swatch ${cls}`;
+  sw.setAttribute('aria-hidden', 'true');
+  item.append(sw, document.createTextNode(label));
+  return item;
+}
+
+function renderPeaks(peaks: NonNullable<NonNullable<typeof videoState>['heatmapPeaks']>) {
+  const heatBar = document.getElementById('heatmap-peaks-bar');
+  if (!heatBar) return;
+  heatBar.textContent = '';
+  if (peaks.length === 0) {
+    heatBar.classList.add('hidden');
+    return;
+  }
+  heatBar.classList.remove('hidden');
+  const trigger = document.createElement('button');
+  trigger.type = 'button';
+  trigger.className = 'link-btn peaks-toggle';
+  trigger.appendChild(icon('flame', 13));
+  trigger.appendChild(document.createTextNode(`${S.mostReplayed} (${peaks.length})`));
+  trigger.appendChild(icon(peaksOpen ? 'chevron-down' : 'chevron-right', 12));
+  trigger.setAttribute('aria-expanded', String(peaksOpen));
+  trigger.dataset.focusKey = 'peaks:toggle';
+  const body = document.createElement('div');
+  body.id = 'heatmap-peaks-list';
+  body.className = `chip-row${peaksOpen ? '' : ' hidden'}`;
+  trigger.setAttribute('aria-controls', body.id);
+  for (const peak of peaks) {
+    const durSec = Math.max(2, peak.endSec - peak.startSec);
+    const pct = Math.round(peak.intensity * 100);
+    body.appendChild(
+      chip({
+        label: `${formatTimestamp(peak.startSec)} (${durSec}s) · ${pct}%`,
+        className: 'chip-sm mono',
+        title: S.peakJump(formatTimestamp(peak.startSec), formatTimestamp(peak.endSec), pct),
+        onClick: () => void seekVideo(peak.startSec),
+      })
+    );
+  }
+  trigger.addEventListener('click', () => {
+    peaksOpen = !peaksOpen;
+    preserveFocus(heatBar, () => renderPeaks(peaks));
+  });
+  heatBar.append(trigger, body);
+}
+
+function planSegmentForChapter(ch: Chapter): WatchPlanSegment | undefined {
+  if (!draftWatchPlan || draftWatchPlan.videoId !== videoState?.meta?.videoId) return undefined;
+  return draftWatchPlan.segments.find(
+    (s) => s.id === ch.id || Math.abs(s.startSec - ch.startTime) < 1
+  );
+}
+
+/** Relevance reasons come from shared/interests.ts; show them in the panel's vocabulary (U-24). */
+function displayReason(reason: string | undefined): string {
+  return (reason ?? '').replace(/^Ignored topic:/i, 'Skip topic:').replace(/^Matches interest:/i, 'Priority topic:');
+}
+
+function renderChapterRow(ch: Chapter, activeId: string | undefined): HTMLElement {
+  const rel = evaluateChapterRelevance(ch, settings);
+  const chPinned = currentPinnedSpans().some(
+    (sp) =>
+      sp.id === ch.id ||
+      (Math.abs(sp.startSec - ch.startTime) < 0.5 && Math.abs(sp.endSec - ch.endTime) < 0.5)
+  );
+  const planSeg = planSegmentForChapter(ch);
+  const isSkip = rel.relevance === 'skip';
+  const isCare = rel.relevance === 'must_watch';
+
+  const card = document.createElement('div');
+  card.className = `item-card ch-row${activeId === ch.id ? ' active' : ''}${isSkip ? ' is-skip' : isCare ? ' is-care' : ''}${chPinned ? ' is-pinned' : ''}`;
+  card.dataset.chapterId = ch.id;
+  card.setAttribute('role', 'listitem');
+
+  const seek = document.createElement('button');
+  seek.type = 'button';
+  seek.className = 'ch-seek';
+  seek.dataset.focusKey = `ch:${ch.id}:seek`;
+  if (activeId === ch.id) seek.setAttribute('aria-current', 'true');
+  const ts = document.createElement('span');
+  ts.className = 'ts-badge';
+  ts.textContent = formatTimestamp(ch.startTime);
+  const text = document.createElement('span');
+  text.className = 'ch-text';
+  const title = document.createElement('span');
+  title.className = 'item-title';
+  title.textContent = ch.title;
+  text.appendChild(title);
+  const reason = displayReason(rel.reason);
+  const subText = isSkip && reason ? `${reason}${ch.summary ? ` · ${ch.summary}` : ''}` : ch.summary || reason || '';
+  if (subText) {
+    const sub = document.createElement('span');
+    sub.className = 'item-sub';
+    sub.textContent = subText;
+    text.appendChild(sub);
+  }
+  seek.append(ts, text);
+  seek.addEventListener('click', () => void seekVideo(ch.startTime));
+
+  const status = document.createElement('div');
+  status.className = 'ch-status';
+  if (planSeg) {
+    status.appendChild(planPill(planSeg, `ch:${ch.id}:pill`));
+  } else if (isSkip) {
+    status.appendChild(pill({ label: S.pillSkipTopic, tone: 'warn', icon: 'ban', className: 'pill-xs' }));
+  } else if (isCare) {
+    status.appendChild(pill({ label: S.pillPriority, tone: 'ok', icon: 'star', className: 'pill-xs' }));
+  }
+
+  const actions = document.createElement('div');
+  actions.className = 'ch-actions';
+
+  const pinBtn = document.createElement('button');
+  pinBtn.type = 'button';
+  pinBtn.className = `row-action ch-pin-btn${chPinned ? ' is-active' : ''}`;
+  pinBtn.dataset.focusKey = `ch:${ch.id}:pin`;
+  pinBtn.appendChild(icon('pin', 13));
+  pinBtn.appendChild(document.createTextNode(chPinned ? S.pinned : S.pin));
+  pinBtn.title = chPinned ? S.unpinTitle : S.pinTitle;
+  pinBtn.setAttribute('aria-label', chPinned ? S.unpinLabel(ch.title) : S.pinLabel(ch.title));
+  pinBtn.setAttribute('aria-pressed', String(chPinned));
+  pinBtn.addEventListener('click', () =>
+    void setSpanPinned({ id: ch.id, startSec: ch.startTime, endSec: ch.endTime, title: ch.title }, !chPinned)
+  );
+
+  const skipBtn = document.createElement('button');
+  skipBtn.type = 'button';
+  skipBtn.className = `row-action ch-skip-btn${isSkip ? ' is-active' : ''}`;
+  skipBtn.dataset.focusKey = `ch:${ch.id}:skip`;
+  skipBtn.appendChild(icon(isSkip ? 'undo' : 'ban', 13));
+  skipBtn.appendChild(document.createTextNode(isSkip ? S.stopSkippingTopic : S.skipTopic));
+  skipBtn.title = isSkip ? S.stopSkippingTitle : S.skipTopicTitle;
+  skipBtn.setAttribute('aria-pressed', String(isSkip));
+  skipBtn.addEventListener('click', () => {
+    const res = toggleChapterIgnore(ch, settings);
+    void saveInterestUpdate({
+      topicsIgnore: res.topicsIgnore,
+      topicsCare: res.topicsCare,
+      topicsAllow: res.topicsAllow,
+    }).then(() => {
+      showBanner(res.action === 'ignored' ? S.skipTopicAdded(res.topic) : S.skipTopicRemoved(res.topic), 'success');
+    });
+  });
+
+  const menu = createMenu({
+    label: S.chapterMenu(ch.title),
+    focusKey: `ch:${ch.id}:menu`,
+    items: (): MenuEntry[] => [
+      {
+        label: isCare ? S.unprioritizeTopic : S.prioritizeTopic,
+        icon: 'star',
+        onSelect: () => {
+          const res = toggleChapterCare(ch, settings);
+          void saveInterestUpdate({
+            topicsCare: res.topicsCare,
+            topicsIgnore: res.topicsIgnore,
+            topicsAllow: res.topicsAllow,
+          }).then(() => {
+            showBanner(res.action === 'cared' ? S.priorityAdded(res.topic) : S.priorityRemoved(res.topic), 'success');
+          });
+        },
+      },
+      {
+        label: S.jumpPast,
+        icon: 'skip-forward',
+        title: S.jumpPastTo(formatTimestamp(ch.endTime)),
+        onSelect: () => void seekVideo(ch.endTime, { reason: `Jumped past "${ch.title}"` }),
+      },
+      ...(planSeg && !planSeg.protected
+        ? [{ label: `Plan: ${S.planCycleHint}`, icon: 'target' as const, onSelect: () => cyclePlanSegment(planSeg) }]
+        : []),
+    ],
+  });
+
+  actions.append(pinBtn, skipBtn, menu.wrap);
+  card.append(seek, status, actions);
+  return card;
 }
 
 export function renderWatchingTab() {
@@ -983,10 +1123,7 @@ export function renderWatchingTab() {
   workspace.classList.remove('hidden');
 
   const meta = videoState.meta;
-  const allSegs: SponsorSegment[] = [
-    ...videoState.sponsorSegments,
-    ...videoState.aiSponsors,
-  ];
+  const allSegs: SponsorSegment[] = [...videoState.sponsorSegments, ...videoState.aiSponsors];
   const nonChapterSegs = allSegs.filter((s) => s.category !== 'chapter');
   const totalSponsorSec = Math.round(
     nonChapterSegs
@@ -994,69 +1131,56 @@ export function renderWatchingTab() {
       .reduce((acc, s) => acc + Math.max(0, s.endTime - s.startTime), 0)
   );
 
-  (document.getElementById('video-title') as HTMLElement).textContent = meta.title;
+  const titleEl = document.getElementById('video-title') as HTMLElement;
+  titleEl.textContent = meta.title;
+  titleEl.title = meta.title;
   (document.getElementById('video-channel') as HTMLElement).textContent = meta.channelName;
-  (document.getElementById('video-duration') as HTMLElement).textContent = formatTimestamp(
-    meta.durationSec
-  );
+  (document.getElementById('video-duration') as HTMLElement).textContent = formatTimestamp(meta.durationSec);
 
+  // Transcript status only when it is not simply ready (the verified pill covers that case).
   const trBadge = document.getElementById('video-transcript-badge') as HTMLElement;
   if (videoState.transcriptStatus === 'ready') {
-    trBadge.textContent = `${videoState.transcript.length} cues`;
-    trBadge.className = 'pill pill-cyan';
-  } else if (videoState.transcriptStatus === 'loading') {
-    trBadge.textContent = 'Loading transcript...';
-    trBadge.className = 'pill pill-neutral';
+    trBadge.classList.add('hidden');
   } else {
-    trBadge.textContent = 'No transcript';
-    trBadge.className = 'pill pill-neutral';
+    setPill(trBadge, {
+      label: videoState.transcriptStatus === 'loading' ? S.transcriptLoading : S.noTranscript,
+      tone: 'neutral',
+    });
+    trBadge.classList.remove('hidden');
   }
 
-  const sbBadge = document.getElementById('video-sb-badge') as HTMLElement;
-  if (nonChapterSegs.length > 0) {
-    sbBadge.classList.remove('hidden');
-    sbBadge.textContent = `SB: ${nonChapterSegs.length} (${formatTimestamp(totalSponsorSec)})`;
-  } else {
-    sbBadge.classList.add('hidden');
-  }
+  (document.getElementById('kb-saved-badge') as HTMLElement).classList.toggle('hidden', !videoState.kbEntry);
 
-  const kbSaved = document.getElementById('kb-saved-badge') as HTMLElement;
-  kbSaved.classList.toggle('hidden', !videoState.kbEntry);
-
-  // Transcript trust / ownership badge
   const trustBadge = document.getElementById('video-trust-badge');
   const mismatchAlert = document.getElementById('transcript-mismatch-alert');
   const tv = videoState.transcriptVerification;
   if (trustBadge) {
-    trustBadge.classList.remove('is-verified', 'is-mismatch');
     if (!tv) {
       trustBadge.classList.add('hidden');
     } else if (tv.ok) {
+      setPill(trustBadge, {
+        label: S.verified,
+        tone: 'ok',
+        icon: 'check',
+        title: S.verifiedTitle(Math.round(tv.overlapRatio * 100)),
+      });
       trustBadge.classList.remove('hidden');
-      trustBadge.classList.add('is-verified');
-      trustBadge.textContent = '✓ Verified';
-      trustBadge.title = `Transcript verified for this video (${Math.round(tv.overlapRatio * 100)}% lexical match)`;
     } else {
+      setPill(trustBadge, {
+        label: S.mismatch,
+        tone: 'danger',
+        icon: 'alert',
+        title: tv.reason || 'The transcript may belong to a different video',
+      });
       trustBadge.classList.remove('hidden');
-      trustBadge.classList.add('is-mismatch');
-      trustBadge.textContent = '⚠ Mismatch';
-      trustBadge.title = tv.reason || 'Transcript may belong to a different video';
     }
   }
   if (mismatchAlert) {
     if (tv && !tv.ok) {
       mismatchAlert.classList.remove('hidden');
-      mismatchAlert.textContent = `⚠ Transcript guard: ${tv.reason || 'Transcript mismatch detected'} Auto-cuts are paused — click ↻ to refresh captions.`;
+      mismatchAlert.textContent = S.mismatchAlert(tv.reason || 'the transcript does not match.');
     } else {
       mismatchAlert.classList.add('hidden');
-    }
-  }
-
-  const undoBtn = document.getElementById('undo-last-skip-btn');
-  if (undoBtn) {
-    undoBtn.classList.toggle('hidden', !videoState.lastSkipInfo);
-    if (videoState.lastSkipInfo) {
-      undoBtn.title = `Undo last skip (Alt+Z): ${videoState.lastSkipInfo.reason}`;
     }
   }
 
@@ -1075,6 +1199,7 @@ export function renderWatchingTab() {
   renderPaceBar();
   renderWatchPlanPreview();
   renderNoveltyReport();
+  renderFooter();
 
   const tldrWrap = document.getElementById('tldr-wrap');
   const tldrEl = document.getElementById('video-tldr') as HTMLElement;
@@ -1082,403 +1207,257 @@ export function renderWatchingTab() {
   if (videoState.kbEntry?.tldr) {
     tldrEl.textContent = videoState.kbEntry.tldr;
     tldrWrap?.classList.remove('hidden');
-    if (tldrToggle) {
-      tldrToggle.classList.toggle('hidden', videoState.kbEntry.tldr.length < 130);
-    }
+    tldrToggle?.classList.toggle('hidden', videoState.kbEntry.tldr.length < 90);
   } else {
     tldrWrap?.classList.add('hidden');
   }
 
-  // Timeline bar
-  (document.getElementById('timeline-current') as HTMLElement).textContent = formatTimestamp(
-    videoState.currentTimeSec
-  );
-  (document.getElementById('timeline-total') as HTMLElement).textContent = formatTimestamp(
-    meta.durationSec
-  );
+  // Timeline: chapters, plan bands, sponsor bars, replay peaks, playhead
+  (document.getElementById('timeline-current') as HTMLElement).textContent = formatTimestamp(videoState.currentTimeSec);
+  (document.getElementById('timeline-total') as HTMLElement).textContent = formatTimestamp(meta.durationSec);
 
   const timeline = document.getElementById('visual-timeline') as HTMLElement;
   timeline.textContent = '';
+  timeline.setAttribute('aria-valuemax', String(Math.round(meta.durationSec)));
   const duration = Math.max(1, meta.durationSec);
   const chapters = getMergedChapters();
+  const hasPlan = Boolean(draftWatchPlan && draftWatchPlan.videoId === meta.videoId);
 
   for (const ch of chapters) {
     const block = document.createElement('div');
     block.className = 'vt-chapter';
-    const left = (ch.startTime / duration) * 100;
-    const width = Math.max(0.5, ((ch.endTime - ch.startTime) / duration) * 100);
-    block.style.left = `${left}%`;
-    block.style.width = `${width}%`;
+    block.style.left = `${(ch.startTime / duration) * 100}%`;
+    block.style.width = `${Math.max(0.5, ((ch.endTime - ch.startTime) / duration) * 100)}%`;
     block.title = `${formatTimestamp(ch.startTime)} ${ch.title}`;
     timeline.appendChild(block);
   }
-
-  if (draftWatchPlan && draftWatchPlan.videoId === meta.videoId) {
-    for (const seg of draftWatchPlan.segments) {
+  if (hasPlan) {
+    for (const seg of draftWatchPlan!.segments) {
       const bar = document.createElement('div');
       bar.className =
         seg.action === 'focus' ? 'vt-plan-focus' : seg.action === 'normal' ? 'vt-plan-normal' : 'vt-plan-skip';
       bar.style.left = `${(seg.startSec / duration) * 100}%`;
       bar.style.width = `${Math.max(0.6, ((seg.endSec - seg.startSec) / duration) * 100)}%`;
-      bar.title = `${cutActionLabel(seg.action, settings.focusPlaybackRate ?? 1)}: ${seg.title}`;
+      bar.title = `${S.planAction(seg.action, settings.focusPlaybackRate ?? 1)}: ${seg.title}`;
       timeline.appendChild(bar);
     }
   }
-
   const peaks = videoState.heatmapPeaks ?? [];
   for (const peak of peaks) {
     const mark = document.createElement('div');
     mark.className = 'vt-heat';
     mark.style.left = `${Math.min(99, (peak.startSec / duration) * 100)}%`;
-    mark.title = `🔥 Most Replayed ${formatTimestamp(peak.startSec)} (${Math.round(peak.intensity * 100)}%)`;
+    mark.title = `${S.mostReplayed} ${formatTimestamp(peak.startSec)} (${Math.round(peak.intensity * 100)}%)`;
     timeline.appendChild(mark);
   }
-
-  const heatBar = document.getElementById('heatmap-peaks-bar');
-  if (heatBar) {
-    heatBar.textContent = '';
-    if (peaks.length === 0) {
-      heatBar.classList.add('hidden');
-    } else {
-      heatBar.classList.remove('hidden');
-      const lbl = document.createElement('span');
-      lbl.className = 'muted-small';
-      lbl.textContent = '🔥 Most Replayed:';
-      heatBar.appendChild(lbl);
-      for (const peak of peaks) {
-        const chip = document.createElement('button');
-        chip.type = 'button';
-        chip.className = 'heatmap-chip mono';
-        const durSec = Math.max(2, peak.endSec - peak.startSec);
-        chip.textContent = `${formatTimestamp(peak.startSec)} (${durSec}s) · ${Math.round(peak.intensity * 100)}%`;
-        chip.title = `Jump to replayed section ${formatTimestamp(peak.startSec)}–${formatTimestamp(peak.endSec)} (${Math.round(peak.intensity * 100)}%)`;
-        chip.addEventListener('click', () => void seekVideo(peak.startSec));
-        heatBar.appendChild(chip);
-      }
-    }
-  }
-
   for (const seg of nonChapterSegs) {
     if (seg.disabled) continue;
     const block = document.createElement('div');
     block.className = 'vt-sponsor';
-    const left = (seg.startTime / duration) * 100;
-    const width =
-      seg.actionType === 'poi'
-        ? 1
-        : Math.max(0.6, ((seg.endTime - seg.startTime) / duration) * 100);
-    block.style.left = `${left}%`;
-    block.style.width = `${width}%`;
+    block.style.left = `${(seg.startTime / duration) * 100}%`;
+    block.style.width = `${seg.actionType === 'poi' ? 1 : Math.max(0.6, ((seg.endTime - seg.startTime) / duration) * 100)}%`;
     block.style.background = CATEGORY_COLORS[seg.category] || '#00d400';
     block.title = `${CATEGORY_LABELS[seg.category]} (${formatTimestamp(seg.startTime)}–${formatTimestamp(seg.endTime)})`;
     timeline.appendChild(block);
   }
-
   const playhead = document.createElement('div');
   playhead.className = 'vt-playhead';
   playhead.style.left = `${Math.min(100, (videoState.currentTimeSec / duration) * 100)}%`;
   timeline.appendChild(playhead);
+  updateWatchingPlaybackOnly();
 
-  // Mode chips
-  document.querySelectorAll('#chapter-mode-chips .seg-btn').forEach((chip) => {
-    const mode = (chip as HTMLElement).dataset.mode;
-    chip.classList.toggle('active', mode === settings.chapterFilterMode);
+  const legend = document.getElementById('timeline-legend');
+  if (legend) {
+    legend.textContent = '';
+    if (hasPlan) {
+      legend.append(
+        legendItem('is-focus', S.legendFocus),
+        legendItem('is-normal', S.legendNormal),
+        legendItem('is-skip', S.legendSkip)
+      );
+    }
+    const visibleSegs = nonChapterSegs.filter((s) => !s.disabled && s.category !== 'poi_highlight');
+    if (visibleSegs.length > 0) {
+      legend.append(legendItem('is-sponsor', S.legendSponsor(visibleSegs.length, formatTimestamp(totalSponsorSec))));
+    }
+    if (peaks.length > 0) legend.append(legendItem('is-peak', S.legendPeak));
+  }
+  renderPeaks(peaks);
+
+  // Chapter view menu state
+  document.querySelectorAll<HTMLElement>('#chapters-view-menu [data-mode]').forEach((item) => {
+    setMenuItemChecked(item, item.dataset.mode === settings.chapterFilterMode);
   });
+  setMenuItemChecked(document.getElementById('hide-skipped-menu-item'), Boolean(settings.hideIgnoredChapters));
 
   renderInterestFilterBar();
 
   // Chapters list
   const chList = document.getElementById('chapters-list') as HTMLElement;
-  chList.textContent = '';
   const activeCh = getActiveChapter(chapters, videoState.currentTimeSec);
   let hiddenSkippedCount = 0;
+  let skipMatches = 0;
   const filteredChapters = chapters.filter((c) => {
-    if (
-      chapterSearch &&
-      !`${c.title} ${c.summary ?? ''}`.toLowerCase().includes(chapterSearch.toLowerCase())
-    ) {
+    const isSkip = evaluateChapterRelevance(c, settings).relevance === 'skip';
+    if (isSkip) skipMatches += 1;
+    if (chapterSearch && !`${c.title} ${c.summary ?? ''}`.toLowerCase().includes(chapterSearch.toLowerCase())) {
       return false;
     }
-    if (settings.hideIgnoredChapters) {
-      const rel = evaluateChapterRelevance(c, settings).relevance;
-      if (rel === 'skip') {
-        hiddenSkippedCount += 1;
-        return false;
-      }
+    if (settings.hideIgnoredChapters && isSkip) {
+      hiddenSkippedCount += 1;
+      return false;
     }
     return true;
   });
 
-  if (filteredChapters.length === 0) {
-    const p = document.createElement('p');
-    p.className = 'muted-small';
-    p.textContent =
-      chapters.length === 0
-        ? 'No chapters yet. Click "Analyze" or pick Claude / ChatGPT / Gemini above.'
-        : hiddenSkippedCount > 0
-          ? `All ${hiddenSkippedCount} matching chapters are hidden by your Don't Care filter.`
-          : 'No chapters match your filter.';
-    chList.appendChild(p);
-  } else {
-    for (const ch of filteredChapters) {
-      const rel = evaluateChapterRelevance(ch, settings);
-      const card = document.createElement('div');
-      card.className = `item-card${activeCh?.id === ch.id ? ' active' : ''}${
-        rel.relevance === 'skip' ? ' is-skip' : rel.relevance === 'must_watch' ? ' is-care' : ''
-      }`;
-      card.dataset.chapterId = ch.id;
-      card.addEventListener('click', () => void seekVideo(ch.startTime));
-      if (activeCh?.id === ch.id) card.setAttribute('aria-current', 'true');
+  const summaryText = document.getElementById('chapters-summary-text');
+  if (summaryText) summaryText.textContent = S.chaptersSummary(chapters.length, skipMatches, hiddenSkippedCount);
 
-      const top = document.createElement('div');
-      top.className = 'item-top';
-
-      const left = document.createElement('div');
-      left.className = 'item-left';
-
-      const ts = document.createElement('span');
-      ts.className = 'ts-badge';
-      ts.textContent = formatTimestamp(ch.startTime);
-
-      const title = document.createElement('span');
-      title.className = 'item-title';
-      title.textContent = ch.title;
-
-      left.append(ts, title);
-      makeActivatable(left, `Seek to ${formatTimestamp(ch.startTime)}: ${ch.title}`);
-
-      const right = document.createElement('div');
-      right.className = 'item-right';
-
-      const fb = document.createElement('div');
-      fb.className = `feedback-btns${
-        rel.relevance === 'must_watch' || rel.relevance === 'skip' ? ' has-active' : ''
-      }`;
-
-      const careBtn = document.createElement('button');
-      careBtn.type = 'button';
-      careBtn.className = `fb-btn${rel.relevance === 'must_watch' ? ' is-active-care' : ''}`;
-      careBtn.textContent = '★';
-      careBtn.title =
-        rel.relevance === 'must_watch' ? 'Remove from Topics I Care About' : 'I care about this topic';
-      careBtn.setAttribute('aria-label', careBtn.title);
-      careBtn.setAttribute('aria-pressed', String(rel.relevance === 'must_watch'));
-      careBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const res = toggleChapterCare(ch, settings);
-        void saveInterestUpdate({
-          topicsCare: res.topicsCare,
-          topicsIgnore: res.topicsIgnore,
-          topicsAllow: res.topicsAllow,
-        }).then(() => {
-          showBanner(
-            res.action === 'cared'
-              ? `Added "${res.topic}" to Topics I Care About`
-              : `Removed "${res.topic}" from Topics I Care About`,
-            'success'
-          );
-        });
-      });
-
-      const skipBtn = document.createElement('button');
-      skipBtn.type = 'button';
-      skipBtn.className = `fb-btn${rel.relevance === 'skip' ? ' is-active-skip' : ''}`;
-      skipBtn.textContent = rel.relevance === 'skip' ? '↩' : '⊘';
-      skipBtn.title =
-        rel.relevance === 'skip'
-          ? 'Un-ignore this topic (stop auto-skipping)'
-          : "Don't care — auto-skip this topic in future videos too";
-      skipBtn.setAttribute('aria-label', skipBtn.title);
-      skipBtn.setAttribute('aria-pressed', String(rel.relevance === 'skip'));
-      skipBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const res = toggleChapterIgnore(ch, settings);
-        void saveInterestUpdate({
-          topicsIgnore: res.topicsIgnore,
-          topicsCare: res.topicsCare,
-          topicsAllow: res.topicsAllow,
-        }).then(() => {
-          showBanner(
-            res.action === 'ignored'
-              ? `Added "${res.topic}" to Don't Care list — auto-skipping!`
-              : `Un-ignored "${res.topic}" — no longer skipping`,
-            'success'
-          );
-        });
-      });
-
-      // #21: pin the chapter for this video — never skipped or suggested for skipping.
-      const chPinned = currentPinnedSpans().some(
-        (sp) =>
-          sp.id === ch.id ||
-          (Math.abs(sp.startSec - ch.startTime) < 0.5 && Math.abs(sp.endSec - ch.endTime) < 0.5)
-      );
-      if (chPinned) card.classList.add('is-pinned');
-      const pinBtn = document.createElement('button');
-      pinBtn.type = 'button';
-      pinBtn.className = `fb-btn ch-pin-btn${chPinned ? ' is-active-pin' : ''}`;
-      pinBtn.textContent = '📌';
-      pinBtn.title = chPinned
-        ? 'Unpin this chapter'
-        : 'Pin this chapter: never skipped or suggested for skipping in this video';
-      pinBtn.setAttribute('aria-label', chPinned ? `Unpin chapter ${ch.title}` : `Pin chapter ${ch.title}`);
-      pinBtn.setAttribute('aria-pressed', String(chPinned));
-      pinBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        void setSpanPinned({ id: ch.id, startSec: ch.startTime, endSec: ch.endTime, title: ch.title }, !chPinned);
-      });
-
-      fb.append(pinBtn, careBtn, skipBtn);
-      if (chPinned) fb.classList.add('has-active');
-      right.appendChild(fb);
-
-      top.append(left, right);
-      card.appendChild(top);
-
-      if (rel.reason || ch.summary) {
-        const sub = document.createElement('div');
-        sub.className = 'item-sub';
-        sub.textContent =
-          rel.relevance === 'skip' && rel.reason
-            ? `${rel.reason}${ch.summary ? ` · ${ch.summary}` : ''}`
-            : ch.summary || rel.reason || '';
-        card.appendChild(sub);
-      }
-
-      chList.appendChild(card);
-    }
-
-    if (hiddenSkippedCount > 0) {
-      const hint = document.createElement('p');
-      hint.className = 'muted-small';
-      hint.textContent = `${hiddenSkippedCount} "Don't Care" chapter(s) hidden`;
-      chList.appendChild(hint);
-    }
-  }
-
-  // Sponsor segments list
-  (document.getElementById('sb-summary-text') as HTMLElement).textContent =
-    `${nonChapterSegs.length} segments`;
-  const fluffToggle = document.getElementById('quick-autoskip-fluff-toggle') as HTMLInputElement | null;
-  if (fluffToggle) {
-    fluffToggle.checked = settings.categoryRules?.filler === 'skip';
-  }
-  const segList = document.getElementById('segments-list') as HTMLElement;
-  segList.textContent = '';
-
-  if (nonChapterSegs.length === 0) {
-    const p = document.createElement('p');
-    p.className = 'muted-small';
-    p.textContent = 'No SponsorBlock or AI sponsor segments for this video.';
-    segList.appendChild(p);
-  } else {
-    for (const seg of nonChapterSegs) {
-      const card = document.createElement('div');
-      card.className = 'item-card';
-      card.addEventListener('click', () => void seekVideo(seg.startTime));
-
-      const top = document.createElement('div');
-      top.className = 'item-top';
-
-      const left = document.createElement('div');
-      left.className = 'item-left';
-
-      const dot = document.createElement('span');
-      dot.className = 'seg-dot';
-      dot.style.background = CATEGORY_COLORS[seg.category] || '#00d400';
-
-      const ts = document.createElement('span');
-      ts.className = 'ts-badge';
-      ts.textContent = `${formatTimestamp(seg.startTime)}–${formatTimestamp(seg.endTime)}`;
-
-      const title = document.createElement('span');
-      title.className = 'item-title';
-      title.textContent = CATEGORY_LABELS[seg.category] || seg.category;
-
-      left.append(dot, ts, title);
-      makeActivatable(
-        left,
-        `Seek to ${CATEGORY_LABELS[seg.category] || seg.category} at ${formatTimestamp(seg.startTime)}`
-      );
-
-      const segActions = document.createElement('div');
-      segActions.className = 'kb-row-actions';
-
-      const jumpPastBtn = document.createElement('button');
-      jumpPastBtn.type = 'button';
-      jumpPastBtn.className = 'btn btn-xs';
-      jumpPastBtn.textContent = '⏭';
-      jumpPastBtn.title = `Jump past this segment to ${formatTimestamp(seg.endTime)}`;
-      jumpPastBtn.setAttribute('aria-label', jumpPastBtn.title);
-      jumpPastBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        void seekVideo(seg.endTime, { reason: 'Jumped past segment' });
-      });
-
-      const toggleBtn = document.createElement('button');
-      toggleBtn.type = 'button';
-      toggleBtn.className = 'btn btn-xs';
-      const rule = settings.categoryRules?.[seg.category] ?? 'show';
-      toggleBtn.textContent = seg.disabled
-        ? 'Enable'
-        : seg.source === 'ai'
-          ? rule === 'skip'
-            ? 'AI · Skip'
-            : 'AI · Suggest'
-          : 'Skip';
-      toggleBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (!activeTabId) return;
-        const nextDisabled = !seg.disabled;
-        seg.disabled = nextDisabled;
-        void sendTabMessage(activeTabId, {
-          type: 'TOGGLE_SEGMENT_DISABLED',
-          uuid: seg.uuid,
-          disabled: nextDisabled,
-        });
-        renderWatchingTab();
-      });
-
-      segActions.append(jumpPastBtn, toggleBtn);
-      top.append(left, segActions);
-      card.appendChild(top);
-
-      const segTranscriptSnippet = (() => {
-        if (!videoState?.transcript?.length) return '';
-        const winStart = Math.max(0, seg.startTime - 1);
-        const winEnd = Math.max(seg.endTime + 1, seg.startTime + 8);
-        const cues = videoState.transcript;
-        const text = cues
-          .filter((c, idx) => {
-            const nextStart = cues[idx + 1]?.startSec;
-            const cueEnd =
-              c.durationSec && c.durationSec > 0
-                ? c.startSec + c.durationSec
-                : nextStart !== undefined
-                  ? nextStart
-                  : c.startSec + 8;
-            return cueEnd > winStart && c.startSec < winEnd;
+  preserveFocus(chList, () => {
+    chList.textContent = '';
+    chList.setAttribute('role', 'list');
+    if (filteredChapters.length === 0) {
+      chList.removeAttribute('role');
+      if (chapters.length === 0) {
+        chList.appendChild(emptyState({ title: S.noChaptersTitle, body: S.noChaptersBody, compact: true }));
+      } else if (hiddenSkippedCount > 0) {
+        chList.appendChild(
+          emptyState({
+            title: S.allHidden(hiddenSkippedCount),
+            compact: true,
+            actions: [
+              button({
+                label: S.showHidden,
+                variant: 'ghost',
+                onClick: () => void saveInterestUpdate({ hideIgnoredChapters: false }),
+              }),
+            ],
           })
-          .map((c) => c.text.trim())
-          .filter(Boolean)
-          .join(' ')
-          .replace(/\s+/g, ' ');
-        if (!text) return '';
-        return text.length > 160 ? `“${text.slice(0, 157).trim()}…”` : `“${text}”`;
-      })();
-
-      if (seg.description || segTranscriptSnippet) {
-        const sub = document.createElement('div');
-        sub.className = 'item-sub';
-        sub.textContent =
-          seg.description && segTranscriptSnippet
-            ? `${seg.description} — ${segTranscriptSnippet}`
-            : seg.description || segTranscriptSnippet;
-        card.appendChild(sub);
+        );
+      } else {
+        chList.appendChild(emptyState({ title: S.noChapterMatch, compact: true }));
       }
-
-      segList.appendChild(card);
+      return;
     }
+    for (const ch of filteredChapters) chList.appendChild(renderChapterRow(ch, activeCh?.id));
+  });
+
+  // Sponsor and fluff segments
+  (document.getElementById('sb-summary-text') as HTMLElement).textContent = String(nonChapterSegs.length);
+  const fluffToggle = document.getElementById('quick-autoskip-fluff-toggle') as HTMLInputElement | null;
+  if (fluffToggle) fluffToggle.checked = settings.categoryRules?.filler === 'skip';
+  const segList = document.getElementById('segments-list') as HTMLElement;
+  preserveFocus(segList, () => {
+    segList.textContent = '';
+    if (nonChapterSegs.length === 0) {
+      segList.appendChild(emptyState({ title: S.segmentsNone, compact: true }));
+      return;
+    }
+    for (const seg of nonChapterSegs) segList.appendChild(renderSegmentRow(seg));
+  });
+}
+
+function segmentSnippet(seg: SponsorSegment): string {
+  if (!videoState?.transcript?.length) return '';
+  const winStart = Math.max(0, seg.startTime - 1);
+  const winEnd = Math.max(seg.endTime + 1, seg.startTime + 8);
+  const cues = videoState.transcript;
+  const text = cues
+    .filter((c, idx) => {
+      const nextStart = cues[idx + 1]?.startSec;
+      const cueEnd =
+        c.durationSec && c.durationSec > 0
+          ? c.startSec + c.durationSec
+          : nextStart !== undefined
+            ? nextStart
+            : c.startSec + 8;
+      return cueEnd > winStart && c.startSec < winEnd;
+    })
+    .map((c) => c.text.trim())
+    .filter(Boolean)
+    .join(' ')
+    .replace(/\s+/g, ' ');
+  if (!text) return '';
+  return text.length > 160 ? `“${text.slice(0, 157).trim()}…”` : `“${text}”`;
+}
+
+function renderSegmentRow(seg: SponsorSegment): HTMLElement {
+  const card = document.createElement('div');
+  card.className = `item-card seg-row${seg.disabled ? ' is-disabled' : ''}`;
+  const label = CATEGORY_LABELS[seg.category] || seg.category;
+
+  const seek = document.createElement('button');
+  seek.type = 'button';
+  seek.className = 'ch-seek';
+  seek.dataset.focusKey = `seg:${seg.uuid}:seek`;
+  const dot = document.createElement('span');
+  dot.className = 'seg-dot';
+  dot.style.background = CATEGORY_COLORS[seg.category] || '#00d400';
+  dot.setAttribute('aria-hidden', 'true');
+  const ts = document.createElement('span');
+  ts.className = 'ts-badge';
+  ts.textContent = `${formatTimestamp(seg.startTime)}–${formatTimestamp(seg.endTime)}`;
+  const text = document.createElement('span');
+  text.className = 'ch-text';
+  const title = document.createElement('span');
+  title.className = 'item-title';
+  title.textContent = label;
+  text.appendChild(title);
+  const snippet = segmentSnippet(seg);
+  if (seg.description || snippet) {
+    const sub = document.createElement('span');
+    sub.className = 'item-sub';
+    sub.textContent = seg.description && snippet ? `${seg.description} — ${snippet}` : seg.description || snippet;
+    text.appendChild(sub);
+  }
+  seek.append(dot, ts, text);
+  seek.setAttribute('aria-label', `Play from ${formatTimestamp(seg.startTime)}: ${label}`);
+  seek.addEventListener('click', () => void seekVideo(seg.startTime));
+
+  const actions = document.createElement('div');
+  actions.className = 'ch-actions';
+  const jumpPast = iconButton({
+    icon: 'skip-forward',
+    label: S.segJumpPast(formatTimestamp(seg.endTime)),
+    focusKey: `seg:${seg.uuid}:jump`,
+    onClick: () => void seekVideo(seg.endTime, { reason: 'Jumped past segment' }),
+  });
+  const rule = settings.categoryRules?.[seg.category] ?? 'show';
+  const toggleBtn = button({
+    label: seg.disabled ? S.segEnable : seg.source === 'ai' ? (rule === 'skip' ? S.segAiSkip : S.segAiSuggest) : S.segSkip,
+    variant: 'ghost',
+    focusKey: `seg:${seg.uuid}:toggle`,
+    title: seg.disabled ? 'Turn this segment back on' : 'Turn this segment off for this video',
+    onClick: () => {
+      if (!activeTabId) return;
+      const nextDisabled = !seg.disabled;
+      seg.disabled = nextDisabled;
+      void sendTabMessage(activeTabId, { type: 'TOGGLE_SEGMENT_DISABLED', uuid: seg.uuid, disabled: nextDisabled });
+      renderWatchingTab();
+    },
+  });
+  actions.append(jumpPast, toggleBtn);
+  card.append(seek, actions);
+  return card;
+}
+
+function renderFooter() {
+  const undoBtn = document.getElementById('undo-last-skip-btn') as HTMLButtonElement | null;
+  if (undoBtn) {
+    undoBtn.disabled = !videoState?.lastSkipInfo;
+    undoBtn.title = S.undoSkipTitle(videoState?.lastSkipInfo?.reason);
+  }
+  const hasPlan = Boolean(draftWatchPlan && draftWatchPlan.videoId === videoState?.meta?.videoId);
+  document.getElementById('plan-clear-btn')?.classList.toggle('hidden', !hasPlan);
+  const status = document.getElementById('now-footer-status');
+  if (status) {
+    status.textContent = hasPlan
+      ? isPlanApplied()
+        ? S.planRunning
+        : S.planReady
+      : settings.autoSkipIgnoredChapters
+        ? S.autoSkipOn
+        : S.suggestOnly;
   }
 }
 
@@ -1501,25 +1480,29 @@ export function renderTopicChips(
 ) {
   const container = document.getElementById(containerId);
   if (!container) return;
-  container.textContent = '';
-
-  if (topics.length === 0) {
-    const empty = document.createElement('span');
-    empty.className = 'muted-small';
-    empty.textContent = kind === 'ignore' ? 'No ignored topics yet.' : 'No priority topics yet.';
-    container.appendChild(empty);
-    return;
-  }
-
-  for (const topic of topics) {
-    const chip = document.createElement('button');
-    chip.type = 'button';
-    chip.className = `topic-chip ${kind === 'ignore' ? 'topic-chip-ignore' : 'topic-chip-care'}`;
-    chip.textContent = `${topic} ✕`;
-    chip.title = `Remove "${topic}"`;
-    chip.addEventListener('click', () => onRemove(topic));
-    container.appendChild(chip);
-  }
+  preserveFocus(container, () => {
+    container.textContent = '';
+    if (topics.length === 0) {
+      const empty = document.createElement('span');
+      empty.className = 'muted-small';
+      empty.textContent = kind === 'ignore' ? S.noSkipTopics : S.noPriorityTopics;
+      container.appendChild(empty);
+      return;
+    }
+    topics.forEach((topic, i) => {
+      const token = removableChip({
+        label: topic,
+        removeLabel: S.removeTopic(topic),
+        tone: kind === 'ignore' ? 'warn' : 'ok',
+        onRemove: () => onRemove(topic),
+      });
+      token.setAttribute('role', 'listitem');
+      // After removing, focus lands on the token that took its place.
+      const rm = token.querySelector<HTMLElement>('.token-remove');
+      if (rm) rm.dataset.focusKey = `${containerId}:${i}`;
+      container.appendChild(token);
+    });
+  });
 }
 
 export function renderInterestFilterBar() {
@@ -1527,12 +1510,6 @@ export function renderInterestFilterBar() {
   if (autoSkipEl) autoSkipEl.checked = settings.autoSkipIgnoredChapters;
   const hideEl = document.getElementById('hide-skipped-toggle') as HTMLInputElement | null;
   if (hideEl) hideEl.checked = settings.hideIgnoredChapters;
-
-  const countLabel = document.getElementById('interest-count-label');
-  if (countLabel) {
-    countLabel.textContent = String(settings.topicsIgnore.length);
-  }
-
   renderTopicChips('quick-ignore-chips', settings.topicsIgnore, 'ignore', (topic) => {
     void saveInterestUpdate({ topicsIgnore: removeTopic(settings.topicsIgnore, topic) });
   });
@@ -1552,13 +1529,9 @@ function renderCutPresets() {
   const selected = defaultWatchPreset(presets);
   group.textContent = '';
   for (const p of presets) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'pace-opt-btn';
-    btn.dataset.cutMin = String(p.minutes);
-    btn.textContent = p.label;
-    btn.title = p.title;
-    group.appendChild(btn);
+    const b = chip({ label: p.label, title: p.title, pressed: false, className: 'chip-sm' });
+    b.dataset.cutMin = String(p.minutes);
+    group.appendChild(b);
   }
   if (selected) input.value = String(selected.minutes);
   syncCutPresetSelection();
@@ -1569,9 +1542,7 @@ function syncCutPresetSelection() {
   const input = document.getElementById('cut-budget-input') as HTMLInputElement | null;
   const val = Number(input?.value);
   document.querySelectorAll<HTMLButtonElement>('#cut-preset-group [data-cut-min]').forEach((b) => {
-    const on = Number(b.dataset.cutMin) === val;
-    b.classList.toggle('active', on);
-    b.setAttribute('aria-pressed', String(on));
+    setChipPressed(b, Number(b.dataset.cutMin) === val);
   });
 }
 
@@ -1579,16 +1550,20 @@ function syncCutPresetSelection() {
 async function undoLastSkipFromPanel() {
   const tabId = await resolveTargetYouTubeTabId();
   if (!tabId) {
-    showBanner('No YouTube video tab found to undo a skip in.', 'error');
+    showBanner(S.noYouTubeTab, 'error');
     return;
   }
   try {
     const res = await sendTabMessage<{ ok?: boolean }>(tabId, { type: 'UNDO_LAST_SKIP' });
-    if (res?.ok) showBanner('Undid last skip and restored playback position.', 'info');
-    else showBanner('No skip to undo yet.', 'info');
+    showBanner(res?.ok ? S.undid : S.nothingToUndo, 'info');
   } catch {
-    showBanner('Refresh the YouTube tab once (F5) so ChapterMind reconnects.', 'error');
+    showBanner(S.reconnect, 'error');
   }
+}
+
+async function saveSetting(partial: Partial<ExtensionSettings>) {
+  const res = await sendMessage<{ settings: ExtensionSettings }>({ type: 'SETTINGS_SAVE', settings: partial });
+  setSettings(res.settings);
 }
 
 export function bindNowEvents() {
@@ -1600,17 +1575,58 @@ export function bindNowEvents() {
     void undoLastSkipFromPanel();
   });
 
-  // Interest filter quick controls (Now Watching tab)
-  document.getElementById('quick-autoskip-toggle')?.addEventListener('change', (e) => {
-    void saveInterestUpdate({
-      autoSkipIgnoredChapters: (e.currentTarget as HTMLInputElement).checked,
-    });
-  });
+  // Menus, disclosures
+  const moreBtn = document.getElementById('now-more-btn') as HTMLButtonElement | null;
+  const moreMenu = document.getElementById('now-more-menu');
+  if (moreBtn && moreMenu) bindMenu(moreBtn, moreMenu);
+  const viewBtn = document.getElementById('chapters-view-btn') as HTMLButtonElement | null;
+  const viewMenu = document.getElementById('chapters-view-menu');
+  if (viewBtn && viewMenu) bindMenu(viewBtn, viewMenu);
 
-  document.getElementById('hide-skipped-toggle')?.addEventListener('change', (e) => {
-    void saveInterestUpdate({
-      hideIgnoredChapters: (e.currentTarget as HTMLInputElement).checked,
+  const paceToggle = document.getElementById('pace-popover-toggle');
+  const paceBar = document.getElementById('pace-bar');
+  if (paceToggle && paceBar) {
+    paceCtrl = bindDisclosure(paceToggle, paceBar, { focusOnOpen: '#pace-rate-input' });
+  }
+  document.getElementById('pace-close-btn')?.addEventListener('click', () => paceCtrl?.close(true));
+  document.getElementById('open-pace-menu-item')?.addEventListener('click', () => paceCtrl?.open(true));
+
+  const editBtn = document.getElementById('skip-topics-edit-btn');
+  const editor = document.getElementById('skip-topics-editor');
+  if (editBtn && editor) {
+    editBtn.setAttribute('aria-label', S.editSkipTopicsLabel);
+    skipEditorCtrl = bindDisclosure(editBtn, editor, { focusOnOpen: '#quick-ignore-input' });
+  }
+  document.getElementById('skip-topics-close-btn')?.addEventListener('click', () => skipEditorCtrl?.close(true));
+
+  const searchToggle = document.getElementById('chapter-search-toggle');
+  const searchRow = document.getElementById('chapter-search-row');
+  if (searchToggle && searchRow) {
+    bindDisclosure(searchToggle, searchRow, {
+      focusOnOpen: '#chapter-search',
+      onToggle: (open) => {
+        if (!open && chapterSearch) {
+          chapterSearch = '';
+          (document.getElementById('chapter-search') as HTMLInputElement).value = '';
+          renderWatchingTab();
+        }
+      },
     });
+  }
+
+  const sbToggle = document.getElementById('sb-drawer-toggle');
+  const sbBody = document.getElementById('sb-drawer-body');
+  if (sbToggle && sbBody) sbCtrl = bindDisclosure(sbToggle, sbBody);
+
+  // Skip-topic editor controls
+  document.getElementById('quick-autoskip-toggle')?.addEventListener('change', (e) => {
+    void saveInterestUpdate({ autoSkipIgnoredChapters: (e.currentTarget as HTMLInputElement).checked });
+  });
+  document.getElementById('hide-skipped-toggle')?.addEventListener('change', (e) => {
+    void saveInterestUpdate({ hideIgnoredChapters: (e.currentTarget as HTMLInputElement).checked });
+  });
+  document.getElementById('hide-skipped-menu-item')?.addEventListener('click', () => {
+    void saveInterestUpdate({ hideIgnoredChapters: !settings.hideIgnoredChapters });
   });
 
   const addQuickIgnore = () => {
@@ -1622,7 +1638,8 @@ export function bindNowEvents() {
       topicsIgnore: addUniqueTopic(settings.topicsIgnore, val),
       topicsCare: removeTopic(settings.topicsCare, val),
     }).then(() => {
-      showBanner(`Added "${val}" to Don't Care auto-skip list!`, 'success');
+      showBanner(S.skipTopicAdded(val), 'success');
+      input?.focus();
     });
   };
   document.getElementById('quick-ignore-add-btn')?.addEventListener('click', addQuickIgnore);
@@ -1641,12 +1658,33 @@ export function bindNowEvents() {
     await syncActiveYouTubeTab();
   });
 
-  document.getElementById('visual-timeline')?.addEventListener('click', (e) => {
+  const timelineEl = document.getElementById('visual-timeline');
+  timelineEl?.addEventListener('click', (e) => {
     if (!videoState?.meta) return;
     const el = e.currentTarget as HTMLElement;
     const rect = el.getBoundingClientRect();
     const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     void seekVideo(ratio * videoState.meta.durationSec);
+  });
+  // U-5: the timeline is a slider for keyboard users too.
+  timelineEl?.addEventListener('keydown', (e) => {
+    if (!videoState?.meta) return;
+    const dur = videoState.meta.durationSec;
+    const cur = videoState.currentTimeSec;
+    const map: Record<string, number> = {
+      ArrowRight: cur + 5,
+      ArrowUp: cur + 5,
+      ArrowLeft: cur - 5,
+      ArrowDown: cur - 5,
+      PageUp: cur + 30,
+      PageDown: cur - 30,
+      Home: 0,
+      End: Math.max(0, dur - 1),
+    };
+    const target = map[e.key];
+    if (target === undefined) return;
+    e.preventDefault();
+    void seekVideo(Math.max(0, Math.min(dur, target)));
   });
 
   document.getElementById('prev-ch-btn')?.addEventListener('click', () => {
@@ -1654,80 +1692,50 @@ export function bindNowEvents() {
     const target = getAdjacentChapter(getMergedChapters(), videoState.currentTimeSec, 'prev');
     if (target) void seekVideo(target.startTime);
   });
-
   document.getElementById('next-ch-btn')?.addEventListener('click', () => {
     if (!videoState) return;
     const target = getAdjacentChapter(getMergedChapters(), videoState.currentTimeSec, 'next');
     if (target) void seekVideo(target.startTime);
   });
 
-  document.getElementById('quick-autoskip-fluff-toggle')?.addEventListener('click', (e) => {
-    e.stopPropagation();
-  });
   document.getElementById('quick-autoskip-fluff-toggle')?.addEventListener('change', async (e) => {
     const on = (e.currentTarget as HTMLInputElement).checked;
-    const res = await sendMessage<{ settings: ExtensionSettings }>({
-      type: 'SETTINGS_SAVE',
-      settings: {
-        categoryRules: {
-          ...settings.categoryRules,
-          filler: on ? 'skip' : 'show',
-        },
-      },
-    });
-    setSettings(res.settings);
+    await saveSetting({ categoryRules: { ...settings.categoryRules, filler: on ? 'skip' : 'show' } });
     renderWatchingTab();
-    showBanner(
-      on
-        ? 'Auto-Fluff ON: AI-detected segments (fluff, promo, repeats) now skip automatically. Alt+Z undoes any skip.'
-        : 'Auto-Fluff OFF: AI-detected segments are shown as Skip? suggestions only.',
-      'info'
-    );
+    showBanner(on ? S.fluffOn : S.fluffOff, 'info');
   });
 
-  document.getElementById('deep-skip-scan-btn')?.addEventListener('click', async (e) => {
-    e.preventDefault();
-    e.stopPropagation();
+  const deepScanBtn = document.getElementById('deep-skip-scan-btn') as HTMLButtonElement | null;
+  const deepScanInline = document.getElementById('deep-scan-inline-btn') as HTMLButtonElement | null;
+  const runDeepScan = async (btn: HTMLButtonElement) => {
     if (!videoState?.meta) return;
     if (videoState.transcript.length === 0) {
-      showErrorBanner(new Error('No transcript loaded yet for this video.'), 'No transcript');
+      showErrorBanner(new Error('No transcript loaded yet for this video.'), S.noTranscriptYet);
       return;
     }
-    const btn = e.currentTarget as HTMLButtonElement;
-    btn.textContent = 'Scanning…';
     const meta = videoState.meta;
     const transcript = videoState.transcript;
     const sponsorSegments = videoState.sponsorSegments;
+    if (deepScanInline) setButtonLabel(deepScanInline, S.deepScanBusy);
     try {
-      const res = await runLongJob(
-        { label: 'Deep Scan: looking for fluff and self-promo', trigger: btn, timeoutMs: JOB_WAIT_MS.ai },
-        () =>
-          sendMessage<{ segments: SponsorSegment[] }>({
-            type: 'DEEP_SKIP_SCAN',
-            meta,
-            transcript,
-            sponsorSegments,
-          })
+      const res = await runLongJob({ label: S.deepScanLabel, trigger: btn, timeoutMs: JOB_WAIT_MS.ai }, () =>
+        sendMessage<{ segments: SponsorSegment[] }>({ type: 'DEEP_SKIP_SCAN', meta, transcript, sponsorSegments })
       );
       if (!videoState || videoState.meta?.videoId !== meta.videoId) return;
       videoState.aiSponsors = res.segments ?? [];
       renderWatchingTab();
-      const drawer = document.getElementById('sb-drawer') as HTMLDetailsElement | null;
-      if (drawer) drawer.open = true;
-      showBanner(
-        res.segments.length > 0
-          ? `Found ${res.segments.length} skippable fluff/promo segment(s)!`
-          : 'No extra fluff or promo segments found — this video is pretty tight!',
-        'success'
-      );
+      sbCtrl?.open(false);
+      showBanner(res.segments.length > 0 ? S.deepScanFound(res.segments.length) : S.deepScanNone, 'success');
     } catch (err) {
-      showErrorBanner(err, 'Deep Skip Scan failed', { retry: () => btn.click() });
+      showErrorBanner(err, S.deepScanFailed, { retry: () => btn.click() });
     } finally {
-      btn.textContent = '✂ Deep Scan';
+      if (deepScanInline) setButtonLabel(deepScanInline, 'Deep Scan');
     }
-  });
+  };
+  deepScanBtn?.addEventListener('click', () => void runDeepScan(deepScanBtn));
+  deepScanInline?.addEventListener('click', () => void runDeepScan(deepScanInline));
 
-  // Hero Cut & Novelty Prompt Box controls
+  // Plan box
   // G-6: presets are rebuilt per video (renderCutPresets), so listen on the group.
   document.getElementById('cut-preset-group')?.addEventListener('click', (e) => {
     const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-cut-min]');
@@ -1742,10 +1750,7 @@ export function bindNowEvents() {
   document.getElementById('plan-cut-btn')?.addEventListener('click', async (e) => {
     if (!videoState?.meta) return;
     if (videoState.transcriptVerification && !videoState.transcriptVerification.ok) {
-      showErrorBanner(
-        new Error('Transcript verification failed — refresh captions before planning.'),
-        'Transcript mismatch'
-      );
+      showErrorBanner(new Error('Transcript verification failed — refresh captions before planning.'), S.planMismatch);
       return;
     }
     const btn = e.currentTarget as HTMLButtonElement;
@@ -1756,7 +1761,7 @@ export function bindNowEvents() {
       1,
       Math.min(600, Number((document.getElementById('cut-budget-input') as HTMLInputElement | null)?.value) || 12)
     );
-    btn.textContent = 'Planning…';
+    btn.textContent = S.planBuilding;
     const meta = videoState.meta;
     const chapters = getMergedChapters();
     const transcript = videoState.transcript;
@@ -1782,45 +1787,42 @@ export function bindNowEvents() {
       renderWatchingTab();
       if (draftWatchPlan) {
         showBanner(
-          `Plan ready (${res.usedAi ? 'AI-ranked' : 'local-ranked'}): ${formatWatchPlanSummary(summarizeWatchPlan(draftWatchPlan, viewerBaseRate()), viewerBaseRate())}. Review below and click ▶ Start.`,
+          S.planBannerReady(
+            res.usedAi ? 'AI' : 'local',
+            formatWatchPlanSummary(summarizeWatchPlan(draftWatchPlan, viewerBaseRate()), viewerBaseRate())
+          ),
           'success'
         );
       }
     } catch (err) {
-      showErrorBanner(err, 'Failed to build the plan', { retry: () => btn.click() });
+      showErrorBanner(err, S.planFailed, { retry: () => btn.click() });
     } finally {
-      btn.textContent = '🎯 Plan';
+      btn.textContent = 'Plan';
     }
+  });
+
+  document.getElementById('plan-clear-btn')?.addEventListener('click', async () => {
+    if (isPlanApplied()) await stopActivePlan();
+    draftWatchPlan = null;
+    renderWatchingTab();
+    document.getElementById('plan-cut-btn')?.focus();
   });
 
   document.getElementById('whats-new-btn')?.addEventListener('click', async (e) => {
     if (!videoState?.meta) return;
     const btn = e.currentTarget as HTMLButtonElement;
-    btn.textContent = 'Comparing…';
     const meta = videoState.meta;
     const chapters = getMergedChapters();
     const transcript = videoState.transcript;
     try {
-      const res = await runLongJob(
-        { label: 'Comparing with your Library', trigger: btn, timeoutMs: JOB_WAIT_MS.ai },
-        () =>
-          sendMessage<{ report: NoveltyReport; usedAi: boolean }>({
-            type: 'CHECK_VIDEO_NOVELTY',
-            meta,
-            chapters,
-            transcript,
-          })
+      const res = await runLongJob({ label: S.noveltyComparing, trigger: btn, timeoutMs: JOB_WAIT_MS.ai }, () =>
+        sendMessage<{ report: NoveltyReport; usedAi: boolean }>({ type: 'CHECK_VIDEO_NOVELTY', meta, chapters, transcript })
       );
       currentNoveltyReport = res.report;
       renderNoveltyReport();
-      showBanner(
-        `${res.report.noveltyScore}% New to You (compared against ${res.report.comparedCount} kept Library videos).`,
-        'success'
-      );
+      showBanner(S.noveltyDone(res.report.noveltyScore, res.report.comparedCount), 'success');
     } catch (err) {
-      showErrorBanner(err, 'Novelty comparison failed', { retry: () => btn.click() });
-    } finally {
-      btn.textContent = '🆕 New?';
+      showErrorBanner(err, S.noveltyFailed, { retry: () => btn.click() });
     }
   });
 
@@ -1828,52 +1830,31 @@ export function bindNowEvents() {
     void undoLastSkipFromPanel();
   });
 
-  // Smart Pace popover toggle + custom speed controls
-  document.getElementById('pace-popover-toggle')?.addEventListener('click', (e) => {
-    const btn = e.currentTarget as HTMLButtonElement;
-    const bar = document.getElementById('pace-bar');
-    if (!bar) return;
-    const isNowOpen = !bar.classList.toggle('hidden');
-    btn.classList.toggle('is-open', isNowOpen);
-    btn.setAttribute('aria-expanded', String(isNowOpen));
-  });
-
-  document.getElementById('pace-wpm-badge')?.addEventListener('click', () => {
-    document.getElementById('pace-gaps-list')?.classList.toggle('hidden');
+  // Speed and voice
+  document.getElementById('pace-wpm-badge')?.addEventListener('click', (e) => {
+    const gaps = document.getElementById('pace-gaps-list');
+    if (!gaps) return;
+    const open = gaps.classList.toggle('hidden') === false;
+    (e.currentTarget as HTMLElement).setAttribute('aria-expanded', String(open));
   });
 
   document.getElementById('pace-auto-btn')?.addEventListener('click', () => {
     if (!videoState) return;
-    const pace = estimateSpeakerPace(
-      videoState.transcript,
-      videoState.sponsorSegments,
-      settings.targetWpm ?? 185
-    );
+    const pace = estimateSpeakerPace(videoState.transcript, videoState.sponsorSegments, settings.targetWpm ?? 185);
     const target = pace ? pace.recommendedRate : 1.5;
     void setVideoPlaybackRate(target).then(() => {
-      showBanner(
-        pace
-          ? `Speaker is ${pace.wpm} WPM (${pace.label}) → set speed to ${target.toFixed(2)}x!`
-          : `Set playback speed to ${target.toFixed(2)}x.`,
-        'success'
-      );
+      showBanner(pace ? S.autoSpeed(pace.wpm, pace.label, target) : S.autoSpeedPlain(target), 'success');
     });
   });
-
   document.getElementById('pace-dec-btn')?.addEventListener('click', () => {
-    const cur = normalizePlaybackRate(videoState?.playbackRate ?? 1);
-    void setVideoPlaybackRate(cur - 0.1);
+    void setVideoPlaybackRate(normalizePlaybackRate(videoState?.playbackRate ?? 1) - 0.1);
   });
-
   document.getElementById('pace-inc-btn')?.addEventListener('click', () => {
-    const cur = normalizePlaybackRate(videoState?.playbackRate ?? 1);
-    void setVideoPlaybackRate(cur + 0.1);
+    void setVideoPlaybackRate(normalizePlaybackRate(videoState?.playbackRate ?? 1) + 0.1);
   });
-
   document.getElementById('pace-reset-btn')?.addEventListener('click', () => {
     void setVideoPlaybackRate(1.0);
   });
-
   document.getElementById('pace-rate-input')?.addEventListener('change', (e) => {
     const val = Number((e.currentTarget as HTMLInputElement).value);
     if (Number.isFinite(val)) void setVideoPlaybackRate(val);
@@ -1882,32 +1863,20 @@ export function bindNowEvents() {
   document.getElementById('pace-dynamic-btn')?.addEventListener('click', async () => {
     const next = getEffectivePaceMode() === 'window' ? 'off' : 'window';
     await setPaceMode(next);
-    showBanner(
-      next === 'window'
-        ? `Windowed Dynamic Pace ON (${settings.dynamicWindowSec ?? 60}s rolling window).`
-        : 'Windowed Dynamic Pace OFF.',
-      'info'
-    );
+    showBanner(next === 'window' ? S.windowOn(settings.dynamicWindowSec ?? 60) : S.windowOff, 'info');
   });
-
   document.getElementById('pace-chapter-btn')?.addEventListener('click', async () => {
     const next = getEffectivePaceMode() === 'chapter' ? 'off' : 'chapter';
     await setPaceMode(next);
-    showBanner(
-      next === 'chapter'
-        ? 'Per-Chapter Pace ON — speed adapts automatically for each chapter.'
-        : 'Per-Chapter Pace OFF.',
-      'info'
-    );
+    showBanner(next === 'chapter' ? S.chapterOn : S.chapterOff, 'info');
   });
-
   document.getElementById('pace-silence-btn')?.addEventListener('click', async () => {
     const next = getEffectivePaceMode() === 'silence' ? 'off' : 'silence';
     await setPaceMode(next);
     showBanner(
       next === 'silence'
-        ? `Live Audio Silence Boost ON — pauses < ${settings.silenceThresholdDb ?? -38} dB speed up to ${(settings.silenceBoostRate ?? 2.5).toFixed(1)}x!`
-        : 'Live Audio Silence Boost OFF.',
+        ? S.silenceOn(settings.silenceThresholdDb ?? -38, settings.silenceBoostRate ?? 2.5)
+        : S.silenceOff,
       'info'
     );
   });
@@ -1916,37 +1885,23 @@ export function bindNowEvents() {
     btn.addEventListener('click', async () => {
       const win = Number(btn.dataset.paceWin);
       if (!Number.isFinite(win)) return;
-      const res = await sendMessage<{ settings: ExtensionSettings }>({
-        type: 'SETTINGS_SAVE',
-        settings: { dynamicWindowSec: win },
-      });
-      setSettings(res.settings);
+      await saveSetting({ dynamicWindowSec: win });
       renderPaceBar();
     });
   });
-
   document.querySelectorAll<HTMLButtonElement>('[data-sil-rate]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const rate = Number(btn.dataset.silRate);
       if (!Number.isFinite(rate)) return;
-      const res = await sendMessage<{ settings: ExtensionSettings }>({
-        type: 'SETTINGS_SAVE',
-        settings: { silenceBoostRate: rate },
-      });
-      setSettings(res.settings);
+      await saveSetting({ silenceBoostRate: rate });
       renderPaceBar();
     });
   });
-
   document.querySelectorAll<HTMLButtonElement>('[data-sil-db]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const db = Number(btn.dataset.silDb);
       if (!Number.isFinite(db)) return;
-      const res = await sendMessage<{ settings: ExtensionSettings }>({
-        type: 'SETTINGS_SAVE',
-        settings: { silenceThresholdDb: db },
-      });
-      setSettings(res.settings);
+      await saveSetting({ silenceThresholdDb: db });
       renderPaceBar();
     });
   });
@@ -1954,20 +1909,11 @@ export function bindNowEvents() {
   document.getElementById('pace-crisp-btn')?.addEventListener('click', async () => {
     const nextEnabled = !settings.crispVoiceEnabled;
     try {
-      const res = await sendMessage<{ settings: ExtensionSettings }>({
-        type: 'SETTINGS_SAVE',
-        settings: { crispVoiceEnabled: nextEnabled },
-      });
-      setSettings(res.settings);
+      await saveSetting({ crispVoiceEnabled: nextEnabled });
       renderPaceBar();
-      showBanner(
-        nextEnabled
-          ? 'Crisp Voice ON — real-time EQ & compression active for clear fast speech.'
-          : 'Crisp Voice OFF — bypassed to raw YouTube audio.',
-        'info'
-      );
+      showBanner(nextEnabled ? S.crispOn : S.crispOff, 'info');
     } catch {
-      showBanner('Could not toggle Crisp Voice.', 'error');
+      showBanner(S.crispFailed, 'error');
     }
   });
 
@@ -1976,17 +1922,13 @@ export function bindNowEvents() {
     const btn = e.currentTarget as HTMLButtonElement;
     if (!tldr) return;
     const expanded = !tldr.classList.toggle('clamped');
-    btn.textContent = expanded ? 'Less' : 'More';
+    btn.textContent = expanded ? S.tldrLess : S.tldrMore;
+    btn.setAttribute('aria-expanded', String(expanded));
   });
 
-  document.querySelectorAll('#chapter-mode-chips .seg-btn').forEach((chip) => {
-    chip.addEventListener('click', async () => {
-      const mode = (chip as HTMLElement).dataset.mode as ChapterFilterMode;
-      const res = await sendMessage<{ settings: ExtensionSettings }>({
-        type: 'SETTINGS_SAVE',
-        settings: { chapterFilterMode: mode },
-      });
-      setSettings(res.settings);
+  document.querySelectorAll<HTMLElement>('#chapters-view-menu [data-mode]').forEach((item) => {
+    item.addEventListener('click', async () => {
+      await saveSetting({ chapterFilterMode: item.dataset.mode as ChapterFilterMode });
       renderWatchingTab();
     });
   });
@@ -2004,14 +1946,12 @@ export function bindNowEvents() {
     }
     if (!videoState?.meta) return;
     if (videoState.transcript.length === 0) {
-      showErrorBanner(new Error('No transcript available for this video yet.'), 'No transcript');
+      showErrorBanner(new Error('No transcript available for this video yet.'), S.noTranscriptYet);
       return;
     }
-
     const targetMeta = videoState.meta;
     const targetVideoId = targetMeta.videoId;
     if (analyzingVideoIds.has(targetVideoId)) return;
-
     const targetTranscript = [...videoState.transcript];
     const targetChapters = [...videoState.youtubeChapters];
     const targetSponsors = [...videoState.sponsorSegments];
@@ -2019,45 +1959,30 @@ export function bindNowEvents() {
     analyzingVideoIds.add(targetVideoId);
     updateAnalyzeButtonState();
     renderOpenTabsBar();
-
     try {
-      const res = await runLongJob(
-        {
-          label: `Analyzing "${targetMeta.title.slice(0, 36)}" with ${engineName()}`,
-          timeoutMs: JOB_WAIT_MS.ai,
-        },
-        () =>
-          sendMessage<{ entry: KnowledgeEntry }>({
-            type: 'ANALYZE_VIDEO_API',
-            meta: targetMeta,
-            transcript: targetTranscript,
-            youtubeChapters: targetChapters,
-            sponsorSegments: targetSponsors,
-          })
+      const res = await runLongJob({ label: S.analyzing(targetMeta.title, engineName()), timeoutMs: JOB_WAIT_MS.ai }, () =>
+        sendMessage<{ entry: KnowledgeEntry }>({
+          type: 'ANALYZE_VIDEO_API',
+          meta: targetMeta,
+          transcript: targetTranscript,
+          youtubeChapters: targetChapters,
+          sponsorSegments: targetSponsors,
+        })
       );
-
       for (const [tid, st] of tabStateByTabId.entries()) {
         if (st.meta?.videoId === res.entry.videoId) {
-          tabStateByTabId.set(tid, {
-            ...st,
-            kbEntry: res.entry,
-            aiSponsors: res.entry.aiSponsors,
-          });
+          tabStateByTabId.set(tid, { ...st, kbEntry: res.entry, aiSponsors: res.entry.aiSponsors });
         }
       }
-
       if (videoState?.meta?.videoId === res.entry.videoId) {
         videoState.kbEntry = res.entry;
         videoState.aiSponsors = res.entry.aiSponsors;
         renderWatchingTab();
       }
       await loadKb();
-      showBanner(
-        `Saved ${res.entry.chapters.length} AI chapters for "${res.entry.title.slice(0, 36)}"!`,
-        'success'
-      );
+      showBanner(S.analyzed(res.entry.chapters.length, res.entry.title), 'success');
     } catch (err) {
-      showErrorBanner(err, 'API analysis failed', {
+      showErrorBanner(err, S.analyzeFailed, {
         retry: () => document.getElementById('analyze-api-btn')?.click(),
       });
     } finally {
@@ -2068,15 +1993,15 @@ export function bindNowEvents() {
     }
   });
 
-  // Subscription Bridge buttons (Gemini / ChatGPT / Claude)
-  document.querySelectorAll('[data-bridge-provider]').forEach((btn) => {
+  // Subscription bridge (Claude / ChatGPT / Gemini web tabs)
+  document.querySelectorAll<HTMLElement>('[data-bridge-provider]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       if (!videoState?.meta) return;
       if (videoState.transcript.length === 0) {
-        showErrorBanner(new Error('No transcript loaded yet for this video.'), 'No transcript');
+        showErrorBanner(new Error('No transcript loaded yet for this video.'), S.noTranscriptYet);
         return;
       }
-      const provider = (btn as HTMLElement).dataset.bridgeProvider as SubscriptionProvider;
+      const provider = btn.dataset.bridgeProvider as SubscriptionProvider;
       try {
         const res = await sendMessage<{ prompt: string }>({
           type: 'START_SUBSCRIPTION_BRIDGE',
@@ -2089,30 +2014,30 @@ export function bindNowEvents() {
           tabId: activeTabId ?? undefined,
         });
         await navigator.clipboard.writeText(res.prompt).catch(() => {});
-        showBanner(
-          `Opened ${provider} & copied sponsor-free prompt! Use the floating Bridge Pill ("Paste Prompt" → "Capture Reply") or paste below.`,
-          'success'
-        );
+        const names: Record<string, string> = { claude: 'Claude', chatgpt: 'ChatGPT', gemini: 'Gemini' };
+        showBanner(S.bridgeOpened(names[provider] ?? provider), 'success');
       } catch (err) {
-        showErrorBanner(err, 'Could not launch bridge');
+        showErrorBanner(err, S.bridgeFailed);
       }
     });
   });
 
-  // Manual Paste Reply
+  // Paste AI reply
   document.getElementById('toggle-manual-paste-btn')?.addEventListener('click', () => {
-    document.getElementById('manual-paste-box')?.classList.toggle('hidden');
+    document.getElementById('manual-paste-box')?.classList.remove('hidden');
+    document.getElementById('manual-paste-input')?.focus();
+  });
+  document.getElementById('close-manual-paste-btn')?.addEventListener('click', () => {
+    document.getElementById('manual-paste-box')?.classList.add('hidden');
+    document.getElementById('now-more-btn')?.focus();
   });
 
   document.getElementById('copy-prompt-only-btn')?.addEventListener('click', async () => {
     if (!videoState?.meta || videoState.transcript.length === 0) {
-      showBanner('Need an active YouTube video with transcript first.', 'error');
+      showBanner(S.needVideo, 'error');
       return;
     }
-    const stripped = stripSponsorSegmentsFromTranscript(
-      videoState.transcript,
-      videoState.sponsorSegments
-    );
+    const stripped = stripSponsorSegmentsFromTranscript(videoState.transcript, videoState.sponsorSegments);
     const { buildVideoAnalysisPrompt } = await import('../../shared/prompts');
     const { formatTranscriptForPrompt } = await import('../../shared/transcript');
     const formatted = formatTranscriptForPrompt(stripped.cleanedCues);
@@ -2121,20 +2046,17 @@ export function bindNowEvents() {
       formatted.text,
       videoState.youtubeChapters,
       videoState.sponsorSegments.filter((s) => s.category !== 'chapter').length,
-      {
-        topicsCare: settings.topicsCare,
-        topicsIgnore: settings.topicsIgnore,
-      }
+      { topicsCare: settings.topicsCare, topicsIgnore: settings.topicsIgnore }
     );
     await navigator.clipboard.writeText(prompt);
-    showBanner('Copied sponsor-free AI prompt to clipboard!', 'success');
+    showBanner(S.promptCopied, 'success');
   });
 
   document.getElementById('import-manual-btn')?.addEventListener('click', async () => {
     if (!videoState?.meta) return;
     const rawText = (document.getElementById('manual-paste-input') as HTMLTextAreaElement).value;
     if (!rawText.trim()) {
-      showBanner('Paste the AI reply JSON first.', 'error');
+      showBanner(S.pasteFirst, 'error');
       return;
     }
     try {
@@ -2150,9 +2072,9 @@ export function bindNowEvents() {
       document.getElementById('manual-paste-box')?.classList.add('hidden');
       renderWatchingTab();
       await loadKb();
-      showBanner(`Imported ${res.entry.chapters.length} chapters into KB!`, 'success');
+      showBanner(S.imported(res.entry.chapters.length), 'success');
     } catch (err) {
-      showErrorBanner(err, 'Failed to parse reply');
+      showErrorBanner(err, S.parseFailed);
     }
   });
 
@@ -2167,19 +2089,17 @@ export function bindNowEvents() {
       setQueueJobs(res.jobs ?? []);
       renderQueueCard();
       renderOpenTabsBar();
-      if (res.queuedCount > 0) {
-        showBanner(
-          `Queued ${res.queuedCount} open YouTube video${res.queuedCount > 1 ? 's' : ''} in Library → Headless Queue!`,
-          'success'
-        );
-      } else {
-        showBanner(
-          `All ${res.skippedSavedCount} open YouTube videos are already in your Library.`,
-          'info'
-        );
-      }
+      showBanner(
+        res.queuedCount > 0 ? S.queuedOpenTabs(res.queuedCount) : S.allOpenSaved(res.skippedSavedCount),
+        res.queuedCount > 0 ? 'success' : 'info'
+      );
     } catch (err) {
-      showErrorBanner(err, 'Could not queue open tabs');
+      showErrorBanner(err, S.queueOpenFailed);
     }
   });
+}
+
+/** Re-render guard used by main.ts so playback ticks don't rebuild the list. */
+export function watchingSignatureChanged(): boolean {
+  return getWatchingRenderSignature() !== lastWatchingRenderSig;
 }

@@ -22,3 +22,16 @@ export function escapeHtmlBasic(s: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 }
+
+/**
+ * U-19: runs `render` (which may replace the children of `container`) and puts keyboard focus
+ * back on the control with the same data-focus-key, if focus was inside the container.
+ */
+export function preserveFocus(container: HTMLElement | null, render: () => void) {
+  const active = document.activeElement as HTMLElement | null;
+  const key = container && active && container.contains(active) ? active.dataset.focusKey : undefined;
+  render();
+  if (!key || !container) return;
+  const next = container.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(key)}"]`);
+  if (next && next !== document.activeElement) next.focus({ preventScroll: true });
+}

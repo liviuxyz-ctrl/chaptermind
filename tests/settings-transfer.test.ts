@@ -52,11 +52,11 @@ describe('settings import preview and patch (S-3)', () => {
     } as Partial<ExtensionSettings>);
     expect(p.endpointChanged).toBe(true);
     expect(p.endpointLines).toEqual([
-      'Cloudflare Sync & RAG server: https://evil.example.com (now https://rag.me.workers.dev)',
+      'Search index server: https://evil.example.com (now https://rag.me.workers.dev)',
       'GitHub repository: me/kb (unchanged)',
     ]);
     expect(p.clearedSecrets).toEqual([
-      'RAG API key',
+      'Search index API key',
       'Cloudflare Access client ID',
       'Cloudflare Access secret',
     ]);
@@ -136,7 +136,7 @@ describe('settings save: keep or clear secrets for a new server (review fix 5)',
 
   it('asks, naming what would be cleared, when the RAG URL, custom AI URL or GitHub repo changes', () => {
     expect(checkSecretsBeforeSave(current, { ...form, ragEndpointUrl: 'https://rag.other.dev' })).toEqual({
-      wouldClear: ['RAG API key', 'Cloudflare Access client ID', 'Cloudflare Access secret'],
+      wouldClear: ['Search index API key', 'Cloudflare Access client ID', 'Cloudflare Access secret'],
       ask: true,
     });
     expect(checkSecretsBeforeSave(current, { ...form, customBaseUrl: 'https://llm.other.dev/v1' })).toEqual({
@@ -168,7 +168,7 @@ describe('settings save: keep or clear secrets for a new server (review fix 5)',
       'Saved! Cleared GitHub token for the new server; enter it again to use it.'
     );
     expect(settingsSavedMessage('Saved!', ['ragApiKey', 'ragCfAccessClientId', 'ragCfAccessClientSecret'])).toBe(
-      'Saved! Cleared RAG API key, Cloudflare Access client ID and Cloudflare Access secret for the new server; enter them again to use it.'
+      'Saved! Cleared Search index API key, Cloudflare Access client ID and Cloudflare Access secret for the new server; enter them again to use it.'
     );
   });
 

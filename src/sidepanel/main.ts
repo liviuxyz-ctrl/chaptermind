@@ -37,7 +37,9 @@ import {
   renderWatchingTab,
   bindNowEvents,
 } from './tabs/now';
-import { renderTranscriptTab, bindTranscriptEvents } from './tabs/transcript';
+import { renderTranscriptTab, bindTranscriptEvents, updateTranscriptPlayback } from './tabs/transcript';
+import { initTheme } from './theme';
+import { hydrateIcons } from './icons';
 import {
   renderKbAnswer,
   loadKb,
@@ -87,6 +89,7 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, sender) => {
     const nextSig = getWatchingRenderSignature();
     if (nextSig === lastWatchingRenderSig) {
       updateWatchingPlaybackOnly();
+      updateTranscriptPlayback();
     } else {
       renderWatchingTab();
       renderTranscriptTab();
@@ -140,7 +143,7 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, sender) => {
     }
     void loadKb();
     showBanner(
-      `Captured ${msg.entry.chapters.length} chapters from AI subscription & saved to KB!`,
+      `Captured ${msg.entry.chapters.length} chapters from your AI subscription and saved them to the Library.`,
       'success'
     );
   } else if (msg.type === 'OPENROUTER_USAGE_UPDATED') {
@@ -150,7 +153,7 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, sender) => {
     if (ansBox) {
       renderKbAnswer(ansBox, msg.answer, msg.entries ?? []);
     }
-    showBanner('Captured answer from your AI subscription!', 'success');
+    showBanner('Captured the answer from your AI subscription.', 'success');
   } else if (msg.type === 'QUEUE_UPDATED') {
     setQueueJobs(msg.jobs);
     renderQueueCard();
@@ -181,7 +184,11 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   }
 });
 
+// Theme first so the panel never flashes the wrong palette.
+initTheme();
+
 async function init() {
+  hydrateIcons(document);
   const app = document.getElementById('app');
   if (app) observeGlyphButtons(app);
   bindEvents();
