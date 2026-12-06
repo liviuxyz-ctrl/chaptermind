@@ -29,7 +29,7 @@ npx wrangler secret put RAG_API_KEY
 npm run deploy
 ```
 
-Then open **ChapterMind → Settings → Semantic RAG (Cloudflare / Remote)**, paste your Worker URL (`https://chaptermind-rag.<your-subdomain>.workers.dev`) and `RAG_API_KEY`, click **Test RAG**, and hit **Index Library**.
+Then open **ChapterMind → Settings → Search index**, paste your Worker URL (`https://chaptermind-rag.<your-subdomain>.workers.dev`) and `RAG_API_KEY`, click **Test**, and hit **Index Library**.
 
 ## Zero-Click GitHub Action (Auto-Sync on Push)
 Copy [`kb-repo-sync.yml`](kb-repo-sync.yml) into `.github/workflows/sync-rag.yml` inside your GitHub Knowledge Base repo and add `RAG_ENDPOINT_URL` + `RAG_API_KEY` as repo secrets. Every push (including Obsidian edits) automatically updates your D1 index.
@@ -78,6 +78,7 @@ The schema lives in numbered files under [`migrations/`](migrations/), configure
 |---|---|
 | `0001_init.sql` | The original schema (what `schema.sql` used to create). |
 | `0002_chunk_seq_embed_key_fts_triggers.sql` | Rebuilds `chunks` with a stable `seq INTEGER PRIMARY KEY` and an `embed_key` column; replaces `chunks_fts` with a contentless FTS5 table keyed by `seq` and kept in sync by triggers; repopulates it from `chunks`. Existing chunks are kept. |
+| `0003_ai_usage_daily.sql` | Adds `ai_usage_daily` (UTC day, call count), the per-day counter of Workers AI calls shown in the extension's Limits tab. |
 
 Commands (run from `cloudflare-rag/`):
 
