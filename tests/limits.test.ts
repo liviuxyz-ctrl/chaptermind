@@ -221,7 +221,7 @@ describe('Cloudflare Worker GET /limits', () => {
   describe('measured Cloudflare usage (Worker with an analytics token)', () => {
     const usage = (extra: Record<string, unknown>) => ({
       ...reply,
-      cloudflareUsage: { configured: true, available: true, day: '2026-12-06', plan: 'unknown', measuredAt: now - 5_000, workerRequests: 1_234, d1RowsRead: 812_345, d1RowsWritten: 4_321, neurons: null, ...extra },
+      cloudflareUsage: { configured: true, available: true, day: '2026-12-06', plan: 'unknown', measuredAt: now - 5_000, workerRequests: 1_234, d1RowsRead: 812_345, d1RowsWritten: 4_321, neuronsAvailable: true, neurons: 8_340, ...extra },
     });
     const rowsOf = (extra: Record<string, unknown> = {}) => Object.fromEntries(workerLimitRows(usage(extra), now).map((r) => [r.id, r]));
 
@@ -233,9 +233,8 @@ describe('Cloudflare Worker GET /limits', () => {
       expect(byId['cf-d1-rows-written']).toMatchObject({ used: 4_321, limit: 100_000, state: 'ok' });
       expect(byId['cf-d1-rows']).toBeUndefined();
       expect(formatUsage(byId['cf-requests']!)).toBe('1,234 / 100,000');
-      // This Worker does not report neurons: the row stays not reported and says why.
-      expect(byId['cf-ai-neurons']).toMatchObject({ state: 'not-measured', used: null });
-      expect(byId['cf-ai-neurons']!.note).toMatch(/documents no analytics dataset/);
+      expect(byId['cf-ai-neurons']).toMatchObject({ used: 8_340, limit: 10_000, state: 'close', resetText: 'Daily at 00:00 UTC' });
+      expect(byId['cf-ai-neurons']!.note).toContain('compared with the Free allowance of 10,000 neurons per day');
       expect(byId['cf-ai-calls']).toMatchObject({ used: 37, state: 'info' });
     });
 
@@ -258,9 +257,45 @@ describe('Cloudflare Worker GET /limits', () => {
       expect(byId['cf-requests']).toMatchObject({ state: 'not-measured', used: null });
     });
 
+    it('marks only the neurons row unavailable when the neurons request failed', () => {
+      const rows = workerLimitRows(usage({ neuronsAvailable: false, neurons: null, neuronsError: 'Cloudflare analytics answered HTTP 400' }), now);
+      const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
+      expect(byId['cf-ai-neurons']).toMatchObject({ state: 'error', label: 'Analytics unavailable', used: null });
+      expect(byId['cf-ai-neurons']!.note).toContain(`${CF_ANALYTICS_UNAVAILABLE} (Cloudflare analytics answered HTTP 400).`);
+      expect(byId['cf-requests']).toMatchObject({ state: 'ok', used: 1_234 });
+      expect(byId['cf-d1-rows-read']).toMatchObject({ state: 'ok', used: 812_345 });
+      expect(byId['cf-d1-rows-written']).toMatchObject({ state: 'ok', used: 4_321 });
+    });
+
+    it('keeps the neurons meter when the requests / D1 request failed', () => {
+      const rows = workerLimitRows(
+        usage({ available: false, error: 'Cloudflare analytics answered HTTP 403', workerRequests: null, d1RowsRead: null, d1RowsWritten: null }),
+        now
+      );
+      const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
+      expect(byId['cf-ai-neurons']).toMatchObject({ state: 'close', used: 8_340 });
+      for (const id of ['cf-requests', 'cf-d1-rows']) {
+        expect(byId[id]).toMatchObject({ state: 'error', label: 'Analytics unavailable' });
+        expect(byId[id]!.note).toContain('(Cloudflare analytics answered HTTP 403).');
+      }
+      expect(byId['cf-d1-rows-read']).toBeUndefined();
+    });
+
     it('marks the three rows unavailable, with the sanitized reason, when analytics failed', () => {
       const rows = workerLimitRows(
-        { ...reply, cloudflareUsage: { configured: true, available: false, day: '2026-12-06', measuredAt: now, error: 'Cloudflare analytics answered HTTP 429' } },
+        {
+          ...reply,
+          cloudflareUsage: {
+            configured: true,
+            available: false,
+            day: '2026-12-06',
+            measuredAt: now,
+            error: 'Cloudflare analytics answered HTTP 429',
+            neuronsAvailable: false,
+            neurons: null,
+            neuronsError: 'Cloudflare analytics answered HTTP 429',
+          },
+        },
         now
       );
       const down = rows.filter((r) => r.label === 'Analytics unavailable');

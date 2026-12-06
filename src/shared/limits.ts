@@ -357,9 +357,12 @@ export interface WorkerCloudflareUsage {
   workerRequests?: number | null;
   d1RowsRead?: number | null;
   d1RowsWritten?: number | null;
-  neurons?: number | null;
-  /** Sanitized by the Worker: an HTTP status or a fixed phrase. */
+  /** Sanitized by the Worker (an HTTP status or a fixed phrase); set when the requests / D1 query failed. */
   error?: string;
+  /** Neurons come from a separate request, so they can fail (or succeed) on their own. */
+  neuronsAvailable?: boolean;
+  neurons?: number | null;
+  neuronsError?: string;
 }
 
 export const WORKER_NOT_REPORTED = 'Cloudflare does not report this to the Worker.';
@@ -371,8 +374,8 @@ export const CF_ANALYTICS_UNAVAILABLE = 'Cloudflare analytics unavailable';
 const usageNumber = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
 
 /** The Worker's error phrase, kept short and plain (it is already sanitized there). */
-function usageError(u: WorkerCloudflareUsage): string {
-  const raw = typeof u.error === 'string' ? u.error.replace(/\s+/g, ' ').trim().slice(0, 160) : '';
+function usageError(error: unknown): string {
+  const raw = typeof error === 'string' ? error.replace(/\s+/g, ' ').trim().slice(0, 160) : '';
   return raw ? `${CF_ANALYTICS_UNAVAILABLE} (${raw.replace(/\.$/, '')}).` : `${CF_ANALYTICS_UNAVAILABLE}.`;
 }
 
@@ -410,24 +413,26 @@ function cloudflareUsageRows(reply: WorkerLimitsReply, now: number): LimitRow[] 
   }
 
   const measuredAt = usageNumber(usage.measuredAt) ?? now;
-  if (!usage.available) {
-    const note = `${usageError(usage)} The other rows are not affected; open the tab again in a minute to retry.`;
-    const down = (base: typeof neuronsBase | typeof requestsBase | typeof d1Both): LimitRow =>
-      makeRow({ ...base, state: 'error', label: 'Analytics unavailable', measuredAt, note });
-    return [down(neuronsBase), down(requestsBase), down(d1Both)];
-  }
+  const down = (base: typeof neuronsBase | typeof requestsBase | typeof d1Both, error: unknown): LimitRow =>
+    makeRow({
+      ...base,
+      state: 'error',
+      label: 'Analytics unavailable',
+      measuredAt,
+      note: `${usageError(error)} The other rows are not affected; open the tab again in a minute to retry.`,
+    });
 
   const rows: LimitRow[] = [];
   const neurons = usageNumber(usage.neurons);
   rows.push(
     neurons !== null
       ? makeRow({ ...neuronsBase, used: neurons, limit: WORKERS_AI_FREE_NEURONS_PER_DAY, measuredAt, note: `Whole account, today (UTC). ${allowanceNote(usage, freeNeurons)}` })
-      : notMeasuredRow({
-          ...neuronsBase,
-          measuredAt,
-          why: `Cloudflare documents no analytics dataset for Workers AI neurons, so the Worker does not report them. The free allowance is ${freeNeurons}; see the Cloudflare dashboard.`,
-        })
+      : down(neuronsBase, usage.neuronsError ?? (usage.available ? undefined : usage.error))
   );
+  if (!usage.available) {
+    rows.push(down(requestsBase, usage.error), down(d1Both, usage.error));
+    return rows;
+  }
   const requests = usageNumber(usage.workerRequests);
   rows.push(
     requests !== null
@@ -502,7 +507,7 @@ export function workerLimitRows(reply: WorkerLimitsReply, now = Date.now()): Lim
         measuredAt,
         ...daily,
         note:
-          usageNumber(reply.cloudflareUsage?.neurons) !== null
+          reply.cloudflareUsage?.configured
             ? 'Embedding calls made by this Worker today (UTC). Neurons used by the whole account are in "Workers AI neurons today".'
             : `Embedding calls made by this Worker today (UTC). The free allowance is ${WORKERS_AI_FREE_NEURONS_PER_DAY.toLocaleString('en-US')} neurons per day, but Workers AI does not report neurons used to the Worker, so how close you are cannot be shown here. See the Cloudflare dashboard.`,
         docUrl: WORKERS_AI_PRICING_DOC,
