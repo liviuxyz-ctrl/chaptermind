@@ -1,0 +1,190 @@
+/* F3 digest + F5 clip collections. Uses the panel's CSS variables when present, with fallbacks. */
+
+.cm-digest,
+.cm-clips {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--text, #e5e7eb);
+}
+
+.cm-digest__toolbar,
+.cm-clips__create,
+.cm-clips__rename,
+.cm-clips__actions,
+.cm-clips__item-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.cm-digest__label,
+.cm-clips__label {
+  font-weight: 600;
+}
+
+.cm-digest__period,
+.cm-clips__input {
+  min-height: 28px;
+  padding: 2px 8px;
+  border: 1px solid var(--border, #374151);
+  border-radius: 6px;
+  background: var(--surface, #111827);
+  color: inherit;
+}
+
+.cm-clips__input {
+  flex: 1 1 140px;
+}
+
+.cm-digest__btn,
+.cm-clips__btn,
+.cm-digest__ts,
+.cm-digest__title,
+.cm-clips__open {
+  min-height: 28px;
+  padding: 2px 10px;
+  border: 1px solid var(--border, #374151);
+  border-radius: 6px;
+  background: var(--surface-2, #1f2937);
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+
+.cm-digest__btn:disabled,
+.cm-clips__btn:disabled,
+.cm-clips__open:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.cm-digest__btn:focus-visible,
+.cm-clips__btn:focus-visible,
+.cm-digest__ts:focus-visible,
+.cm-digest__title:focus-visible,
+.cm-clips__open:focus-visible,
+.cm-digest__period:focus-visible,
+.cm-clips__input:focus-visible {
+  outline: 2px solid var(--accent, #10b981);
+  outline-offset: 1px;
+}
+
+.cm-clips__btn--primary {
+  background: var(--accent, #10b981);
+  border-color: var(--accent, #10b981);
+  color: #04130d;
+}
+
+.cm-clips__btn--danger {
+  border-color: var(--danger, #ef4444);
+  color: var(--danger, #f87171);
+}
+
+.cm-digest__status,
+.cm-clips__status {
+  min-height: 1em;
+  margin: 0;
+  color: var(--muted, #9ca3af);
+}
+
+.cm-digest__summary {
+  margin: 0;
+  font-weight: 600;
+}
+
+.cm-digest__empty,
+.cm-clips__empty {
+  color: var(--muted, #9ca3af);
+  list-style: none;
+}
+
+.cm-digest__group {
+  border-top: 1px solid var(--border, #374151);
+  padding-top: 8px;
+}
+
+.cm-digest__category,
+.cm-clips__name {
+  margin: 0 0 6px;
+  font-size: 14px;
+}
+
+.cm-digest__entries,
+.cm-clips__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cm-digest__title,
+.cm-clips__open {
+  border: none;
+  background: none;
+  padding: 0;
+  text-align: left;
+  font-weight: 600;
+  color: var(--link, #93c5fd);
+}
+
+.cm-digest__channel {
+  margin-left: 6px;
+  color: var(--muted, #9ca3af);
+}
+
+.cm-digest__tldr,
+.cm-clips__note {
+  margin: 4px 0;
+  color: var(--text-2, #d1d5db);
+}
+
+.cm-digest__takeaways,
+.cm-digest__entities,
+.cm-digest__updates {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+.cm-digest__ts {
+  min-height: 22px;
+  padding: 0 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cm-clips__collection {
+  border: 1px solid var(--border, #374151);
+  border-radius: 8px;
+  padding: 8px;
+}
+
+.cm-clips__header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cm-clips__count {
+  color: var(--muted, #9ca3af);
+}
+
+.cm-clips__items {
+  margin: 8px 0 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cm-clips__item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}

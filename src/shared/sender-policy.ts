@@ -58,6 +58,7 @@ export const BROADCAST_ONLY: ReadonlySet<MessageType> = new Set<MessageType>([
   'LOGS_UPDATED',
   'OPENROUTER_USAGE_UPDATED',
   'PROTECTED_SPANS_UPDATED',
+  'CLIP_COLLECTIONS_UPDATED',
 ]);
 
 const YOUTUBE_ORIGINS = new Set(['https://www.youtube.com']);

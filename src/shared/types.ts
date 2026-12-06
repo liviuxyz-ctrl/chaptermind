@@ -557,7 +557,25 @@ export type RuntimeMessage =
   | { type: 'QUEUE_UPDATED'; jobs: QueueJob[]; kbVideoIds?: string[] }
   | { type: 'LOGS_UPDATED'; logs: ActivityLogEntry[] }
   | { type: 'OPENROUTER_USAGE_UPDATED' }
-  | { type: 'PROTECTED_SPANS_UPDATED'; videoId: string; spans: import('./protected-spans').ProtectedSpan[] };
+  | { type: 'PROTECTED_SPANS_UPDATED'; videoId: string; spans: import('./protected-spans').ProtectedSpan[] }
+  // F3 / F5 Library features (extension pages only)
+  | {
+      type: 'DIGEST_BUILD';
+      /** Explicit window (ms epoch, `to` exclusive). Used when both are set; otherwise `preset`. */
+      from?: number;
+      to?: number;
+      preset?: import('./digest').DigestPreset;
+      /** 0 = Sunday … 6 = Saturday. Default 1 (Monday). */
+      weekStartsOn?: number;
+    }
+  | { type: 'CLIP_COLLECTIONS_GET' }
+  | { type: 'CLIP_COLLECTION_SAVE'; /** Omit to create. */ id?: string; name: string }
+  | { type: 'CLIP_COLLECTION_DELETE'; id: string }
+  | { type: 'CLIP_COLLECTION_ITEM_ADD'; collectionId: string; item: import('./clip-collections').ClipItemInput }
+  | { type: 'CLIP_COLLECTION_ITEM_REMOVE'; collectionId: string; itemId: string }
+  | { type: 'CLIP_COLLECTION_REORDER'; collectionId: string; itemId: string; toIndex: number }
+  | { type: 'CLIP_COLLECTION_EXPORT'; id: string }
+  | { type: 'CLIP_COLLECTIONS_UPDATED'; collections: import('./clip-collections').ClipCollection[] };
 
 /** Returns a copy of settings with every secret blanked — safe to hand to content scripts. */
 export function redactSecrets(settings: ExtensionSettings): ExtensionSettings {

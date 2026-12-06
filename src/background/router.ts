@@ -18,6 +18,7 @@ import { settingsHandlers } from './handlers/settings';
 import { syncHandlers } from './handlers/sync';
 import { youtubeHandlers } from './handlers/youtube';
 import { watchlistHandlers } from './handlers/watchlist';
+import { featuresLibraryHandlers } from './handlers/features-library';
 
 export type MessageType = RuntimeMessage['type'];
 export type MessageOf<K extends MessageType> = Extract<RuntimeMessage, { type: K }>;
@@ -88,6 +89,7 @@ const noDuplicateHandlers: NoDuplicateKeys<
     typeof youtubeHandlers,
     typeof featuresAnalysisHandlers,
     typeof watchlistHandlers,
+    typeof featuresLibraryHandlers,
     typeof notForWorkerHandlers,
   ]
 > = true;
@@ -107,6 +109,7 @@ export const handlers = {
   ...youtubeHandlers,
   ...featuresAnalysisHandlers,
   ...watchlistHandlers,
+  ...featuresLibraryHandlers,
   ...notForWorkerHandlers,
 } satisfies HandlerRegistry;
 
