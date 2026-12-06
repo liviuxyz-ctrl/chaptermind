@@ -416,3 +416,11 @@ export function currentCueIndex(starts: number[], timeSec: number): number {
 export function countLabel(n: number, singular: string, plural = `${singular}s`): string {
   return `${n} ${n === 1 ? singular : plural}`;
 }
+
+/**
+ * scroll-margin-top (px) that keeps an element scrolled into view clear of a sticky bar whose
+ * bottom edge is at `stickyBottom` px from the top of the view (plus a small gap).
+ */
+export function stickyScrollMargin(stickyBottom: number, gap = 8): number {
+  return Number.isFinite(stickyBottom) && stickyBottom > 0 ? Math.ceil(stickyBottom) + gap : 0;
+}

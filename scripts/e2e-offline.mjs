@@ -443,6 +443,66 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts }) {
     yt.evaluate(() => document.querySelector('video')?.dispatchEvent(new Event('timeupdate')));
   const trashCount = async () =>
     Number(/\((\d+)\)/.exec((await panel.textContent('#kb-trash-tab-btn')) ?? '')?.[1] ?? -1);
+  /** Console errors and uncaught errors of the panel page (it keeps its listeners across reloads). */
+  const panelProblems = [];
+  panel.on('console', (m) => {
+    if (m.type() === 'error') panelProblems.push(`console: ${m.text()}`);
+  });
+  panel.on('pageerror', (e) => panelProblems.push(`pageerror: ${e.message}`));
+  /** Returns a check that fails when the panel logged an error since this call. */
+  const noNewPanelProblems = () => {
+    const from = panelProblems.length;
+    return () => assert.deepEqual(panelProblems.slice(from), [], 'panel console errors / uncaught errors');
+  };
+  /** Opens the Library tab with its cards loaded. */
+  const openLibrary = async () => {
+    await panel.bringToFront();
+    await panel.click('.tab[data-tab="kb"]');
+    await panel.waitForSelector('#kb-list .item-card', { timeout: 5000 });
+  };
+  /** Picks an item in the Library's Organize menu. */
+  const organize = async (itemId) => {
+    await panel.click('#lib-organize-btn');
+    await panel.waitForSelector('#lib-organize-menu:not([hidden])', { timeout: 3000 });
+    await panel.click(`#${itemId}`);
+  };
+  /**
+   * Expands every Library card (so the list is longer than the view) and scrolls to its end; the
+   * sticky toolbar keeps Organize in reach from there.
+   */
+  const scrollToEnd = async () => {
+    const toggles = panel.locator('#kb-list .lib-card-toggle[aria-expanded="false"]');
+    while ((await toggles.count()) > 0) await toggles.first().click();
+    await panel.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    assert.ok(await panel.evaluate(() => window.scrollY > 100), 'the Library list scrolls');
+  };
+  /** Fails when the top of `selector` is outside the view or under the sticky tabs / toolbar. */
+  const assertTopVisible = async (selector) => {
+    const r = await panel.evaluate((sel) => {
+      const el = document.querySelector(sel);
+      if (!el) return { ok: false, why: 'missing' };
+      const box = el.getBoundingClientRect();
+      const x = box.left + 12;
+      const y = box.top + 8;
+      if (y < 0 || y > window.innerHeight) return { ok: false, why: `top at ${Math.round(box.top)}px is off screen` };
+      const hit = document.elementFromPoint(x, y);
+      return { ok: Boolean(hit && el.contains(hit)), why: `covered by ${hit?.className || hit?.tagName}` };
+    }, selector);
+    assert.ok(r.ok, `${selector}: ${r.why}`);
+  };
+  /** Stores Library entries the way an import does (savedAt kept as given). */
+  const seedEntries = async (entries) => {
+    const res = await panel.evaluate((list) => chrome.runtime.sendMessage({ type: 'KB_IMPORT_BULK', entries: list }), entries);
+    assert.ok(res?.ok, `KB_IMPORT_BULK failed: ${JSON.stringify(res)}`);
+  };
+  const fixtureEntry = (videoId, title, savedAt) => ({
+    ...pastedEntry,
+    videoId,
+    title,
+    savedAt,
+    updatedAt: savedAt,
+    ephemeral: undefined,
+  });
 
   await step('tabs expose tab roles and move with the arrow keys (U-4)', async () => {
     const tabs = await panel.$$eval('.tab', (els) =>
@@ -1024,6 +1084,329 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts }) {
     await panel.evaluate(() =>
       chrome.runtime.sendMessage({ type: 'SETTINGS_SAVE', settings: { analyzeSavesByDefault: true } })
     );
+  });
+
+  const DAY_MS = 24 * 3600 * 1000;
+
+  await step('Library: the weekly digest counts saved videos, follows the period and exports Markdown (F3)', async () => {
+    const clean = noNewPanelProblems();
+    assert.ok(pastedEntry, 'the pasted-analysis step must have produced an entry');
+    // One older save (outside "This week", inside "Last 30 days") and three outside both periods,
+    // which also make the Library longer than the view (and give the bulk job step its items).
+    const now = Date.now();
+    await seedEntries([
+      fixtureEntry('cmFixture02', 'Older fixture roundup', now - 20 * DAY_MS),
+      fixtureEntry('cmFixture03', 'Seeded video three', now - 40 * DAY_MS),
+      fixtureEntry('cmFixture04', 'Seeded video four', now - 41 * DAY_MS),
+      fixtureEntry('cmFixture05', 'Seeded video five', now - 42 * DAY_MS),
+    ]);
+    await openLibrary();
+    // Opened from the end of the list: the panel scrolls into view clear of the sticky toolbar.
+    await scrollToEnd();
+    await organize('digest-open-btn');
+    await panel.waitForSelector('#digest-panel:not(.hidden)', { timeout: 3000 });
+    const summary = '#digest-mount .cm-digest__summary';
+    await panel.waitForSelector(summary, { timeout: 5000 });
+    await panel.waitForTimeout(200);
+    await assertTopVisible('#digest-panel');
+    // "<period>: 1 video · ..." (this week holds only the video kept by the step before).
+    const weekSummary = (await panel.textContent(summary)) ?? '';
+    assert.match(weekSummary, /^[^:]+: 1 video · /);
+    assert.equal(await panel.inputValue('#digest-mount select'), 'this_week');
+    await panel.selectOption('#digest-mount select', 'last_30_days');
+    await panel.waitForFunction(
+      (sel) => /^[^:]+: 2 videos · /.test(document.querySelector(sel)?.textContent ?? ''),
+      summary,
+      { timeout: 5000 }
+    );
+    const monthSummary = (await panel.textContent(summary)) ?? '';
+    assert.notEqual(monthSummary.split(':')[0], weekSummary.split(':')[0], 'the period follows the select');
+    const listed = (await panel.textContent('#digest-mount .cm-digest__body')) ?? '';
+    assert.ok(listed.includes(pastedEntry.title) && listed.includes('Older fixture roundup'), 'both videos are listed');
+
+    const [download] = await Promise.all([
+      panel.waitForEvent('download', { timeout: 5000 }),
+      panel.click('#digest-mount .cm-digest__export'),
+    ]);
+    const filename = download.suggestedFilename();
+    assert.match(filename, /\.md$/, `digest filename ${filename}`);
+    const file = await download.path();
+    assert.ok(file, `the download did not complete: ${await download.failure()}`);
+    const markdown = fs.readFileSync(file, 'utf8');
+    assert.ok(markdown.includes(pastedEntry.title), 'the Markdown names the saved video');
+    fs.writeFileSync(path.join(outDir, `22-digest-${filename}`), markdown);
+
+    await panel.evaluate(() => document.getElementById('digest-panel')?.scrollIntoView({ block: 'start' }));
+    await panel.waitForTimeout(300);
+    await shot(panel, '22-library-digest.png');
+
+    await panel.focus('#digest-mount select');
+    await panel.keyboard.press('Escape');
+    await panel.waitForSelector('#digest-panel.hidden', { state: 'attached', timeout: 3000 });
+    assert.equal(await panel.evaluate(() => document.activeElement?.id), 'lib-organize-btn', 'Esc returns focus to Organize');
+    clean();
+  });
+
+  await step('Library: clip collections collect a takeaway, keep a rename through updates, and delete (F5)', async () => {
+    const clean = noNewPanelProblems();
+    await openLibrary();
+    await scrollToEnd();
+    await organize('collections-open-btn');
+    await panel.waitForSelector('#collections-panel:not(.hidden)', { timeout: 3000 });
+    await panel.waitForTimeout(200);
+    await assertTopVisible('#collections-panel');
+    await panel.waitForSelector('#collections-mount .empty-state', { timeout: 5000 });
+    assert.equal(
+      await panel.evaluate(() => Boolean(document.activeElement?.closest('#collections-mount form'))),
+      true,
+      'focus is in the new-collection field'
+    );
+    await panel.fill('#collections-mount input', 'Study');
+    await panel.press('#collections-mount input', 'Enter');
+    const coll = panel.locator('#collections-mount .cm-clips__collection');
+    await coll.locator('.cm-clips__name', { hasText: /^Study$/ }).waitFor({ timeout: 5000 });
+    assert.equal(await coll.count(), 1);
+    assert.equal((await coll.locator('.cm-clips__count').textContent())?.trim(), '0 clips');
+
+    // Collect the saved video's key takeaway from its Library card.
+    const card = panel.locator(`#kb-list .lib-card[data-video-id="${VIDEO_ID}"]`);
+    if ((await card.locator('.lib-card-toggle').getAttribute('aria-expanded')) !== 'true') {
+      await card.locator('.lib-card-toggle').click();
+    }
+    const collectBtn = card.locator('.takeaway-collect-btn').first();
+    await collectBtn.waitFor({ state: 'visible', timeout: 3000 });
+    const openMenu = panel.locator('[role="menu"]:not([hidden])');
+    await collectBtn.click();
+    await openMenu.locator('[role="menuitem"]', { hasText: 'Study' }).click();
+    await panel.waitForFunction(
+      () => document.querySelector('#collections-mount .cm-clips__count')?.textContent?.trim() === '1 clip',
+      null,
+      { timeout: 5000 }
+    );
+    const stored = await panel.evaluate(async () => (await chrome.storage.local.get('chaptermind_clip_collections')).chaptermind_clip_collections);
+    assert.equal(stored?.collections?.length, 1, 'one collection stored');
+    assert.equal(stored.collections[0].name, 'Study');
+    assert.equal(stored.collections[0].items.length, 1, 'the clip is stored');
+    assert.equal(stored.collections[0].items[0].videoId, VIDEO_ID);
+    assert.equal(stored.collections[0].items[0].startSec, 130, 'the takeaway timestamp');
+    const collectionId = stored.collections[0].id;
+
+    // The same takeaway again: "Study" is offered disabled as "Added".
+    await collectBtn.click();
+    const studyItem = openMenu.locator('[role="menuitem"]', { hasText: 'Study' });
+    await studyItem.waitFor({ timeout: 3000 });
+    assert.equal(await studyItem.isDisabled(), true, 'a collection holding the clip is disabled');
+    assert.match((await studyItem.locator('.menu-hint').textContent()) ?? '', /^Added$/);
+    await panel.keyboard.press('Escape');
+    await panel.waitForSelector('[role="menu"]:not([hidden])', { state: 'detached', timeout: 3000 }).catch(() => {});
+    assert.equal(await openMenu.count(), 0, 'Esc closed the menu');
+
+    // Rename, and while the editor is open another extension page adds a clip.
+    await coll.locator('.menu-trigger').click();
+    await openMenu.locator('[role="menuitem"]', { hasText: /^Rename$/ }).click();
+    const renameInput = panel.locator('#collections-mount .cm-clips__rename input');
+    await renameInput.waitFor({ timeout: 3000 });
+    await panel.keyboard.type('Study notes');
+    const other = await panel.context().newPage();
+    const otherProblems = [];
+    other.on('pageerror', (e) => otherProblems.push(e.message));
+    try {
+      await other.goto(panel.url(), { waitUntil: 'domcontentloaded' });
+      const added = await other.evaluate(
+        ({ id, vid }) =>
+          chrome.runtime.sendMessage({
+            type: 'CLIP_COLLECTION_ITEM_ADD',
+            collectionId: id,
+            item: { videoId: vid, startSec: 300, clipId: 'e2e-300', note: 'Added from another page' },
+          }),
+        { id: collectionId, vid: VIDEO_ID }
+      );
+      assert.ok(added?.ok, `CLIP_COLLECTION_ITEM_ADD failed: ${JSON.stringify(added)}`);
+    } finally {
+      await other.close();
+    }
+    assert.deepEqual(otherProblems, [], 'second extension page errors');
+    await panel.bringToFront();
+    await panel.waitForTimeout(500); // the CLIP_COLLECTIONS_UPDATED broadcast has arrived
+    assert.equal(await renameInput.inputValue(), 'Study notes', 'the typed name survives the update');
+    assert.equal(await panel.evaluate(() => document.activeElement?.closest('.cm-clips__rename') !== null), true, 'focus stays in the editor');
+    await panel.keyboard.press('Enter');
+    await coll.locator('.cm-clips__name', { hasText: /^Study notes$/ }).waitFor({ timeout: 5000 });
+    assert.equal((await coll.locator('.cm-clips__count').textContent())?.trim(), '2 clips', 'the held update shows after saving');
+    assert.equal(await coll.locator('.cm-clips__item').count(), 2);
+
+    await panel.evaluate(() => document.getElementById('collections-panel')?.scrollIntoView({ block: 'start' }));
+    await panel.waitForTimeout(300);
+    await shot(panel, '23-library-collections.png');
+
+    await coll.locator('.menu-trigger').click();
+    await openMenu.locator('[role="menuitem"]', { hasText: /^Delete collection$/ }).click();
+    const dialog = panel.locator('.confirm-dialog');
+    await dialog.waitFor({ timeout: 3000 });
+    assert.match((await dialog.textContent()) ?? '', /Study notes/);
+    await dialog.locator('button', { hasText: /^Delete$/ }).click();
+    await panel.waitForSelector('#collections-mount .empty-state', { timeout: 5000 });
+    assert.equal(await coll.count(), 0, 'the collection is gone');
+    const after = await panel.evaluate(async () => (await chrome.storage.local.get('chaptermind_clip_collections')).chaptermind_clip_collections);
+    assert.equal(after?.collections?.length ?? 0, 0, 'deleted from storage');
+    await panel.keyboard.press('Escape');
+    await panel.waitForSelector('#collections-panel.hidden', { state: 'attached', timeout: 3000 });
+    clean();
+  });
+
+  await step('Library: a bulk auto-tag job over seeded entries without an AI key ends readably, survives a reload, and is dismissed (#23)', async () => {
+    const clean = noNewPanelProblems();
+    // The digest step seeded four entries next to the kept video: five active videos in all.
+    await panel.reload({ waitUntil: 'domcontentloaded' });
+    await panel.waitForTimeout(800);
+    await openLibrary();
+    await panel.waitForFunction(() => document.querySelectorAll('#kb-list .lib-card').length >= 5, null, { timeout: 5000 });
+
+    await scrollToEnd();
+    await organize('kb-autotag-btn');
+    const dialog = panel.locator('.confirm-dialog');
+    await dialog.waitFor({ timeout: 3000 });
+    assert.match((await dialog.textContent()) ?? '', /5 videos/);
+    await dialog.locator('button', { hasText: /^Auto-tag$/ }).click();
+    const row = panel.locator('#bulk-jobs .bulk-job');
+    await row.first().waitFor({ timeout: 5000 });
+    assert.equal(await row.count(), 1, 'one job row');
+    await panel.waitForSelector('#bulk-jobs .bulk-job:is(.is-done, .is-failed)', { timeout: 15000 });
+    await assertTopVisible('#bulk-jobs');
+    const jobId = await row.getAttribute('data-job-id');
+    const finished = await row.evaluate((el) => ({
+      state: el.dataset.jobState,
+      pill: el.querySelector('.pill')?.textContent?.trim() ?? '',
+      summary: el.querySelector('.bulk-job-summary')?.textContent?.trim() ?? '',
+      spinners: el.querySelectorAll('.job-spinner').length,
+      cancel: el.querySelectorAll('.bulk-job-cancel').length,
+    }));
+    console.log(`       bulk job: ${JSON.stringify(finished)}`);
+    assert.equal(finished.spinners, 0, 'no spinner on a finished row');
+    assert.equal(finished.cancel, 0, 'no Cancel on a finished row');
+    assert.ok(finished.summary.length > 0 && !/undefined|\[object|NaN/.test(finished.summary), `readable summary: ${finished.summary}`);
+    // Without an AI engine the job stops with one clear reason instead of "done" with every item failed.
+    assert.equal(finished.state, 'failed');
+    assert.equal(finished.pill, 'Failed');
+    assert.match(finished.summary, /^Stopped: .*AI engine/);
+    const banner = await panel.$eval('#banner', (b) => ({ text: b.textContent?.trim() ?? '', cls: b.className }));
+    console.log(`       banner: ${JSON.stringify(banner)}`);
+    assert.ok(banner.cls.split(' ').includes('error') && !banner.cls.split(' ').includes('hidden'), 'an error banner tells what happened');
+
+    const jobs = await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'JOBS_GET' }));
+    const stored = jobs?.jobs?.find((j) => j.id === jobId);
+    assert.ok(stored, 'JOBS_GET lists the job');
+    assert.equal(stored.state, finished.state, 'JOBS_GET has the same final state');
+    assert.equal(stored.kind, 'kb-auto-tag-all');
+    assert.equal(stored.total, 5);
+    assert.match(stored.error ?? '', /AI engine/);
+
+    await panel.evaluate(() => document.getElementById('bulk-jobs')?.scrollIntoView({ block: 'start' }));
+    await panel.waitForTimeout(300);
+    await shot(panel, '24-library-bulk-job.png');
+
+    // A reopened panel still shows how the job ended.
+    await panel.reload({ waitUntil: 'domcontentloaded' });
+    await panel.waitForTimeout(800);
+    await openLibrary();
+    const again = panel.locator(`#bulk-jobs .bulk-job[data-job-id="${jobId}"]`);
+    await again.waitFor({ timeout: 5000 });
+    assert.equal((await again.locator('.bulk-job-summary').textContent())?.trim(), finished.summary, 'same summary after reload');
+
+    await again.locator('[data-focus-key$=":dismiss"]').click();
+    await again.waitFor({ state: 'detached', timeout: 3000 });
+    assert.equal(await panel.$eval('#bulk-jobs', (b) => b.classList.contains('hidden')), true, 'the empty job area hides');
+    assert.equal(await panel.evaluate(() => document.activeElement?.id), 'lib-organize-btn', 'focus goes back to Organize');
+    // Dismissed stays dismissed when the panel opens again.
+    await panel.reload({ waitUntil: 'domcontentloaded' });
+    await panel.waitForTimeout(800);
+    await openLibrary();
+    await panel.waitForTimeout(500);
+    assert.equal(await panel.$(`#bulk-jobs .bulk-job[data-job-id="${jobId}"]`), null, 'a dismissed row does not come back');
+    clean();
+  });
+
+  await step('Library: Cancel stops a running bulk job and the worker reports it cancelled (#23)', async () => {
+    const clean = noNewPanelProblems();
+    const before = (await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'SETTINGS_GET' })))?.settings;
+    assert.ok(before, 'settings readable');
+    // A made-up key so the job gets past its AI-engine check. The service worker's AI request is
+    // held open (never answered, never sent) until the job's abort signal fires.
+    await sw.evaluate(() => {
+      self.__cmHeldAi = [];
+      if (!self.__cmHoldWrapped) {
+        const prev = self.fetch;
+        self.fetch = (input, init) => {
+          const url = String(input?.url ?? input);
+          if (self.__cmHoldAi && url.startsWith('https://api.openai.com/') && String(init?.body ?? '').includes('standardize tags')) {
+            self.__cmHeldAi.push(url);
+            return new Promise((_, reject) => {
+              const abort = () => reject(new DOMException('The operation was aborted.', 'AbortError'));
+              if (init?.signal?.aborted) abort();
+              init?.signal?.addEventListener('abort', abort, { once: true });
+            });
+          }
+          return prev(input, init);
+        };
+        self.__cmHoldWrapped = true;
+      }
+      self.__cmHoldAi = true;
+    });
+    const saved = await panel.evaluate(() =>
+      chrome.runtime.sendMessage({ type: 'SETTINGS_SAVE', settings: { apiProvider: 'openai', apiKey: 'e2e-placeholder-key' } })
+    );
+    assert.equal(saved?.settings?.apiProvider, 'openai', 'provider stored');
+    try {
+      await openLibrary();
+      await organize('kb-autotag-btn');
+      const dialog = panel.locator('.confirm-dialog');
+      await dialog.waitFor({ timeout: 3000 });
+      await dialog.locator('button', { hasText: /^Auto-tag$/ }).click();
+      const row = panel.locator('#bulk-jobs .bulk-job.is-running');
+      await row.waitFor({ timeout: 5000 });
+      for (let i = 0; i < 20 && (await sw.evaluate(() => self.__cmHeldAi.length)) === 0; i++) await panel.waitForTimeout(150);
+      assert.equal(await sw.evaluate(() => self.__cmHeldAi.length), 1, 'the AI request is in flight');
+      const jobId = await row.getAttribute('data-job-id');
+      assert.ok(await row.locator('.job-spinner').count(), 'a running row shows its spinner');
+      const running = await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'JOBS_GET' }));
+      assert.equal(running.jobs.find((j) => j.id === jobId)?.state, 'running');
+      await panel.waitForTimeout(300);
+      await shot(panel, '24b-library-bulk-job-running.png');
+
+      await row.locator('.bulk-job-cancel').click();
+      const cancelled = panel.locator(`#bulk-jobs .bulk-job.is-cancelled[data-job-id="${jobId}"]`);
+      await cancelled.waitFor({ timeout: 5000 });
+      assert.equal(await cancelled.locator('.job-spinner').count(), 0, 'no spinner after Cancel');
+      assert.equal((await cancelled.locator('.pill').textContent())?.trim(), 'Cancelled');
+      const summary = ((await cancelled.locator('.bulk-job-summary').textContent()) ?? '').trim();
+      assert.ok(summary && !/undefined|NaN/.test(summary), `readable summary: ${summary}`);
+      const jobs = await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'JOBS_GET' }));
+      const stored = jobs.jobs.find((j) => j.id === jobId);
+      assert.equal(stored?.state, 'cancelled', 'JOBS_GET reports cancelled');
+      await panel.waitForTimeout(500);
+      assert.equal((await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'JOBS_GET' }))).jobs.find((j) => j.id === jobId)?.state, 'cancelled', 'stays cancelled');
+      assert.equal(await sw.evaluate(() => self.__cmHeldAi.length), 1, 'no further AI request after Cancel');
+      await shot(panel, '24c-library-bulk-job-cancelled.png');
+      await cancelled.locator('[data-focus-key$=":dismiss"]').click();
+      await cancelled.waitFor({ state: 'detached', timeout: 3000 });
+    } finally {
+      await sw.evaluate(() => {
+        self.__cmHoldAi = false;
+      });
+      await panel.evaluate(
+        (s) =>
+          chrome.runtime.sendMessage({
+            type: 'SETTINGS_SAVE',
+            settings: { apiProvider: s.apiProvider, apiKey: s.apiKey ?? '', providerKeys: { openai: s.providerKeys?.openai ?? '' } },
+          }),
+        before
+      );
+    }
+    const restored = (await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'SETTINGS_GET' })))?.settings;
+    assert.equal(restored?.apiProvider, before.apiProvider, 'provider restored');
+    assert.equal(restored?.apiKey ?? '', before.apiKey ?? '', 'no key left behind');
+    assert.equal(restored?.providerKeys?.openai ?? '', before.providerKeys?.openai ?? '', 'no OpenAI key left behind');
+    clean();
   });
 
   await step('glyph-only buttons have accessible names and focus is visible (U-6, U-17)', async () => {

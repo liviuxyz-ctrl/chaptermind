@@ -32,6 +32,7 @@ import {
 } from '../store';
 import { sendMessage, openOrSeekVideo } from '../messaging';
 import { downloadTextFile, preserveFocus, sanitizeFilename } from '../dom-utils';
+import { stickyScrollMargin } from '../ui-logic';
 import { S } from '../strings';
 import { icon } from '../icons';
 import { type BannerAction, showBanner, showErrorBanner, friendlyActionHandler } from '../components/banner';
@@ -51,7 +52,16 @@ import {
 import type { ClipCollection, ClipItemInput } from '../../shared/clip-collections';
 import type { JobKind, JobView } from '../../shared/job-store';
 import type { RuntimeMessage } from '../../shared/types';
-import { isJobFinished, jobDoneBanner, jobLabel, orderJobs, renderJobRow } from '../components/bulk-jobs';
+import {
+  DISMISSED_JOBS_KEY,
+  finishedJobsToShow,
+  isJobFinished,
+  jobDoneBanner,
+  jobLabel,
+  orderJobs,
+  renderJobRow,
+  withDismissedJob,
+} from '../components/bulk-jobs';
 import { renderOpenTabsBar, saveInterestUpdate } from './now';
 import { renderSettingsTab, aiProviderLabels } from './settings';
 
@@ -1096,10 +1106,22 @@ function syncQueueElapsedTimer() {
   }
 }
 
+/**
+ * Scrolls a Library panel (queue, logs, digest, collections, job rows) into view below the sticky
+ * tabs and Library toolbar. Opened from Organize while scrolled down the list, plain
+ * scrollIntoView would park the panel's heading under that toolbar.
+ */
+function revealInLibrary(el: HTMLElement | null) {
+  if (!el) return;
+  const bar = document.querySelector<HTMLElement>('#tab-kb .lib-top');
+  el.style.scrollMarginTop = bar ? `${stickyScrollMargin(bar.getBoundingClientRect().bottom)}px` : '';
+  el.scrollIntoView({ block: 'nearest' });
+}
+
 function openQueuePanel() {
   queueOpen = true;
   renderQueueCard();
-  document.getElementById('queue-card')?.scrollIntoView({ block: 'nearest' });
+  revealInLibrary(document.getElementById('queue-card'));
   document.getElementById('queue-url-input')?.focus();
 }
 
@@ -1253,7 +1275,7 @@ export function openLogsPanel() {
   renderLogsDrawer();
   document.getElementById('tabbtn-kb')?.click();
   const drawer = document.getElementById('logs-drawer');
-  drawer?.scrollIntoView({ block: 'nearest' });
+  revealInLibrary(drawer);
   document.getElementById('logs-copy-btn')?.focus();
 }
 
@@ -1331,7 +1353,7 @@ export function openDigestPanel() {
     copy: copyText,
     openVideoAt,
   });
-  panel.scrollIntoView({ block: 'nearest' });
+  revealInLibrary(panel);
   mount.querySelector<HTMLElement>('select')?.focus();
 }
 
@@ -1365,7 +1387,7 @@ export function openCollectionsPanel() {
   panel.classList.remove('hidden');
   const view = ensureCollectionsView();
   if (existed) void view?.refresh();
-  panel.scrollIntoView({ block: 'nearest' });
+  revealInLibrary(panel);
   view?.focusCreate();
 }
 
@@ -1492,7 +1514,10 @@ function bindLibraryFeaturePanels() {
 
 /** Every job the worker reported, by id. */
 const bulkJobs = new Map<string, JobView>();
-/** Jobs with a row: seen queued/running in this panel, or revealed by a refused JOB_START. */
+/**
+ * Jobs with a row: seen queued/running in this panel, revealed by a refused JOB_START, or finished
+ * recently and not dismissed when the panel opened.
+ */
 const shownJobIds = new Set<string>();
 /** Finished jobs whose banner was already shown. */
 const announcedJobIds = new Set<string>();
@@ -1514,7 +1539,7 @@ function onJobFinished(job: JobView) {
     if (job.kind === 'kb-auto-tag-all' && job.state === 'done') kbTagFilter = 'all';
     void loadKb().catch(() => {});
   }
-  if (job.state === 'done') showBanner(jobDoneBanner(job), 'success');
+  if (job.state === 'done') showBanner(jobDoneBanner(job), job.failedCount > 0 ? 'info' : 'success');
   else if (job.state === 'failed') showErrorBanner(new Error(job.error || S.somethingWrong), S.jobFailedBanner(jobLabel(job.kind)));
 }
 
@@ -1554,6 +1579,7 @@ function renderBulkJobs() {
           shownJobIds.delete(j.id);
           renderBulkJobs();
           document.getElementById('lib-organize-btn')?.focus();
+          void rememberDismissedJob(j.id);
         },
       });
       const old = entry?.el;
@@ -1595,11 +1621,40 @@ async function cancelBulkJob(jobId: string) {
   }
 }
 
-/** JOBS_GET: a job still running when the panel (re)opens reappears with its current progress. */
+async function readDismissedJobIds(): Promise<Set<string>> {
+  try {
+    const stored = (await chrome.storage.local.get(DISMISSED_JOBS_KEY))[DISMISSED_JOBS_KEY];
+    return new Set(Array.isArray(stored) ? stored.filter((x): x is string => typeof x === 'string') : []);
+  } catch {
+    return new Set();
+  }
+}
+
+/** A dismissed row stays dismissed when the panel opens again. */
+async function rememberDismissedJob(jobId: string) {
+  try {
+    const stored = (await chrome.storage.local.get(DISMISSED_JOBS_KEY))[DISMISSED_JOBS_KEY];
+    await chrome.storage.local.set({ [DISMISSED_JOBS_KEY]: withDismissedJob(stored, jobId) });
+  } catch {
+    // Only costs the row coming back on the next open.
+  }
+}
+
+/**
+ * JOBS_GET: a job still running when the panel (re)opens reappears with its current progress, and
+ * one that finished recently (e.g. while the panel was closed) shows how it ended until dismissed.
+ */
 export async function loadBulkJobs() {
   try {
     const res = await sendMessage<{ jobs?: JobView[] }>({ type: 'JOBS_GET' });
-    for (const job of res.jobs ?? []) upsertJob(job);
+    const jobs = res.jobs ?? [];
+    const dismissed = await readDismissedJobIds();
+    const reveal = new Set(finishedJobsToShow(jobs, dismissed, Date.now()).map((j) => j.id));
+    for (const job of jobs) {
+      // Already finished before this panel saw it run: show the row, but no "finished" banner.
+      if (!bulkJobs.has(job.id) && isJobFinished(job.state)) announcedJobIds.add(job.id);
+      upsertJob(job, reveal.has(job.id) && !shownJobIds.has(job.id) && !bulkJobs.has(job.id));
+    }
     renderBulkJobs();
   } catch {
     // Older worker or not ready yet; JOB_UPDATED broadcasts still fill the rows.
@@ -1622,7 +1677,7 @@ export async function startBulkJob(kind: JobKind, params?: { onlyUncategorized?:
     if (res?.job) upsertJob(res.job, true);
     renderBulkJobs();
     if (res?.ok) {
-      document.getElementById('bulk-jobs')?.scrollIntoView({ block: 'nearest' });
+      revealInLibrary(document.getElementById('bulk-jobs'));
       return true;
     }
     if (res?.job) {

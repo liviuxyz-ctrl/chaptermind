@@ -13,6 +13,7 @@ import {
   originPatternForUrl,
   parseHexColor,
   transcriptWindow,
+  stickyScrollMargin,
 } from '../src/sidepanel/ui-logic';
 // @types/node is not installed (tsconfig types: ["chrome"]); vitest runs in Node, so
 // node:fs exists at runtime. Vitest stubs .css imports to "", hence reading from disk.
@@ -239,5 +240,23 @@ describe('confirm dialog focus trap (review fix 8)', () => {
     expect(fn).toContain('restoreBackground = setBackgroundInert(backdrop)');
     expect(fn).not.toContain("dialog.addEventListener('keydown'");
     expect(main).toMatch(/function setBackgroundInert[\s\S]*?el\.inert = true[\s\S]*?el\.inert = false/);
+  });
+});
+
+describe('stickyScrollMargin (e2e: Library panels opened from Organize hid under the sticky toolbar)', () => {
+  it('clears the sticky bar plus a gap', () => {
+    expect(stickyScrollMargin(181.4)).toBe(190);
+    expect(stickyScrollMargin(100, 0)).toBe(100);
+  });
+  it('is 0 for a missing or off-screen bar', () => {
+    expect(stickyScrollMargin(0)).toBe(0);
+    expect(stickyScrollMargin(-20)).toBe(0);
+    expect(stickyScrollMargin(Number.NaN)).toBe(0);
+  });
+  it('the Library opens its panels through it', () => {
+    const lib = readFileSync(new URL('../src/sidepanel/tabs/library.ts', import.meta.url), 'utf8') as string;
+    expect(lib).toMatch(/function revealInLibrary[\s\S]*?stickyScrollMargin\(bar\.getBoundingClientRect\(\)\.bottom\)/);
+    // The only plain scrollIntoView left is the one inside revealInLibrary.
+    expect(lib.match(/\.scrollIntoView\(/g)).toHaveLength(1);
   });
 });

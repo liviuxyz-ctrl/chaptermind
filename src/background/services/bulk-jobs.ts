@@ -86,6 +86,24 @@ function parseJsonObject(raw: string): Record<string, unknown> | null {
 
 const NO_JSON = 'The AI reply had no usable JSON for this batch.';
 
+export const NO_AI_ENGINE_FOR_JOB = 'Add an API key (or a local Custom endpoint) in Settings → AI engine first.';
+
+/** True when runAi can be called: a key for the provider, or a Custom (local) endpoint. */
+export function hasAiEngineForJob(
+  settings: Pick<ExtensionSettings, 'apiProvider' | 'apiKey' | 'providerKeys' | 'customBaseUrl'>
+): boolean {
+  if (settings.apiProvider === 'custom') return Boolean(settings.customBaseUrl?.trim());
+  return Boolean(settings.apiKey?.trim() || settings.providerKeys?.[settings.apiProvider]?.trim());
+}
+
+/**
+ * Without an AI engine every batch would fail with the same "no API key" error and the job would
+ * still end as "done"; stop it instead so it ends as Failed with one clear reason.
+ */
+function requireAiEngine(settings: ExtensionSettings): void {
+  if (!hasAiEngineForJob(settings)) throw new JobFatalError(NO_AI_ENGINE_FOR_JOB);
+}
+
 export const ragIndexAllExecutor: JobExecutor = {
   kind: 'rag-index-all',
   label: 'Search indexing',
@@ -219,6 +237,7 @@ export const autoTagAllExecutor: JobExecutor = {
   },
   async runBatch({ job, items, signal }): Promise<JobBatchOutcome> {
     const settings = await loadSettings();
+    requireAiEngine(settings);
     const batch = await activeEntriesFor(items);
     if (batch.length === 0) return { stats: { missing: items.length } };
     const topExistingTags = Array.isArray(job.params.topExistingTags)
@@ -299,6 +318,7 @@ export const autoCategorizeAllExecutor: JobExecutor = {
     const settings = await loadSettings();
     const categories = allowedCategories(settings);
     if (categories.length === 0) throw new JobFatalError(NO_CATEGORIES);
+    requireAiEngine(settings);
     const onlyUncategorized = job.params.onlyUncategorized !== false;
     // Skip entries categorized by hand since the job was planned.
     const batch = (await activeEntriesFor(items)).filter((e) => !onlyUncategorized || !e.category);
