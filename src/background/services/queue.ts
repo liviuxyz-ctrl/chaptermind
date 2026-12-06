@@ -13,6 +13,7 @@ import {
   tryCaptureFromExistingYouTubeTab,
 } from './capture';
 import { getInFlightQueueVideoIds } from '../state';
+import { beginJob, endJob, queueJobKey, throwIfCancelled } from './jobs';
 
 const inFlightQueueVideoIds = getInFlightQueueVideoIds();
 
@@ -86,16 +87,22 @@ export async function broadcastQueueUpdated(jobs?: QueueJob[]): Promise<void> {
   }
 }
 
+/**
+ * A job stored as running but not in this worker's in-flight set was left over by a previous
+ * worker lifetime (suspended or killed mid-job): put it back to queued. A job this worker is
+ * running is never touched, however long it takes; every stage it waits on has its own timeout.
+ */
+export function isOrphanedRunningJob(job: QueueJob, inFlight: ReadonlySet<string>): boolean {
+  const isRunning = job.status === 'fetching_transcript' || job.status === 'analyzing';
+  return isRunning && !inFlight.has(job.videoId);
+}
+
 export async function recoverStaleQueueJobs(): Promise<QueueJob[]> {
   const now = Date.now();
   const { next } = await mutateQueueJobs((jobs) => {
     let changed = false;
     const updated = jobs.map((job) => {
-      const isRunning = job.status === 'fetching_transcript' || job.status === 'analyzing';
-      if (!isRunning) return job;
-      const notRunningInWorker = !inFlightQueueVideoIds.has(job.videoId);
-      const staleTimeout = now - (job.updatedAt || job.addedAt) > 90_000;
-      if (notRunningInWorker || staleTimeout) {
+      if (isOrphanedRunningJob(job, inFlightQueueVideoIds)) {
         changed = true;
         addActivityLog('queue', 'warn', 'Recovered stale job -> queued', job.videoId);
         return { ...job, status: 'queued' as const, error: undefined, updatedAt: now };
@@ -107,16 +114,24 @@ export async function recoverStaleQueueJobs(): Promise<QueueJob[]> {
   return next;
 }
 
+/**
+ * Patches one job. With a signal, a cancelled run writes nothing: the check runs inside the
+ * serialised mutation, so it cannot overwrite a job re-added after QUEUE_REMOVE.
+ */
 export async function updateQueueJob(
   videoId: string,
-  patch: Partial<QueueJob>
+  patch: Partial<QueueJob>,
+  signal?: AbortSignal
 ): Promise<QueueJob[]> {
-  const { next } = await mutateQueueJobs((jobs) => ({
-    next: jobs.map((j) =>
-      j.videoId === videoId ? { ...j, ...patch, updatedAt: Date.now() } : j
-    ),
-    changed: true,
-  }));
+  const { next } = await mutateQueueJobs((jobs) => {
+    if (signal?.aborted) return { next: jobs, changed: false };
+    return {
+      next: jobs.map((j) =>
+        j.videoId === videoId ? { ...j, ...patch, updatedAt: Date.now() } : j
+      ),
+      changed: true,
+    };
+  });
   return next;
 }
 
@@ -181,14 +196,16 @@ export async function enqueueHeadlessJob(
   return res[0] ?? null;
 }
 
-export async function runSingleHeadlessJob(videoId: string): Promise<void> {
+export async function runSingleHeadlessJob(videoId: string, signal?: AbortSignal): Promise<void> {
   const startedAt = Date.now();
   try {
-    await updateQueueJob(videoId, { status: 'fetching_transcript', error: undefined });
+    await updateQueueJob(videoId, { status: 'fetching_transcript', error: undefined }, signal);
     const settings = await loadSettings();
 
     const fromOpenTab = await tryCaptureFromExistingYouTubeTab(videoId);
+    throwIfCancelled(signal);
     let capture = fromOpenTab ?? (await fetchWatchPageDataHeadless(videoId));
+    throwIfCancelled(signal);
     if (fromOpenTab) {
       addActivityLog(
         'transcript',
@@ -205,15 +222,17 @@ export async function runSingleHeadlessJob(videoId: string): Promise<void> {
       );
     }
     if (capture.meta?.title) {
-      await updateQueueJob(videoId, {
-        title: capture.meta.title,
-        channelName: capture.meta.channelName,
-      });
+      await updateQueueJob(
+        videoId,
+        { title: capture.meta.title, channelName: capture.meta.channelName },
+        signal
+      );
     }
 
     if (!capture.meta || capture.transcript.length === 0) {
       addActivityLog('transcript', 'info', 'Opening silent &cm_headless=1 tab...', videoId);
-      const tabCapture = await captureViaHeadlessTab(videoId);
+      const tabCapture = await captureViaHeadlessTab(videoId, signal);
+      throwIfCancelled(signal);
       capture = {
         meta: tabCapture.meta ?? capture.meta,
         transcript:
@@ -238,15 +257,17 @@ export async function runSingleHeadlessJob(videoId: string): Promise<void> {
       throw new Error(capture.error || 'No captions/transcript available for this video.');
     }
 
-    await updateQueueJob(videoId, {
-      status: 'analyzing',
-      title: capture.meta.title,
-      channelName: capture.meta.channelName,
-    });
+    throwIfCancelled(signal);
+    await updateQueueJob(
+      videoId,
+      { status: 'analyzing', title: capture.meta.title, channelName: capture.meta.channelName },
+      signal
+    );
 
     const sponsorSegments = settings.sponsorBlockEnabled
       ? await fetchSponsorBlockSegments(videoId, settings.usePrivacyPrefix)
       : [];
+    throwIfCancelled(signal);
     // #18: same pipeline as ANALYZE_VIDEO_API (strict 'analysis' schema, same settings honoured).
     const entry = await analyzeAndSave(
       settings,
@@ -256,18 +277,26 @@ export async function runSingleHeadlessJob(videoId: string): Promise<void> {
         youtubeChapters: capture.youtubeChapters,
         sponsorSegments,
       },
-      { logScope: 'queue', startedAt }
+      { logScope: 'queue', startedAt, signal }
     );
 
-    await updateQueueJob(videoId, {
-      status: 'done',
-      title: entry.title,
-      channelName: entry.channelName,
-      chapterCount: entry.chapters.length,
-      entityCount: entry.entities.length,
-      error: undefined,
-    });
+    await updateQueueJob(
+      videoId,
+      {
+        status: 'done',
+        title: entry.title,
+        channelName: entry.channelName,
+        chapterCount: entry.chapters.length,
+        entityCount: entry.entities.length,
+        error: undefined,
+      },
+      signal
+    );
   } catch (err) {
+    if (signal?.aborted) {
+      // QUEUE_REMOVE already logged it and dropped the job; write nothing back.
+      return;
+    }
     const message = err instanceof Error ? err.message : String(err);
     addActivityLog('queue', 'error', message, videoId);
     await updateQueueJob(videoId, { status: 'error', error: message });
@@ -286,7 +315,12 @@ export async function processHeadlessQueue(): Promise<void> {
     if (inFlightQueueVideoIds.size >= MAX_CONCURRENT_QUEUE_JOBS) break;
     inFlightQueueVideoIds.add(job.videoId);
     syncQueueKeepalive();
-    void runSingleHeadlessJob(job.videoId).finally(() => {
+    // The id stays in the in-flight set (holding its concurrency slot) until the run has
+    // actually stopped, cancelled or not.
+    const key = queueJobKey(job.videoId);
+    const signal = beginJob(key);
+    void runSingleHeadlessJob(job.videoId, signal).finally(() => {
+      endJob(key, signal);
       inFlightQueueVideoIds.delete(job.videoId);
       syncQueueKeepalive();
       void processHeadlessQueue();

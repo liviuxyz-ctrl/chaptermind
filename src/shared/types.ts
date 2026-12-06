@@ -384,12 +384,16 @@ export type RuntimeMessage =
       transcript: TranscriptCue[];
       youtubeChapters: Chapter[];
       sponsorSegments: SponsorSegment[];
+      /** Optional client-chosen id; CANCEL_JOB { jobId } cancels the run. */
+      jobId?: string;
     }
   | {
       type: 'DEEP_SKIP_SCAN';
       meta: VideoMetadata;
       transcript: TranscriptCue[];
       sponsorSegments: SponsorSegment[];
+      /** Optional client-chosen id; CANCEL_JOB { jobId } cancels the run. */
+      jobId?: string;
     }
   | {
       type: 'PLAN_WATCH_CUT';
@@ -404,7 +408,11 @@ export type RuntimeMessage =
       protectedSpans?: import('./protected-spans').ProtectedSpan[];
       /** The viewer's own speed; Normal spans are costed at it. Default 1.0. */
       baseRate?: number;
+      /** Optional client-chosen id; CANCEL_JOB { jobId } cancels the run. */
+      jobId?: string;
     }
+  /** Cancels a running ANALYZE_VIDEO_API / DEEP_SKIP_SCAN / PLAN_WATCH_CUT started with this jobId. */
+  | { type: 'CANCEL_JOB'; jobId: string }
   | { type: 'PROTECTED_SPANS_GET'; videoId: string }
   | {
       type: 'PROTECTED_SPAN_SET';

@@ -17,6 +17,7 @@ import { addActivityLog } from './logs';
 import { isStrictValidAnalysisJson, runAi } from './ai';
 import { maybeAutoPushGithub } from './github';
 import { saveEntry } from './kb-sync';
+import { throwIfCancelled } from './jobs';
 
 export function buildKnowledgeEntryFromAnalysis(
   meta: VideoMetadata,
@@ -82,15 +83,86 @@ export interface AnalyzeInput {
   sponsorSegments: SponsorSegment[];
 }
 
+export interface AnalysisReplyInput {
+  meta: VideoMetadata;
+  /** The transcript the prompt was built from (after any sponsor strip). */
+  cleanedCues: TranscriptCue[];
+  sponsorBlockCount: number;
+  sponsorTimeStrippedSec: number;
+  rawReply: string;
+  /** Who answered, e.g. "openai:gpt-4.1-mini" or "subscription:chatgpt". */
+  label: string;
+}
+
+export interface SaveAnalysisOptions {
+  logScope: LogScope;
+  startedAt?: number;
+  /** Cancelled jobs stop here, before anything is saved. */
+  signal?: AbortSignal;
+  /** Panel broadcast after the save (the bridge path has its own). Default ANALYSIS_COMPLETED. */
+  completedMessage?: 'ANALYSIS_COMPLETED' | 'BRIDGE_ANALYSIS_READY';
+  /** YouTube tab to update first (the tab the analysis was started from). */
+  preferredTabId?: number;
+}
+
+/**
+ * The one way an analysis reply becomes a Library entry, for every source (API, queue, pasted
+ * manual reply, subscription bridge): strict validation -> entry build -> aiFallbackSponsorDetection
+ * -> save -> notify -> auto-push. Throws, and saves nothing, when the reply is not an analysis.
+ */
+export async function saveValidatedAnalysis(
+  settings: ExtensionSettings,
+  input: AnalysisReplyInput,
+  opts: SaveAnalysisOptions
+): Promise<KnowledgeEntry> {
+  throwIfCancelled(opts.signal);
+  const startedAt = opts.startedAt ?? Date.now();
+  const videoId = input.meta.videoId;
+  if (!isStrictValidAnalysisJson(input.rawReply)) {
+    throw new Error(
+      `AI reply from ${input.label} failed strict analysis validation (no chapters or summary) — nothing saved.`
+    );
+  }
+
+  const entry = buildKnowledgeEntryFromAnalysis(
+    input.meta,
+    input.cleanedCues,
+    input.sponsorBlockCount,
+    input.sponsorTimeStrippedSec,
+    input.rawReply,
+    input.label,
+    settings.kbCategories
+  );
+  if (!settings.aiFallbackSponsorDetection) {
+    entry.aiSponsors = [];
+  }
+
+  await saveEntry(entry, settings);
+  await pushAnalysisToYouTubeTabs(entry, opts.preferredTabId);
+  chrome.runtime
+    .sendMessage({ type: opts.completedMessage ?? 'ANALYSIS_COMPLETED', entry })
+    .catch(() => {});
+  const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
+  addActivityLog(
+    opts.logScope,
+    'success',
+    `Saved ${entry.chapters.length} ch, ${entry.entities.length} ent in ${elapsedSec}s`,
+    videoId
+  );
+  // maybeAutoPushGithub never rejects; it logs its own failures.
+  void maybeAutoPushGithub(settings);
+  return entry;
+}
+
 /**
  * #18 (A-2, K15): the one analysis pipeline for the API path and the headless queue:
  * sponsor strip (per settings) -> prompt -> AI call with the strict 'analysis' schema ->
- * strict validation for every provider -> entry build -> save -> notify. Throws on any failure.
+ * saveValidatedAnalysis. Throws on any failure, and on cancel (signal) before saving.
  */
 export async function analyzeAndSave(
   settings: ExtensionSettings,
   input: AnalyzeInput,
-  opts: { logScope: LogScope; startedAt?: number }
+  opts: { logScope: LogScope; startedAt?: number; signal?: AbortSignal }
 ): Promise<KnowledgeEntry> {
   const startedAt = opts.startedAt ?? Date.now();
   const videoId = input.meta.videoId;
@@ -121,39 +193,21 @@ export async function analyzeAndSave(
     videoId
   );
 
-  const { text: rawReply, label } = await runAi(settings, prompt, true, 'analysis');
-  // runAi validates OpenRouter replies; validate every provider the same way before saving.
-  if (!isStrictValidAnalysisJson(rawReply)) {
-    throw new Error(`AI reply from ${label} failed strict analysis validation (no chapters or summary) — nothing saved.`);
-  }
-
-  const entry = buildKnowledgeEntryFromAnalysis(
-    input.meta,
-    stripped.cleanedCues,
-    sbCount,
-    stripped.removedDurationSec,
-    rawReply,
-    label,
-    settings.kbCategories
+  throwIfCancelled(opts.signal);
+  const { text: rawReply, label } = await runAi(settings, prompt, true, 'analysis', opts.signal);
+  // runAi validates OpenRouter replies; saveValidatedAnalysis validates every provider the same way.
+  return saveValidatedAnalysis(
+    settings,
+    {
+      meta: input.meta,
+      cleanedCues: stripped.cleanedCues,
+      sponsorBlockCount: sbCount,
+      sponsorTimeStrippedSec: stripped.removedDurationSec,
+      rawReply,
+      label,
+    },
+    { logScope: opts.logScope, startedAt, signal: opts.signal }
   );
-  if (!settings.aiFallbackSponsorDetection) {
-    entry.aiSponsors = [];
-  }
-
-  await saveEntry(entry, settings);
-  await pushAnalysisToYouTubeTabs(entry);
-  chrome.runtime.sendMessage({ type: 'ANALYSIS_COMPLETED', entry }).catch(() => {});
-  const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
-  addActivityLog(
-    opts.logScope,
-    'success',
-    `Saved ${entry.chapters.length} ch, ${entry.entities.length} ent in ${elapsedSec}s`,
-    videoId
-  );
-  void maybeAutoPushGithub(settings).catch((err) => {
-    addActivityLog('github', 'warn', err instanceof Error ? err.message : String(err), videoId);
-  });
-  return entry;
 }
 
 export async function pushAnalysisToYouTubeTabs(entry: KnowledgeEntry, preferredTabId?: number) {

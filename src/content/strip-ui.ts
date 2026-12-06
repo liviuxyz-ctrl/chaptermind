@@ -3,7 +3,7 @@
  * No DOM access here: youtube-content.ts renders what these functions decide, and
  * tests/strip-ui.test.ts checks the decisions.
  */
-import type { ActiveVideoState, PaceMode } from '../shared/types';
+import type { ActiveVideoState, PaceMode, QueueJob } from '../shared/types';
 import { formatTimestamp } from '../shared/chapters';
 
 // ---------------------------------------------------------------- theme
@@ -229,10 +229,54 @@ export function isOutsideClick(path: readonly unknown[], menu: unknown, trigger:
   return !path.includes(menu) && !path.includes(trigger);
 }
 
+// ---------------------------------------------------------------- thumbnail "+ CM" button
+
+/**
+ * Reads the QUEUE_ADD reply for the thumbnail button: the button shows the job the service
+ * worker actually queued, or an error state when the add failed (rejected message, ok:false,
+ * no reply). Nothing is marked queued before the reply arrives.
+ */
+export function queueAddOutcome(
+  reply: unknown
+): { ok: true; job: QueueJob; jobs: QueueJob[] } | { ok: false; error: string } {
+  const r = (reply && typeof reply === 'object' ? reply : {}) as {
+    ok?: unknown;
+    job?: unknown;
+    jobs?: unknown;
+    error?: unknown;
+  };
+  const job = r.job as QueueJob | null | undefined;
+  if (r.ok === true && job && typeof job === 'object' && typeof job.videoId === 'string') {
+    return { ok: true, job, jobs: Array.isArray(r.jobs) ? (r.jobs as QueueJob[]) : [job] };
+  }
+  const error = typeof r.error === 'string' && r.error ? r.error : 'Could not queue this video.';
+  return { ok: false, error };
+}
+
 // ---------------------------------------------------------------- toasts
 
 /** The auto-skip toast ("Skipped … Undo"). scripts/e2e-offline.mjs looks for this id. */
 export const SKIP_TOAST_ID = 'chaptermind-skip-toast';
+/** The two toasts that share SKIP_TOAST_ID: a skipped SponsorBlock/AI segment, or a skipped chapter. */
+export type SkipToastKind = 'segment' | 'chapter';
+
+const SKIP_TOAST_BORDERS: Record<SkipToastKind, string> = {
+  segment: '1px solid rgba(255, 255, 255, 0.16)',
+  chapter: '1px solid rgba(249, 115, 22, 0.5)',
+};
+
+/**
+ * Kind-specific look of the shared skip toast. Applied on every show (not only when the element
+ * is created), so a chapter toast never keeps a segment toast's border, or the reverse.
+ */
+export function applySkipToastKind(
+  el: { style: { border: string }; dataset: { [key: string]: string | undefined } },
+  kind: SkipToastKind
+): void {
+  el.style.border = SKIP_TOAST_BORDERS[kind];
+  el.dataset.kind = kind;
+}
+
 /** Class shared by every Skip? suggestion toast. */
 export const SUGGEST_TOAST_CLASS = 'chaptermind-suggest-toast';
 export type SuggestToastKind = 'segment' | 'plan';

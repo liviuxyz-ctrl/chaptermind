@@ -2,7 +2,7 @@ import type { Chapter, SponsorSegment } from '../../shared/types';
 import type { WatchPlanSegment } from '../../shared/watch-plan';
 import { CATEGORY_COLORS, CATEGORY_LABELS } from '../../shared/sponsorblock';
 import { formatTimestamp } from '../../shared/chapters';
-import { suggestToastId, SUGGEST_TOAST_CLASS } from '../strip-ui';
+import { applySkipToastKind, suggestToastId, SUGGEST_TOAST_CLASS } from '../strip-ui';
 import { setActiveMutedUuid, state, undoneChapterIds, undonePlanSegmentIds, undoneUuids } from '../state';
 import { getVideoElement } from '../page';
 import { performSkip, seekTo, undoSpecificSkip } from '../playback/skip';
@@ -52,7 +52,6 @@ export function showSkipToast(segment: SponsorSegment, action: 'skipped' | 'mute
       padding: '8px 12px',
       borderRadius: '10px',
       background: 'rgba(15, 17, 23, 0.92)',
-      border: '1px solid rgba(255, 255, 255, 0.16)',
       color: '#f3f4f6',
       fontFamily: 'system-ui, -apple-system, sans-serif',
       fontSize: '12px',
@@ -61,6 +60,7 @@ export function showSkipToast(segment: SponsorSegment, action: 'skipped' | 'mute
       backdropFilter: 'blur(8px)',
     });
   }
+  applySkipToastKind(toast, 'segment');
   getToastStack(player).appendChild(toast);
 
   toast.textContent = '';
@@ -326,7 +326,6 @@ export function showChapterSkipToast(chapter: Chapter, reason: string) {
       padding: '8px 12px',
       borderRadius: '10px',
       background: 'rgba(15, 17, 23, 0.92)',
-      border: '1px solid rgba(249, 115, 22, 0.5)',
       color: '#f3f4f6',
       fontFamily: 'system-ui, -apple-system, sans-serif',
       fontSize: '12px',
@@ -335,6 +334,7 @@ export function showChapterSkipToast(chapter: Chapter, reason: string) {
       backdropFilter: 'blur(8px)',
     });
   }
+  applySkipToastKind(toast, 'chapter');
   getToastStack(player).appendChild(toast);
 
   toast.textContent = '';

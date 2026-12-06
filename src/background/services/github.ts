@@ -9,7 +9,11 @@ import { loadSettings } from './settings-store';
 export const GH_SYNC_STATE_KEY = 'chaptermind_gh_sync_state';
 
 let githubPushChain: Promise<void> = Promise.resolve();
+/** True while maybeAutoPushGithub's loop owns the auto-push (one running push at most). */
+let autoPushRunning = false;
+/** A save arrived after the current push read the Library: run exactly one follow-up push. */
 let autoPushQueued = false;
+export const AUTO_PUSH_RETRY_DELAY_MS = 2000;
 
 export function enqueueGithubTask<T>(fn: () => Promise<T>): Promise<T> {
   const next = githubPushChain.then(fn, fn);
@@ -40,42 +44,64 @@ export async function saveGithubSyncState(hashes: Record<string, string>) {
   });
 }
 
-export async function maybeAutoPushGithub(settings: ExtensionSettings): Promise<void> {
-  if (!settings.githubAutoPush || !settings.githubRepo.trim() || !settings.githubToken.trim()) {
-    return;
-  }
-  if (autoPushQueued) return;
-  autoPushQueued = true;
+function autoPushConfigured(s: ExtensionSettings): boolean {
+  return Boolean(s.githubAutoPush && s.githubRepo.trim() && s.githubToken.trim());
+}
+
+const errMessage = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+async function runAutoPushOnce(): Promise<void> {
+  const latestSettings = await loadSettings();
+  if (!autoPushConfigured(latestSettings)) return;
+  const allEntries = await getAllEntries();
+  addActivityLog('github', 'info', `Auto-pushing KB (${allEntries.filter((e) => !e.trashedAt).length} active)...`);
+  let res: Awaited<ReturnType<typeof pushKnowledgeBaseToGithub>>;
   try {
-    await enqueueGithubTask(async () => {
-      autoPushQueued = false;
-      const latestSettings = await loadSettings();
-      if (
-        !latestSettings.githubAutoPush ||
-        !latestSettings.githubRepo.trim() ||
-        !latestSettings.githubToken.trim()
-      ) {
-        return;
-      }
-      const allEntries = await getAllEntries();
-      addActivityLog('github', 'info', `Auto-pushing KB (${allEntries.filter((e) => !e.trashedAt).length} active)...`);
-      let res;
-      try {
-        res = await pushKnowledgeBaseToGithub(latestSettings, allEntries);
-      } catch (firstErr) {
-        // 1 automatic retry after 2s for transient network/GitHub blips
-        await new Promise((r) => setTimeout(r, 2000));
-        res = await pushKnowledgeBaseToGithub(latestSettings, allEntries);
-        if (!res) throw firstErr;
-      }
-      await saveGithubSyncState(res.syncedHashes);
-      addActivityLog(
-        'github',
-        'success',
-        `Auto-push done: ${res.pushedFiles} pushed, ${res.deltaSkippedVideos} delta-skipped`
+    res = await pushKnowledgeBaseToGithub(latestSettings, allEntries);
+  } catch (firstErr) {
+    // 1 automatic retry for transient network/GitHub blips; keep both causes if it fails too.
+    await new Promise((r) => setTimeout(r, AUTO_PUSH_RETRY_DELAY_MS));
+    try {
+      res = await pushKnowledgeBaseToGithub(latestSettings, allEntries);
+    } catch (retryErr) {
+      throw new Error(
+        `${errMessage(retryErr)} (retry failed; first attempt: ${errMessage(firstErr)})`
       );
-    });
+    }
+  }
+  await saveGithubSyncState(res.syncedHashes);
+  addActivityLog(
+    'github',
+    'success',
+    `Auto-push done: ${res.pushedFiles} pushed, ${res.deltaSkippedVideos} delta-skipped`
+  );
+}
+
+/**
+ * Auto-push after a Library change. At most one auto-push runs and at most one more is queued:
+ * calls that arrive while a push is pending or running fold into that single follow-up push
+ * (it reads the Library when it starts, so it covers all of them). Never rejects: a failure is
+ * logged once, with the real cause, here.
+ */
+export async function maybeAutoPushGithub(settings: ExtensionSettings): Promise<void> {
+  if (!autoPushConfigured(settings)) return;
+  autoPushQueued = true;
+  if (autoPushRunning) return;
+  autoPushRunning = true;
+  try {
+    while (autoPushQueued) {
+      await enqueueGithubTask(async () => {
+        // Cleared when the push actually starts (it may wait behind a manual push/pull), so
+        // every call made before this point is covered by this push.
+        autoPushQueued = false;
+        try {
+          await runAutoPushOnce();
+        } catch (err) {
+          addActivityLog('github', 'error', `Auto-push failed: ${errMessage(err)}`);
+        }
+      });
+    }
   } finally {
-    autoPushQueued = false;
+    autoPushRunning = false;
   }
 }

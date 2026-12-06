@@ -14,13 +14,8 @@ import { addActivityLog } from '../services/logs';
 import { loadSettings } from '../services/settings-store';
 import { runAi } from '../services/ai';
 import { setBridgeTask, getBridgeTask } from '../services/bridge-store';
-import {
-  buildKnowledgeEntryFromAnalysis,
-  analyzeAndSave,
-  pushAnalysisToYouTubeTabs,
-} from '../services/analysis';
-import { maybeAutoPushGithub } from '../services/github';
-import { saveEntry } from '../services/kb-sync';
+import { analyzeAndSave, saveValidatedAnalysis } from '../services/analysis';
+import { runCancellable, throwIfCancelled } from '../services/jobs';
 import type { PartialHandlerRegistry } from '../router';
 
 export const analysisHandlers = {
@@ -68,7 +63,7 @@ export const analysisHandlers = {
     return { ok: true, report, usedAi: false };
   },
 
-  DEEP_SKIP_SCAN: async (msg) => {
+  DEEP_SKIP_SCAN: (msg) => runCancellable(msg.jobId, async (signal) => {
     const startedAt = Date.now();
     const settings = await loadSettings();
     const stripped = stripSponsorSegmentsFromTranscript(msg.transcript, msg.sponsorSegments);
@@ -83,7 +78,8 @@ export const analysisHandlers = {
       `Deep Skip Scan (${stripped.cleanedCues.length} cues, ephemeral — not saved to Library)`,
       msg.meta.videoId
     );
-    const { text: rawReply } = await runAi(settings, prompt, true);
+    const { text: rawReply } = await runAi(settings, prompt, true, 'any', signal);
+    throwIfCancelled(signal);
     const segments = parseDeepSkipScanResponse(rawReply, msg.meta.durationSec);
     const tabs = await chrome.tabs.query({ url: 'https://www.youtube.com/*' }).catch(() => []);
     for (const tab of tabs) {
@@ -105,9 +101,9 @@ export const analysisHandlers = {
       msg.meta.videoId
     );
     return { ok: true, segments };
-  },
+  }),
 
-  ANALYZE_VIDEO_API: async (msg) => {
+  ANALYZE_VIDEO_API: (msg) => runCancellable(msg.jobId, async (signal) => {
     const startedAt = Date.now();
     const settings = await loadSettings();
     try {
@@ -119,14 +115,20 @@ export const analysisHandlers = {
           youtubeChapters: msg.youtubeChapters,
           sponsorSegments: msg.sponsorSegments,
         },
-        { logScope: 'ai', startedAt }
+        { logScope: 'ai', startedAt, signal }
       );
       return { ok: true, entry };
     } catch (err) {
-      addActivityLog('ai', 'error', err instanceof Error ? err.message : String(err), msg.meta.videoId);
+      const cancelled = signal?.aborted === true;
+      addActivityLog(
+        'ai',
+        cancelled ? 'warn' : 'error',
+        cancelled ? 'Analyze cancelled by user' : err instanceof Error ? err.message : String(err),
+        msg.meta.videoId
+      );
       throw err;
     }
-  },
+  }),
 
   PARSE_MANUAL_ANALYSIS: async (msg) => {
     const settings = await loadSettings();
@@ -134,20 +136,19 @@ export const analysisHandlers = {
       ? stripSponsorSegmentsFromTranscript(msg.transcript, msg.sponsorSegments)
       : { cleanedCues: msg.transcript, removedCueCount: 0, removedDurationSec: 0 };
     const sbCount = msg.sponsorSegments.filter((s) => s.category !== 'chapter').length;
-
-    const entry = buildKnowledgeEntryFromAnalysis(
-      msg.meta,
-      stripped.cleanedCues,
-      sbCount,
-      stripped.removedDurationSec,
-      msg.rawText,
-      msg.providerLabel || 'subscription-manual',
-      settings.kbCategories
+    // Same validation and entry rules as analyzeAndSave (strict schema, aiFallbackSponsorDetection).
+    const entry = await saveValidatedAnalysis(
+      settings,
+      {
+        meta: msg.meta,
+        cleanedCues: stripped.cleanedCues,
+        sponsorBlockCount: sbCount,
+        sponsorTimeStrippedSec: stripped.removedDurationSec,
+        rawReply: msg.rawText,
+        label: msg.providerLabel || 'subscription-manual',
+      },
+      { logScope: 'ai' }
     );
-    await saveEntry(entry, settings);
-    await pushAnalysisToYouTubeTabs(entry);
-    chrome.runtime.sendMessage({ type: 'ANALYSIS_COMPLETED', entry }).catch(() => {});
-    void maybeAutoPushGithub(settings).catch(() => {});
     return { ok: true, entry };
   },
 
@@ -159,20 +160,20 @@ export const analysisHandlers = {
 
     if (task.kind === 'analyze_video' && task.meta) {
       const settings = await loadSettings();
-      const entry = buildKnowledgeEntryFromAnalysis(
-        task.meta,
-        task.cleanedTranscript ?? [],
-        task.sponsorBlockCount ?? 0,
-        task.sponsorTimeStrippedSec ?? 0,
-        msg.rawText,
-        `subscription:${task.provider}`,
-        settings.kbCategories
+      // An invalid reply throws here and keeps the task, so the reply can be captured again.
+      const entry = await saveValidatedAnalysis(
+        settings,
+        {
+          meta: task.meta,
+          cleanedCues: task.cleanedTranscript ?? [],
+          sponsorBlockCount: task.sponsorBlockCount ?? 0,
+          sponsorTimeStrippedSec: task.sponsorTimeStrippedSec ?? 0,
+          rawReply: msg.rawText,
+          label: `subscription:${task.provider}`,
+        },
+        { logScope: 'ai', completedMessage: 'BRIDGE_ANALYSIS_READY', preferredTabId: task.tabId }
       );
-      await saveEntry(entry, settings);
-      await pushAnalysisToYouTubeTabs(entry, task.tabId);
       await setBridgeTask(null, task.provider);
-      chrome.runtime.sendMessage({ type: 'BRIDGE_ANALYSIS_READY', entry }).catch(() => {});
-      void maybeAutoPushGithub(settings).catch(() => {});
       if (settings.autoReturnAfterBridgeCapture && task.tabId) {
         chrome.tabs.update(task.tabId, { active: true }).catch(() => {});
       }

@@ -6,6 +6,7 @@ import { extractYouTubeVideoId } from '../../shared/youtube-url';
 import { FETCH_TIMEOUTS, fetchTextWithTimeout } from '../../shared/fetch-timeout';
 import { isExpectedHeadlessSender } from '../../shared/sender-policy';
 import { type HeadlessCaptureResult, getPendingHeadlessCaptures } from '../state';
+import { JobCancelledError } from './jobs';
 
 const pendingHeadlessCaptures = getPendingHeadlessCaptures();
 
@@ -143,7 +144,12 @@ export function resolvePendingHeadlessCapture(
   return true;
 }
 
-export async function captureViaHeadlessTab(videoId: string): Promise<HeadlessCaptureResult> {
+/** With a signal, a cancel at any point (even while the tab is being created) closes the tab and rejects. */
+export async function captureViaHeadlessTab(
+  videoId: string,
+  signal?: AbortSignal
+): Promise<HeadlessCaptureResult> {
+  if (signal?.aborted) throw new JobCancelledError();
   const existing = pendingHeadlessCaptures.get(videoId);
   if (existing) {
     clearTimeout(existing.timer);
@@ -161,6 +167,10 @@ export async function captureViaHeadlessTab(videoId: string): Promise<HeadlessCa
   }
   const tabId = tab.id;
   await chrome.tabs.update(tabId, { muted: true }).catch(() => {});
+  if (signal?.aborted) {
+    chrome.tabs.remove(tabId).catch(() => {});
+    throw new JobCancelledError();
+  }
 
   return await new Promise<HeadlessCaptureResult>((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -169,7 +179,19 @@ export async function captureViaHeadlessTab(videoId: string): Promise<HeadlessCa
       reject(new Error('Timed out waiting for headless YouTube transcript extraction.'));
     }, 45_000);
 
-    pendingHeadlessCaptures.set(videoId, { tabId, resolve, reject, timer });
+    const pending = { tabId, resolve, reject, timer };
+    pendingHeadlessCaptures.set(videoId, pending);
+    signal?.addEventListener(
+      'abort',
+      () => {
+        if (pendingHeadlessCaptures.get(videoId) !== pending) return; // settled or replaced
+        pendingHeadlessCaptures.delete(videoId);
+        clearTimeout(timer);
+        chrome.tabs.remove(tabId).catch(() => {});
+        reject(new JobCancelledError());
+      },
+      { once: true }
+    );
   });
 }
 

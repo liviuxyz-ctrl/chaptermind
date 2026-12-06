@@ -52,13 +52,21 @@ function handleIsolatedRequest(raw: unknown) {
   if (data.type === 'CHAPTERMIND_REQUEST_VIDEO_DATA') {
     postVideoData(0);
   } else if (data.type === 'CHAPTERMIND_FETCH_TRANSCRIPT') {
-    void fetchTranscriptForVideo(data.videoId, data.forceRefresh).then((result) => {
-      bridge.send({
-        source: 'chaptermind-main',
-        type: 'CHAPTERMIND_TRANSCRIPT_RESULT',
-        payload: result,
+    const videoId = data.videoId;
+    void fetchTranscriptForVideo(videoId, data.forceRefresh)
+      .catch((err: unknown) => ({
+        videoId,
+        cues: [],
+        // A thrown capture used to send nothing, leaving the panel on "loading" forever.
+        error: `Transcript capture failed: ${err instanceof Error ? err.message : String(err)}`,
+      }))
+      .then((result) => {
+        bridge.send({
+          source: 'chaptermind-main',
+          type: 'CHAPTERMIND_TRANSCRIPT_RESULT',
+          payload: result,
+        });
       });
-    });
   } else if (data.type === 'CHAPTERMIND_SEEK_TO') {
     const target = Math.max(0, data.seconds);
     const player = document.getElementById('movie_player') as MoviePlayerElement | null;

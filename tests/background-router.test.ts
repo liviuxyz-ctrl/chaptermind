@@ -679,3 +679,307 @@ describe('#20 / #21 watch plans and pinned spans in the service worker', () => {
     expect(res.ok).toBe(false);
   });
 });
+
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+async function workerState() {
+  return import('../src/background/state');
+}
+
+/** Waits until no queue job of this worker is still running (module state outlives each test). */
+async function waitForQueueIdle() {
+  const { getInFlightQueueVideoIds } = await workerState();
+  await vi.waitFor(() => expect([...getInFlightQueueVideoIds()]).toEqual([]));
+}
+
+/** Queues a video and feeds its headless capture, so the job reaches the AI call. */
+async function startQueueJobToAi(videoId: string) {
+  const before = h.tabsCreate.mock.calls.length;
+  expect((await send({ type: 'QUEUE_ADD', urlOrId: videoId })).ok).toBe(true);
+  await vi.waitFor(() => expect(h.tabsCreate.mock.calls.length).toBeGreaterThan(before));
+  expect((await send(captureMessage(videoId), headlessTab(videoId))).ok).toBe(true);
+  await vi.waitFor(() => expect(queueJob(videoId)?.status).toBe('analyzing'));
+}
+
+describe('queue cancel stops the job at every stage and keeps its slot until it stops', () => {
+  it('QUEUE_REMOVE during the AI call aborts it, saves nothing, and holds the slot meanwhile', async () => {
+    await waitForQueueIdle();
+    useTestAi();
+    const ai = deferred<{ text: string; model: string; rateLimit: null }>();
+    let aiSignal: AbortSignal | undefined;
+    h.aiReply.mockImplementation(async (...args: unknown[]) => {
+      aiSignal = (args[4] as { signal?: AbortSignal } | undefined)?.signal;
+      return ai.promise; // a provider that ignores the abort and answers anyway
+    });
+    const { getInFlightQueueVideoIds } = await workerState();
+
+    await startQueueJobToAi('cancelAiV01');
+    await vi.waitFor(() => expect(h.aiReply).toHaveBeenCalled());
+    expect(aiSignal?.aborted).toBe(false);
+
+    // Second slot: a job waiting for its headless capture.
+    const createdBefore = h.tabsCreate.mock.calls.length;
+    expect((await send({ type: 'QUEUE_ADD', urlOrId: 'cancelCap02' })).ok).toBe(true);
+    await vi.waitFor(() => expect(h.tabsCreate.mock.calls.length).toBe(createdBefore + 1));
+
+    const removed = (await send({ type: 'QUEUE_REMOVE', videoId: 'cancelAiV01' })) as {
+      jobs: Array<{ videoId: string }>;
+    };
+    expect(removed.jobs.map((j) => j.videoId)).not.toContain('cancelAiV01');
+    expect(aiSignal?.aborted).toBe(true);
+    // Still running until the AI call returns, so it still counts against the cap of 2...
+    expect(getInFlightQueueVideoIds().has('cancelAiV01')).toBe(true);
+    expect((await send({ type: 'QUEUE_ADD', urlOrId: 'cancelNew03' })).ok).toBe(true);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(h.tabsCreate.mock.calls.length).toBe(createdBefore + 1); // cancelNew03 has not started
+
+    // ...and when the reply arrives anyway, nothing is saved and the slot is released.
+    ai.resolve({ text: VALID_ANALYSIS, model: 'm', rateLimit: null });
+    await vi.waitFor(() => expect(getInFlightQueueVideoIds().has('cancelAiV01')).toBe(false));
+    expect(h.db.has('cancelAiV01')).toBe(false);
+    expect(queueJob('cancelAiV01')).toBeUndefined();
+    await vi.waitFor(() => expect(h.tabsCreate.mock.calls.length).toBe(createdBefore + 2)); // cancelNew03 starts
+
+    await send({ type: 'QUEUE_REMOVE', videoId: 'cancelCap02' });
+    await send({ type: 'QUEUE_REMOVE', videoId: 'cancelNew03' });
+    await waitForQueueIdle();
+  });
+
+  it('a video re-added right after QUEUE_REMOVE is not overwritten by the cancelled run', async () => {
+    await waitForQueueIdle();
+    useTestAi();
+    const ai = deferred<{ text: string; model: string; rateLimit: null }>();
+    h.aiReply.mockImplementationOnce(async () => ai.promise);
+    await startQueueJobToAi('cancelReadd');
+    await vi.waitFor(() => expect(h.aiReply).toHaveBeenCalled());
+    await send({ type: 'QUEUE_REMOVE', videoId: 'cancelReadd' });
+    await send({ type: 'QUEUE_ADD', urlOrId: 'cancelReadd' });
+    ai.resolve({ text: '{"foo":"bar"}', model: 'm', rateLimit: null }); // would have been an error
+    await new Promise((r) => setTimeout(r, 20));
+    // The new job is never marked with the old run's error, and nothing was saved.
+    expect(queueJob('cancelReadd')?.error).toBeUndefined();
+    expect(h.db.has('cancelReadd')).toBe(false);
+    await send({ type: 'QUEUE_REMOVE', videoId: 'cancelReadd' });
+    await waitForQueueIdle();
+  });
+
+  it('recoverStaleQueueJobs leaves a long-running job of this worker alone and recovers orphans', async () => {
+    await waitForQueueIdle();
+    useTestAi();
+    expect((await send({ type: 'QUEUE_ADD', urlOrId: 'longRunVid1' })).ok).toBe(true);
+    await vi.waitFor(() => expect(queueJob('longRunVid1')?.status).toBe('fetching_transcript'));
+    const jobs = h.local.chaptermind_queue_jobs_v1 as Array<Record<string, unknown>>;
+    // Running for 5 minutes in this worker (slow capture / slow model)...
+    for (const j of jobs) if (j.videoId === 'longRunVid1') j.updatedAt = Date.now() - 300_000;
+    // ...plus a job a previous worker lifetime left as "analyzing".
+    jobs.push({ videoId: 'orphanVid01', url: 'u', title: 't', status: 'analyzing', addedAt: 1, updatedAt: Date.now() });
+    const listed = (await send({ type: 'QUEUE_LIST' })) as { jobs: Array<{ videoId: string; status: string }> };
+    expect(listed.jobs.find((j) => j.videoId === 'longRunVid1')?.status).toBe('fetching_transcript');
+    expect(listed.jobs.find((j) => j.videoId === 'orphanVid01')?.status).toBe('queued');
+    await send({ type: 'QUEUE_REMOVE', videoId: 'longRunVid1' });
+    await send({ type: 'QUEUE_REMOVE', videoId: 'orphanVid01' });
+    await waitForQueueIdle();
+  });
+
+  it('isOrphanedRunningJob: only running jobs missing from the in-flight set', async () => {
+    const { isOrphanedRunningJob } = await import('../src/background/services/queue');
+    const job = (status: string) =>
+      ({ videoId: 'v', url: '', title: '', status, addedAt: 0, updatedAt: 0 }) as Parameters<
+        typeof isOrphanedRunningJob
+      >[0];
+    expect(isOrphanedRunningJob(job('analyzing'), new Set())).toBe(true);
+    expect(isOrphanedRunningJob(job('fetching_transcript'), new Set())).toBe(true);
+    expect(isOrphanedRunningJob(job('analyzing'), new Set(['v']))).toBe(false);
+    expect(isOrphanedRunningJob(job('queued'), new Set())).toBe(false);
+    expect(isOrphanedRunningJob(job('done'), new Set())).toBe(false);
+  });
+});
+
+describe('CANCEL_JOB for the panel progress-row jobs', () => {
+  const meta = captureMessage('panelJob001').meta;
+  const transcript = Array.from({ length: 30 }, (_, i) => ({
+    startSec: i * 4,
+    durationSec: 4,
+    text: `Queued Video chan line ${i}`,
+  }));
+  const cases: Array<[string, Record<string, unknown>]> = [
+    ['ANALYZE_VIDEO_API', { type: 'ANALYZE_VIDEO_API', meta, transcript, youtubeChapters: [], sponsorSegments: [] }],
+    ['DEEP_SKIP_SCAN', { type: 'DEEP_SKIP_SCAN', meta, transcript, sponsorSegments: [] }],
+    [
+      'PLAN_WATCH_CUT',
+      {
+        type: 'PLAN_WATCH_CUT',
+        meta,
+        chapters: [{ id: 'c1', title: 'Intro', startTime: 0, endTime: 120, source: 'ai' }],
+        transcript,
+        sponsorSegments: [],
+        goalPrompt: 'intro',
+        budgetMinutes: 1,
+      },
+    ],
+  ];
+
+  for (const [type, msg] of cases) {
+    it(`${type} with a jobId is cancelled: the AI call is aborted and nothing is applied`, async () => {
+      useTestAi();
+      const ai = deferred<{ text: string; model: string; rateLimit: null }>();
+      let aiSignal: AbortSignal | undefined;
+      h.aiReply.mockImplementation(async (...args: unknown[]) => {
+        aiSignal = (args[4] as { signal?: AbortSignal } | undefined)?.signal;
+        return ai.promise;
+      });
+      const jobId = `job-${type}`;
+      const reply = send({ ...msg, jobId });
+      await vi.waitFor(() => expect(h.aiReply).toHaveBeenCalled());
+      expect(await send({ type: 'CANCEL_JOB', jobId })).toEqual({ ok: true, cancelled: true });
+      expect(aiSignal?.aborted).toBe(true);
+      ai.resolve({ text: VALID_ANALYSIS, model: 'm', rateLimit: null });
+      expect(await reply).toEqual({ ok: false, error: 'Cancelled by user.' });
+      expect(h.db.has('panelJob001')).toBe(false);
+      // Finished jobs are forgotten; unknown ids are a no-op.
+      expect(await send({ type: 'CANCEL_JOB', jobId })).toEqual({ ok: true, cancelled: false });
+    });
+  }
+
+  it('without a jobId the jobs run as before', async () => {
+    useTestAi();
+    h.aiReply.mockImplementation(async () => ({ text: VALID_ANALYSIS, model: 'm', rateLimit: null }));
+    expect((await send(cases[0]![1])).ok).toBe(true);
+    expect(h.db.has('panelJob001')).toBe(true);
+  });
+
+  it('CANCEL_JOB is refused from content scripts', async () => {
+    expect((await send({ type: 'CANCEL_JOB', jobId: 'x' }, youtubeTab)).ok).toBe(false);
+  });
+});
+
+/** The payload scripts/e2e-offline.mjs pastes (a fenced json block). */
+const E2E_MANUAL_ANALYSIS =
+  '```json\n' +
+  JSON.stringify({
+    tldr: 'Weekly roundup: frontier models, coding agents, a crypto detour, reasoning models and developer tools.',
+    chapters: (
+      [
+        ['Frontier model releases', 0, 'must_watch', 'frontier LLMs'],
+        ['Coding agents', 120, 'must_watch', 'coding agents'],
+        ['Crypto airdrops', 240, 'skip', 'crypto'],
+        ['Reasoning models', 360, 'normal', 'reasoning models'],
+        ['Developer tools', 480, 'normal', 'developer tools'],
+      ] as Array<[string, number, string, string]>
+    ).map(([title, startSec, relevance, tag]) => ({
+      title,
+      startSec,
+      endSec: startSec + 120,
+      summary: `About ${tag}`,
+      relevance,
+      topicTags: [tag],
+    })),
+    detectedSponsors: [],
+    keyTakeaways: [{ text: 'Coding agents now open pull requests on their own', timestampSec: 130 }],
+    entities: [{ name: 'Fixture Model 5', type: 'model', note: 'Made up', timestampSec: 10 }],
+    tags: ['ai-news'],
+  }) +
+  '\n```';
+
+describe('manual and bridge imports use the same validation + entry path as analyzeAndSave', () => {
+  const manual = (videoId: string, rawText: string) => ({
+    type: 'PARSE_MANUAL_ANALYSIS',
+    rawText,
+    meta: { ...captureMessage(videoId).meta, durationSec: 600 },
+    transcript: captureMessage(videoId).transcript,
+    sponsorSegments: [],
+    providerLabel: 'subscription:e2e',
+  });
+
+  it('PARSE_MANUAL_ANALYSIS rejects a reply that is not an analysis and saves nothing', async () => {
+    const res = await send(manual('manualBad01', '{"foo":"bar"}'));
+    expect(res.ok).toBe(false);
+    expect(String(res.error)).toMatch(/strict analysis validation/);
+    expect(h.db.has('manualBad01')).toBe(false);
+  });
+
+  it('PARSE_MANUAL_ANALYSIS honours aiFallbackSponsorDetection=false', async () => {
+    useTestAi({ aiFallbackSponsorDetection: false });
+    expect((await send(manual('manualSpon1', VALID_ANALYSIS))).ok).toBe(true);
+    expect((h.db.get('manualSpon1') as KnowledgeEntry).aiSponsors).toEqual([]);
+  });
+
+  it('PARSE_MANUAL_ANALYSIS still accepts the e2e-offline fixture', async () => {
+    const res = (await send(manual('manualE2e01', E2E_MANUAL_ANALYSIS))) as { ok: boolean; entry: KnowledgeEntry };
+    expect(res.ok).toBe(true);
+    expect(res.entry.chapters).toHaveLength(5);
+    expect(res.entry.aiProviderUsed).toBe('subscription:e2e');
+    expect(h.db.has('manualE2e01')).toBe(true);
+  });
+
+  async function startBridge(videoId: string) {
+    const started = await send({
+      type: 'START_SUBSCRIPTION_BRIDGE',
+      provider: 'chatgpt',
+      kind: 'analyze_video',
+      meta: captureMessage(videoId).meta,
+      transcript: captureMessage(videoId).transcript,
+      sponsorSegments: [],
+      youtubeChapters: [],
+      tabId: 11,
+    });
+    expect(started.ok).toBe(true);
+    return started.taskId as string;
+  }
+
+  it('IMPORT_BRIDGE_RESPONSE rejects a non-analysis reply, saves nothing, and keeps the task', async () => {
+    const taskId = await startBridge('bridgeBad01');
+    const res = await send({ type: 'IMPORT_BRIDGE_RESPONSE', taskId, rawText: '{"foo":"bar"}' }, chatgptTab);
+    expect(res.ok).toBe(false);
+    expect(String(res.error)).toMatch(/strict analysis validation/);
+    expect(h.db.has('bridgeBad01')).toBe(false);
+    const task = (await send({ type: 'GET_BRIDGE_TASK', provider: 'chatgpt' }, chatgptTab)) as {
+      task: { id: string } | null;
+    };
+    expect(task.task?.id).toBe(taskId);
+  });
+
+  it('IMPORT_BRIDGE_RESPONSE honours aiFallbackSponsorDetection=false and clears the task', async () => {
+    useTestAi({ aiFallbackSponsorDetection: false });
+    const taskId = await startBridge('bridgeSpon1');
+    const res = await send({ type: 'IMPORT_BRIDGE_RESPONSE', taskId, rawText: VALID_ANALYSIS }, chatgptTab);
+    expect(res.ok).toBe(true);
+    const e = h.db.get('bridgeSpon1') as KnowledgeEntry;
+    expect(e.aiSponsors).toEqual([]);
+    expect(e.aiProviderUsed).toBe('subscription:chatgpt');
+    const task = (await send({ type: 'GET_BRIDGE_TASK', provider: 'chatgpt' }, chatgptTab)) as { task: unknown };
+    expect(task.task).toBeNull();
+  });
+});
+
+describe('worker-lifetime caches are capped', () => {
+  it('FETCH_SPONSORBLOCK keeps at most SPONSOR_CACHE_MAX videos, evicting the oldest', async () => {
+    h.local.chaptermind_settings = { sponsorBlockEnabled: true };
+    const { getSponsorCache, SPONSOR_CACHE_MAX } = await workerState();
+    const cache = getSponsorCache();
+    cache.clear();
+    const total = SPONSOR_CACHE_MAX + 25;
+    for (let i = 0; i < total; i++) {
+      await send({ type: 'FETCH_SPONSORBLOCK', videoId: `sbCache${String(i).padStart(4, '0')}` }, youtubeTab);
+    }
+    expect(cache.size).toBe(SPONSOR_CACHE_MAX);
+    expect(cache.has('sbCache0000')).toBe(false);
+    expect(cache.has(`sbCache${String(total - 1).padStart(4, '0')}`)).toBe(true);
+  });
+
+  it('setBounded refreshes a re-set key so it is evicted last', async () => {
+    const { setBounded } = await workerState();
+    const m = new Map<string, number>();
+    setBounded(m, 'a', 1, 2);
+    setBounded(m, 'b', 2, 2);
+    setBounded(m, 'a', 3, 2);
+    setBounded(m, 'c', 4, 2);
+    expect([...m.keys()]).toEqual(['a', 'c']);
+  });
+});

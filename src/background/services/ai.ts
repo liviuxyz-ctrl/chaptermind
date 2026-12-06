@@ -23,6 +23,7 @@ import {
 import { addActivityLog } from './logs';
 import { loadSettings } from './settings-store';
 import { getKeyInfoCache, setKeyInfoCache } from '../state';
+import { throwIfCancelled } from './jobs';
 
 export const OR_USAGE_KEY = 'chaptermind_or_usage';
 export const OR_MODELS_KEY = 'chaptermind_or_free_models';
@@ -140,10 +141,11 @@ export async function runAi(
   settings: ExtensionSettings,
   prompt: string,
   expectJson: boolean,
-  jsonSchema: 'analysis' | 'any' = 'any'
+  jsonSchema: 'analysis' | 'any' = 'any',
+  signal?: AbortSignal
 ): Promise<{ text: string; label: string }> {
   if (settings.apiProvider !== 'openrouter') {
-    const res = await callAiProviderDetailed(settings, prompt, expectJson);
+    const res = await callAiProviderDetailed(settings, prompt, expectJson, fetch, { signal });
     return { text: res.text, label: `${settings.apiProvider}:${res.model}` };
   }
 
@@ -186,6 +188,7 @@ export async function runAi(
   const maxAttempts = settings.openrouterAutoFree ? 3 : 1;
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    throwIfCancelled(signal);
     const rawChain = settings.openrouterAutoFree
       ? buildAutoFreeCandidates(rankedFree, failedModels)
       : undefined;
@@ -202,6 +205,7 @@ export async function runAi(
     try {
       const res = await callAiProviderDetailed(settings, prompt, expectJson, fetch, {
         openrouterModels: chain,
+        signal,
       });
       usage = recordRequest(await loadUsage(), {
         ok: true,
@@ -232,6 +236,7 @@ export async function runAi(
 
       return { text: res.text, label: `openrouter:${res.model}` };
     } catch (err) {
+      throwIfCancelled(signal);
       const status = err instanceof AiProviderError ? err.status : 0;
       const isRetryableFreeModelError =
         settings.openrouterAutoFree &&

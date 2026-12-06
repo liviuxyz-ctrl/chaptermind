@@ -5,7 +5,6 @@ import { getActiveEntries, getAllEntries } from '../../shared/kb-storage';
 import { addActivityLog } from '../services/logs';
 import { resolvePendingHeadlessCapture } from '../services/capture';
 import {
-  syncQueueKeepalive,
   loadQueueJobs,
   mutateQueueJobs,
   recoverStaleQueueJobs,
@@ -13,11 +12,11 @@ import {
   enqueueHeadlessJob,
   processHeadlessQueue,
 } from '../services/queue';
-import { getPendingHeadlessCaptures, getInFlightQueueVideoIds } from '../state';
+import { CANCELLED_MESSAGE, cancelJob, clientJobKey, queueJobKey } from '../services/jobs';
+import { getPendingHeadlessCaptures } from '../state';
 import type { PartialHandlerRegistry } from '../router';
 
 const pendingHeadlessCaptures = getPendingHeadlessCaptures();
-const inFlightQueueVideoIds = getInFlightQueueVideoIds();
 
 export const queueHandlers = {
   QUEUE_LIST: async () => {
@@ -76,22 +75,33 @@ export const queueHandlers = {
   },
 
   QUEUE_REMOVE: async (msg) => {
+    addActivityLog('queue', 'warn', 'Cancelled / removed from queue', msg.videoId);
+    // Drop the stored job first: once the run below stops and leaves the in-flight set, a
+    // stale-job recovery must not find it still stored as running and queue it again.
+    const { next: jobs } = await mutateQueueJobs((curr) => ({
+      next: curr.filter((j) => j.videoId !== msg.videoId),
+      changed: true,
+    }));
+    // Then stop the run at whatever stage it is in (capture, AI call, before save). Its id stays
+    // in the in-flight set until the run has returned, so the concurrency cap still holds.
+    cancelJob(queueJobKey(msg.videoId));
     const pending = pendingHeadlessCaptures.get(msg.videoId);
     if (pending) {
       pendingHeadlessCaptures.delete(msg.videoId);
       clearTimeout(pending.timer);
       chrome.tabs.remove(pending.tabId).catch(() => {});
-      pending.reject(new Error('Cancelled by user.'));
+      pending.reject(new Error(CANCELLED_MESSAGE));
     }
-    inFlightQueueVideoIds.delete(msg.videoId);
-    syncQueueKeepalive();
-    addActivityLog('queue', 'warn', 'Cancelled / removed from queue', msg.videoId);
-    const { next: jobs } = await mutateQueueJobs((curr) => ({
-      next: curr.filter((j) => j.videoId !== msg.videoId),
-      changed: true,
-    }));
     void processHeadlessQueue();
     return { ok: true, jobs };
+  },
+
+  /** Cancels a panel job started with a client jobId (ANALYZE_VIDEO_API, DEEP_SKIP_SCAN, PLAN_WATCH_CUT). */
+  CANCEL_JOB: async (msg) => {
+    if (typeof msg.jobId !== 'string' || !msg.jobId) return { ok: false, cancelled: false };
+    const cancelled = cancelJob(clientJobKey(msg.jobId));
+    if (cancelled) addActivityLog('ai', 'warn', 'Cancelled by user');
+    return { ok: true, cancelled };
   },
 
   QUEUE_CLEAR_DONE: async () => {

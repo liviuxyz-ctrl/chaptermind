@@ -8,6 +8,7 @@ import { renderInPageStrip } from '../hud/strip';
 import { renderTimelineOverlay } from '../hud/timeline';
 import { updateTranscriptVerification } from './transcript';
 import { maybeReportHeadlessCapture } from './headless';
+import { transcriptOutcome } from './transcript-status';
 
 // S-2: everything from the MAIN-world script arrives over the private port (bridge-channel.ts),
 // already shape/size-validated by IsolatedBridgeEndpoint. Plain window messages are ignored.
@@ -31,9 +32,10 @@ export function handleMainWorldMessage(data: MainWorldMessage) {
     const payload = data.payload;
     if (payload.videoId === currentVideoId) {
       state.transcript = payload.cues ?? [];
-      state.transcriptStatus =
-        state.transcript.length > 0 ? 'ready' : payload.error ? 'unavailable' : 'unavailable';
-      state.transcriptError = payload.error;
+      // 'unavailable' = YouTube has no captions; 'error' = capture failed (reason in the message).
+      const outcome = transcriptOutcome(state.transcript.length, payload.error);
+      state.transcriptStatus = outcome.status;
+      state.transcriptError = outcome.error;
       updateTranscriptVerification();
       if (IS_HEADLESS_TAB) {
         maybeReportHeadlessCapture();

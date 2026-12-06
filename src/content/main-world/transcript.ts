@@ -312,11 +312,13 @@ export async function fetchTranscriptForVideo(
     return { videoId: requestedVideoId, cues: panelCues };
   }
 
+  // No caption track at all is not a failure: no `error`, so the isolated world reports
+  // "no captions" ('unavailable'). A track that could not be read is a capture failure.
+  if (!track) return { videoId: requestedVideoId, cues: [] };
   return {
     videoId: requestedVideoId,
     cues: [],
-    error: track
-      ? 'YouTube protected this transcript with PoToken; click "Show transcript" in the description and hit Refresh.'
-      : 'No captions/transcript available for this video.',
+    error:
+      'YouTube protected this transcript with PoToken; click "Show transcript" in the description and hit Refresh.',
   };
 }

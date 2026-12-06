@@ -2,7 +2,7 @@
 
 import { fetchSponsorBlockSegments } from '../../shared/sponsorblock';
 import { loadSettings } from '../services/settings-store';
-import { getSponsorCache } from '../state';
+import { SPONSOR_CACHE_MAX, getSponsorCache, setBounded } from '../state';
 import type { PartialHandlerRegistry } from '../router';
 
 const sponsorCache = getSponsorCache();
@@ -18,7 +18,7 @@ export const youtubeHandlers = {
       return { segments: cached.segments };
     }
     const segments = await fetchSponsorBlockSegments(msg.videoId, settings.usePrivacyPrefix);
-    sponsorCache.set(msg.videoId, { fetchedAt: Date.now(), segments });
+    setBounded(sponsorCache, msg.videoId, { fetchedAt: Date.now(), segments }, SPONSOR_CACHE_MAX);
     return { segments };
   },
 

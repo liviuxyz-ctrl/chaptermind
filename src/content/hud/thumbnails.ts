@@ -2,6 +2,7 @@ import type { QueueJob } from '../../shared/types';
 import { extractYouTubeVideoId } from '../../shared/youtube-url';
 import { IS_HEADLESS_TAB } from '../state';
 import { sendRuntimeMessage } from '../runtime';
+import { queueAddOutcome } from '../strip-ui';
 
 export const queueJobsById = new Map<string, QueueJob>();
 export let kbVideoIds = new Set<string>();
@@ -158,22 +159,36 @@ export function scanThumbnailQueueButtons() {
     btn.addEventListener('mousedown', stopBubble);
     btn.addEventListener('click', (e) => {
       stopBubble(e);
-      queueJobsById.set(vid, {
-        videoId: vid,
-        url: `https://www.youtube.com/watch?v=${vid}`,
-        title,
-        channelName,
-        status: 'queued',
-        addedAt: Date.now(),
-        updatedAt: Date.now(),
-      });
-      applyThumbButtonState(btn, vid);
-      void sendRuntimeMessage<{ jobs?: QueueJob[] }>({
+      if (btn.dataset.cmPending === '1') return;
+      btn.dataset.cmPending = '1';
+      btn.textContent = '…';
+      const onReply = (reply: unknown) => {
+        delete btn.dataset.cmPending;
+        const outcome = queueAddOutcome(reply);
+        if (outcome.ok) {
+          for (const job of outcome.jobs) queueJobsById.set(job.videoId, job);
+          queueJobsById.set(outcome.job.videoId, outcome.job);
+          applyThumbButtonState(btn, vid);
+          return;
+        }
+        // Restore the real state, then flag the failure briefly.
+        applyThumbButtonState(btn, vid);
+        btn.classList.remove('is-queued', 'is-done');
+        btn.classList.add('is-error');
+        btn.textContent = '! Failed';
+        btn.title = `ChapterMind could not queue this video: ${outcome.error}`;
+        window.setTimeout(() => {
+          if (btn.isConnected && btn.dataset.cmPending !== '1') applyThumbButtonState(btn, vid);
+        }, 3000);
+      };
+      sendRuntimeMessage<unknown>({
         type: 'QUEUE_ADD',
         urlOrId: vid,
         title,
         channelName,
-      }).catch(() => {});
+      }).then(onReply, (err: unknown) =>
+        onReply({ ok: false, error: err instanceof Error ? err.message : String(err) })
+      );
     });
 
     // Our own wrapper as a sibling before YouTube's menu button, instead of forcing the menu

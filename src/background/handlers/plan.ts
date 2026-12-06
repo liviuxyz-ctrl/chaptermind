@@ -17,13 +17,14 @@ import { addActivityLog } from '../services/logs';
 import { loadSettings } from '../services/settings-store';
 import { loadProtectedStore, updateProtectedSpan } from '../services/protected-spans-store';
 import { runAi } from '../services/ai';
+import { runCancellable, throwIfCancelled } from '../services/jobs';
 import { getSeenTranscriptFingerprints } from '../state';
 import type { PartialHandlerRegistry } from '../router';
 
 const seenTranscriptFingerprints = getSeenTranscriptFingerprints();
 
 export const planHandlers = {
-  PLAN_WATCH_CUT: async (msg) => {
+  PLAN_WATCH_CUT: (msg) => runCancellable(msg.jobId, async (signal) => {
     const settings = await loadSettings();
     const verification = verifyTranscriptOwnership(msg.meta, msg.transcript, seenTranscriptFingerprints);
     if (!verification.ok && verification.confidence === 'mismatch') {
@@ -59,13 +60,15 @@ export const planHandlers = {
           candidates,
           msg.transcript
         );
-        const { text: raw } = await runAi(settings, prompt, true, 'any');
+        const { text: raw } = await runAi(settings, prompt, true, 'any', signal);
         const aiRanks = parseWatchPlanRankings(raw);
         if (aiRanks.length > 0) {
           rankings = aiRanks;
           usedAi = true;
         }
       } catch (err) {
+        // A cancel is not an AI failure: stop instead of falling back to the local ranker.
+        throwIfCancelled(signal);
         addActivityLog(
           'ai',
           'warn',
@@ -75,6 +78,7 @@ export const planHandlers = {
       }
     }
 
+    throwIfCancelled(signal);
     // K3: the model only ranked; the budget is enforced here, deterministically.
     const plan = enforceTimeBudget(
       msg.meta.videoId,
@@ -93,7 +97,7 @@ export const planHandlers = {
       msg.meta.videoId
     );
     return { ok: true, plan, usedAi };
-  },
+  }),
 
   PROTECTED_SPANS_GET: async (msg) => {
     if (typeof msg.videoId !== 'string' || !msg.videoId) return { spans: [] };
