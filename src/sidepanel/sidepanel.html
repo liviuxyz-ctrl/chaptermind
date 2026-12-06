@@ -38,6 +38,7 @@
         <button class="tab" type="button" role="tab" id="tabbtn-transcript" aria-controls="tab-transcript" aria-selected="false" tabindex="-1" data-tab="transcript">Transcript</button>
         <button class="tab" type="button" role="tab" id="tabbtn-kb" aria-controls="tab-kb" aria-selected="false" tabindex="-1" data-tab="kb">Library</button>
         <button class="tab" type="button" role="tab" id="tabbtn-settings" aria-controls="tab-settings" aria-selected="false" tabindex="-1" data-tab="settings">Settings</button>
+        <button class="tab" type="button" role="tab" id="tabbtn-limits" aria-controls="tab-limits" aria-selected="false" tabindex="-1" data-tab="limits">Limits</button>
       </nav>
 
       <div id="banner" class="banner hidden" role="status" aria-live="polite"></div>
@@ -515,6 +516,19 @@
 
         <div id="kb-list" class="lib-list"></div>
         <input id="import-json-input" type="file" accept="application/json" hidden />
+      </section>
+
+      <!-- TAB 5: LIMITS (quotas of the services ChapterMind uses) -->
+      <section id="tab-limits" class="panel" role="tabpanel" aria-labelledby="tabbtn-limits">
+        <div class="toolbar-sticky limits-top">
+          <div class="limits-head">
+            <span id="limits-checked" class="muted-small" role="status" aria-live="polite">Not checked yet</span>
+            <span id="limits-summary" class="pill pill-neutral hidden"></span>
+          </div>
+          <button id="limits-refresh-btn" type="button" class="btn btn-ghost btn-sm"><span data-icon="refresh" data-icon-size="14"></span><span class="btn-label">Refresh</span></button>
+        </div>
+        <p class="section-desc">How close you are to each quota ChapterMind depends on. Getting close from 75 %, nearly out from 90 %. Quotas a service does not report are marked as such, never guessed.</p>
+        <div id="limits-list" class="limits-list"></div>
       </section>
 
       <!-- TAB 4: SETTINGS -->

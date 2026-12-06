@@ -1566,14 +1566,15 @@ export function renderWatchingTab() {
   const mismatchAlert = document.getElementById('transcript-mismatch-alert');
   const tv = videoState.transcriptVerification;
   if (trustBadge) {
-    if (!tv) {
+    if (!tv || (tv.ok && tv.confidence !== 'verified')) {
+      // Accepted but not double-checked against the title (low confidence): show nothing.
       trustBadge.classList.add('hidden');
     } else if (tv.ok) {
       setPill(trustBadge, {
         label: S.verified,
         tone: 'ok',
         icon: 'check',
-        title: S.verifiedTitle(Math.round(tv.overlapRatio * 100)),
+        title: tv.basis === 'video-id' ? S.verifiedByIdTitle : S.verifiedTitle(Math.round(tv.overlapRatio * 100)),
       });
       trustBadge.classList.remove('hidden');
     } else {

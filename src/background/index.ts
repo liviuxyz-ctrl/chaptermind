@@ -8,6 +8,7 @@ import { extractYouTubeVideoId } from '../shared/youtube-url';
 import { evaluateSenderPolicy } from '../shared/sender-policy';
 import { RAG_OUTBOX_ALARM, kbSync, scheduleRagOutboxDrain } from './services/kb-sync';
 import { recoverStaleQueueJobs, enqueueHeadlessJob, processHeadlessQueue } from './services/queue';
+import { closeOrphanedHeadlessTabs } from './services/capture';
 import { CONTEXT_MENU_QUEUE_ID, CONTEXT_MENU_SNAP_FRAME_ID, ensureContextMenus } from './services/context-menus';
 import { loadSettings } from './services/settings-store';
 import { createFrameArtifactFromScreenshot } from './handlers/frame-artifact';
@@ -83,13 +84,24 @@ chrome.runtime.onInstalled?.addListener(() => {
   ensureContextMenus(snapFrameEnabled);
 });
 
+// Capture tabs left by an earlier worker are closed first, so the re-queued jobs below never run
+// next to the tab their previous attempt opened (see closeOrphanedHeadlessTabs).
+const orphanedCaptureTabsClosed = closeOrphanedHeadlessTabs().catch(() => 0);
+
+function resumeHeadlessQueue(): void {
+  void orphanedCaptureTabsClosed
+    .then(() => recoverStaleQueueJobs())
+    .then((jobs) => {
+      if (jobs.some((j) => j.status === 'queued')) {
+        void processHeadlessQueue();
+      }
+    })
+    .catch(() => {});
+}
+
 chrome.runtime.onStartup?.addListener(() => {
   ensureContextMenus(snapFrameEnabled);
-  void recoverStaleQueueJobs().then((jobs) => {
-    if (jobs.some((j) => j.status === 'queued')) {
-      void processHeadlessQueue();
-    }
-  });
+  resumeHeadlessQueue();
 });
 
 // #17: retry queued search-index work on the alarm tick (when the "alarms" permission exists) and
@@ -103,11 +115,7 @@ void kbSync.drainDue().finally(() => scheduleRagOutboxDrain());
 void jobRunner.resume();
 
 ensureContextMenus(snapFrameEnabled);
-void recoverStaleQueueJobs().then((jobs) => {
-  if (jobs.some((j) => j.status === 'queued')) {
-    void processHeadlessQueue();
-  }
-});
+resumeHeadlessQueue();
 
 chrome.runtime.onMessage.addListener((msg: RuntimeMessage, sender, sendResponse) => {
   // Only accept messages from this extension, and only the types each sender origin may send

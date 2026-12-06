@@ -21,6 +21,7 @@ import { watchlistHandlers } from './handlers/watchlist';
 import { featuresLibraryHandlers } from './handlers/features-library';
 import { jobHandlers } from './handlers/jobs';
 import { frameArtifactHandlers } from './handlers/frame-artifact';
+import { limitsHandlers } from './handlers/limits';
 
 export type MessageType = RuntimeMessage['type'];
 export type MessageOf<K extends MessageType> = Extract<RuntimeMessage, { type: K }>;
@@ -98,6 +99,7 @@ const noDuplicateHandlers: NoDuplicateKeys<
     typeof featuresLibraryHandlers,
     typeof jobHandlers,
     typeof frameArtifactHandlers,
+    typeof limitsHandlers,
     typeof notForWorkerHandlers,
   ]
 > = true;
@@ -120,6 +122,7 @@ export const handlers = {
   ...featuresLibraryHandlers,
   ...jobHandlers,
   ...frameArtifactHandlers,
+  ...limitsHandlers,
   ...notForWorkerHandlers,
 } satisfies HandlerRegistry;
 

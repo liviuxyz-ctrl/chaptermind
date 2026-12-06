@@ -17,8 +17,10 @@ import {
 } from './main-world/handshake';
 import { collectVideoPayload, getVideoIdFromLocation, type MoviePlayerElement } from './main-world/payload';
 import { fetchTranscriptForVideo, markCurrentDomTranscriptStaleIfOwnerChanged } from './main-world/transcript';
+import { createSingleFlight } from '../shared/single-flight';
 
 let postVideoRetryTimer: number | null = null;
+const transcriptCaptures = createSingleFlight<Awaited<ReturnType<typeof fetchTranscriptForVideo>>>();
 
 function postVideoData(attempt = 0) {
   const videoId = getVideoIdFromLocation();
@@ -53,7 +55,10 @@ function handleIsolatedRequest(raw: unknown) {
     postVideoData(0);
   } else if (data.type === 'CHAPTERMIND_FETCH_TRANSCRIPT') {
     const videoId = data.videoId;
-    void fetchTranscriptForVideo(videoId, data.forceRefresh)
+    // Repeated Refresh clicks (or a refresh during the load) join the capture already running for
+    // this video instead of starting another one that opens and closes the same transcript panel.
+    void transcriptCaptures
+      .run(`${videoId}|${data.forceRefresh ? 1 : 0}`, () => fetchTranscriptForVideo(videoId, data.forceRefresh))
       .catch((err: unknown) => ({
         videoId,
         cues: [],

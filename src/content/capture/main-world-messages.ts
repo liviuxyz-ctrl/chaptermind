@@ -6,7 +6,7 @@ import { broadcastStateToPanel } from '../runtime';
 import { writePaceRate } from '../playback/rates';
 import { renderInPageStrip } from '../hud/strip';
 import { renderTimelineOverlay } from '../hud/timeline';
-import { updateTranscriptVerification } from './transcript';
+import { setTranscriptSource, updateTranscriptVerification } from './transcript';
 import { maybeReportHeadlessCapture } from './headless';
 import { transcriptOutcome } from './transcript-status';
 
@@ -32,6 +32,7 @@ export function handleMainWorldMessage(data: MainWorldMessage) {
     const payload = data.payload;
     if (payload.videoId === currentVideoId) {
       state.transcript = payload.cues ?? [];
+      setTranscriptSource(payload.source);
       // 'unavailable' = YouTube has no captions; 'error' = capture failed (reason in the message).
       const outcome = transcriptOutcome(state.transcript.length, payload.error);
       state.transcriptStatus = outcome.status;

@@ -39,6 +39,7 @@ export const YOUTUBE_ALLOWED: ReadonlySet<MessageType> = new Set<MessageType>([
   // script sends it (the player gets unsaved analyses pushed via APPLY_ANALYSIS).
   // F2: topic watchlist badges on thumbnails (titles in, level/reason out; no transcripts).
   'WATCHLIST_SCORE',
+  // LIMITS_GET is not here: quota rows (Worker, GitHub, AI provider) are for the side panel only.
 ]);
 
 /** Messages the AI-site bridge script (chatgpt.com / claude.ai / gemini.google.com) may send. */

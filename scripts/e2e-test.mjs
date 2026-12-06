@@ -286,13 +286,13 @@ async function run() {
     // Save YouTube screenshot
     await ytPage.screenshot({ path: path.join(scratchDir, 'e2e-youtube.png') });
 
-    // Side Panel tests: all 4 tabs, settings save, manual AI subscription import -> APPLY_ANALYSIS -> KB search
+    // Side Panel tests: all 5 tabs, settings save, manual AI subscription import -> APPLY_ANALYSIS -> KB search
     const tabsCheck = await spPage.evaluate(() => {
       const tabs = Array.from(document.querySelectorAll('.tab'));
       return tabs.map((t) => t.textContent?.trim());
     });
     console.log('8) Side Panel tabs:', tabsCheck);
-    assert.equal(tabsCheck.length, 4);
+    assert.equal(tabsCheck.length, 5);
 
     // Test Settings persistence
     await spPage.click('.tab[data-tab="settings"]');

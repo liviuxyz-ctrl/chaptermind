@@ -60,6 +60,7 @@ Behaviour:
 - `chunks_fts` is a contentless FTS5 table maintained by triggers on `chunks`, so deleting or replacing chunks (including by hand in the D1 console) always updates keyword search.
 - `GET /sync/pull` without parameters (or with `?since=`) returns every entry newest-first, as before. With `?limit=N` (1..500) it pages in ascending `(updated_at, video_id)` order and returns `nextCursor`; pass it back as `?cursor=` until it is `null`.
 - A failed server-side GitHub backup step is logged (`GitHub backup failed: ...`) instead of being dropped silently.
+- `GET /limits` (same Bearer auth) feeds the extension's Limits tab with what the Worker can measure: the D1 database size (`meta.size_after`), video / chunk / Library entry counts, today's number of Workers AI calls made by this Worker (table `ai_usage_daily`, migration `0003`; one upsert per request that called the model, never failing the request), and the GitHub `core` rate limit of `GITHUB_TOKEN` when it is set (the token is never returned). Workers AI does not report neurons to the binding, and daily request / row quotas are account-wide, so those are not reported. A Worker deployed before this route answers 404 and the extension asks for a redeploy.
 
 ### `POST /frame-artifact` (preview)
 

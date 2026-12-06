@@ -22,6 +22,7 @@ import {
 } from './store';
 import type { PlaybackTick } from '../shared/playback-tick';
 import { connectPlaybackPort, createPlaybackPortManager } from './playback-port';
+import { queueUpdateNeedsLibraryReload } from './queue-reload';
 import { sendMessage, refreshOpenYouTubeTabs, syncActiveYouTubeTab } from './messaging';
 import { showBanner, bindBannerEvents } from './components/banner';
 import { observeGlyphButtons } from './components/glyph-buttons';
@@ -62,6 +63,7 @@ import {
   renderOpenRouterPanel,
   bindSettingsEvents,
 } from './tabs/settings';
+import { bindLimitsEvents } from './tabs/limits';
 
 /** Wires every tab and shared component; called once from init(). Order follows the old single bindEvents(). */
 function bindEvents() {
@@ -73,7 +75,11 @@ function bindEvents() {
   bindTranscriptEvents();
   bindLibraryEvents();
   bindSetupCardEvents();
+  bindLimitsEvents();
 }
+
+/** Saved video ids from the last QUEUE_UPDATED (null until one arrives); see queue-reload.ts. */
+let lastQueueLibraryIds: Set<string> | null = null;
 
 chrome.runtime.onMessage.addListener((msg: RuntimeMessage, sender) => {
   if (msg.type === 'VIDEO_STATE_CHANGED') {
@@ -171,11 +177,13 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, sender) => {
     }
     showBanner('Captured the answer from your AI subscription.', 'success');
   } else if (msg.type === 'QUEUE_UPDATED') {
+    const reloadLibrary = queueUpdateNeedsLibraryReload(queueJobs, msg.jobs, lastQueueLibraryIds, msg.kbVideoIds);
+    if (msg.kbVideoIds) lastQueueLibraryIds = new Set(msg.kbVideoIds);
     setQueueJobs(msg.jobs);
     renderQueueCard();
     renderOpenTabsBar();
     updateAnalyzeButtonState();
-    if (queueJobs.some((j) => j.status === 'done')) {
+    if (reloadLibrary) {
       void loadKb();
     }
   } else if (msg.type === 'LOGS_UPDATED') {

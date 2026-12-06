@@ -85,6 +85,7 @@ export const S = {
   // ---- Header / status --------------------------------------------------------
   verified: 'Transcript verified',
   verifiedTitle: (pct: number) => `Transcript checked against this video (${pct}% match)`,
+  verifiedByIdTitle: 'Captions were loaded from this video\'s own caption track',
   mismatch: 'Transcript mismatch',
   mismatchAlert: (reason: string) =>
     `Transcript check failed: ${reason} Automatic skips are paused. Press Refresh (top right) to reload the captions.`,

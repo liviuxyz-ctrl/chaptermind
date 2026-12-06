@@ -56,7 +56,7 @@ All of these are wired into the Side Panel: the question box and the unsaved-ana
         <img src="docs/sidepanel-preview.png" alt="ChapterMind Side Panel" />
       </a>
       <br />
-      <sub><b>Side Panel</b> — Obsidian minimalist UI (**Now**, **Transcript**, **Library**, **Settings**) with color-coded scrubber, removable **Auto-Skip Filter** chips, ★ prioritized chapters, ⊘ skipped rows with 1-click **`↩`** un-ignore, **`★`** / **`⊘`** training, and live **Headless Queue** tracking.</sub>
+      <sub><b>Side Panel</b> — Obsidian minimalist UI (**Now**, **Transcript**, **Library**, **Settings**, **Limits**) with color-coded scrubber, removable **Auto-Skip Filter** chips, ★ prioritized chapters, ⊘ skipped rows with 1-click **`↩`** un-ignore, **`★`** / **`⊘`** training, and live **Headless Queue** tracking.</sub>
     </td>
   </tr>
 </table>
@@ -186,7 +186,7 @@ Power **"Ask Your Library"** with hybrid **Dense `int8` Cosine + D1 FTS5 BM25 (R
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/liviuxyz-ctrl/chaptermind/tree/main/cloudflare-rag)
 
-- **Worker & Schema**: See [`cloudflare-rag/`](cloudflare-rag/README.md) (`wrangler.jsonc`, `migrations/`, timing-safe Bearer auth, `/health`, `/index`, `/search`, `/video/:id`, `/frame-artifact` preview).
+- **Worker & Schema**: See [`cloudflare-rag/`](cloudflare-rag/README.md) (`wrangler.jsonc`, `migrations/`, timing-safe Bearer auth, `/health`, `/limits`, `/index`, `/search`, `/video/:id`, `/frame-artifact` preview).
 - **Zero-Click GitHub Action**: Copy [`cloudflare-rag/kb-repo-sync.yml`](cloudflare-rag/kb-repo-sync.yml) into your KB repo so any push (even Obsidian edits) automatically updates your D1 index.
 - **Graceful Fallback**: If your RAG node is offline or unconfigured, **Ask Your Library** automatically falls back to built-in local keyword search.
 - **Snap frame (preview, off by default)**: turn it on in Settings, Search index, then use More, Snap frame on the Now tab. The current video frame (WebP, at most 1280 px wide) is sent to your own Worker's `POST /frame-artifact`, whose Workers AI vision model (`VISION_MODEL`, default `@cf/meta/llama-4-scout-17b-16e-instruct`) reads on-screen code, tables, diagrams or slides. Only the returned text is kept, on the video's Library entry, and indexed at the frame's timestamp so Ask the Library can cite it; the image is not stored by the extension or the Worker. When the frame cannot be read from the page (the browser blocks reading the picture, or a protected video draws black), the panel says so and offers two other ways in: **Screenshot the player** (a screenshot of the visible tab, cropped to the video; Chrome allows it only after you pick *ChapterMind: Snap frame (screenshot)* from the right-click menu on the page beside the player, which is what the `activeTab` permission is for) and **Paste image** (take your own screenshot, then paste, drop or choose it; it is saved at the current video time; also in More). Protected (DRM) videos are usually black in screenshots too; the panel reports that instead of sending a black frame.
@@ -262,7 +262,7 @@ chaptermind/
 │   │   ├── ai-client.ts          # OpenRouter, DeepSeek, Gemini, OpenAI, Anthropic & Ollama client + retries
 │   │   ├── openrouter.ts         # Free-model ranker, OAuth PKCE, separate free/paid daily budget guards
 │   │   ├── chunker.ts            # Layer A/B contextual chunker, SHA-256 contentHash & scalar int8 quantization
-│   │   ├── rag-client.ts         # Hybrid RAG HTTP client (/health, /index, /search, /video/:id)
+│   │   ├── rag-client.ts         # Hybrid RAG HTTP client (/health, /limits, /index, /search, /video/:id)
 │   │   ├── kb-storage.ts         # IndexedDB storage, hierarchical categories, tag counts, 30d Trash & Markdown exporter
 │   │   ├── github-sync.ts        # Incremental delta push/fetch sync, full v2 profile & token validator
 │   │   ├── settings-export.ts    # Separate non-sensitive & sensitive settings JSON export/import
@@ -274,8 +274,8 @@ chaptermind/
 │   │   ├── novelty-rag.ts        # Novelty check through the search index (local fallback in novelty.ts)
 │   │   ├── logs.ts               # Live Activity Logs ring buffer
 │   │   └── types.ts              # Shared TypeScript interfaces, defaults & secret redaction
-│   └── sidepanel/                # 4-tab Side Panel UI (Now, Transcript, Library, Settings)
-└── tests/                        # Vitest unit tests (918 tests across 63 files)
+│   └── sidepanel/                # 5-tab Side Panel UI (Now, Transcript, Library, Settings, Limits)
+└── tests/                        # Vitest unit tests (1018 tests across 72 files)
 ```
 
 ---
