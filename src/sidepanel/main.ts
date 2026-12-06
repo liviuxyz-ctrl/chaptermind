@@ -18,7 +18,10 @@ import {
   setSettings,
   setQueueJobs,
   setActivityLogs,
+  subscribe,
 } from './store';
+import type { PlaybackTick } from '../shared/playback-tick';
+import { connectPlaybackPort, createPlaybackPortManager } from './playback-port';
 import { sendMessage, refreshOpenYouTubeTabs, syncActiveYouTubeTab } from './messaging';
 import { showBanner, bindBannerEvents } from './components/banner';
 import { observeGlyphButtons } from './components/glyph-buttons';
@@ -36,6 +39,7 @@ import {
   renderOpenTabsBar,
   renderWatchingTab,
   bindNowEvents,
+  filterIncomingState,
 } from './tabs/now';
 import { renderTranscriptTab, bindTranscriptEvents, updateTranscriptPlayback } from './tabs/transcript';
 import { initTheme } from './theme';
@@ -74,8 +78,9 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, sender) => {
     if (sender.tab?.url?.includes('cm_headless=1')) {
       return;
     }
+    const incoming = filterIncomingState(msg.state);
     if (sender.tab?.id) {
-      tabStateByTabId.set(sender.tab.id, msg.state);
+      tabStateByTabId.set(sender.tab.id, incoming ?? msg.state);
       // Never let an inactive background YouTube tab overwrite the currently inspected video
       if (!sender.tab.active && sender.tab.id !== activeTabId) {
         renderOpenTabsBar();
@@ -84,8 +89,10 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, sender) => {
       if (sender.tab.active) {
         setActiveTabId(sender.tab.id);
       }
+      // A full broadcast proves the content script is there: reopen the playback port if it dropped.
+      playbackPort.nudge(sender.tab.id);
     }
-    setVideoState(msg.state);
+    setVideoState(incoming);
     const nextSig = getWatchingRenderSignature();
     if (nextSig === lastWatchingRenderSig) {
       updateWatchingPlaybackOnly();
@@ -167,6 +174,39 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, sender) => {
     renderLogsDrawer();
   }
 });
+
+/**
+ * #26: a PlaybackTick from the followed tab. Only the playback fields change, so the cheap update
+ * runs (timeline, active chapter, pace badge, transcript line) unless the render signature moved.
+ */
+function onPlaybackTick(tick: PlaybackTick) {
+  const vs = videoState;
+  if (!vs?.meta || tick.videoId !== vs.meta.videoId) return;
+  vs.currentTimeSec = tick.currentTimeSec;
+  vs.paused = tick.paused;
+  vs.playbackRate = tick.playbackRate;
+  if (tick.userBaseRate !== null) vs.userBaseRate = tick.userBaseRate;
+  if (getWatchingRenderSignature() === lastWatchingRenderSig) {
+    updateWatchingPlaybackOnly();
+    updateTranscriptPlayback();
+  } else {
+    renderWatchingTab();
+    renderTranscriptTab();
+  }
+}
+
+const playbackPort = createPlaybackPortManager({
+  connect: (tabId, onTick, onDisconnect) => connectPlaybackPort(tabId, onTick, { onDisconnect }),
+  onTick: onPlaybackTick,
+  onStatus: (open) => {
+    document.body.dataset.playbackPort = open ? 'open' : 'closed';
+  },
+});
+// Follow the tab the panel inspects; no YouTube tab (null) closes the port.
+subscribe((key) => {
+  if (key === 'activeTabId') playbackPort.setTarget(activeTabId);
+});
+window.addEventListener('pagehide', () => playbackPort.close());
 
 chrome.tabs.onActivated.addListener(() => void syncActiveYouTubeTab());
 chrome.windows?.onFocusChanged?.addListener(() => void syncActiveYouTubeTab());

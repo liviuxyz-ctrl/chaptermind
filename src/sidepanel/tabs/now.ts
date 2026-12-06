@@ -46,7 +46,10 @@ import {
   type WatchPlanSegment,
 } from '../../shared/watch-plan';
 import type { ProtectedSpan } from '../../shared/protected-spans';
-import type { NoveltyReport } from '../../shared/novelty';
+import type { NoveltyItem, NoveltyReport } from '../../shared/novelty';
+import { analyzeMessageType, isEphemeralEntry, type EphemeralEntry } from '../../shared/ephemeral-analysis';
+import type { ActiveVideoState, RuntimeMessage } from '../../shared/types';
+import type { WatchlistScoreView } from '../../shared/watchlist';
 import { analyzeButtonState, defaultWatchPreset, watchInPresets } from '../ui-logic';
 import {
   activeTabId,
@@ -65,6 +68,7 @@ import {
 } from '../store';
 import {
   sendMessage,
+  sendMessageRaw,
   sendTabMessage,
   resolveTargetYouTubeTabId,
   openOrSeekVideo,
@@ -74,7 +78,10 @@ import { escapeHtmlBasic, preserveFocus } from '../dom-utils';
 import { S } from '../strings';
 import { icon } from '../icons';
 import { showBanner, hideBanner, showErrorBanner } from '../components/banner';
-import { JOB_WAIT_MS, runLongJob } from '../components/job-row';
+import { JOB_WAIT_MS, isJobCancelled, newJobId, runLongJob } from '../components/job-row';
+import { mountAskVideo, type AskVideoHandle } from '../components/ask-video';
+import { mountEphemeralBar, type EphemeralBarHandle } from '../components/ephemeral-bar';
+import { fetchWatchlistScores, renderWatchlistBadge } from '../components/watchlist-badge';
 import { openAiEngineSettings } from '../components/tab-nav';
 import { renderSetupCard } from '../components/setup-card';
 import { button, iconButton, setButtonLabel } from '../components/button';
@@ -98,6 +105,139 @@ let peaksOpen = false;
 let paceCtrl: DisclosureController | null = null;
 let sbCtrl: DisclosureController | null = null;
 let skipEditorCtrl: DisclosureController | null = null;
+
+/** F1 "Ask this video" (opened from More) and F4 "Not saved" bar; both mounted once. */
+let askHandle: AskVideoHandle | null = null;
+let ephemeralBar: EphemeralBarHandle | null = null;
+/** Video the Ask box and the "Not saved" bar were last prepared for (reset / refresh on change). */
+let preparedForVideoId: string | null | undefined;
+/**
+ * F4: videos whose unsaved analysis was discarded here. Until the YouTube tab reloads its context,
+ * its broadcasts still carry that analysis; drop it so the chapters do not reappear.
+ */
+const discardedEphemeral = new Set<string>();
+
+/** F2: watchlist scores for the open-tabs bar, fetched once per set of open videos and topics. */
+let watchlistScores: Record<string, WatchlistScoreView> = {};
+let watchlistKey = '';
+
+function cancelPanelJob(jobId: string) {
+  void sendMessage({ type: 'CANCEL_JOB', jobId }).catch(() => {});
+}
+
+/** A cancelled job is reported as a neutral note, everything else as an error banner. */
+function reportJobFailure(err: unknown, what: string, fallback: string, opts: { retry?: () => void } = {}) {
+  if (isJobCancelled(err)) {
+    showBanner(S.jobCancelled(what), 'info');
+    return;
+  }
+  showErrorBanner(err, fallback, opts);
+}
+
+/**
+ * Applied to every state that comes from a YouTube tab: drops an unsaved analysis the user just
+ * discarded (the tab reloads its context right after; this covers the broadcasts in between).
+ */
+export function filterIncomingState(state: ActiveVideoState | null): ActiveVideoState | null {
+  const id = state?.meta?.videoId;
+  if (!state || !id || !discardedEphemeral.has(id)) return state;
+  if (state.kbEntry && isEphemeralEntry(state.kbEntry)) {
+    state.kbEntry = null;
+    state.aiSponsors = [];
+    return state;
+  }
+  discardedEphemeral.delete(id);
+  return state;
+}
+
+function isUnsavedEntry(entry: KnowledgeEntry | null | undefined): boolean {
+  return Boolean(entry && isEphemeralEntry(entry));
+}
+
+/** Writes an analysis result into every cached tab state for that video and the current one. */
+function applyEntryToStates(entry: KnowledgeEntry | null, videoId: string) {
+  for (const [tid, st] of tabStateByTabId.entries()) {
+    if (st.meta?.videoId === videoId) {
+      tabStateByTabId.set(tid, { ...st, kbEntry: entry, aiSponsors: entry?.aiSponsors ?? [] });
+    }
+  }
+  if (videoState?.meta?.videoId === videoId) {
+    videoState.kbEntry = entry;
+    videoState.aiSponsors = entry?.aiSponsors ?? [];
+  }
+}
+
+/** Called from renderWatchingTab: on a new video, reset the Ask box and re-read the unsaved store. */
+function prepareForVideo(videoId: string | null) {
+  if (videoId === preparedForVideoId) return;
+  preparedForVideoId = videoId;
+  askHandle?.reset();
+  void ephemeralBar?.refresh(videoId);
+}
+
+function openAskBox() {
+  const box = document.getElementById('ask-video-box');
+  if (!box || !askHandle) return;
+  box.classList.remove('hidden');
+  askHandle.focus();
+}
+
+function closeAskBox(restoreFocus: boolean) {
+  document.getElementById('ask-video-box')?.classList.add('hidden');
+  if (restoreFocus) document.getElementById('now-more-btn')?.focus();
+}
+
+function mountNowFeatures() {
+  const askBox = document.getElementById('ask-video-box');
+  if (askBox && !askHandle) {
+    askHandle = mountAskVideo(askBox, {
+      getVideoState: () => videoState,
+      sendMessage: (msg: RuntimeMessage) => sendMessageRaw(msg),
+      seekVideo: (sec) => void seekVideo(sec),
+      showError: (err, fallback) => showErrorBanner(err, fallback),
+      onSetupAi: () => openAiEngineSettings(),
+      onClose: () => closeAskBox(true),
+    });
+    askBox.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      closeAskBox(true);
+    });
+  }
+  document.getElementById('ask-video-menu-item')?.addEventListener('click', () => openAskBox());
+
+  const slot = document.getElementById('ephemeral-bar-slot');
+  if (slot && !ephemeralBar) {
+    ephemeralBar = mountEphemeralBar(slot, {
+      sendMessage: (msg: RuntimeMessage) => sendMessage(msg),
+      showError: (err, fallback) => showErrorBanner(err, fallback),
+      onKept: (entry) => {
+        discardedEphemeral.delete(entry.videoId);
+        applyEntryToStates(entry, entry.videoId);
+        renderWatchingTab();
+        renderOpenTabsBar();
+        void loadKb();
+        showBanner(S.keptInLibrary(entry.title), 'success');
+        document.getElementById('analyze-api-btn')?.focus();
+      },
+      onDiscarded: (videoId) => {
+        discardedEphemeral.add(videoId);
+        applyEntryToStates(null, videoId);
+        renderWatchingTab();
+        renderTranscriptTab();
+        showBanner(S.discardedUnsaved, 'info');
+        document.getElementById('analyze-api-btn')?.focus();
+      },
+      onRefreshed: (videoId, entry) => {
+        // Panel opened (or video switched) after an unsaved analysis: show its chapters even if
+        // the YouTube tab has not pushed them to us yet.
+        if (!entry || videoState?.meta?.videoId !== videoId || videoState.kbEntry) return;
+        applyEntryToStates(entry, videoId);
+        renderWatchingTab();
+      },
+    });
+  }
+}
 
 type PaceMode = 'off' | 'auto' | 'window' | 'chapter' | 'silence';
 
@@ -149,6 +289,8 @@ function renderPaceBar() {
   const crispBtn = document.getElementById('pace-crisp-btn') as HTMLButtonElement | null;
   const rateInput = document.getElementById('pace-rate-input') as HTMLInputElement | null;
   if (!badge || !autoBtn || !rateInput) return;
+  lastPaceRenderAt = Date.now();
+  lastPaceRenderRate = normalizePlaybackRate(videoState?.playbackRate ?? 1);
 
   const mode = getEffectivePaceMode();
   const winSec = Math.min(180, Math.max(15, settings.dynamicWindowSec ?? 60));
@@ -575,6 +717,31 @@ function renderWatchPlanPreview() {
   });
 }
 
+/** Search-index result: the saved video and exact kept timestamp that already cover this part. */
+function knownFromRow(item: NoveltyItem, kf: NonNullable<NoveltyItem['knownFrom']>): HTMLButtonElement {
+  const ts = formatTimestamp(kf.startSec);
+  const pct =
+    typeof item.similarity === 'number' && Number.isFinite(item.similarity) && item.similarity > 0
+      ? Math.round(item.similarity * 100)
+      : undefined;
+  const row = document.createElement('button');
+  row.type = 'button';
+  row.className = 'novelty-diff-row is-kb is-link';
+  row.title = S.knownFromTitle(kf.title, ts);
+  const label = document.createElement('span');
+  label.className = 'novelty-known';
+  label.textContent = S.knownFrom(kf.title, ts, pct);
+  row.appendChild(label);
+  if (item.kbQuote) {
+    const quote = document.createElement('span');
+    quote.className = 'novelty-known-quote';
+    quote.textContent = item.kbQuote;
+    row.appendChild(quote);
+  }
+  row.addEventListener('click', () => void openOrSeekVideo(kf.videoId, kf.startSec));
+  return row;
+}
+
 function renderNoveltyReport() {
   const box = document.getElementById('novelty-report-box');
   if (!box) return;
@@ -650,6 +817,11 @@ function renderNoveltyReport() {
   head.append(summary, headBtns);
   box.appendChild(head);
 
+  const method = document.createElement('p');
+  method.className = 'novelty-method muted-small';
+  method.textContent = S.noveltyMethod(report.method, report.fallbackReason);
+  box.appendChild(method);
+
   for (const item of report.items) {
     const card = document.createElement('div');
     card.className = `novelty-card kind-${item.kind}`;
@@ -705,7 +877,9 @@ function renderNoveltyReport() {
     rowThis.textContent = `${S.thisVideo(formatTimestamp(item.timestampSec))}: ${item.thisQuote || item.verdict}`;
     stack.appendChild(rowThis);
 
-    if (item.kbTitle || item.kbQuote) {
+    if (item.knownFrom) {
+      stack.appendChild(knownFromRow(item, item.knownFrom));
+    } else if (item.kbTitle || item.kbQuote) {
       const kbLabel = item.kbTitle
         ? `${item.kbTitle}${item.kbTimestampSec !== undefined ? ` @ ${formatTimestamp(item.kbTimestampSec)}` : ''}`
         : S.yourLibrary;
@@ -806,8 +980,14 @@ export function updateWatchingPlaybackOnly() {
     if (on) seek?.setAttribute('aria-current', 'true');
     else seek?.removeAttribute('aria-current');
   });
-  renderPaceBar();
+  // Ticks arrive up to 4x a second over the playback port; the pace estimates scan the whole
+  // transcript, so refresh them at most once a second unless the speed itself changed.
+  const rate = normalizePlaybackRate(videoState.playbackRate ?? 1);
+  if (rate !== lastPaceRenderRate || Date.now() - lastPaceRenderAt >= 1000) renderPaceBar();
 }
+
+let lastPaceRenderAt = 0;
+let lastPaceRenderRate = -1;
 
 function getMergedChapters() {
   if (!videoState || !videoState.meta) return [];
@@ -892,6 +1072,8 @@ export function renderOpenTabsBar() {
     state.textContent = isBusy ? ' (analyzing)' : isSaved ? ' (in Library)' : '';
 
     tabPill.append(dot, label, state);
+    const badge = renderWatchlistBadge(watchlistScores[t.videoId]);
+    if (badge) tabPill.appendChild(badge);
     tabPill.addEventListener('click', () => {
       setActiveTabId(t.id);
       const cached = tabStateByTabId.get(t.id);
@@ -918,6 +1100,30 @@ export function renderOpenTabsBar() {
     queueAllBtn.textContent = S.queueAll(unsavedCount);
     queueAllBtn.disabled = false;
   }
+  refreshWatchlistScores();
+}
+
+/**
+ * F2: scores the open tabs against the topic watchlist when the set of open videos (or the
+ * topics) changed, then re-renders the bar with the badges. Never more than one request per change.
+ */
+function refreshWatchlistScores() {
+  const videos = openYouTubeTabs.map((t) => ({ videoId: t.videoId, title: t.title }));
+  const key = [
+    videos.map((v) => `${v.videoId}:${v.title}`).sort().join('|'),
+    settings.topicsCare.join(','),
+    settings.topicsIgnore.join(','),
+    settings.watchlistBadges === false ? 0 : 1,
+    kbEntries.length,
+  ].join('#');
+  if (key === watchlistKey) return;
+  watchlistKey = key;
+  void fetchWatchlistScores(videos, (msg) => sendMessageRaw(msg)).then((scores) => {
+    if (watchlistKey !== key) return;
+    const before = JSON.stringify(watchlistScores);
+    watchlistScores = scores;
+    if (JSON.stringify(scores) !== before) renderOpenTabsBar();
+  });
 }
 
 function legendItem(cls: string, label: string): HTMLSpanElement {
@@ -1115,9 +1321,11 @@ export function renderWatchingTab() {
     setLastWatchingRenderSig('none');
     noVideo.classList.remove('hidden');
     workspace.classList.add('hidden');
+    prepareForVideo(null);
     return;
   }
 
+  prepareForVideo(videoState.meta.videoId);
   setLastWatchingRenderSig(getWatchingRenderSignature());
   noVideo.classList.add('hidden');
   workspace.classList.remove('hidden');
@@ -1149,7 +1357,18 @@ export function renderWatchingTab() {
     trBadge.classList.remove('hidden');
   }
 
-  (document.getElementById('kb-saved-badge') as HTMLElement).classList.toggle('hidden', !videoState.kbEntry);
+  // An unsaved analysis (F4) shows chapters but is not in the Library; the "Not saved" bar says so.
+  (document.getElementById('kb-saved-badge') as HTMLElement).classList.toggle(
+    'hidden',
+    !videoState.kbEntry || isUnsavedEntry(videoState.kbEntry)
+  );
+  if (ephemeralBar && isUnsavedEntry(videoState.kbEntry) && ephemeralBar.shownVideoId() !== meta.videoId) {
+    // The tab pushed an unsaved analysis we have not shown the bar for (e.g. analyzed elsewhere).
+    ephemeralBar.show(videoState.kbEntry as EphemeralEntry);
+  } else if (ephemeralBar?.shownVideoId() === meta.videoId && !isUnsavedEntry(videoState.kbEntry) && videoState.kbEntry) {
+    // Saved meanwhile (Keep in another panel, or re-analyzed with saving on).
+    ephemeralBar.hide();
+  }
 
   const trustBadge = document.getElementById('video-trust-badge');
   const mismatchAlert = document.getElementById('transcript-mismatch-alert');
@@ -1567,6 +1786,8 @@ async function saveSetting(partial: Partial<ExtensionSettings>) {
 }
 
 export function bindNowEvents() {
+  mountNowFeatures();
+
   // U-21: Alt+Z in the panel reverses the last skip on the YouTube tab.
   document.addEventListener('keydown', (e) => {
     if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
@@ -1717,9 +1938,12 @@ export function bindNowEvents() {
     const transcript = videoState.transcript;
     const sponsorSegments = videoState.sponsorSegments;
     if (deepScanInline) setButtonLabel(deepScanInline, S.deepScanBusy);
+    const jobId = newJobId('deep-scan');
     try {
-      const res = await runLongJob({ label: S.deepScanLabel, trigger: btn, timeoutMs: JOB_WAIT_MS.ai }, () =>
-        sendMessage<{ segments: SponsorSegment[] }>({ type: 'DEEP_SKIP_SCAN', meta, transcript, sponsorSegments })
+      const res = await runLongJob(
+        { label: S.deepScanLabel, trigger: btn, timeoutMs: JOB_WAIT_MS.ai, onCancel: () => cancelPanelJob(jobId) },
+        () =>
+          sendMessage<{ segments: SponsorSegment[] }>({ type: 'DEEP_SKIP_SCAN', meta, transcript, sponsorSegments, jobId })
       );
       if (!videoState || videoState.meta?.videoId !== meta.videoId) return;
       videoState.aiSponsors = res.segments ?? [];
@@ -1727,7 +1951,7 @@ export function bindNowEvents() {
       sbCtrl?.open(false);
       showBanner(res.segments.length > 0 ? S.deepScanFound(res.segments.length) : S.deepScanNone, 'success');
     } catch (err) {
-      showErrorBanner(err, S.deepScanFailed, { retry: () => btn.click() });
+      reportJobFailure(err, S.cancelDeepScan, S.deepScanFailed, { retry: () => btn.click() });
     } finally {
       if (deepScanInline) setButtonLabel(deepScanInline, 'Deep Scan');
     }
@@ -1766,9 +1990,15 @@ export function bindNowEvents() {
     const chapters = getMergedChapters();
     const transcript = videoState.transcript;
     const sponsorSegments = [...videoState.sponsorSegments, ...videoState.aiSponsors];
+    const jobId = newJobId('plan');
     try {
       const res = await runLongJob(
-        { label: `Planning a ${budgetMinutes}m target`, trigger: btn, timeoutMs: JOB_WAIT_MS.ai },
+        {
+          label: `Planning a ${budgetMinutes}m target`,
+          trigger: btn,
+          timeoutMs: JOB_WAIT_MS.ai,
+          onCancel: () => cancelPanelJob(jobId),
+        },
         () =>
           sendMessage<{ plan: WatchPlan; usedAi: boolean }>({
             type: 'PLAN_WATCH_CUT',
@@ -1781,6 +2011,7 @@ export function bindNowEvents() {
             protectedIds: currentPinnedSpans().map((sp) => sp.id),
             protectedSpans: currentPinnedSpans(),
             baseRate: viewerBaseRate(),
+            jobId,
           })
       );
       draftWatchPlan = migrateWatchPlan(res.plan);
@@ -1795,7 +2026,7 @@ export function bindNowEvents() {
         );
       }
     } catch (err) {
-      showErrorBanner(err, S.planFailed, { retry: () => btn.click() });
+      reportJobFailure(err, S.cancelPlan, S.planFailed, { retry: () => btn.click() });
     } finally {
       btn.textContent = 'Plan';
     }
@@ -1956,33 +2187,45 @@ export function bindNowEvents() {
     const targetChapters = [...videoState.youtubeChapters];
     const targetSponsors = [...videoState.sponsorSegments];
 
+    // F4: with "Save to Library when I analyze" off, the result is kept for this session only.
+    const unsaved = analyzeMessageType(settings) === 'ANALYZE_EPHEMERAL';
+    // ANALYZE_EPHEMERAL takes no jobId, so only the saving run offers Cancel (item 23).
+    const jobId = unsaved ? null : newJobId('analyze');
+    const input = {
+      meta: targetMeta,
+      transcript: targetTranscript,
+      youtubeChapters: targetChapters,
+      sponsorSegments: targetSponsors,
+    };
+
     analyzingVideoIds.add(targetVideoId);
+    discardedEphemeral.delete(targetVideoId);
     updateAnalyzeButtonState();
     renderOpenTabsBar();
     try {
-      const res = await runLongJob({ label: S.analyzing(targetMeta.title, engineName()), timeoutMs: JOB_WAIT_MS.ai }, () =>
-        sendMessage<{ entry: KnowledgeEntry }>({
-          type: 'ANALYZE_VIDEO_API',
-          meta: targetMeta,
-          transcript: targetTranscript,
-          youtubeChapters: targetChapters,
-          sponsorSegments: targetSponsors,
-        })
+      const res = await runLongJob(
+        {
+          label: unsaved ? S.analyzingUnsaved(targetMeta.title, engineName()) : S.analyzing(targetMeta.title, engineName()),
+          timeoutMs: JOB_WAIT_MS.ai,
+          onCancel: jobId ? () => cancelPanelJob(jobId) : undefined,
+        },
+        () =>
+          sendMessage<{ entry: KnowledgeEntry }>(
+            jobId ? { type: 'ANALYZE_VIDEO_API', ...input, jobId } : { type: 'ANALYZE_EPHEMERAL', ...input }
+          )
       );
-      for (const [tid, st] of tabStateByTabId.entries()) {
-        if (st.meta?.videoId === res.entry.videoId) {
-          tabStateByTabId.set(tid, { ...st, kbEntry: res.entry, aiSponsors: res.entry.aiSponsors });
-        }
+      applyEntryToStates(res.entry, res.entry.videoId);
+      if (videoState?.meta?.videoId === res.entry.videoId) renderWatchingTab();
+      if (isUnsavedEntry(res.entry)) {
+        if (videoState?.meta?.videoId === res.entry.videoId) ephemeralBar?.show(res.entry as EphemeralEntry);
+        showBanner(S.analyzedUnsaved(res.entry.chapters.length), 'success');
+      } else {
+        if (ephemeralBar?.shownVideoId() === res.entry.videoId) ephemeralBar.hide();
+        await loadKb();
+        showBanner(S.analyzed(res.entry.chapters.length, res.entry.title), 'success');
       }
-      if (videoState?.meta?.videoId === res.entry.videoId) {
-        videoState.kbEntry = res.entry;
-        videoState.aiSponsors = res.entry.aiSponsors;
-        renderWatchingTab();
-      }
-      await loadKb();
-      showBanner(S.analyzed(res.entry.chapters.length, res.entry.title), 'success');
     } catch (err) {
-      showErrorBanner(err, S.analyzeFailed, {
+      reportJobFailure(err, S.cancelAnalyze, S.analyzeFailed, {
         retry: () => document.getElementById('analyze-api-btn')?.click(),
       });
     } finally {

@@ -374,6 +374,126 @@ export const S = {
   setupShownAgain: 'The setup steps are back on the Now tab.',
   show: 'Show',
   hide: 'Hide',
+
+  // ---- Library: weekly digest (F3) ----------------------------------------------
+  digestPeriod: 'Period',
+  digestPresets: { this_week: 'This week', last_week: 'Last week', last_30_days: 'Last 30 days' } as Record<string, string>,
+  digestCopy: 'Copy Markdown',
+  digestExport: 'Export Markdown',
+  digestBuilding: 'Building the digest…',
+  digestFailed: 'Could not build the digest.',
+  digestEmpty: 'Nothing was saved in this period.',
+  digestNewEntities: 'New this period',
+  digestUpdates: 'May update earlier saves',
+  digestOpenVideo: (t: string) => `Open ${t}`,
+  digestPlayAt: (t: string, ts: string) => `Play ${t} at ${ts}`,
+  digestFirstSeen: (name: string, type: string, where: string) => `${name} (${type}), first seen in ${where}`,
+  digestUpdateLine: (entity: string, a: string, ad: string, b: string, bd: string) =>
+    `${entity}: ${a} (${ad}), then ${b} (${bd})`,
+  markdownCopied: 'Markdown copied.',
+  copyFailed: 'Could not copy to the clipboard.',
+
+  // ---- Library: clip collections (F5) -------------------------------------------
+  collectionNew: 'New collection',
+  collectionNewPlaceholder: 'New collection name',
+  collectionCreate: 'Create',
+  collectionCreated: 'Collection created.',
+  collectionsEmptyTitle: 'No collections yet',
+  collectionsEmptyBody: 'Create one here, then add key takeaways from an expanded Library card.',
+  collectionClips: (n: number) => countLabel(n, 'clip'),
+  collectionMenu: (name: string) => `Actions for collection ${name}`,
+  collectionRename: 'Rename',
+  collectionNameField: 'Collection name',
+  collectionSave: 'Save',
+  collectionRenamed: 'Collection renamed.',
+  collectionCopy: 'Copy Markdown',
+  collectionExport: 'Export Markdown',
+  collectionDelete: 'Delete collection',
+  collectionDeleteTitle: 'Delete collection?',
+  collectionDeleteBody: (name: string, n: number) =>
+    `"${trim(name, 60)}" and its ${countLabel(n, 'clip')} will be removed. Saved videos stay in the Library.`,
+  collectionDeleteConfirm: 'Delete',
+  collectionDeleted: 'Collection deleted.',
+  collectionNoClips: 'No clips yet.',
+  clipPlay: (label: string) => `Play ${label}`,
+  clipMoveUp: (label: string) => `Move ${label} up`,
+  clipMoveDown: (label: string) => `Move ${label} down`,
+  clipRemove: (label: string, name: string) => `Remove ${label} from ${name}`,
+  clipRemoved: 'Clip removed.',
+  somethingWrong: 'Something went wrong.',
+  addToCollection: 'Add to collection',
+  addToCollectionFor: (text: string) => `Add "${trim(text, 40)}" to a collection`,
+  addToCollectionNew: 'New collection…',
+  addToCollectionCreate: 'Create and add',
+  alreadyInCollection: 'Added',
+  addedToCollection: (name: string) => `Added to "${trim(name)}".`,
+  addToCollectionFailed: 'Could not add to the collection',
+
+  // ---- Library: persisted bulk jobs (#23) ---------------------------------------
+  jobKindLabels: {
+    'rag-index-all': 'Indexing Library',
+    'cloud-sync-push': 'Cloud push',
+    'kb-auto-tag-all': 'Auto-tagging',
+    'kb-auto-categorize-all': 'Auto-categorizing',
+  } as Record<string, string>,
+  jobKindFallback: 'Library task',
+  jobProgress: (cursor: number, total: number) => `${cursor}/${total}`,
+  jobFailedCount: (n: number) => `${n} failed`,
+  jobWaiting: 'Waiting to start',
+  jobCancel: 'Cancel',
+  jobCancelLabel: (label: string) => `Cancel ${label}`,
+  jobCancelling: 'Cancelling…',
+  jobCancelFailed: 'Could not cancel the task',
+  jobDismiss: (label: string) => `Dismiss ${label}`,
+  jobStateDone: 'Done',
+  jobStateCancelled: 'Cancelled',
+  jobStateFailed: 'Failed',
+  jobSummaryIndex: (indexed: number, skipped: number) => `Indexed ${countLabel(indexed, 'video')}, ${skipped} unchanged`,
+  jobSummaryCloud: (synced: number, skipped: number, indexed: number) =>
+    `${synced} synced, ${skipped} unchanged, ${indexed} indexed`,
+  jobSummaryTag: (updated: number, total: number) => `Tagged ${updated} of ${countLabel(total, 'video')}`,
+  jobSummaryCat: (categorized: number, total: number) => `Categorized ${categorized} of ${countLabel(total, 'video')}`,
+  jobSummaryCancelled: (cursor: number, total: number) => `Cancelled after ${cursor} of ${total}`,
+  jobSummaryFailed: (error: string) => (error ? `Stopped: ${error}` : 'Stopped before the end'),
+  jobFailedItems: (n: number) => `Show ${countLabel(n, 'failed item')}`,
+  jobRagIndexed: (indexed: number, total: number, skipped: number, chunks: number) =>
+    `Indexed ${indexed} of ${total} videos (${skipped} unchanged, ${chunks} chunks).`,
+  jobAlreadyRunning: (label: string) => `${label} is already running; its progress is shown in the Library.`,
+  jobStartedElsewhere: (label: string) => `${label} started. Progress is shown in the Library.`,
+  jobStartFailed: 'Could not start the task',
+  jobFailedBanner: (label: string) => `${label} failed`,
+
+  // ---- Now: unsaved analysis, cancel, novelty method, ask ------------------------
+  analyzingUnsaved: (title: string, engine: string) => `Analyzing "${trim(title)}" with ${engine} (not saved)`,
+  analyzedUnsaved: (n: number) =>
+    `Found ${countLabel(n, 'chapter')}. Not saved yet: press Keep in Library to save it, or Discard.`,
+  keptInLibrary: (title: string) => `Saved "${trim(title)}" to the Library.`,
+  discardedUnsaved: 'Discarded the unsaved analysis.',
+  jobCancelled: (what: string) => `${what} cancelled. Nothing was changed.`,
+  cancelAnalyze: 'Analyze',
+  cancelDeepScan: 'Deep Scan',
+  cancelPlan: 'Planning',
+  noveltyMethodIndex: 'Checked with your search index. Known parts open the saved moment.',
+  noveltyMethodLocal: (why: string) =>
+    why ? `Checked on this device, because ${why}.` : 'Checked on this device against your Library.',
+  noveltyFallbackReasons: {
+    'rag-disabled': 'the search index is turned off in Settings',
+    'rag-not-configured': 'no search index is set up',
+    'rag-permission': 'Chrome has not granted access to the search server',
+    'no-transcript': 'this video has no transcript to search with',
+    timeout: 'the search index did not answer in time',
+    'search-error': 'the search index returned an error',
+    'worker-too-old': 'the search server needs an update for this check',
+  } as Record<string, string>,
+  /** The neutral "how was this checked" line under a novelty report. */
+  noveltyMethod(method: string | undefined, fallbackReason: string | undefined): string {
+    if (method === 'search-index') return S.noveltyMethodIndex;
+    return S.noveltyMethodLocal((fallbackReason && S.noveltyFallbackReasons[fallbackReason]) || '');
+  },
+  knownFrom: (title: string, ts: string, similarityPct?: number) =>
+    `Known from "${trim(title, 48)}" at ${ts}` + (similarityPct !== undefined ? ` · ${similarityPct}% similar` : ''),
+  knownFromTitle: (title: string, ts: string) => `Open "${title}" at ${ts}`,
+  askVideoMenu: 'Ask this video…',
 } as const;
 
 export type Strings = typeof S;

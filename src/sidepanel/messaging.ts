@@ -11,7 +11,7 @@ import {
   setVideoState,
 } from './store';
 import { hideBanner } from './components/banner';
-import { renderOpenTabsBar, renderWatchingTab } from './tabs/now';
+import { filterIncomingState, renderOpenTabsBar, renderWatchingTab } from './tabs/now';
 import { renderTranscriptTab } from './tabs/transcript';
 
 export function sendMessage<T = unknown>(msg: RuntimeMessage): Promise<T> {
@@ -23,6 +23,22 @@ export function sendMessage<T = unknown>(msg: RuntimeMessage): Promise<T> {
       }
       if (res && typeof res === 'object' && 'error' in res && res.error) {
         reject(new Error(String((res as { error: unknown }).error)));
+        return;
+      }
+      resolve(res as T);
+    });
+  });
+}
+
+/**
+ * Like sendMessage, but resolves with the reply as-is (including `{ ok: false, code, error }`)
+ * so callers can branch on a reply code; rejects only when the message could not be delivered.
+ */
+export function sendMessageRaw<T = unknown>(msg: RuntimeMessage): Promise<T> {
+  return new Promise((resolve, reject) => {
+    chrome.runtime.sendMessage(msg, (res) => {
+      if (chrome.runtime.lastError) {
+        reject(new Error(chrome.runtime.lastError.message));
         return;
       }
       resolve(res as T);
@@ -153,7 +169,7 @@ export async function syncActiveYouTubeTab() {
     const res = await sendTabMessage<{ state: ActiveVideoState }>(tab.id, {
       type: 'GET_ACTIVE_VIDEO_STATE',
     });
-    setVideoState(res?.state ?? null);
+    setVideoState(filterIncomingState(res?.state ?? null));
     if (videoState) {
       tabStateByTabId.set(tab.id, videoState);
     }

@@ -1,62 +1,62 @@
-/* F1 "Ask this video" and F4 "Try without saving" bar. Uses sidepanel.css variables. */
+/*
+ * Now tab features wired after the redesign: F1 "Ask this video", F4 "Not saved" bar, the
+ * job-row Cancel button and the novelty method / "known from" rows. Only sidepanel.css tokens,
+ * so the dark (:root) and light (:root[data-theme='light']) themes both apply.
+ */
+
+/* ---- F1 Ask this video ------------------------------------------------------ */
+.ask-video-box {
+  margin-top: var(--sp-2);
+}
 
 .ask-video {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 10px;
-  border: 1px solid var(--border, #2a2a2a);
-  border-radius: 8px;
-  background: var(--surface, transparent);
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+}
+
+.ask-video-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
 }
 
 .ask-video-title {
   margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text, inherit);
 }
 
 .ask-video-form {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+  gap: var(--sp-2);
   align-items: center;
 }
 
-.ask-video-label {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
-}
-
 .ask-video-input {
-  flex: 1 1 160px;
+  flex: 1 1 auto;
   min-width: 0;
-  padding: 6px 8px;
-  border: 1px solid var(--border-strong, #3a3a3a);
-  border-radius: 6px;
-  background: var(--bg, transparent);
-  color: var(--text, inherit);
-  font: inherit;
-  font-size: 12px;
 }
 
-.ask-video-input:focus-visible,
-.ask-video-cite:focus-visible,
-.ephemeral-bar button:focus-visible {
-  outline: 2px solid var(--accent, #10b981);
-  outline-offset: 1px;
+.ask-video-input[readonly] {
+  color: var(--muted);
+}
+
+.ask-video-submit {
+  flex: 0 0 auto;
 }
 
 .ask-video-status {
   margin: 0;
-  min-height: 1em;
-  font-size: 12px;
-  color: var(--muted, #999);
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+
+.ask-video-status:empty {
+  display: none;
 }
 
 .ask-video.is-pending .ask-video-status::after {
@@ -65,7 +65,7 @@
   width: 8px;
   height: 8px;
   margin-left: 6px;
-  border: 2px solid var(--muted, #999);
+  border: 2px solid var(--muted);
   border-top-color: transparent;
   border-radius: 50%;
   animation: ask-video-spin 0.8s linear infinite;
@@ -84,11 +84,30 @@
   }
 }
 
+.ask-video-setup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--info-border);
+  border-radius: var(--r-sm);
+  background: var(--info-bg);
+  color: var(--text);
+}
+
+.ask-video-setup-text {
+  flex: 1 1 180px;
+  margin: 0;
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+}
+
 .ask-video-answer-text {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--fs-md);
   line-height: 1.5;
-  color: var(--text, inherit);
+  color: var(--text);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -96,49 +115,107 @@
 .ask-video-cites {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 6px;
+  gap: var(--sp-1);
+  margin-top: var(--sp-2);
 }
 
 .ask-video-cite {
   display: inline-block;
   margin: 0 2px;
   padding: 0 6px;
-  border: 1px solid var(--border-strong, #3a3a3a);
-  border-radius: 999px;
-  background: var(--surface-hover, transparent);
-  color: var(--cyan, #38bdf8);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-pill);
+  background: var(--surface-hover);
+  color: var(--link);
   font: inherit;
-  font-size: 11px;
+  font-size: var(--fs-xs);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-variant-numeric: tabular-nums;
   line-height: 18px;
   cursor: pointer;
 }
 
 .ask-video-cite:hover {
-  background: var(--surface-active, transparent);
+  background: var(--surface-active);
 }
 
+.ask-video-cite:focus-visible,
+.ephemeral-bar button:focus-visible,
+.novelty-diff-row.is-link:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.ask-video-answer[hidden],
+.ask-video-cites[hidden],
+.ask-video-setup[hidden],
+.ephemeral-bar[hidden] {
+  display: none;
+}
+
+/* ---- F4 Not saved bar --------------------------------------------------------- */
 .ephemeral-bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  border: 1px dashed var(--orange, #f59e0b);
-  border-radius: 8px;
-  background: var(--surface, transparent);
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px dashed var(--warn-border);
+  border-radius: var(--r-md);
+  background: var(--warn-bg);
 }
 
-.ephemeral-bar[hidden],
-.ask-video-answer[hidden],
-.ask-video-cites[hidden] {
-  display: none;
+.ephemeral-bar-text {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 150px;
+  min-width: 0;
 }
 
 .ephemeral-bar-label {
-  flex: 1 1 auto;
-  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-md);
   font-weight: 600;
-  color: var(--orange, #f59e0b);
+  color: var(--warn-fg);
+}
+
+.ephemeral-bar-sub {
+  font-size: var(--fs-xs);
+  color: var(--text);
+}
+
+/* ---- Job row Cancel (item 23) ------------------------------------------------- */
+.job-row .job-cancel {
+  margin-left: auto;
+}
+
+/* ---- Novelty: method line and "known from" link ----------------------------- */
+.novelty-method {
+  margin: 0 0 var(--sp-2);
+}
+
+.novelty-diff-row.is-link {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+
+.novelty-known {
+  color: var(--link);
+  font-weight: 600;
+}
+
+.novelty-diff-row.is-link:hover .novelty-known {
+  text-decoration: underline;
+}
+
+.novelty-known-quote {
+  color: var(--muted);
 }

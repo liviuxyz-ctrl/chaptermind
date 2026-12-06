@@ -48,7 +48,6 @@ import { sendMessage } from '../messaging';
 import { downloadTextFile } from '../dom-utils';
 import { showBanner, showErrorBanner } from '../components/banner';
 import { confirmAction, confirmDialog } from '../components/confirm-dialog';
-import { JOB_WAIT_MS, runLongJob } from '../components/job-row';
 import { openAiEngineSettings } from '../components/tab-nav';
 import {
   ensureCustomHostPermission,
@@ -61,7 +60,8 @@ import {
   renderTopicChips,
   renderInterestFilterBar,
 } from './now';
-import { runCloudPush, runCloudPull, openConfiguredGithubRepo, openLogsPanel } from './library';
+import { runCloudPush, runCloudPull, openConfiguredGithubRepo, openLogsPanel, startBulkJob } from './library';
+import { jobLabel } from '../components/bulk-jobs';
 
 interface OpenRouterStatus {
   usage: OpenRouterUsageState;
@@ -191,6 +191,11 @@ export function renderSettingsTab() {
   (document.getElementById('set-gh-token') as HTMLInputElement).value = settings.githubToken;
   (document.getElementById('set-gh-autopush') as HTMLInputElement).checked =
     settings.githubAutoPush;
+  // F4 / F2 switches (save on change via data-autosave); missing keys read as the default "on".
+  const analyzeSaves = document.getElementById('set-analyze-saves') as HTMLInputElement | null;
+  if (analyzeSaves) analyzeSaves.checked = settings.analyzeSavesByDefault !== false;
+  const watchlistBadges = document.getElementById('set-watchlist-badges') as HTMLInputElement | null;
+  if (watchlistBadges) watchlistBadges.checked = settings.watchlistBadges !== false;
   (document.getElementById('set-rag-enabled') as HTMLInputElement).checked = Boolean(
     settings.ragEnabled
   );
@@ -1025,26 +1030,9 @@ export function bindSettingsEvents() {
     }
   });
 
-  document.getElementById('rag-index-all-btn')?.addEventListener('click', async (e) => {
-    const btn = e.currentTarget as HTMLButtonElement;
-    try {
-      const res = await runLongJob(
-        { label: 'Indexing the Library for search', trigger: btn, timeoutMs: JOB_WAIT_MS.bulk },
-        () =>
-          sendMessage<{
-            indexed: number;
-            skipped: number;
-            totalChunks: number;
-            totalVideos: number;
-          }>({ type: 'RAG_INDEX_ALL' })
-      );
-      showBanner(
-        `Indexed ${res.indexed} of ${res.totalVideos} videos (${res.skipped} unchanged, ${res.totalChunks} chunks).`,
-        'success'
-      );
-    } catch (err) {
-      showErrorBanner(err, 'Indexing failed', { retry: () => btn.click() });
-    }
+  document.getElementById('rag-index-all-btn')?.addEventListener('click', async () => {
+    // Persisted bulk job (#23): returns at once; progress, Cancel and the result are in the Library.
+    if (await startBulkJob('rag-index-all')) showBanner(S.jobStartedElsewhere(jobLabel('rag-index-all')), 'info');
   });
   document.getElementById('open-gh-repo-btn')?.addEventListener('click', openConfiguredGithubRepo);
 

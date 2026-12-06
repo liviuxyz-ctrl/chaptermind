@@ -5,6 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>ChapterMind</title>
     <link rel="stylesheet" href="sidepanel.css" />
+    <link rel="stylesheet" href="features.css" />
+    <link rel="stylesheet" href="features-watchlist.css" />
+    <link rel="stylesheet" href="features-library.css" />
   </head>
   <body>
     <div id="app">
@@ -205,6 +208,7 @@
                   <button type="button" role="menuitem" class="menu-item" data-bridge-provider="gemini"><span data-icon="chat"></span><span class="menu-label">Send to Gemini tab</span></button>
                   <button type="button" role="menuitem" class="menu-item" id="toggle-manual-paste-btn"><span data-icon="paste"></span><span class="menu-label">Paste AI reply…</span></button>
                   <div class="menu-sep" role="separator"></div>
+                  <button type="button" role="menuitem" class="menu-item" id="ask-video-menu-item" aria-controls="ask-video-box"><span data-icon="sparkle"></span><span class="menu-label">Ask this video…</span></button>
                   <button type="button" role="menuitem" class="menu-item" id="whats-new-btn"><span data-icon="compare"></span><span class="menu-label">New to me? Compare with Library</span></button>
                   <button type="button" role="menuitem" class="menu-item" id="deep-skip-scan-btn"><span data-icon="scissors"></span><span class="menu-label">Deep Scan for fluff</span></button>
                   <button type="button" role="menuitem" class="menu-item" id="open-pace-menu-item"><span data-icon="gauge"></span><span class="menu-label">Speed, pace and Crisp voice…</span></button>
@@ -212,6 +216,12 @@
               </span>
             </div>
             <p id="analyze-engine-hint" class="engine-hint"></p>
+
+            <!-- F4: "Not saved" bar for an analysis kept for this session only -->
+            <div id="ephemeral-bar-slot"></div>
+
+            <!-- F1: Ask this video (opened from More; Esc closes) -->
+            <div id="ask-video-box" class="ask-video-box hidden"></div>
 
             <div id="manual-paste-box" class="manual-paste hidden">
               <label for="manual-paste-input" class="field-label">Paste the JSON reply from Claude, ChatGPT or Gemini</label>
@@ -404,6 +414,8 @@
                   <button type="button" role="menuitem" class="menu-item" id="kb-new-category-btn"><span data-icon="folder"></span><span class="menu-label">New category…</span></button>
                   <div class="menu-sep" role="separator"></div>
                   <button type="button" role="menuitem" class="menu-item" id="queue-open-btn"><span data-icon="queue"></span><span class="menu-label">Queue videos…</span></button>
+                  <button type="button" role="menuitem" class="menu-item" id="digest-open-btn"><span data-icon="list"></span><span class="menu-label">Weekly digest…</span></button>
+                  <button type="button" role="menuitem" class="menu-item" id="collections-open-btn"><span data-icon="clip"></span><span class="menu-label">Clip collections…</span></button>
                   <button type="button" role="menuitem" class="menu-item" id="logs-open-btn"><span data-icon="logs"></span><span class="menu-label">Activity logs</span><span id="logs-menu-count" class="menu-hint"></span></button>
                   <div class="menu-group" role="presentation">Ask in a web tab (no key)</div>
                   <button type="button" role="menuitem" class="menu-item" data-ask-sub="claude"><span data-icon="chat"></span><span class="menu-label">Ask in Claude tab</span></button>
@@ -428,6 +440,8 @@
 
         <div id="kb-answer-box" class="answer-box hidden" aria-live="polite"></div>
         <div id="kb-cat-creator" class="cat-creator hidden"></div>
+
+        <div id="bulk-jobs" class="bulk-jobs hidden" role="group" aria-label="Library tasks"></div>
 
         <section id="queue-card" class="lib-panel hidden" aria-labelledby="queue-title">
           <div class="lib-panel-head">
@@ -456,6 +470,28 @@
             </span>
           </div>
           <div id="logs-list" class="logs-list"></div>
+        </section>
+
+        <section id="digest-panel" class="lib-panel hidden" aria-labelledby="digest-title">
+          <div class="lib-panel-head">
+            <h3 id="digest-title" class="section-title">Weekly digest</h3>
+            <span class="lib-panel-actions">
+              <button id="digest-close-btn" class="icon-btn icon-btn-sm" type="button" aria-label="Close weekly digest"><span data-icon="close"></span></button>
+            </span>
+          </div>
+          <p class="muted-small">What you saved in a period, grouped by category. Timestamps open the video at that moment.</p>
+          <div id="digest-mount"></div>
+        </section>
+
+        <section id="collections-panel" class="lib-panel hidden" aria-labelledby="collections-title">
+          <div class="lib-panel-head">
+            <h3 id="collections-title" class="section-title">Clip collections</h3>
+            <span class="lib-panel-actions">
+              <button id="collections-close-btn" class="icon-btn icon-btn-sm" type="button" aria-label="Close clip collections"><span data-icon="close"></span></button>
+            </span>
+          </div>
+          <p class="muted-small">Named lists of moments from your Library, exported as Markdown.</p>
+          <div id="collections-mount"></div>
         </section>
 
         <div id="kb-bulk-bar" class="bulk-bar hidden">
@@ -657,6 +693,10 @@
               </div>
               <div id="set-care-chips" class="token-row" role="list" aria-label="Priority topics"></div>
             </div>
+            <label class="switch-row">
+              <input type="checkbox" id="set-watchlist-badges" data-autosave="watchlistBadges" />
+              <span class="switch-text"><b>Topic badges on YouTube thumbnails</b><small>Marks videos that match priority topics or may update your Library</small></span>
+            </label>
             <div class="section-actions">
               <span id="interests-save-status" class="save-status" role="status"></span>
             </div>
@@ -699,7 +739,12 @@
             <span id="sum-library" class="section-status"></span>
           </summary>
           <div class="section-body">
-            <p class="section-desc">Back up the Library as Markdown and JSON to a GitHub repository you own. Trash keeps items for 30 days.</p>
+            <p class="section-desc">What happens to analyzed videos, and an optional backup of the Library as Markdown and JSON to a GitHub repository you own. Trash keeps items for 30 days.</p>
+            <label class="switch-row">
+              <input type="checkbox" id="set-analyze-saves" data-autosave="analyzeSavesByDefault" />
+              <span class="switch-text"><b>Save to Library when I analyze</b><small>When off, results are kept for this session until you choose Keep in Library</small></span>
+            </label>
+            <h4 class="sub-head">GitHub backup</h4>
             <div class="field">
               <label for="set-gh-repo" class="field-label">GitHub repository (owner/repo)</label>
               <input id="set-gh-repo" class="input" type="text" placeholder="username/chaptermind-library" aria-describedby="set-gh-repo-error" />
@@ -779,6 +824,7 @@
               <button id="save-rag-settings-btn" type="button" class="btn btn-primary btn-md">Save</button>
             </div>
             <div class="section-actions section-actions-secondary">
+              <button id="rag-index-all-btn" type="button" class="btn btn-ghost btn-sm"><span data-icon="refresh" data-icon-size="14"></span><span class="btn-label">Index Library</span></button>
               <button id="cf-sync-push-settings-btn" type="button" class="btn btn-ghost btn-sm"><span data-icon="upload" data-icon-size="14"></span><span class="btn-label">Push and index</span></button>
               <button id="cf-sync-pull-settings-btn" type="button" class="btn btn-ghost btn-sm"><span data-icon="download" data-icon-size="14"></span><span class="btn-label">Pull</span></button>
             </div>

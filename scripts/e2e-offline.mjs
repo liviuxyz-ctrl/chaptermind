@@ -305,6 +305,19 @@ const countNowControls = (page) =>
     };
   });
 
+/** Screenshot in a given theme (not persisted), with `selector` scrolled to the middle of the view. */
+async function themedShot(page, name, theme, selector) {
+  await page.evaluate(
+    ({ t, sel }) => {
+      document.documentElement.dataset.theme = t;
+      if (sel) document.querySelector(sel)?.scrollIntoView({ block: 'center' });
+    },
+    { t: theme, sel: selector }
+  );
+  await page.waitForTimeout(400); // let colour transitions finish
+  await shot(page, name);
+}
+
 const videoTime = (page) => page.evaluate(() => document.querySelector('video')?.currentTime ?? -1);
 
 // ---------------------------------------------------------------- test
@@ -383,7 +396,7 @@ async function run() {
       assert.equal(state.transcript.length, DURATION_SEC / 5);
     });
 
-    await runPanelAndPlaybackChecks({ yt, panel });
+    await runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts });
 
     await step('no uncaught page errors on the watch page or in the panel', async () => {
       assert.deepEqual(pageErrors.yt, [], 'watch page errors');
@@ -416,7 +429,9 @@ async function run() {
 }
 
 // Scenario checks; kept separate so the launch/fixture plumbing stays readable.
-async function runPanelAndPlaybackChecks({ yt, panel }) {
+async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts }) {
+  /** The entry the pasted-analysis step saved; reused to seed an unsaved (session) analysis. */
+  let pastedEntry = null;
   const selectedTab = () =>
     panel.$eval('.tab[aria-selected="true"]', (el) => el.getAttribute('data-tab'));
   const seekFromPanel = (seconds) =>
@@ -504,6 +519,7 @@ async function runPanelAndPlaybackChecks({ yt, panel }) {
     }, '```json\n' + JSON.stringify(analysis) + '\n```');
     assert.ok(res?.ok && res.entry, `PARSE_MANUAL_ANALYSIS failed: ${JSON.stringify(res)?.slice(0, 300)}`);
     assert.equal(res.entry.chapters.length, 5);
+    pastedEntry = res.entry;
     await yt.waitForFunction(
       () =>
         Array.from(
@@ -757,6 +773,84 @@ async function runPanelAndPlaybackChecks({ yt, panel }) {
     await panel.waitForSelector('#now-more-menu[hidden]', { state: 'attached', timeout: 3000 });
   });
 
+  await step('Ask this video without an AI engine shows the set-up guidance and sends nothing (F1)', async () => {
+    await panel.bringToFront();
+    await panel.click('.tab[data-tab="watching"]');
+    // Count every fetch the service worker makes from here on.
+    await sw.evaluate(() => {
+      self.__cmFetches = [];
+      if (!self.__cmFetchWrapped) {
+        const orig = self.fetch.bind(self);
+        self.fetch = (input, init) => {
+          self.__cmFetches.push(String(input?.url ?? input));
+          return orig(input, init);
+        };
+        self.__cmFetchWrapped = true;
+      }
+    });
+    const hostsBefore = new Set(requestedHosts);
+    await panel.click('#now-more-btn');
+    await panel.click('#ask-video-menu-item');
+    await panel.waitForSelector('#ask-video-box:not(.hidden) .ask-video', { timeout: 3000 });
+    const inputId = await panel.evaluate(() => document.activeElement?.id ?? '');
+    assert.match(inputId, /^ask-video-\d+-input$/, 'focus moves into the question field');
+    await panel.keyboard.type('Which coding agents are covered?');
+    await panel.keyboard.press('Enter');
+    await panel.waitForSelector('#ask-video-box .ask-video-setup:not([hidden])', { timeout: 5000 });
+    const guidance = (await panel.textContent('#ask-video-box .ask-video-setup')) ?? '';
+    assert.match(guidance, /needs an AI engine/);
+    assert.match(guidance, /Set up AI/);
+    assert.equal(await panel.evaluate(() => document.activeElement?.id ?? ''), inputId, 'focus stays in the question field');
+    assert.equal(
+      await panel.$eval('#banner', (b) => b.classList.contains('error') && !b.classList.contains('hidden')),
+      false,
+      'no error banner'
+    );
+    const fetches = await sw.evaluate(() => self.__cmFetches);
+    assert.deepEqual(fetches, [], 'the service worker made no request');
+    assert.deepEqual([...requestedHosts].filter((h) => !hostsBefore.has(h)), [], 'no new host answered');
+    const themeBefore = await panel.evaluate(() => document.documentElement.dataset.theme);
+    await themedShot(panel, '19-now-ask-no-engine.png', 'dark', '#ask-video-box');
+    await themedShot(panel, '19b-now-ask-no-engine-light.png', 'light', '#ask-video-box');
+    await panel.evaluate((t) => (document.documentElement.dataset.theme = t), themeBefore);
+    // "Set up AI" is the same path as the Analyze button without a key.
+    await panel.click('#ask-video-box .ask-video-setup-btn');
+    assert.equal(await selectedTab(), 'settings');
+    await panel.click('.tab[data-tab="watching"]');
+    await panel.focus('#ask-video-box input');
+    await panel.keyboard.press('Escape');
+    await panel.waitForSelector('#ask-video-box.hidden', { state: 'attached', timeout: 3000 });
+    assert.equal(await panel.evaluate(() => document.activeElement?.id), 'now-more-btn', 'Esc returns focus to More');
+  });
+
+  await step('the playback port keeps the panel time moving while the video plays (#26)', async () => {
+    await panel.bringToFront();
+    await panel.click('.tab[data-tab="watching"]');
+    await seekFromPanel(30);
+    await yt.evaluate(() => document.querySelector('video')?.play());
+    // "open" is set on the first tick that arrives over the port (ticks follow playback).
+    await panel.waitForFunction(() => document.body.dataset.playbackPort === 'open', null, { timeout: 8000 });
+    const panelSec = async () => {
+      const t = ((await panel.textContent('#timeline-current')) ?? '0:00').trim().split(':').map(Number);
+      return t.reduce((acc, n) => acc * 60 + n, 0);
+    };
+    await panel.waitForFunction(() => /^0:3\d$/.test(document.getElementById('timeline-current')?.textContent ?? ''), null, {
+      timeout: 5000,
+    });
+    const t0 = await panelSec();
+    const seen = new Set([t0]);
+    for (let i = 0; i < 6; i++) {
+      await panel.waitForTimeout(500);
+      seen.add(await panelSec());
+    }
+    const t1 = await panelSec();
+    assert.ok(t1 - t0 >= 2, `panel time moved from ${t0}s to ${t1}s`);
+    assert.ok(seen.size >= 3, `the panel showed several times while playing (${[...seen].join(', ')})`);
+    assert.equal(await panel.evaluate(() => document.body.dataset.playbackPort), 'open');
+    await shot(panel, '21-now-playing.png');
+    await yt.evaluate(() => document.querySelector('video')?.pause());
+  });
+
   await step('light theme renders (system preference and manual choice) with readable tokens', async () => {
     const theme = () => panel.evaluate(() => document.documentElement.dataset.theme);
     // System preference: "System" follows prefers-color-scheme.
@@ -864,6 +958,72 @@ async function runPanelAndPlaybackChecks({ yt, panel }) {
     );
     const kb = await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'KB_IDS_GET' }));
     assert.ok(!JSON.stringify(kb).includes('cmFixture01'), 'entry is gone from the Library');
+  });
+
+  await step('with saving off, an unsaved analysis stays out of the Library until Keep; Discard clears it (F4)', async () => {
+    assert.ok(pastedEntry, 'the pasted-analysis step must have produced an entry');
+    const kbHas = async () =>
+      JSON.stringify(await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'KB_IDS_GET' }))).includes(VIDEO_ID);
+    const getEphemeral = () =>
+      panel.evaluate((vid) => chrome.runtime.sendMessage({ type: 'GET_EPHEMERAL', videoId: vid }), VIDEO_ID);
+    /**
+     * What ANALYZE_EPHEMERAL does after its AI call (which needs a key): hold the entry in session
+     * storage and push it to the YouTube tab. Then reopen the panel (GET_EPHEMERAL on open).
+     */
+    const seedUnsaved = async () => {
+      const entry = { ...pastedEntry, ephemeral: true, updatedAt: Date.now() };
+      await sw.evaluate(async (e) => {
+        await chrome.storage.session.set({
+          chaptermind_ephemeral_v1: { records: [{ videoId: e.videoId, storedAt: Date.now(), entry: e }] },
+        });
+      }, entry);
+      await panel.evaluate(async (e) => {
+        const [tab] = await chrome.tabs.query({ url: 'https://www.youtube.com/*' });
+        await chrome.tabs.sendMessage(tab.id, { type: 'APPLY_ANALYSIS', entry: e });
+      }, entry);
+      await panel.reload({ waitUntil: 'domcontentloaded' });
+      await panel.waitForSelector('.ephemeral-bar:not([hidden])', { timeout: 8000 });
+      await panel.waitForSelector('#chapters-list [data-chapter-id]', { timeout: 5000 });
+    };
+
+    await panel.bringToFront();
+    const saved = await panel.evaluate(() =>
+      chrome.runtime.sendMessage({ type: 'SETTINGS_SAVE', settings: { analyzeSavesByDefault: false } })
+    );
+    assert.equal(saved?.settings?.analyzeSavesByDefault, false, 'setting stored');
+    assert.equal(await kbHas(), false, 'the Library starts without the video (the Library step deleted it)');
+
+    // Discard: the bar goes away, the chapters go away, nothing reaches the Library.
+    await seedUnsaved();
+    assert.match((await panel.textContent('.ephemeral-bar')) ?? '', /Not saved/);
+    assert.equal(await panel.$eval('#kb-saved-badge', (b) => b.classList.contains('hidden')), true, 'no "In Library" badge');
+    assert.equal(await kbHas(), false, 'an unsaved analysis is not in the Library');
+    await themedShot(panel, '20-now-not-saved.png', 'dark', '.ephemeral-bar');
+    await themedShot(panel, '20b-now-not-saved-light.png', 'light', '.ephemeral-bar');
+    await panel.evaluate(() => (document.documentElement.dataset.theme = 'dark'));
+    await panel.click('.ephemeral-bar .ephemeral-discard');
+    await panel.waitForSelector('.ephemeral-bar[hidden]', { state: 'attached', timeout: 5000 });
+    await panel.waitForFunction(() => !document.querySelector('#chapters-list [data-chapter-id]'), null, { timeout: 5000 });
+    // The tab reloads its context; the discarded chapters must not come back with its broadcasts.
+    await panel.waitForTimeout(1500);
+    assert.equal(await panel.$('#chapters-list [data-chapter-id]'), null, 'discarded chapters stay gone');
+    assert.equal((await getEphemeral())?.entry ?? null, null, 'session store is empty after Discard');
+    assert.equal(await kbHas(), false, 'Discard saves nothing');
+    await themedShot(panel, '20c-now-discarded.png', 'dark', '#analyze-api-btn');
+
+    // Keep in Library: saved, "In Library" shows, the session copy is gone.
+    await seedUnsaved();
+    assert.equal(await kbHas(), false, 'still not in the Library before Keep');
+    await panel.click('.ephemeral-bar .ephemeral-keep');
+    await panel.waitForSelector('.ephemeral-bar[hidden]', { state: 'attached', timeout: 5000 });
+    await panel.waitForSelector('#kb-saved-badge:not(.hidden)', { timeout: 5000 });
+    assert.equal(await kbHas(), true, 'Keep in Library saved the entry');
+    assert.equal((await getEphemeral())?.entry ?? null, null, 'session copy removed after Keep');
+    assert.ok(await panel.$('#chapters-list [data-chapter-id]'), 'chapters stay after Keep');
+    await themedShot(panel, '20d-now-kept.png', 'dark', '#analyze-api-btn');
+    await panel.evaluate(() =>
+      chrome.runtime.sendMessage({ type: 'SETTINGS_SAVE', settings: { analyzeSavesByDefault: true } })
+    );
   });
 
   await step('glyph-only buttons have accessible names and focus is visible (U-6, U-17)', async () => {

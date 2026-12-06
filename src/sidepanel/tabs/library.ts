@@ -36,12 +36,22 @@ import { S } from '../strings';
 import { icon } from '../icons';
 import { type BannerAction, showBanner, showErrorBanner, friendlyActionHandler } from '../components/banner';
 import { confirmAction } from '../components/confirm-dialog';
-import { JOB_WAIT_MS, runLongJob } from '../components/job-row';
 import { renderSetupCard } from '../components/setup-card';
 import { button, iconButton } from '../components/button';
 import { chip, pill, removableChip, setChipPressed } from '../components/chip';
 import { bindMenu, createMenu, renderMenuItems, setMenuItemChecked, type MenuEntry } from '../components/menu';
 import { emptyState } from '../components/empty-state';
+import { mountDigest } from '../components/digest-view';
+import {
+  addToCollectionEntries,
+  clipInputFromTakeaway,
+  mountClipCollections,
+  type ClipCollectionsHandle,
+} from '../components/clip-collections';
+import type { ClipCollection, ClipItemInput } from '../../shared/clip-collections';
+import type { JobKind, JobView } from '../../shared/job-store';
+import type { RuntimeMessage } from '../../shared/types';
+import { isJobFinished, jobDoneBanner, jobLabel, orderJobs, renderJobRow } from '../components/bulk-jobs';
 import { renderOpenTabsBar, saveInterestUpdate } from './now';
 import { renderSettingsTab, aiProviderLabels } from './settings';
 
@@ -57,6 +67,12 @@ let queueOpen = false;
 let logsOpen = false;
 const selectedKbIds = new Set<string>();
 let lastVisibleKbIds: string[] = [];
+/** Weekly digest panel: mounted on open, destroyed on close (each open builds a fresh digest). */
+let digestHandle: { destroy: () => void } | null = null;
+/** Clip collections panel: mounted on first open, then kept (it follows CLIP_COLLECTIONS_UPDATED). */
+let collectionsHandle: ClipCollectionsHandle | null = null;
+/** Current collections, for the "Add to collection" menus on Library cards. */
+let clipCollections: ClipCollection[] = [];
 
 /** How many category chips sit in the filter row; the rest go in the Filter menu. */
 const VISIBLE_CATEGORY_CHIPS = 3;
@@ -665,7 +681,9 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
   if (entry.keyTakeaways.length > 0) {
     const tkList = document.createElement('div');
     tkList.className = 'takeaways';
-    for (const tk of entry.keyTakeaways) {
+    entry.keyTakeaways.forEach((tk, i) => {
+      const wrap = document.createElement('div');
+      wrap.className = 'takeaway-row';
       const row = document.createElement('button');
       row.type = 'button';
       row.className = 'takeaway-link';
@@ -676,8 +694,22 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
       const tkText = document.createElement('span');
       tkText.textContent = tk.text;
       row.append(tkTs, tkText);
-      tkList.appendChild(row);
-    }
+      // F5: "Add to collection" menu (existing collections, then "New collection…").
+      const clip = clipInputFromTakeaway(entry.videoId, tk);
+      const collect = createMenu({
+        label: S.addToCollectionFor(tk.text),
+        icon: 'clip',
+        className: 'takeaway-collect-btn',
+        focusKey: `card:${entry.videoId}:tk:${i}:collect`,
+        items: () =>
+          addToCollectionEntries(clipCollections, clip, {
+            add: (c) => void addClipToCollection(c, clip),
+            create: () => openNewCollectionForm(wrap, clip, collect.trigger, `${entry.videoId}-${i}`),
+          }),
+      });
+      wrap.append(row, collect.wrap);
+      tkList.appendChild(wrap);
+    });
     detail.appendChild(tkList);
   }
 
@@ -981,17 +1013,14 @@ export async function loadKb() {
   void refreshGithubSyncPill();
 }
 
-export const runCloudPush = async (btn: HTMLButtonElement) => {
-  try {
-    const res = await runLongJob({ label: S.cfPushLabel, trigger: btn, timeoutMs: JOB_WAIT_MS.bulk }, () =>
-      sendMessage<{ syncedCount: number; skippedCount: number; indexedCount: number; githubBackupQueued: boolean }>({
-        type: 'CLOUD_SYNC_PUSH',
-      })
-    );
-    showBanner(S.cfPushed(res.syncedCount, res.skippedCount, res.indexedCount, res.githubBackupQueued), 'success');
-  } catch (err) {
-    showErrorBanner(err, S.cfPushFailed, { retry: () => void runCloudPush(btn) });
-  }
+/**
+ * Cloud push as a persisted bulk job (#23): returns once the job is started; progress shows in the
+ * Library (#bulk-jobs) and the result banner comes when it finishes. From Settings (no Library in
+ * view) a short banner says where the progress is.
+ */
+export const runCloudPush = async (btn?: HTMLButtonElement | null) => {
+  const started = await startBulkJob('cloud-sync-push');
+  if (started && btn && !btn.closest('#tab-kb')) showBanner(S.jobStartedElsewhere(jobLabel('cloud-sync-push')), 'info');
 };
 
 export const runCloudPull = async (btn: HTMLButtonElement) => {
@@ -1271,12 +1300,343 @@ export async function loadLogs() {
   }
 }
 
-// ---- Events ----------------------------------------------------------------------
+// ---- Weekly digest and clip collections panels (F3, F5) ------------------------------
 
-function setMenuLabel(btn: HTMLElement, text: string) {
-  const label = btn.querySelector('.menu-label');
-  if (label) label.textContent = text;
+const copyText = (text: string) => navigator.clipboard.writeText(text);
+const downloadMarkdown = (filename: string, content: string) => downloadTextFile(filename, content, 'text/markdown');
+const openVideoAt = (videoId: string, sec: number) => void openOrSeekVideo(videoId, sec);
+
+function setClipCollections(next: ClipCollection[]) {
+  clipCollections = next;
 }
+
+async function loadClipCollectionsCache() {
+  try {
+    const res = await sendMessage<{ collections?: ClipCollection[] }>({ type: 'CLIP_COLLECTIONS_GET' });
+    if (Array.isArray(res.collections)) setClipCollections(res.collections);
+  } catch {
+    // The menus still offer "New collection…"; the cache fills on the next update.
+  }
+}
+
+export function openDigestPanel() {
+  const panel = document.getElementById('digest-panel');
+  const mount = document.getElementById('digest-mount');
+  if (!panel || !mount) return;
+  digestHandle?.destroy();
+  panel.classList.remove('hidden');
+  digestHandle = mountDigest(mount, {
+    sendMessage: (msg) => sendMessage(msg),
+    download: downloadMarkdown,
+    copy: copyText,
+    openVideoAt,
+  });
+  panel.scrollIntoView({ block: 'nearest' });
+  mount.querySelector<HTMLElement>('select')?.focus();
+}
+
+function closeDigestPanel() {
+  digestHandle?.destroy();
+  digestHandle = null;
+  document.getElementById('digest-panel')?.classList.add('hidden');
+  document.getElementById('lib-organize-btn')?.focus();
+}
+
+function ensureCollectionsView(): ClipCollectionsHandle | null {
+  if (collectionsHandle) return collectionsHandle;
+  const mount = document.getElementById('collections-mount');
+  if (!mount) return null;
+  collectionsHandle = mountClipCollections(mount, {
+    sendMessage: (msg) => sendMessage(msg),
+    download: downloadMarkdown,
+    copy: copyText,
+    confirm: confirmAction,
+    openVideoAt,
+    titleFor: (videoId) => kbEntries.find((e) => e.videoId === videoId)?.title,
+    onCollections: setClipCollections,
+  });
+  return collectionsHandle;
+}
+
+export function openCollectionsPanel() {
+  const panel = document.getElementById('collections-panel');
+  if (!panel) return;
+  const existed = Boolean(collectionsHandle);
+  panel.classList.remove('hidden');
+  const view = ensureCollectionsView();
+  if (existed) void view?.refresh();
+  panel.scrollIntoView({ block: 'nearest' });
+  view?.focusCreate();
+}
+
+function closeCollectionsPanel() {
+  document.getElementById('collections-panel')?.classList.add('hidden');
+  document.getElementById('lib-organize-btn')?.focus();
+}
+
+async function addClipToCollection(c: ClipCollection, clip: ClipItemInput): Promise<boolean> {
+  try {
+    const res = await sendMessage<{ collections?: ClipCollection[] }>({
+      type: 'CLIP_COLLECTION_ITEM_ADD',
+      collectionId: c.id,
+      item: clip,
+    });
+    if (Array.isArray(res.collections)) {
+      setClipCollections(res.collections);
+      collectionsHandle?.update(res.collections);
+    }
+    showBanner(S.addedToCollection(c.name), 'success');
+    return true;
+  } catch (err) {
+    showErrorBanner(err, S.addToCollectionFailed);
+    return false;
+  }
+}
+
+/** Inline "name + Create and add" form under a takeaway, opened from its "New collection…" item. */
+function openNewCollectionForm(row: HTMLElement, clip: ClipItemInput, trigger: HTMLElement, key: string) {
+  const next = row.nextElementSibling;
+  if (next?.classList.contains('takeaway-new-collection')) {
+    next.querySelector<HTMLInputElement>('input')?.focus();
+    return;
+  }
+  const form = document.createElement('form');
+  form.className = 'inline-add takeaway-new-collection';
+  const inputId = `kb-new-collection-${key}`;
+  const label = document.createElement('label');
+  label.className = 'sr-only';
+  label.htmlFor = inputId;
+  label.textContent = S.collectionNameField;
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.id = inputId;
+  input.className = 'input input-sm';
+  input.maxLength = 80;
+  input.placeholder = S.collectionNewPlaceholder;
+  const close = () => {
+    form.remove();
+    trigger.focus();
+  };
+  const createBtn = button({ label: S.addToCollectionCreate, variant: 'primary' });
+  createBtn.type = 'submit';
+  const cancelBtn = button({ label: S.cancel, variant: 'ghost', onClick: close });
+  form.append(label, input, createBtn, cancelBtn);
+  form.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+    }
+  });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = input.value.trim();
+    if (!name) {
+      input.focus();
+      return;
+    }
+    createBtn.disabled = true;
+    try {
+      const res = await sendMessage<{ collection?: ClipCollection; collections?: ClipCollection[] }>({
+        type: 'CLIP_COLLECTION_SAVE',
+        name,
+      });
+      if (Array.isArray(res.collections)) setClipCollections(res.collections);
+      if (!res.collection) throw new Error(S.somethingWrong);
+      if (await addClipToCollection(res.collection, clip)) close();
+      else createBtn.disabled = false;
+    } catch (err) {
+      showErrorBanner(err, S.addToCollectionFailed);
+      createBtn.disabled = false;
+      input.focus();
+    }
+  });
+  row.after(form);
+  input.focus();
+}
+
+function bindLibraryFeaturePanels() {
+  document.getElementById('digest-open-btn')?.addEventListener('click', () => openDigestPanel());
+  document.getElementById('digest-close-btn')?.addEventListener('click', () => closeDigestPanel());
+  document.getElementById('collections-open-btn')?.addEventListener('click', () => openCollectionsPanel());
+  document.getElementById('collections-close-btn')?.addEventListener('click', () => closeCollectionsPanel());
+  // Esc inside a panel closes it (a menu or dialog inside handles its own Esc first).
+  const escCloses = (id: string, close: () => void) =>
+    document.getElementById(id)?.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      e.preventDefault();
+      close();
+    });
+  escCloses('digest-panel', closeDigestPanel);
+  escCloses('collections-panel', closeCollectionsPanel);
+
+  // The worker broadcasts every collection write; keep the card menus and the open view current.
+  // Persisted bulk jobs report every change as JOB_UPDATED.
+  chrome.runtime?.onMessage?.addListener((msg: unknown) => {
+    const m = msg as { type?: unknown; collections?: unknown; job?: unknown } | null;
+    if (m?.type === 'CLIP_COLLECTIONS_UPDATED' && Array.isArray(m.collections)) {
+      const next = m.collections as ClipCollection[];
+      setClipCollections(next);
+      collectionsHandle?.update(next);
+    } else if (m?.type === 'JOB_UPDATED' && m.job && typeof m.job === 'object') {
+      if (upsertJob(m.job as JobView)) renderBulkJobs();
+    }
+  });
+  void loadClipCollectionsCache();
+  void loadBulkJobs();
+  // Library opened: pick up the current progress of anything still running.
+  document.getElementById('tabbtn-kb')?.addEventListener('click', () => void loadBulkJobs());
+}
+
+// ---- Persisted bulk jobs (#23) -----------------------------------------------------
+
+/** Every job the worker reported, by id. */
+const bulkJobs = new Map<string, JobView>();
+/** Jobs with a row: seen queued/running in this panel, or revealed by a refused JOB_START. */
+const shownJobIds = new Set<string>();
+/** Finished jobs whose banner was already shown. */
+const announcedJobIds = new Set<string>();
+
+/** chrome.runtime.sendMessage without messaging.sendMessage's reject-on-error (JOB_START's refusal carries `job`). */
+function sendRaw<T>(msg: RuntimeMessage): Promise<T> {
+  return new Promise((resolve, reject) => {
+    chrome.runtime.sendMessage(msg, (res) => {
+      if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
+      else resolve(res as T);
+    });
+  });
+}
+
+function onJobFinished(job: JobView) {
+  if (announcedJobIds.has(job.id)) return;
+  announcedJobIds.add(job.id);
+  if (job.kind === 'kb-auto-tag-all' || job.kind === 'kb-auto-categorize-all') {
+    if (job.kind === 'kb-auto-tag-all' && job.state === 'done') kbTagFilter = 'all';
+    void loadKb().catch(() => {});
+  }
+  if (job.state === 'done') showBanner(jobDoneBanner(job), 'success');
+  else if (job.state === 'failed') showErrorBanner(new Error(job.error || S.somethingWrong), S.jobFailedBanner(jobLabel(job.kind)));
+}
+
+/** Stores one job; returns true when its row needs drawing. */
+function upsertJob(job: JobView, reveal = false): boolean {
+  if (!job || typeof job.id !== 'string') return false;
+  const prev = bulkJobs.get(job.id);
+  bulkJobs.set(job.id, job);
+  if (reveal || !isJobFinished(job.state)) shownJobIds.add(job.id);
+  if (!shownJobIds.has(job.id)) return false;
+  if (isJobFinished(job.state)) cancellingJobIds.delete(job.id);
+  if (isJobFinished(job.state) && (!prev || !isJobFinished(prev.state))) onJobFinished(job);
+  return true;
+}
+
+/** Row element and the job snapshot it was drawn from, so unchanged rows (and open disclosures) stay. */
+const jobRowEls = new Map<string, { el: HTMLElement; job: JobView }>();
+
+function renderBulkJobs() {
+  const box = document.getElementById('bulk-jobs');
+  if (!box) return;
+  const jobs = orderJobs([...shownJobIds].map((id) => bulkJobs.get(id)).filter((j): j is JobView => Boolean(j)));
+  const keep = new Set(jobs.map((j) => j.id));
+  for (const [id, r] of jobRowEls) {
+    if (!keep.has(id)) {
+      r.el.remove();
+      jobRowEls.delete(id);
+    }
+  }
+  jobs.forEach((job, i) => {
+    let entry = jobRowEls.get(job.id);
+    if (!entry || entry.job !== job) {
+      const el = renderJobRow(job, {
+        onCancel: (j) => void cancelBulkJob(j.id),
+        isCancelling: (id) => cancellingJobIds.has(id),
+        onDismiss: (j) => {
+          shownJobIds.delete(j.id);
+          renderBulkJobs();
+          document.getElementById('lib-organize-btn')?.focus();
+        },
+      });
+      const old = entry?.el;
+      if (old) {
+        // Keep focus on the same control of a redrawn row (e.g. Cancel while progress ticks).
+        const hadFocus = old.contains(document.activeElement);
+        const key = hadFocus ? (document.activeElement as HTMLElement).dataset.focusKey : undefined;
+        old.replaceWith(el);
+        if (hadFocus) {
+          // Same control if it still exists; else (Cancel on a now finished row) the Dismiss button.
+          const target =
+            (key ? el.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(key)}"]`) : null) ??
+            el.querySelector<HTMLElement>('[data-focus-key$=":dismiss"]');
+          target?.focus({ preventScroll: true });
+        }
+      }
+      entry = { el, job };
+      jobRowEls.set(job.id, entry);
+    }
+    if (box.children[i] !== entry.el) box.insertBefore(entry.el, box.children[i] ?? null);
+  });
+  box.classList.toggle('hidden', jobs.length === 0);
+}
+
+/** Jobs whose Cancel was pressed and that have not finished yet. */
+const cancellingJobIds = new Set<string>();
+
+async function cancelBulkJob(jobId: string) {
+  cancellingJobIds.add(jobId);
+  try {
+    await sendMessage({ type: 'CANCEL_JOB', jobId });
+  } catch (err) {
+    cancellingJobIds.delete(jobId);
+    // Redraw the row so its Cancel button is usable again.
+    jobRowEls.delete(jobId);
+    document.querySelector(`#bulk-jobs [data-job-id="${CSS.escape(jobId)}"]`)?.remove();
+    renderBulkJobs();
+    showErrorBanner(err, S.jobCancelFailed);
+  }
+}
+
+/** JOBS_GET: a job still running when the panel (re)opens reappears with its current progress. */
+export async function loadBulkJobs() {
+  try {
+    const res = await sendMessage<{ jobs?: JobView[] }>({ type: 'JOBS_GET' });
+    for (const job of res.jobs ?? []) upsertJob(job);
+    renderBulkJobs();
+  } catch {
+    // Older worker or not ready yet; JOB_UPDATED broadcasts still fill the rows.
+  }
+}
+
+/**
+ * Starts a persisted bulk job and returns at once (the row shows progress; the banner comes when
+ * it finishes). When one of that kind already runs, its row is revealed instead. Returns whether
+ * a new job started.
+ */
+export async function startBulkJob(kind: JobKind, params?: { onlyUncategorized?: boolean }): Promise<boolean> {
+  const label = jobLabel(kind);
+  try {
+    const res = await sendRaw<{ ok?: boolean; jobId?: string; job?: JobView; error?: string } | undefined>({
+      type: 'JOB_START',
+      kind,
+      ...(params ? { params } : {}),
+    });
+    if (res?.job) upsertJob(res.job, true);
+    renderBulkJobs();
+    if (res?.ok) {
+      document.getElementById('bulk-jobs')?.scrollIntoView({ block: 'nearest' });
+      return true;
+    }
+    if (res?.job) {
+      showBanner(S.jobAlreadyRunning(label), 'info');
+      return false;
+    }
+    throw new Error(res?.error || S.jobStartFailed);
+  } catch (err) {
+    showErrorBanner(err, S.jobStartFailed);
+    return false;
+  }
+}
+
+// ---- Events ----------------------------------------------------------------------
 
 async function askLibrary(btn: HTMLButtonElement) {
   const q = (document.getElementById('kb-search-input') as HTMLInputElement).value.trim();
@@ -1344,8 +1704,7 @@ export function bindLibraryEvents() {
     bindMenu(filterBtn, filterMenu, { onOpen: () => renderMenuItems(filterMenu, filterMenuEntries()) });
   }
 
-  document.getElementById('kb-autotag-btn')?.addEventListener('click', async (e) => {
-    const btn = e.currentTarget as HTMLButtonElement;
+  document.getElementById('kb-autotag-btn')?.addEventListener('click', async () => {
     const activeEntries = getActiveEntries(kbEntries);
     if (activeEntries.length === 0) return;
     const ok = await confirmAction({
@@ -1355,22 +1714,11 @@ export function bindLibraryEvents() {
       danger: false,
     });
     if (!ok) return;
-    const trigger = document.getElementById('lib-organize-btn') as HTMLButtonElement;
-    try {
-      const res = await runLongJob(
-        { label: S.autoTagLabel(activeEntries.length), trigger, timeoutMs: JOB_WAIT_MS.bulk },
-        () => sendMessage<{ updated: number; total: number }>({ type: 'KB_AUTO_TAG_ALL' })
-      );
-      kbTagFilter = 'all';
-      await loadKb();
-      showBanner(S.autoTagDone(res.updated, res.total), 'success');
-    } catch (err) {
-      showErrorBanner(err, S.autoTagFailed, { retry: () => btn.click() });
-    }
+    // Runs as a persisted job: progress and Cancel in #bulk-jobs; the Library reloads when done.
+    await startBulkJob('kb-auto-tag-all');
   });
 
-  document.getElementById('kb-autocat-btn')?.addEventListener('click', async (e) => {
-    const btn = e.currentTarget as HTMLButtonElement;
+  document.getElementById('kb-autocat-btn')?.addEventListener('click', async () => {
     const activeEntries = getActiveEntries(kbEntries);
     const uncatCount = activeEntries.filter((x) => !x.category).length;
     const onlyUncategorized = uncatCount > 0;
@@ -1385,20 +1733,8 @@ export function bindLibraryEvents() {
     ) {
       return;
     }
-    const n = onlyUncategorized ? uncatCount : activeEntries.length;
-    const trigger = document.getElementById('lib-organize-btn') as HTMLButtonElement;
-    setMenuLabel(btn, S.autoCatBusy);
-    try {
-      const res = await runLongJob({ label: S.autoCatLabel(n), trigger, timeoutMs: JOB_WAIT_MS.bulk }, () =>
-        sendMessage<{ categorized: number; totalCandidates: number }>({ type: 'KB_AUTO_CATEGORIZE_ALL', onlyUncategorized })
-      );
-      await loadKb();
-      showBanner(S.autoCatDone(res.categorized, res.totalCandidates), 'success');
-    } catch (err) {
-      showErrorBanner(err, S.autoCatFailed, { retry: () => btn.click() });
-    } finally {
-      renderKbTab();
-    }
+    // Runs as a persisted job: progress and Cancel in #bulk-jobs; the Library reloads when done.
+    await startBulkJob('kb-auto-categorize-all', { onlyUncategorized });
   });
 
   document.getElementById('kb-new-category-btn')?.addEventListener('click', () => openCategoryCreator());
@@ -1635,6 +1971,9 @@ export function bindLibraryEvents() {
       document.getElementById('queue-add-btn')?.click();
     }
   });
+
+  // Weekly digest and clip collections panels
+  bindLibraryFeaturePanels();
 
   // Logs panel
   document.getElementById('logs-open-btn')?.addEventListener('click', () => openLogsPanel());

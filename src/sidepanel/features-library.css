@@ -1,93 +1,57 @@
-/* F3 digest + F5 clip collections. Uses the panel's CSS variables when present, with fallbacks. */
+/*
+ * Library on-demand panels: F3 weekly digest (.cm-digest*), F5 clip collections (.cm-clips*) and
+ * the "Add to collection" control on a key takeaway in an expanded Library card. Buttons, inputs,
+ * pills, menus, empty states, .takeaway-link and .ts-badge come from sidepanel.css; this file only
+ * lays them out. Every token used here is defined in sidepanel.css for both themes (:root and
+ * :root[data-theme='light']); radii stay on the --r-* scale.
+ */
+
+/* ---------------------------------------------------------------- shared */
 
 .cm-digest,
 .cm-clips {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  font-size: 13px;
-  color: var(--text, #e5e7eb);
-}
-
-.cm-digest__toolbar,
-.cm-clips__create,
-.cm-clips__rename,
-.cm-clips__actions,
-.cm-clips__item-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.cm-digest__label,
-.cm-clips__label {
-  font-weight: 600;
-}
-
-.cm-digest__period,
-.cm-clips__input {
-  min-height: 28px;
-  padding: 2px 8px;
-  border: 1px solid var(--border, #374151);
-  border-radius: 6px;
-  background: var(--surface, #111827);
-  color: inherit;
-}
-
-.cm-clips__input {
-  flex: 1 1 140px;
-}
-
-.cm-digest__btn,
-.cm-clips__btn,
-.cm-digest__ts,
-.cm-digest__title,
-.cm-clips__open {
-  min-height: 28px;
-  padding: 2px 10px;
-  border: 1px solid var(--border, #374151);
-  border-radius: 6px;
-  background: var(--surface-2, #1f2937);
-  color: inherit;
-  cursor: pointer;
-  font: inherit;
-}
-
-.cm-digest__btn:disabled,
-.cm-clips__btn:disabled,
-.cm-clips__open:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
-.cm-digest__btn:focus-visible,
-.cm-clips__btn:focus-visible,
-.cm-digest__ts:focus-visible,
-.cm-digest__title:focus-visible,
-.cm-clips__open:focus-visible,
-.cm-digest__period:focus-visible,
-.cm-clips__input:focus-visible {
-  outline: 2px solid var(--accent, #10b981);
-  outline-offset: 1px;
-}
-
-.cm-clips__btn--primary {
-  background: var(--accent, #10b981);
-  border-color: var(--accent, #10b981);
-  color: #04130d;
-}
-
-.cm-clips__btn--danger {
-  border-color: var(--danger, #ef4444);
-  color: var(--danger, #f87171);
+  gap: var(--sp-2);
+  font-size: var(--fs-md);
+  color: var(--text);
 }
 
 .cm-digest__status,
 .cm-clips__status {
   min-height: 1em;
   margin: 0;
-  color: var(--muted, #9ca3af);
+}
+
+.cm-digest__status:empty,
+.cm-clips__status:empty {
+  display: none;
+}
+
+/* ---------------------------------------------------------------- digest */
+
+.cm-digest__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.cm-digest__label {
+  margin: 0;
+}
+
+.cm-digest__period {
+  width: auto;
+  flex: 0 1 auto;
+}
+
+.cm-digest__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  max-height: 480px;
+  overflow-y: auto;
 }
 
 .cm-digest__summary {
@@ -95,96 +59,227 @@
   font-weight: 600;
 }
 
-.cm-digest__empty,
-.cm-clips__empty {
-  color: var(--muted, #9ca3af);
-  list-style: none;
+.cm-digest__empty {
+  margin: 0;
 }
 
 .cm-digest__group {
-  border-top: 1px solid var(--border, #374151);
-  padding-top: 8px;
+  padding-top: var(--sp-2);
+  border-top: 1px solid var(--border);
 }
 
 .cm-digest__category,
 .cm-clips__name {
-  margin: 0 0 6px;
-  font-size: 14px;
+  margin: 0 0 var(--sp-1);
+  font-size: var(--fs-md);
+  font-weight: 600;
+  color: var(--text);
 }
 
-.cm-digest__entries,
-.cm-clips__list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
+.cm-digest__entries {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--sp-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
-.cm-digest__title,
-.cm-clips__open {
-  border: none;
-  background: none;
+.cm-digest__title {
   padding: 0;
-  text-align: left;
+  border: 0;
+  background: none;
+  color: var(--link);
+  font: inherit;
   font-weight: 600;
-  color: var(--link, #93c5fd);
+  text-align: left;
+  cursor: pointer;
+}
+
+.cm-digest__title:hover {
+  text-decoration: underline;
 }
 
 .cm-digest__channel {
-  margin-left: 6px;
-  color: var(--muted, #9ca3af);
+  display: block;
 }
 
-.cm-digest__tldr,
-.cm-clips__note {
-  margin: 4px 0;
-  color: var(--text-2, #d1d5db);
+.cm-digest__tldr {
+  margin: var(--sp-1) 0;
+  color: var(--muted);
+  font-size: var(--fs-sm);
 }
 
-.cm-digest__takeaways,
+.cm-digest__takeaways {
+  margin-top: var(--sp-1);
+}
+
 .cm-digest__entities,
 .cm-digest__updates {
-  margin: 4px 0 0;
-  padding-left: 18px;
+  margin: var(--sp-1) 0 0;
+  padding-left: var(--sp-4);
+  color: var(--muted);
+  font-size: var(--fs-sm);
 }
 
-.cm-digest__ts {
-  min-height: 22px;
-  padding: 0 6px;
-  font-variant-numeric: tabular-nums;
+/* ---------------------------------------------------------------- clip collections */
+
+.cm-clips__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  max-height: 480px;
+  overflow-y: auto;
 }
 
 .cm-clips__collection {
-  border: 1px solid var(--border, #374151);
-  border-radius: 8px;
-  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-raised);
 }
 
 .cm-clips__header {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
+  align-items: center;
+  gap: var(--sp-2);
 }
 
-.cm-clips__count {
-  color: var(--muted, #9ca3af);
+.cm-clips__header .cm-clips__name {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .cm-clips__items {
-  margin: 8px 0 0;
-  padding-left: 20px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
 .cm-clips__item {
   display: flex;
-  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--sp-1);
+}
+
+.cm-clips__open {
+  flex: 1;
+  min-width: 0;
+}
+
+.cm-clips__open:disabled {
+  cursor: default;
+}
+
+.cm-clips__text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.cm-clips__video {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.cm-clips__note {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.cm-clips__none {
+  padding: var(--sp-1);
+}
+
+.cm-clips__item-actions {
+  flex-shrink: 0;
+  gap: 0;
+}
+
+/* Up arrow = the chevron-down icon turned over (one icon set, no new glyphs). */
+.cm-clips__up .icon {
+  transform: rotate(180deg);
+}
+
+/* ---------------------------------------------------------------- Library card: add to collection */
+
+.takeaway-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-1);
+}
+
+.takeaway-row > .takeaway-link {
+  flex: 1;
+  min-width: 0;
+}
+
+.takeaway-collect-btn {
+  color: var(--subtle);
+}
+
+.takeaway-new-collection {
+  padding: var(--sp-1) 0 var(--sp-1) var(--sp-4);
+}
+
+/* ---------------------------------------------------------------- persisted bulk jobs (#bulk-jobs) */
+
+.bulk-jobs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+/* A job row stacks head, progress and summary (the base .job-row is a single line). */
+.job-row.bulk-job {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--sp-1);
+}
+
+.bulk-job-head {
+  display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
+  gap: var(--sp-2);
+  min-height: var(--h-sm);
+}
+
+.bulk-job-progress {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.bulk-job-meter {
+  flex: 1;
+  min-width: 0;
+}
+
+.bulk-job-count {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.bulk-job-summary {
+  margin: 0;
+}
+
+.bulk-job-failed-list {
+  margin: var(--sp-1) 0 0;
+  padding-left: var(--sp-4);
+  max-height: 160px;
+  overflow-y: auto;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  overflow-wrap: anywhere;
 }

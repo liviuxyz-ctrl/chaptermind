@@ -1,5 +1,5 @@
 /**
- * Topic watchlist pill for the side panel's open-tabs bar (F2). Not wired yet: the open-tabs bar
+ * Topic watchlist pill for the side panel's open-tabs bar (F2). 
  * calls `fetchWatchlistScores` once per tab list change and appends `renderWatchlistBadge(score)`
  * to each tab chip. Styles live in ../features-watchlist.css.
  */
