@@ -12,7 +12,7 @@ import type {
 import { stripSponsorSegmentsFromTranscript } from '../../shared/sponsorblock';
 import { formatTranscriptForPrompt } from '../../shared/transcript';
 import { buildVideoAnalysisPrompt, parseAiAnalysisResponse } from '../../shared/prompts';
-import { normalizeCategoryPath } from '../../shared/kb-storage';
+import { getEntry, normalizeCategoryPath } from '../../shared/kb-storage';
 import { addActivityLog } from './logs';
 import { isStrictValidAnalysisJson, runAi } from './ai';
 import { maybeAutoPushGithub } from './github';
@@ -143,6 +143,21 @@ export function buildValidatedEntry(settings: ExtensionSettings, input: Analysis
   return entry;
 }
 
+/**
+ * A re-analysis rebuilds the entry from the AI reply; snapped-frame text (v0.4 Phase 5 preview)
+ * is not part of that reply, so keep the Library's existing artifacts for this video.
+ */
+async function carryOverFrameArtifacts(entry: KnowledgeEntry): Promise<void> {
+  if (entry.frameArtifacts?.length) return;
+  let existing: KnowledgeEntry | null = null;
+  try {
+    existing = await getEntry(entry.videoId);
+  } catch {
+    return;
+  }
+  if (existing?.frameArtifacts?.length) entry.frameArtifacts = existing.frameArtifacts;
+}
+
 /** The normal save path: Library save (+ index outbox), push to YouTube tabs, broadcast, log, GitHub auto-push. */
 export async function persistAnalyzedEntry(
   settings: ExtensionSettings,
@@ -150,6 +165,7 @@ export async function persistAnalyzedEntry(
   opts: SaveAnalysisOptions
 ): Promise<void> {
   const startedAt = opts.startedAt ?? Date.now();
+  await carryOverFrameArtifacts(entry);
   await saveEntry(entry, settings);
   await pushAnalysisToYouTubeTabs(entry, opts.preferredTabId);
   chrome.runtime
