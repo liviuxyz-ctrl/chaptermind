@@ -20,7 +20,7 @@
 
 import { createServer } from 'node:net';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, statSync, cpSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, statSync, cpSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { RAG_DIR, DB_NAME, resolveWrangler, runWrangler, spawnWrangler, killTree, parseD1Json } from '../scripts/lib-wrangler.mjs';
 import { SCHEMA_QUERY, exportableTables, buildRestoreSql, rowCountQuery, rowCountsFromResults, countInsertsPerTable, verifyBackupCounts } from '../scripts/lib-backup.mjs';
@@ -32,6 +32,8 @@ const FIXTURE_SCHEMA = join(RAG_DIR, 'test-local', 'fixtures', 'schema-v0-98a418
 const DIMS = 768;
 const MODEL = '@cf/baai/bge-base-en-v1.5';
 const MAX_WRITE_BODY = 10 * 1024 * 1024; // LIMITS.maxWriteBodyBytes in src/lib.ts
+/** Every migration file, in the order wrangler applies them. */
+const MIGRATION_FILES = readdirSync(join(RAG_DIR, 'migrations')).filter((f) => f.endsWith('.sql')).sort();
 // Workers AI is not bound locally: every /search sends a queryVector. KW points in a direction no
 // indexed vector is near (cosine ~0 < MIN_DENSE_SIMILARITY), so those searches are keyword-only.
 let KW = null;
@@ -218,8 +220,8 @@ async function scenarioA() {
   const list = await runWrangler(['d1', 'migrations', 'list', DB_NAME, ...d1Args(persist)]);
   const listOut = list.stdout + list.stderr;
   check(
-    'A step 2: migrations list shows only 0002 pending',
-    list.code === 0 && listOut.includes('0002_chunk_seq_embed_key_fts_triggers.sql') && !listOut.includes('0001_init.sql'),
+    'A step 2: migrations list shows 0002 and later pending, not 0001',
+    list.code === 0 && MIGRATION_FILES.slice(1).every((f) => listOut.includes(f)) && !listOut.includes('0001_init.sql'),
     list.code === 0 ? '' : listOut.slice(-300)
   );
 
@@ -242,7 +244,7 @@ async function scenarioA() {
   check('A every chunk has a unique seq; embed_key NULL; vectors intact (768 bytes)',
     seqStats.withSeq === 12 && seqStats.distinctSeq === 12 && seqStats.nullKeys === 12 && seqStats.vecOk === 12, JSON.stringify(seqStats));
   const applied = (await q(persist, 'SELECT name FROM d1_migrations ORDER BY id')).map((r) => r.name);
-  check('A d1_migrations lists 0001 and 0002', applied.join(',') === '0001_init.sql,0002_chunk_seq_embed_key_fts_triggers.sql', applied.join(','));
+  check('A d1_migrations lists every migration file', applied.join(',') === MIGRATION_FILES.join(','), applied.join(','));
 
   const ftsMatch = async (term) =>
     (await q(persist, `SELECT c.id AS id FROM chunks_fts JOIN chunks c ON c.seq = chunks_fts.rowid WHERE chunks_fts MATCH '"${term}"' ORDER BY bm25(chunks_fts)`)).map((r) => r.id);
@@ -542,6 +544,12 @@ async function scenarioC(persist) {
   check('C /index same contentHash -> skipped', same.status === 200 && same.json?.skipped === true, same.text.slice(0, 120));
   const h1 = await call('GET', '/health');
   check('C /health counts after indexing (2 videos, 6 chunks)', h1.json?.videoCount === 2 && h1.json?.chunkCount === 6 && h1.json?.dims === 768, `${h1.json?.videoCount}/${h1.json?.chunkCount}`);
+  const lim = await call('GET', '/limits');
+  check('C /limits: D1 size from meta.size_after, row counts, AI counter table present, no neurons claimed',
+    lim.status === 200 && lim.json?.d1?.videoCount === 2 && lim.json.d1.chunkCount === 6 &&
+      typeof lim.json.d1.sizeBytes === 'number' && lim.json.d1.sizeBytes > 0 &&
+      lim.json.workersAi?.counterAvailable === true && lim.json.workersAi.neuronsReported === false,
+    lim.text.slice(0, 300));
 
   // search
   const qv = floatVec(`${A}:2`); // exactly chunk A:2's direction

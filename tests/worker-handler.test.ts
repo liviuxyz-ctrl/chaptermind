@@ -1064,4 +1064,116 @@ describe.skipIf(!DatabaseSync)('worker fetch handler (in-memory D1 + AI fakes)',
       }
     );
   });
+
+  describe('GET /limits (quota view)', () => {
+    let pending: Promise<unknown>[];
+    const limitsCtx = { waitUntil: (p: Promise<unknown>) => void pending.push(p) };
+    async function callLimits(e: Env, init: Parameters<typeof req>[1] = {}) {
+      const res = await handleRequest(req('/limits', init), e, limitsCtx);
+      return { res, json: (await res.json()) as any };
+    }
+    async function settle() {
+      await Promise.all(pending);
+      pending = [];
+    }
+
+    beforeEach(() => {
+      pending = [];
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it('needs the bearer key and answers the extension origin with CORS', async () => {
+      expect((await callLimits(env, { auth: null })).res.status).toBe(401);
+      expect((await callLimits(env, { auth: 'wrong' })).res.status).toBe(401);
+      expect((await callLimits(env, { origin: 'https://evil.example' })).res.status).toBe(403);
+      const ok = await callLimits(env, { origin: EXT_ORIGIN });
+      expect(ok.res.status).toBe(200);
+      expect(ok.res.headers.get('access-control-allow-origin')).toBe(EXT_ORIGIN);
+    });
+
+    it('reports row counts and the Workers AI calls made today, without inventing neurons', async () => {
+      await indexVideo(env, 'lim1', [chunk('lim1', 0, 'alpha beta'), chunk('lim1', 1, 'gamma delta')]);
+      await call(env, '/search', { body: { query: 'alpha' } });
+      await settle();
+      const aiCalls = ai.calls.length;
+      expect(aiCalls).toBe(2); // one embedding batch for /index, one for the /search query
+      const { res, json } = await callLimits(env);
+      expect(res.status).toBe(200);
+      expect(json.ok).toBe(true);
+      expect(json.d1).toMatchObject({ videoCount: 1, chunkCount: 2, kbEntryCount: 0 });
+      expect(json.workersAi).toMatchObject({ calls: aiCalls, counterAvailable: true, neuronsReported: false });
+      expect(json.workersAi.day).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(json.github).toEqual({ configured: false });
+      // The /limits request itself makes no AI call and writes nothing.
+      await settle();
+      expect(ai.calls.length).toBe(aiCalls);
+      expect(db.raw.prepare('SELECT SUM(calls) AS n FROM ai_usage_daily').get()?.n).toBe(aiCalls);
+    });
+
+    it('counts with one upsert per request, and only for requests that called the model', async () => {
+      db.sqlLog = [];
+      await call(env, '/health');
+      expect(db.sqlLog.some((s) => s.includes('ai_usage_daily'))).toBe(false);
+      await indexVideo(env, 'lim2', [chunk('lim2', 0, 'one'), chunk('lim2', 1, 'two')]);
+      expect(db.sqlLog.filter((s) => s.includes('ai_usage_daily'))).toHaveLength(1);
+    });
+
+    it('passes on D1 size from meta.size_after when D1 reports it, and null when it does not', async () => {
+      expect((await callLimits(env)).json.d1.sizeBytes).toBeNull(); // the in-memory fake has no meta
+      const withMeta: D1Like = {
+        prepare(sql: string) {
+          const inner = db.prepare(sql);
+          const wrap = (s: D1StatementLike): D1StatementLike => ({
+            bind: (...v: unknown[]) => wrap(s.bind(...v)),
+            first: <T,>() => s.first<T>(),
+            all: async <T,>() => ({ ...(await s.all<T>()), meta: { size_after: 123_456 } }),
+          });
+          return wrap(inner);
+        },
+        batch: (st) => db.batch(st),
+      };
+      expect((await callLimits({ ...env, DB: withMeta })).json.d1.sizeBytes).toBe(123_456);
+    });
+
+    it('never fails a request when the counter table is missing (migration 0003 not applied)', async () => {
+      const raw = new DatabaseSync!(':memory:');
+      applyMigrations(raw, 2);
+      const old = createFakeD1(raw);
+      const oldEnv: Env = { ...env, DB: old };
+      const r = await call(oldEnv, '/index', {
+        body: { videoId: 'lim3', contentHash: 'h', title: 'T', chunks: [chunk('lim3', 0, 'x')] },
+      });
+      expect(r.res.status).toBe(200);
+      const { res, json } = await callLimits(oldEnv);
+      expect(res.status).toBe(200);
+      expect(json.workersAi).toMatchObject({ calls: null, counterAvailable: false, neuronsReported: false });
+      expect(warnSpy).toHaveBeenCalled();
+    });
+
+    it('reports the Worker GitHub token rate limit without returning the token', async () => {
+      const seen: Array<{ url: string; auth: string | null }> = [];
+      vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input instanceof Request ? input.url : input);
+        seen.push({ url, auth: new Headers(init?.headers).get('Authorization') });
+        return new Response(
+          JSON.stringify({ resources: { core: { limit: 5000, remaining: 4100, used: 900, reset: 1_900_000_000 } } }),
+          { status: 200 }
+        );
+      });
+      const ghEnv: Env = { ...env, GITHUB_TOKEN: 'ghp_secret_value', GITHUB_REPO: 'owner/kb' };
+      const { json } = await callLimits(ghEnv);
+      expect(seen.map((s) => s.url)).toEqual(['https://api.github.com/rate_limit']);
+      expect(seen[0]!.auth).toBe('Bearer ghp_secret_value');
+      expect(json.github).toEqual({ configured: true, core: { limit: 5000, remaining: 4100, used: 900, reset: 1_900_000_000 } });
+      expect(JSON.stringify(json)).not.toContain('ghp_secret_value');
+
+      vi.stubGlobal('fetch', async () => new Response('{"message":"Bad credentials"}', { status: 401 }));
+      const bad = await callLimits(ghEnv);
+      expect(bad.res.status).toBe(200);
+      expect(bad.json.github).toEqual({ configured: true, error: 'GitHub answered HTTP 401' });
+    });
+  });
 });
