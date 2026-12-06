@@ -42,6 +42,8 @@ export interface RagSearchHit {
   score: number;
   vectorRank: number | null;
   keywordRank: number | null;
+  /** Dense cosine similarity (0..1) sent by the worker; null for keyword-only hits. */
+  similarity?: number | null;
   chunk: {
     id: string;
     videoId: string;

@@ -16,12 +16,35 @@ import { runAi } from '../services/ai';
 import { setBridgeTask, getBridgeTask } from '../services/bridge-store';
 import { analyzeAndSave, saveValidatedAnalysis } from '../services/analysis';
 import { runCancellable, throwIfCancelled } from '../services/jobs';
+import { runSearchIndexNovelty } from '../services/novelty-rag';
 import type { PartialHandlerRegistry } from '../router';
 
 export const analysisHandlers = {
   CHECK_VIDEO_NOVELTY: async (msg) => {
     const settings = await loadSettings();
     const allActive = getActiveEntries(await getAllEntries());
+
+    // #25 / G-12: search-index check first (exact kept timestamps); any failure → local check below.
+    const viaIndex = await runSearchIndexNovelty(settings, msg, allActive.length);
+    if (viaIndex.ok) {
+      addActivityLog(
+        'ai',
+        'success',
+        `Novelty check (search index): ${viaIndex.report.noveltyScore}% new`,
+        msg.meta.videoId
+      );
+      return { ok: true, report: viaIndex.report, usedAi: false, method: 'search-index' as const };
+    }
+    const fallbackReason = viaIndex.reason;
+    if (viaIndex.reason === 'timeout' || viaIndex.reason === 'search-error' || viaIndex.reason === 'rag-permission') {
+      addActivityLog(
+        'ai',
+        'warn',
+        `Novelty search-index check failed (${viaIndex.reason}) — using local check${viaIndex.detail ? `: ${viaIndex.detail}` : ''}`,
+        msg.meta.videoId
+      );
+    }
+
     const related = findRelatedKeptEntries(msg.meta, msg.transcript, allActive, 5);
     const hasApiKey = Boolean(settings.apiKey?.trim() || settings.providerKeys?.[settings.apiProvider]?.trim());
 
@@ -42,7 +65,13 @@ export const analysisHandlers = {
           `Novelty check: ${report.noveltyScore}% new vs ${related.length} kept video(s)`,
           msg.meta.videoId
         );
-        return { ok: true, report, usedAi: true };
+        return {
+          ok: true,
+          report: { ...report, method: 'local' as const, fallbackReason },
+          usedAi: true,
+          method: 'local' as const,
+          fallbackReason,
+        };
       } catch (err) {
         addActivityLog(
           'ai',
@@ -60,7 +89,13 @@ export const analysisHandlers = {
       related,
       allActive.length
     );
-    return { ok: true, report, usedAi: false };
+    return {
+      ok: true,
+      report: { ...report, method: 'local' as const, fallbackReason },
+      usedAi: false,
+      method: 'local' as const,
+      fallbackReason,
+    };
   },
 
   DEEP_SKIP_SCAN: (msg) => runCancellable(msg.jobId, async (signal) => {

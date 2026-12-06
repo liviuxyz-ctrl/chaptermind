@@ -23,6 +23,7 @@ import {
 import { getVideoElement, getWatchVideoId } from './page';
 import { broadcastStateToPanel, sendRuntimeMessage } from './runtime';
 import { handlePlaybackTick } from './playback/tick';
+import { initPlaybackTickPort } from './playback/tick-port';
 import { syncStripTheme } from './hud/mount';
 import { renderInPageStrip } from './hud/strip';
 import { getStripMenuParts, openStripMenu, setStripMenuOpen } from './hud/strip-menu';
@@ -96,6 +97,8 @@ function checkNavigation() {
 startBridgeHandshake();
 
 chrome.runtime.onMessage.addListener(handleRuntimeMessage);
+// #26: playback ticks over a port while the side panel holds one open.
+if (!IS_HEADLESS_TAB) initPlaybackTickPort();
 
 document.addEventListener('keydown', handleShortcutKeydown);
 

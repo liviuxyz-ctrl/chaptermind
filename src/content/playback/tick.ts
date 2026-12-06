@@ -28,8 +28,11 @@ import { maybeApplyDynamicPace } from './pace';
 import { runPlanPlayback } from './plan';
 import { renderInPageStrip, renderInPageStripActiveOnly } from '../hud/strip';
 import { showChapterSkipToast, showSkipSuggestionToast, showSkipToast } from '../hud/toasts';
+import { buildPlaybackTick, nonTickStateSignature, shouldSendPeriodicFullBroadcast } from '../../shared/playback-tick';
+import { offerPlaybackTick } from './tick-port';
 
 let lastBroadcastTime = 0;
+let lastBroadcastSig: string | null = null;
 
 /** Auto-Fluff toggle (categoryRules.filler = skip) is the explicit opt-in for auto-skipping AI-detected segments. */
 export function aiAutoSkipOptIn(): boolean {
@@ -199,8 +202,21 @@ export function handlePlaybackTick() {
   renderInPageStripActiveOnly();
 
   const now = Date.now();
-  if (now - lastBroadcastTime > 900) {
+  // #26: with a cm-playback port open the tick goes over it and pure time advances skip the full
+  // broadcast; with none open this is exactly the legacy 900 ms broadcast.
+  const portConnected = offerPlaybackTick(buildPlaybackTick(state), now);
+  const signature = portConnected ? nonTickStateSignature(state) : undefined;
+  if (
+    shouldSendPeriodicFullBroadcast({
+      portConnected,
+      now,
+      lastBroadcastAt: lastBroadcastTime,
+      signature,
+      lastSignature: lastBroadcastSig,
+    })
+  ) {
     lastBroadcastTime = now;
+    lastBroadcastSig = signature ?? null;
     broadcastStateToPanel(false);
   }
 }
