@@ -1051,6 +1051,84 @@ describe.skipIf(!DatabaseSync)('worker with an optional Vectorize binding', () =
     });
   });
 
+  describe('similarity floor on the live four-chunk index', () => {
+    // The state of a live test: 3 chunks of prev_tech01, 1 of prev_bike01, index in sync. The query
+    // "tyre pressure gravel" (topK 3) returned one hit, vectorRank 1, keywordRank null, similarity
+    // 0.524, while other queries returned three. Vectors are built so the query sits at the same
+    // similarities: the bike chunk clears the 0.4 floor, the tech chunks do not.
+    const TECH = [
+      'Approximate nearest neighbour search trades a little recall for much lower latency.',
+      'Cosine similarity compares the angle between two embedding vectors.',
+      'A hybrid retriever fuses BM25 keyword ranks with dense vector ranks.',
+    ];
+    const BIKE = 'Lubricate the bike chain after wet rides so it does not rust.';
+    /** Unit vector with weight a on axis 0, b on axis 1 and the rest on its own axis, as int8 base64. */
+    const vecB64 = (a: number, b: number, own: number) => {
+      const v = new Array<number>(DIMS).fill(0);
+      v[0] = a;
+      v[1] = b;
+      v[own] = Math.sqrt(1 - a * a - b * b);
+      const int8 = Int8Array.from(v, (x) => Math.round(x * 127));
+      return btoa(String.fromCharCode(...new Uint8Array(int8.buffer)));
+    };
+    const axis = (i: number) => Array.from({ length: DIMS }, (_, j) => (j === i ? 1 : 0));
+
+    async function seedLive(env: Env) {
+      await indexVideo(
+        env,
+        'prev_tech01',
+        TECH.map((t, i) => chunk('prev_tech01', i, t, { vecInt8B64: vecB64([0.38, 0.33, 0.29][i]!, [0.72, 0.56, 0.52][i]!, 10 + i) }))
+      );
+      await indexVideo(env, 'prev_bike01', [chunk('prev_bike01', 0, BIKE, { vecInt8B64: vecB64(0.524, 0.1, 20) })]);
+    }
+
+    it('returns the same single hit on the D1 scan, while settling, and through Vectorize', async () => {
+      const plain = makeEnv(false);
+      const settling = makeEnv(true, null);
+      const settled = makeEnv(true, '0');
+      for (const e of [plain, settling, settled]) await seedLive(e.env);
+      expectStoreMirrorsD1(settled.db, settled.vz);
+
+      const tyre = { query: 'tyre pressure gravel', topK: 3, queryVector: axis(0) };
+      const tech = { query: 'zzqv', topK: 3, queryVector: axis(1) };
+      const replies = async (body: unknown) => {
+        const out = [];
+        for (const e of [plain, settling, settled]) out.push((await call(e.env, '/search', { body })).json);
+        return out;
+      };
+
+      const [a, b, c] = await replies(tyre);
+      expect(a.dense).toEqual({ source: 'd1-scan', reason: 'no-binding' });
+      expect(b.dense).toEqual({ source: 'd1-scan', reason: 'settling' });
+      expect(c.dense).toEqual({ source: 'vectorize' });
+      expect(b.hits).toEqual(a.hits);
+      expect(c.hits).toEqual(a.hits);
+      expect(a.hits).toHaveLength(1);
+      expect(a.hits[0]).toMatchObject({ vectorRank: 1, keywordRank: null, chunk: { videoId: 'prev_bike01' } });
+      expect(a.hits[0].similarity).toBeCloseTo(0.524, 2);
+      // Vectorize did return all four vectors; the three tech chunks are dropped by the floor
+      // (their similarities are 0.38 / 0.33 / 0.29), identically on every path.
+      const spy = vi.spyOn(settled.vz, 'query');
+      await call(settled.env, '/search', { body: tyre });
+      expect((await spy.mock.results[0]!.value).matches).toHaveLength(4);
+
+      // A query near the tech chunks clears the floor three times: the same three hits everywhere.
+      const [d, e, f] = await replies(tech);
+      expect(f.dense).toEqual({ source: 'vectorize' });
+      expect(e.hits).toEqual(d.hits);
+      expect(f.hits).toEqual(d.hits);
+      expect(d.hits.map((h: any) => h.chunk.videoId)).toEqual(['prev_tech01', 'prev_tech01', 'prev_tech01']);
+      expect(d.hits.map((h: any) => Number(h.similarity.toFixed(2)))).toEqual([0.72, 0.56, 0.52]);
+
+      // With the floor lowered, the same tyre query returns three hits on both paths.
+      for (const e of [plain, settled]) e.env.MIN_DENSE_SIMILARITY = '0.25';
+      const low = [(await call(plain.env, '/search', { body: tyre })).json, (await call(settled.env, '/search', { body: tyre })).json];
+      expect(low[1].dense).toEqual({ source: 'vectorize' });
+      expect(low[1].hits).toEqual(low[0].hits);
+      expect(low[0].hits).toHaveLength(3);
+    });
+  });
+
   function expectStoreMirrorsD1Of768(db: FakeD1, vz: FakeVectorize): void {
     const rows = db.raw.prepare('SELECT seq FROM chunks WHERE dims = 768 ORDER BY seq').all();
     expect([...vz.store.keys()].sort()).toEqual(rows.map((r) => vectorIdForSeq(Number(r.seq))).sort());
