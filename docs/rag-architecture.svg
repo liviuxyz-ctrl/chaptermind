@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1460" width="1000" height="1460" role="img" aria-labelledby="t d">
   <title id="t">ChapterMind architecture: components, trust boundaries, credentials</title>
-  <desc id="d">Four trust zones. Browser: side panel, MV3 service worker, content scripts on youtube.com and on the ChatGPT, Claude and Gemini sites, IndexedDB chaptermind_kb holding the Library, and chrome.storage holding settings, the RAG outbox and all secrets (AI provider keys, RAG API key, Cloudflare Access service-token id and secret, GitHub token). Cloudflare: optional Cloudflare Access in front of the chaptermind-rag Worker, which holds the RAG_API_KEY secret and an optional GITHUB_TOKEN and reaches D1 and Workers AI through bindings. GitHub: an optional knowledge-base repository, written by the extension's GitHub Sync with the user's token or by the Worker's backup with GITHUB_TOKEN, and an optional Action that posts to the Worker's /index with RAG_API_KEY from repository secrets. AI providers: API providers called by the service worker with provider keys and credentials omit, and the AI sites used by the subscription bridge with the user's own logged-in session. The service worker calls the Worker over HTTPS with a Bearer key, optional Access service-token headers and credentials include.</desc>
+  <desc id="d">Four trust zones. Browser: side panel, MV3 service worker, content scripts on youtube.com and on the ChatGPT, Claude and Gemini sites, IndexedDB chaptermind_kb holding the Library, and chrome.storage holding settings, the RAG outbox and all secrets (AI provider keys, RAG API key, Cloudflare Access service-token id and secret, GitHub token). Cloudflare: optional Cloudflare Access in front of the chaptermind-rag Worker, which holds the RAG_API_KEY secret and an optional GITHUB_TOKEN and reaches D1 and Workers AI through bindings. GitHub: an optional knowledge-base repository, written by the extension's GitHub Sync with the user's token or by the Worker's backup with GITHUB_TOKEN, and an optional Action that posts to the Worker's /index with RAG_API_KEY from repository secrets. AI providers: API providers called by the service worker with provider keys and credentials omit, and the AI sites used by the subscription bridge with the user's own logged-in session. The service worker calls the Worker over HTTPS with a Bearer key, optional Access service-token headers and credentials include. Worker routes: /health, /limits, /index, /search, /sync/push, /sync/pull, /frame-artifact, DELETE /video/:id; Workers AI embeds text and reads Snap frame images without storing them.</desc>
   <defs>
     <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
       <path d="M0 0 L10 5 L0 10 z" fill="#424a53"/>
@@ -36,7 +36,7 @@
 
   <!-- header -->
   <text x="20" y="42" class="h1">ChapterMind architecture and trust boundaries</text>
-  <text x="980" y="42" text-anchor="end" class="note">as of commit a747c0f</text>
+  <text x="980" y="42" text-anchor="end" class="note">as of v1.0.0-alpha</text>
   <text x="20" y="68" class="sub">Who talks to whom, over what, with which credential, and where each secret is stored.</text>
 
   <!-- legend -->
@@ -72,14 +72,14 @@
   <!-- ================= browser ================= -->
   <rect x="52" y="168" width="324" height="60" rx="8" class="ext"/>
   <text x="68" y="192" class="bt">Side panel</text>
-  <text x="68" y="214">Now, Transcript, Library (Ask), Settings</text>
+  <text x="68" y="214" style="font-size:13px">Now, Transcript, Library, Settings, Limits</text>
 
   <rect x="52" y="262" width="324" height="150" rx="8" class="ext"/>
   <text x="68" y="288" class="bt">Service worker (background.js)</text>
   <text x="68" y="312">router + sender policy</text>
-  <text x="68" y="332">Library writes, outbox drain (1-min alarm)</text>
-  <text x="68" y="352">Ask the Library, Cloud Sync,</text>
-  <text x="68" y="372">GitHub Sync, runAi(), bridge tasks</text>
+  <text x="68" y="332">Library writes, index outbox (1-min alarm)</text>
+  <text x="68" y="352">persisted job runner, queue, Ask, Limits</text>
+  <text x="68" y="372">Cloud + GitHub Sync, runAi(), Snap frame</text>
   <text x="68" y="392" class="note">all network calls start here</text>
 
   <rect x="52" y="446" width="154" height="196" rx="8" class="ext"/>
@@ -96,7 +96,7 @@
   <rect x="222" y="446" width="7" height="196" class="ext" style="fill:#1f6feb;stroke:none"/>
   <text x="238" y="472" class="bt">chrome.storage</text>
   <text x="238" y="496">.local: settings,</text>
-  <text x="238" y="516">RAG outbox, sync</text>
+  <text x="238" y="516">RAG outbox, jobs</text>
   <text x="238" y="536" class="sec">AI provider keys,</text>
   <text x="238" y="556" class="sec">RAG API key,</text>
   <text x="238" y="576" class="sec">CF Access id +</text>
@@ -105,9 +105,9 @@
 
   <rect x="52" y="700" width="324" height="96" rx="8" class="ext"/>
   <text x="68" y="726" class="bt">Content scripts</text>
-  <text x="68" y="750">youtube.com: content-main, content-youtube</text>
-  <text x="68" y="770">AI sites: content-ai-bridge</text>
-  <text x="68" y="788" class="note">get settings with secrets removed</text>
+  <text x="68" y="750">youtube.com: content-main + content-youtube</text>
+  <text x="68" y="770">joined by a private MessageChannel</text>
+  <text x="68" y="788" class="note">AI sites: content-ai-bridge; no secrets</text>
 
   <!-- 1 side panel <-> SW -->
   <path d="M214 230 V260" class="flow both"/>
@@ -135,12 +135,12 @@
 
   <rect x="754" y="166" width="210" height="244" rx="8" class="cf"/>
   <text x="768" y="190" class="bt">Worker chaptermind-rag</text>
-  <text x="768" y="214" class="mono">GET    /health</text>
-  <text x="768" y="234" class="mono">POST   /index</text>
-  <text x="768" y="254" class="mono">POST   /search</text>
-  <text x="768" y="274" class="mono">DELETE /video/:id</text>
-  <text x="768" y="294" class="mono">POST   /sync/push</text>
-  <text x="768" y="314" class="mono">GET    /sync/pull</text>
+  <text x="768" y="214" class="mono" style="font-size:13px">GET  /health · /limits</text>
+  <text x="768" y="234" class="mono" style="font-size:13px">POST /index · /search</text>
+  <text x="768" y="254" class="mono" style="font-size:13px">POST /sync/push</text>
+  <text x="768" y="274" class="mono" style="font-size:13px">GET  /sync/pull</text>
+  <text x="768" y="294" class="mono" style="font-size:13px">POST /frame-artifact</text>
+  <text x="768" y="314" class="mono" style="font-size:13px">DELETE /video/:id</text>
   <text x="768" y="338">CORS allow-list, then</text>
   <text x="768" y="358">timing-safe Bearer check</text>
   <text x="768" y="380" class="sec">RAG_API_KEY,</text>
@@ -149,19 +149,21 @@
   <rect x="624" y="436" width="120" height="146" rx="8" class="cf"/>
   <rect x="624" y="436" width="7" height="146" style="fill:#d4570b"/>
   <text x="640" y="460" class="bt">D1 (SQLite)</text>
-  <text x="640" y="482">chunks,</text>
-  <text x="640" y="502">chunks_fts,</text>
-  <text x="640" y="522">video_meta,</text>
-  <text x="640" y="542">kb_entries,</text>
-  <text x="640" y="562">kb_profile</text>
+  <text x="640" y="480" style="font-size:13px">chunks,</text>
+  <text x="640" y="497" style="font-size:13px">chunks_fts,</text>
+  <text x="640" y="514" style="font-size:13px">video_meta,</text>
+  <text x="640" y="531" style="font-size:13px">kb_entries,</text>
+  <text x="640" y="548" style="font-size:13px">kb_profile,</text>
+  <text x="640" y="565" style="font-size:13px">ai_usage_daily</text>
 
   <rect x="784" y="436" width="116" height="146" rx="8" class="cf"/>
   <text x="796" y="460" class="bt">Workers AI</text>
-  <text x="796" y="482">bge-base-</text>
-  <text x="796" y="502">en-v1.5</text>
-  <text x="796" y="522">768 d</text>
-  <text x="796" y="542" class="note">embeddings</text>
-  <text x="796" y="562" class="note">only</text>
+  <text x="796" y="480" style="font-size:13px">bge-base-</text>
+  <text x="796" y="497" style="font-size:13px">en-v1.5, 768 d</text>
+  <text x="796" y="514" class="note" style="font-size:13px">embeddings;</text>
+  <text x="796" y="534" style="font-size:13px">vision model</text>
+  <text x="796" y="551" class="note" style="font-size:13px">Snap frame,</text>
+  <text x="796" y="568" class="note" style="font-size:13px">not stored</text>
 
   <!-- 3 SW -> Access -> Worker -->
   <path d="M378 300 H622" class="flow"/>
@@ -252,11 +254,11 @@
   <circle cx="32" cy="1107" r="11" class="badge"/><text x="32" y="1112" text-anchor="middle" class="bn">3</text>
   <text x="52" y="1112">Service worker to Worker: HTTPS, Bearer RAG_API_KEY, CF-Access-Client-Id/-Secret when set, credentials 'include' (so an</text>
   <text x="52" y="1132">Access session cookie is reused), redirect 'manual'; needs host permission for the Worker origin. Timeouts: 8 s /health,</text>
-  <text x="52" y="1152">/search, DELETE · 20 s /sync/pull · 30 s /index · 60 s /sync/push. The Worker answers 403 to any Origin other than</text>
-  <text x="52" y="1172">chrome-extension://&lt;id&gt; or ALLOWED_ORIGINS; requests without an Origin (curl, Actions) only need the Bearer key.</text>
+  <text x="52" y="1152">/limits, /search, DELETE · 20 s /sync/pull · 30 s /index · 60 s /sync/push, /frame-artifact. The Worker answers 403</text>
+  <text x="52" y="1172">to any Origin other than chrome-extension://&lt;id&gt; or ALLOWED_ORIGINS; requests without an Origin only need the Bearer key.</text>
 
   <circle cx="32" cy="1195" r="11" class="badge"/><text x="32" y="1200" text-anchor="middle" class="bn">4</text>
-  <text x="52" y="1200">Worker to D1 and Workers AI: Worker bindings DB and AI; no credential in the code.</text>
+  <text x="52" y="1200">Worker to D1 and Workers AI: bindings DB and AI, no credential in code; embeddings, and Snap frame images (read, never stored).</text>
 
   <circle cx="32" cy="1223" r="11" class="badge"/><text x="32" y="1228" text-anchor="middle" class="bn">5</text>
   <text x="52" y="1228">Worker to GitHub (backup): after /sync/push, if GITHUB_TOKEN and GITHUB_REPO are set; one Git Data API commit,</text>
@@ -277,5 +279,5 @@
   <line x1="20" y1="1380" x2="980" y2="1380" class="rule"/>
   <text x="20" y="1404" class="note">Secrets are bound to their endpoint: changing the RAG URL, custom base URL or GitHub repo clears the old secrets unless new</text>
   <text x="20" y="1424" class="note">ones are entered. Assumption: Cloudflare Access is set up outside this repo; the Worker checks the Bearer key either way.</text>
-  <text x="20" y="1446" class="note"><tspan font-weight="700">Roadmap, not built:</tspan> Vectorize for dense search; chunking and hashing inside the Worker.</text>
+  <text x="20" y="1446" class="note"><tspan font-weight="700">Preview branch, not on main:</tspan> Vectorize for dense search. <tspan font-weight="700">Not built:</tspan> chunking and hashing inside the Worker.</text>
 </svg>
