@@ -1,4 +1,4 @@
--- Migration 0003: worker_state, a small key/value table for Worker bookkeeping.
+-- Migration 0004: worker_state, a small key/value table for Worker bookkeeping.
 --
 -- Key in use: 'vectorize_last_write_at' = time (ms since epoch) of the last upsert or delete this
 -- Worker sent to the optional Vectorize index (index, re-index, delete, backfill). Vectorize applies
