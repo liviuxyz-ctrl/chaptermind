@@ -39,6 +39,16 @@ import { startBridgeHandshake } from './capture/bridge';
 import { loadVideoContext } from './capture/video-context';
 import { handleRuntimeMessage } from './runtime-messages';
 import { handleShortcutKeydown } from './shortcuts';
+import { contentLifecycle } from './lifecycle';
+import { stopSilenceBoostLoop } from './playback/silence-boost';
+
+/** Removes the listeners attachVideoListeners added (one entry per bound <video>). */
+const videoUnbinders: Array<() => void> = [];
+
+function bindVideo(video: HTMLVideoElement, type: string, listener: () => void) {
+  video.addEventListener(type, listener);
+  videoUnbinders.push(() => video.removeEventListener(type, listener));
+}
 
 function attachVideoListeners() {
   const video = getVideoElement();
@@ -49,8 +59,11 @@ function attachVideoListeners() {
   }
   if (video.dataset.chaptermindBound === '1') return;
   video.dataset.chaptermindBound = '1';
+  videoUnbinders.push(() => {
+    delete video.dataset.chaptermindBound;
+  });
   if (IS_HEADLESS_TAB) {
-    video.addEventListener('play', () => {
+    bindVideo(video, 'play', () => {
       video.muted = true;
       video.pause();
     });
@@ -60,7 +73,7 @@ function attachVideoListeners() {
   // Stored exactly as the video reports it (no 0.5–3x clamp): restoring after Focus writes it back.
   setPlanState({ ...planState, userBaseRate: viewerRateFromVideo(video.playbackRate) });
   state.userBaseRate = planState.userBaseRate;
-  video.addEventListener('ratechange', () => {
+  bindVideo(video, 'ratechange', () => {
     const res = handleRateChange(
       planState,
       { active: inSilenceBoost, baseRate: silenceBaseRate },
@@ -78,14 +91,15 @@ function attachVideoListeners() {
     state.userBaseRate = planState.userBaseRate;
     broadcastStateToPanel(true);
   });
-  video.addEventListener('timeupdate', handlePlaybackTick);
-  video.addEventListener('seeked', () => {
+  bindVideo(video, 'timeupdate', handlePlaybackTick);
+  bindVideo(video, 'seeked', () => {
     handlePlaybackTick();
     renderTimelineOverlay();
   });
 }
 
 function checkNavigation() {
+  if (!contentLifecycle.check()) return;
   attachVideoListeners();
   const vid = getWatchVideoId();
   if (vid && vid !== currentVideoId) {
@@ -99,7 +113,7 @@ startBridgeHandshake();
 chrome.runtime.onMessage.addListener(handleRuntimeMessage);
 // #26: playback ticks over a port while the side panel holds one open; each new port gets one
 // full state broadcast at once (broadcasts are thinned out while a panel port is open).
-if (!IS_HEADLESS_TAB) initPlaybackTickPort(chrome.runtime, () => broadcastStateToPanel(true));
+const tickHub = IS_HEADLESS_TAB ? null : initPlaybackTickPort(chrome.runtime, () => broadcastStateToPanel(true));
 
 document.addEventListener('keydown', handleShortcutKeydown);
 
@@ -126,18 +140,14 @@ void sendRuntimeMessage<{ settings?: ExtensionSettings }>({ type: 'SETTINGS_GET'
     }
   });
 
-window.addEventListener('yt-navigate-finish', () =>
+const onYouTubeNavigation = () =>
   setTimeout(() => {
+    if (!contentLifecycle.check()) return;
     checkNavigation();
     scheduleScanThumbnailButtons();
-  }, 250)
-);
-window.addEventListener('yt-page-data-updated', () =>
-  setTimeout(() => {
-    checkNavigation();
-    scheduleScanThumbnailButtons();
-  }, 250)
-);
+  }, 250);
+window.addEventListener('yt-navigate-finish', onYouTubeNavigation);
+window.addEventListener('yt-page-data-updated', onYouTubeNavigation);
 
 const observer = new MutationObserver(() => {
   attachVideoListeners();
@@ -154,20 +164,37 @@ const observer = new MutationObserver(() => {
 observer.observe(document.documentElement, { childList: true, subtree: true });
 
 // Follow YouTube's light / dark theme switch without re-rendering the strip (U-25).
-new MutationObserver(syncStripTheme).observe(document.documentElement, {
+const themeObserver = new MutationObserver(syncStripTheme);
+themeObserver.observe(document.documentElement, {
   attributes: true,
   attributeFilter: ['dark'],
 });
 
 // Strip menus close on a click anywhere outside the open menu and its button.
-document.addEventListener(
-  'pointerdown',
-  (e) => {
-    if (!openStripMenu) return;
-    const parts = getStripMenuParts(openStripMenu);
-    if (!parts || isOutsideClick(e.composedPath(), parts.menu, parts.trigger)) setStripMenuOpen(null);
-  },
-  true
-);
+const onOutsidePointerDown = (e: PointerEvent) => {
+  if (!openStripMenu) return;
+  const parts = getStripMenuParts(openStripMenu);
+  if (!parts || isOutsideClick(e.composedPath(), parts.menu, parts.trigger)) setStripMenuOpen(null);
+};
+document.addEventListener('pointerdown', onOutsidePointerDown, true);
 
-window.setInterval(checkNavigation, 1500);
+const navigationPoll = window.setInterval(checkNavigation, 1500);
+
+// The extension was reloaded, updated or removed (lifecycle.ts): stop all work in this orphaned
+// script and take its UI off the page. The speed and the audio graph are left as they are.
+contentLifecycle.onStop(() => {
+  window.clearInterval(navigationPoll);
+  observer.disconnect();
+  themeObserver.disconnect();
+  stopSilenceBoostLoop();
+  for (const unbind of videoUnbinders.splice(0)) unbind();
+  tickHub?.closeAll();
+  window.removeEventListener('yt-navigate-finish', onYouTubeNavigation);
+  window.removeEventListener('yt-page-data-updated', onYouTubeNavigation);
+  document.removeEventListener('keydown', handleShortcutKeydown);
+  document.removeEventListener('pointerdown', onOutsidePointerDown, true);
+  document.getElementById('chaptermind-inpage-host')?.remove();
+  document.getElementById('chaptermind-timeline-overlay')?.remove();
+  document.querySelectorAll('.cm-thumb-slot').forEach((el) => el.remove());
+});
+contentLifecycle.onStop(() => chrome.runtime.onMessage.removeListener(handleRuntimeMessage));

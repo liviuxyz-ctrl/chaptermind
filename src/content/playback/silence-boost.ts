@@ -20,6 +20,13 @@ import { writeAutomationRate } from './rates';
 
 let silenceLoopTimer: number | null = null;
 
+/** Stops the 80 ms loop without touching the speed (the extension was reloaded; see lifecycle.ts). */
+export function stopSilenceBoostLoop() {
+  if (silenceLoopTimer === null) return;
+  window.clearInterval(silenceLoopTimer);
+  silenceLoopTimer = null;
+}
+
 export function syncSilenceBoostLoop() {
   const active = getEffectivePaceMode() === 'silence';
   if (!active) {
