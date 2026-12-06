@@ -73,6 +73,15 @@ import {
   type OpenRouterModel,
   type OpenRouterUsageState,
 } from '../shared/openrouter';
+import {
+  analyzeButtonState,
+  emptyTranscriptStatus,
+  friendlyAiError,
+  isGlyphOnlyLabel,
+  nextTabIndex,
+  originPatternForUrl,
+  transcriptWindow,
+} from './ui-logic';
 
 type AiProviderId = ExtensionSettings['apiProvider'];
 
@@ -186,6 +195,11 @@ function getCategoryStyle(cat: string): { icon: string; color: string } {
   };
 }
 let lastWatchingRenderSig = '';
+/** U-12: whether the user asked to render the full transcript past TRANSCRIPT_RENDER_LIMIT. */
+let transcriptShowAll = false;
+let transcriptWindowKey = '';
+/** S-8: the permission banner was dismissed for this panel session. */
+let permBannerDismissed = false;
 
 function sendMessage<T = unknown>(msg: RuntimeMessage): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -217,19 +231,169 @@ function sendTabMessage<T = unknown>(tabId: number, msg: RuntimeMessage): Promis
 
 let bannerHideTimer: number | null = null;
 
-function showBanner(text: string, kind: 'info' | 'success' | 'error' = 'info') {
+interface BannerAction {
+  label: string;
+  onClick: () => void | Promise<void>;
+}
+
+function showBanner(
+  text: string,
+  kind: 'info' | 'success' | 'error' = 'info',
+  action?: BannerAction
+) {
   const el = document.getElementById('banner');
   if (!el) return;
-  el.textContent = text;
+  el.textContent = '';
+  if (action) {
+    const msg = document.createElement('span');
+    msg.className = 'banner-text';
+    msg.textContent = text;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-xs banner-action';
+    btn.textContent = action.label;
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      hideBanner();
+      void action.onClick();
+    });
+    el.append(msg, btn);
+  } else {
+    el.textContent = text;
+  }
   el.className = `banner ${kind}`;
   if (bannerHideTimer) window.clearTimeout(bannerHideTimer);
   if (kind !== 'error') {
-    bannerHideTimer = window.setTimeout(() => hideBanner(), 6500);
+    // Give the user a little longer when there is something to click (e.g. Undo).
+    bannerHideTimer = window.setTimeout(() => hideBanner(), action ? 10_000 : 6500);
   }
 }
 
 function hideBanner() {
   document.getElementById('banner')?.classList.add('hidden');
+}
+
+/**
+ * In-panel, keyboard-accessible confirmation (U-3). Resolves true only when the
+ * confirm button is activated. Esc / Cancel / backdrop click resolve false. Focus
+ * starts on Cancel (the safe choice), is trapped inside, and returns to the opener.
+ */
+function confirmAction(opts: {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  danger?: boolean;
+}): Promise<boolean> {
+  return new Promise((resolve) => {
+    const opener = document.activeElement as HTMLElement | null;
+
+    const backdrop = document.createElement('div');
+    backdrop.className = 'confirm-backdrop';
+
+    const dialog = document.createElement('div');
+    dialog.className = 'confirm-dialog';
+    dialog.setAttribute('role', 'alertdialog');
+    dialog.setAttribute('aria-modal', 'true');
+    const titleId = `confirm-title-${Date.now()}`;
+    const msgId = `${titleId}-msg`;
+    dialog.setAttribute('aria-labelledby', titleId);
+    dialog.setAttribute('aria-describedby', msgId);
+
+    const title = document.createElement('p');
+    title.className = 'confirm-title';
+    title.id = titleId;
+    title.textContent = opts.title;
+
+    const message = document.createElement('p');
+    message.className = 'confirm-message';
+    message.id = msgId;
+    message.textContent = opts.message;
+
+    const actions = document.createElement('div');
+    actions.className = 'confirm-actions';
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'btn btn-ghost btn-sm';
+    cancelBtn.textContent = 'Cancel';
+
+    const okBtn = document.createElement('button');
+    okBtn.type = 'button';
+    okBtn.className = `btn btn-sm ${opts.danger === false ? 'btn-primary' : 'btn-danger-solid'}`;
+    okBtn.textContent = opts.confirmLabel;
+
+    actions.append(cancelBtn, okBtn);
+    dialog.append(title, message, actions);
+    backdrop.appendChild(dialog);
+
+    let settled = false;
+    const close = (result: boolean) => {
+      if (settled) return;
+      settled = true;
+      backdrop.remove();
+      if (opener && document.contains(opener)) opener.focus();
+      resolve(result);
+    };
+
+    cancelBtn.addEventListener('click', () => close(false));
+    okBtn.addEventListener('click', () => close(true));
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) close(false);
+    });
+    dialog.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        close(false);
+      } else if (e.key === 'Tab') {
+        // Two focusable controls: keep focus cycling between them.
+        e.preventDefault();
+        (document.activeElement === cancelBtn ? okBtn : cancelBtn).focus();
+      }
+    });
+
+    document.body.appendChild(backdrop);
+    cancelBtn.focus();
+  });
+}
+
+/**
+ * Makes a clickable non-button element keyboard reachable (U-4/U-6): role=button,
+ * tabindex=0 and Enter/Space activation. Keys from nested controls are ignored.
+ */
+function makeActivatable(el: HTMLElement, label?: string) {
+  el.setAttribute('role', 'button');
+  el.tabIndex = 0;
+  if (label) el.setAttribute('aria-label', label);
+  el.addEventListener('keydown', (e) => {
+    if (e.target !== el) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      el.click();
+    }
+  });
+}
+
+/** Gives every glyph-only button (✕ ★ ⏭ 🗑 ↻ …) an accessible name from its title (U-6). */
+function labelGlyphButton(btn: HTMLElement) {
+  if (btn.hasAttribute('aria-label') || btn.hasAttribute('aria-labelledby')) return;
+  if (!isGlyphOnlyLabel(btn.textContent ?? '')) return;
+  const title = btn.getAttribute('title')?.trim();
+  if (title) btn.setAttribute('aria-label', title);
+}
+
+function observeGlyphButtons(root: HTMLElement) {
+  root.querySelectorAll<HTMLElement>('button').forEach(labelGlyphButton);
+  const obs = new MutationObserver((records) => {
+    for (const r of records) {
+      r.addedNodes.forEach((n) => {
+        if (!(n instanceof HTMLElement)) return;
+        if (n.tagName === 'BUTTON') labelGlyphButton(n);
+        n.querySelectorAll?.<HTMLElement>('button').forEach(labelGlyphButton);
+      });
+    }
+  });
+  obs.observe(root, { childList: true, subtree: true });
 }
 
 function downloadTextFile(filename: string, content: string, mime = 'text/plain') {
@@ -607,6 +771,7 @@ function renderWatchPlanPreview() {
   closeBtn.className = 'btn btn-ghost btn-xs';
   closeBtn.textContent = '✕';
   closeBtn.title = 'Close preview';
+  closeBtn.setAttribute('aria-label', 'Close cut preview');
   closeBtn.addEventListener('click', async () => {
     if (isApplied) {
       const tabId = await resolveTargetYouTubeTabId();
@@ -639,6 +804,7 @@ function renderWatchPlanPreview() {
     left.append(ts, title);
     left.style.cursor = 'pointer';
     left.addEventListener('click', () => void seekVideo(seg.startSec));
+    makeActivatable(left, `Seek to ${formatTimestamp(seg.startSec)}: ${seg.title}`);
 
     const actions = document.createElement('div');
     actions.className = 'hero-cut-btns';
@@ -678,6 +844,8 @@ function renderWatchPlanPreview() {
     pinBtn.className = 'btn btn-ghost btn-xs';
     pinBtn.textContent = seg.protected ? '📌' : 'Pin';
     pinBtn.title = seg.protected ? 'Unpin protected span' : 'Protect must-watch span (never skipped)';
+    pinBtn.setAttribute('aria-pressed', String(Boolean(seg.protected)));
+    if (seg.protected) pinBtn.setAttribute('aria-label', 'Unpin protected span');
     pinBtn.addEventListener('click', () => {
       seg.protected = !seg.protected;
       if (seg.protected) {
@@ -776,6 +944,8 @@ function renderNoveltyReport() {
   closeBtn.type = 'button';
   closeBtn.className = 'btn btn-ghost btn-xs';
   closeBtn.textContent = '✕';
+  closeBtn.title = 'Close comparison';
+  closeBtn.setAttribute('aria-label', "Close What's New comparison");
   closeBtn.addEventListener('click', () => {
     currentNoveltyReport = null;
     renderNoveltyReport();
@@ -876,7 +1046,7 @@ function renderNoveltyReport() {
   }
 }
 
-async function seekVideo(seconds: number) {
+async function seekVideo(seconds: number, skip?: { reason: string; segmentUuid?: string }) {
   const tabId = await resolveTargetYouTubeTabId();
   if (!tabId) {
     showBanner('No YouTube video tab found — open the video tab and click ↻.', 'error');
@@ -884,7 +1054,11 @@ async function seekVideo(seconds: number) {
   }
 
   try {
-    await sendTabMessage(tabId, { type: 'SEEK_TO', seconds });
+    await sendTabMessage(tabId, {
+      type: 'SEEK_TO',
+      seconds,
+      ...(skip ? { skipReason: skip.reason, skipSegmentUuid: skip.segmentUuid } : {}),
+    });
     if (videoState) {
       videoState.currentTimeSec = Math.max(0, seconds);
       updateWatchingPlaybackOnly();
@@ -970,13 +1144,17 @@ function updateAnalyzeButtonState() {
   const btn = document.getElementById('analyze-api-btn') as HTMLButtonElement | null;
   if (!btn) return;
   const vid = videoState?.meta?.videoId;
-  if (vid && analyzingVideoIds.has(vid)) {
-    btn.disabled = true;
-    btn.textContent = 'Analyzing...';
-  } else {
-    btn.disabled = false;
-    btn.textContent = 'Analyze';
-  }
+  const state = analyzeButtonState(settings, Boolean(vid && analyzingVideoIds.has(vid)));
+  btn.disabled = state.disabled;
+  btn.textContent = state.label;
+  btn.dataset.mode = state.mode;
+  // U-2: without an engine the button routes to Settings instead of failing.
+  btn.classList.toggle('btn-primary', state.mode !== 'setup');
+  btn.classList.toggle('btn-setup', state.mode === 'setup');
+  btn.title =
+    state.mode === 'setup'
+      ? 'No AI engine configured yet. Opens Settings, AI Engine.'
+      : 'Analyze this video with your configured AI engine';
 }
 
 function renderOpenTabsBar() {
@@ -1326,7 +1504,7 @@ function renderWatchingTab() {
     p.className = 'muted-small';
     p.textContent =
       chapters.length === 0
-        ? 'No chapters yet. Click "Analyze via API" or pick Gemini / ChatGPT / Claude above.'
+        ? 'No chapters yet. Click "Analyze" or pick Claude / ChatGPT / Gemini above.'
         : hiddenSkippedCount > 0
           ? `All ${hiddenSkippedCount} matching chapters are hidden by your Don't Care filter.`
           : 'No chapters match your filter.';
@@ -1340,6 +1518,7 @@ function renderWatchingTab() {
       }`;
       card.dataset.chapterId = ch.id;
       card.addEventListener('click', () => void seekVideo(ch.startTime));
+      if (activeCh?.id === ch.id) card.setAttribute('aria-current', 'true');
 
       const top = document.createElement('div');
       top.className = 'item-top';
@@ -1356,6 +1535,7 @@ function renderWatchingTab() {
       title.textContent = ch.title;
 
       left.append(ts, title);
+      makeActivatable(left, `Seek to ${formatTimestamp(ch.startTime)}: ${ch.title}`);
 
       const right = document.createElement('div');
       right.className = 'item-right';
@@ -1371,6 +1551,8 @@ function renderWatchingTab() {
       careBtn.textContent = '★';
       careBtn.title =
         rel.relevance === 'must_watch' ? 'Remove from Topics I Care About' : 'I care about this topic';
+      careBtn.setAttribute('aria-label', careBtn.title);
+      careBtn.setAttribute('aria-pressed', String(rel.relevance === 'must_watch'));
       careBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         const res = toggleChapterCare(ch, settings);
@@ -1396,6 +1578,8 @@ function renderWatchingTab() {
         rel.relevance === 'skip'
           ? 'Un-ignore this topic (stop auto-skipping)'
           : "Don't care — auto-skip this topic in future videos too";
+      skipBtn.setAttribute('aria-label', skipBtn.title);
+      skipBtn.setAttribute('aria-pressed', String(rel.relevance === 'skip'));
       skipBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         const res = toggleChapterIgnore(ch, settings);
@@ -1480,6 +1664,10 @@ function renderWatchingTab() {
       title.textContent = CATEGORY_LABELS[seg.category] || seg.category;
 
       left.append(dot, ts, title);
+      makeActivatable(
+        left,
+        `Seek to ${CATEGORY_LABELS[seg.category] || seg.category} at ${formatTimestamp(seg.startTime)}`
+      );
 
       const segActions = document.createElement('div');
       segActions.className = 'kb-row-actions';
@@ -1489,9 +1677,10 @@ function renderWatchingTab() {
       jumpPastBtn.className = 'btn btn-xs';
       jumpPastBtn.textContent = '⏭';
       jumpPastBtn.title = `Jump past this segment to ${formatTimestamp(seg.endTime)}`;
+      jumpPastBtn.setAttribute('aria-label', jumpPastBtn.title);
       jumpPastBtn.addEventListener('click', (e) => {
         e.stopPropagation();
-        void seekVideo(seg.endTime);
+        void seekVideo(seg.endTime, { reason: 'Jumped past segment' });
       });
 
       const toggleBtn = document.createElement('button');
@@ -1572,10 +1761,19 @@ function renderTranscriptTab() {
     return;
   }
 
+  // Collapse back to the first page whenever the video or the search changes (U-12).
+  const windowKey = `${videoState.meta.videoId}|${transcriptSearch}|${hideSponsors}`;
+  if (windowKey !== transcriptWindowKey) {
+    transcriptWindowKey = windowKey;
+    transcriptShowAll = false;
+  }
+
   const rawCues = videoState.transcript;
   if (rawCues.length === 0) {
-    statusEl.textContent =
-      videoState.transcriptError || 'Transcript unavailable for this video.';
+    statusEl.textContent = emptyTranscriptStatus(
+      videoState.transcriptStatus,
+      videoState.transcriptError
+    );
     return;
   }
 
@@ -1586,19 +1784,23 @@ function renderTranscriptTab() {
     transcriptSearch ? c.text.toLowerCase().includes(transcriptSearch.toLowerCase()) : true
   );
 
-  statusEl.textContent = `${filtered.length} lines shown · ${stripped.removedCueCount} sponsor cues (${stripped.removedDurationSec}s) ${hideSponsors ? 'hidden' : 'marked'}`;
+  const { renderCount, remaining } = transcriptWindow(filtered.length, transcriptShowAll);
+  const shownText =
+    remaining > 0 ? `${renderCount} of ${filtered.length} lines shown` : `${filtered.length} lines shown`;
+  statusEl.textContent = `${shownText} · ${stripped.removedCueCount} sponsor cues (${stripped.removedDurationSec}s) ${hideSponsors ? 'hidden' : 'marked'}`;
 
   const sponsorRanges = allSegs.filter(
     (s) => !s.disabled && s.category !== 'chapter' && s.category !== 'poi_highlight'
   );
 
-  for (const cue of filtered.slice(0, 600)) {
+  for (const cue of filtered.slice(0, renderCount)) {
     const row = document.createElement('div');
     const isSponsor =
       !hideSponsors &&
       sponsorRanges.some((r) => cue.startSec >= r.startTime && cue.startSec <= r.endTime);
     row.className = `cue-row${isSponsor ? ' is-sponsor' : ''}`;
     row.addEventListener('click', () => void seekVideo(cue.startSec));
+    makeActivatable(row);
 
     const ts = document.createElement('span');
     ts.className = 'ts-badge';
@@ -1609,6 +1811,21 @@ function renderTranscriptTab() {
 
     row.append(ts, text);
     listEl.appendChild(row);
+  }
+
+  if (remaining > 0) {
+    const moreBtn = document.createElement('button');
+    moreBtn.type = 'button';
+    moreBtn.className = 'btn btn-sm transcript-more';
+    moreBtn.textContent = `Show remaining ${remaining} line${remaining === 1 ? '' : 's'}`;
+    moreBtn.addEventListener('click', () => {
+      transcriptShowAll = true;
+      renderTranscriptTab();
+      // Keep keyboard users near where they were: focus the first newly revealed cue.
+      const rows = listEl.querySelectorAll<HTMLElement>('.cue-row');
+      rows[renderCount]?.focus();
+    });
+    listEl.appendChild(moreBtn);
   }
 }
 
@@ -1829,6 +2046,8 @@ function renderCategoryChips() {
     cancelBtn.type = 'button';
     cancelBtn.className = 'btn btn-ghost btn-xs';
     cancelBtn.textContent = '✕';
+    cancelBtn.title = 'Cancel new category';
+    cancelBtn.setAttribute('aria-label', 'Cancel new category');
     nameRow.append(input, saveBtn, cancelBtn);
 
     const iconRow = document.createElement('div');
@@ -1839,6 +2058,7 @@ function renderCategoryChips() {
       b.type = 'button';
       b.className = `icon-pick-btn${ico === pickedIcon ? ' active' : ''}`;
       b.textContent = ico;
+      b.setAttribute('aria-label', `Category icon ${ico}`);
       b.addEventListener('click', () => {
         pickedIcon = ico;
         iconBtns.forEach((x) => x.classList.toggle('active', x === b));
@@ -1856,6 +2076,7 @@ function renderCategoryChips() {
       b.className = `swatch-btn${col === pickedColor ? ' active' : ''}`;
       b.style.background = col;
       b.title = col;
+      b.setAttribute('aria-label', `Category colour ${col}`);
       b.addEventListener('click', () => {
         pickedColor = col;
         colorBtns.forEach((x) => x.classList.toggle('active', x === b));
@@ -1907,6 +2128,7 @@ function renderCategoryChips() {
     addBtn.className = 'chip';
     addBtn.textContent = '+';
     addBtn.title = 'Add category or nested subcategory (e.g. AI & Tech / Agents)';
+    addBtn.setAttribute('aria-label', 'Add category');
     addBtn.addEventListener('click', () => {
       addingCategoryInline = true;
       renderKbTab();
@@ -2006,6 +2228,22 @@ function renderBulkBar(categories: string[]) {
   }
 }
 
+/** Banner action that restores a just-trashed entry via the existing KB_RESTORE message (U-3). */
+function undoTrashAction(entry: KnowledgeEntry): BannerAction {
+  return {
+    label: 'Undo',
+    onClick: async () => {
+      try {
+        await sendMessage({ type: 'KB_RESTORE', videoId: entry.videoId });
+        await loadKb();
+        showBanner(`Restored "${entry.title.slice(0, 36)}" to Library.`, 'success');
+      } catch (err) {
+        showBanner(err instanceof Error ? err.message : 'Restore failed', 'error');
+      }
+    },
+  };
+}
+
 function renderKbTab() {
   const activeEntries = getActiveEntries(kbEntries);
   const trashedEntries = getTrashedEntries(kbEntries);
@@ -2083,6 +2321,7 @@ function renderKbTab() {
       restoreBtn.type = 'button';
       restoreBtn.className = 'btn btn-xs';
       restoreBtn.textContent = '↩ Restore';
+      restoreBtn.setAttribute('aria-label', `Restore "${entry.title}" to Library`);
       restoreBtn.addEventListener('click', async () => {
         await sendMessage({ type: 'KB_RESTORE', videoId: entry.videoId });
         await loadKb();
@@ -2094,9 +2333,18 @@ function renderKbTab() {
       delPermBtn.className = 'btn btn-xs btn-danger';
       delPermBtn.textContent = 'Delete';
       delPermBtn.title = 'Delete permanently now';
+      delPermBtn.setAttribute('aria-label', `Delete "${entry.title}" permanently`);
       delPermBtn.addEventListener('click', async () => {
+        // U-3: permanent delete needs an explicit confirmation.
+        const ok = await confirmAction({
+          title: 'Delete permanently?',
+          message: `"${entry.title.slice(0, 80)}" will be removed from the Recycle Bin. This cannot be undone.`,
+          confirmLabel: 'Delete',
+        });
+        if (!ok) return;
         await sendMessage({ type: 'KB_DELETE', videoId: entry.videoId });
         await loadKb();
+        showBanner(`Permanently deleted "${entry.title.slice(0, 36)}".`, 'info');
       });
 
       rowActions.append(daysBadge, restoreBtn, delPermBtn);
@@ -2168,6 +2416,7 @@ function renderKbTab() {
       e.stopPropagation();
       void openOrSeekVideo(entry.videoId, bestTimestampSec);
     });
+    makeActivatable(ts, `Jump to ${formatTimestamp(bestTimestampSec)} in ${entry.title}`);
 
     const title = document.createElement('span');
     title.className = 'item-title';
@@ -2198,11 +2447,12 @@ function renderKbTab() {
     quickTrashBtn.className = 'kb-trash-btn';
     quickTrashBtn.textContent = '🗑';
     quickTrashBtn.title = `Move to Recycle Bin (kept ${retentionDays} days)`;
+    quickTrashBtn.setAttribute('aria-label', `Move "${entry.title}" to Recycle Bin`);
     quickTrashBtn.addEventListener('click', async (e) => {
       e.stopPropagation();
       await sendMessage({ type: 'KB_TRASH', videoId: entry.videoId });
       await loadKb();
-      showBanner(`Moved to Recycle Bin (kept ${retentionDays}d).`, 'info');
+      showBanner(`Moved to Recycle Bin (kept ${retentionDays}d).`, 'info', undoTrashAction(entry));
     });
 
     rowActions.append(metaBadge, quickTrashBtn);
@@ -2218,7 +2468,17 @@ function renderKbTab() {
       if (expandedKbIds.has(entry.videoId)) expandedKbIds.delete(entry.videoId);
       else expandedKbIds.add(entry.videoId);
       renderKbTab();
+      // Re-render replaced the node: keep keyboard focus on this card.
+      document
+        .querySelector<HTMLElement>(
+          `#kb-list [data-video-id="${CSS.escape(entry.videoId)}"] .item-title`
+        )
+        ?.focus();
     });
+    card.dataset.videoId = entry.videoId;
+    // Keyboard target is the title (clicks bubble to the card's toggle handler).
+    makeActivatable(title);
+    title.setAttribute('aria-expanded', String(expandedKbIds.has(entry.videoId)));
 
     if (expandedKbIds.has(entry.videoId)) {
       const detail = document.createElement('div');
@@ -2274,6 +2534,7 @@ function renderKbTab() {
         rmBtn.className = 'kb-tag-rm';
         rmBtn.textContent = '×';
         rmBtn.title = `Remove #${tag}`;
+        rmBtn.setAttribute('aria-label', `Remove tag ${tag}`);
         rmBtn.addEventListener('click', async () => {
           const nextTags = entry.tags.filter((t) => t !== tag);
           await sendMessage({ type: 'KB_SET_TAGS', videoId: entry.videoId, tags: nextTags });
@@ -2315,6 +2576,7 @@ function renderKbTab() {
           row.addEventListener('click', () => {
             void openOrSeekVideo(entry.videoId, tk.timestampSec);
           });
+          makeActivatable(row);
           const tkTs = document.createElement('span');
           tkTs.className = 'ts-badge';
           tkTs.textContent = formatTimestamp(tk.timestampSec);
@@ -2390,7 +2652,11 @@ function renderKbTab() {
       trashBtnCard.addEventListener('click', async () => {
         await sendMessage({ type: 'KB_TRASH', videoId: entry.videoId });
         await loadKb();
-        showBanner(`Moved "${entry.title.slice(0, 36)}" to Recycle Bin.`, 'info');
+        showBanner(
+          `Moved "${entry.title.slice(0, 36)}" to Recycle Bin.`,
+          'info',
+          undoTrashAction(entry)
+        );
       });
 
       actions.append(openBtn, mdBtn, trashBtnCard);
@@ -3047,41 +3313,186 @@ function renderEngineChip() {
             ? 'auto-picked free models'
             : shortModelName(settings.apiModel)
         }`
-      : 'No AI key yet — open Settings → AI Engine, or use a subscription below.';
+      : 'No AI key yet. Click "Set up AI →", or use Claude / ChatGPT / Gemini beside it (web subscription).';
     hint.classList.toggle('warn', !ready);
+  }
+  updateAnalyzeButtonState();
+}
+
+function aiProviderLabels(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [id, meta] of Object.entries(PROVIDER_META)) out[id] = meta.label;
+  return out;
+}
+
+const TAB_ORDER = ['watching', 'transcript', 'kb', 'settings'] as const;
+
+/** Switches tabs, keeping role=tab state (aria-selected + roving tabindex) in sync (U-4). */
+function activateTab(target: string, opts: { focus?: boolean } = {}) {
+  hideBanner();
+  document.querySelectorAll<HTMLElement>('.tab').forEach((b) => {
+    const on = b.dataset.tab === target;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', String(on));
+    b.tabIndex = on ? 0 : -1;
+    if (on && opts.focus) b.focus();
+  });
+  document.querySelectorAll('.panel').forEach((p) => p.classList.remove('active'));
+  document.getElementById(`tab-${target}`)?.classList.add('active');
+  if (target === 'kb') void loadKb();
+}
+
+/** U-2: route "Set up AI →" to Settings, open the AI Engine section and focus it. */
+function openAiEngineSettings() {
+  activateTab('settings');
+  const card = document.getElementById('ai-config-card') as HTMLDetailsElement | null;
+  if (!card) return;
+  card.open = true;
+  card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const focusTarget =
+    card.querySelector<HTMLElement>('.provider-card.active') ??
+    card.querySelector<HTMLElement>('.provider-card') ??
+    card.querySelector<HTMLElement>('summary');
+  focusTarget?.focus({ preventScroll: true });
+}
+
+/**
+ * Asks Chrome for access to a user-configured endpoint (S-8). Must run from a click
+ * handler: chrome.permissions.request needs a user gesture, so it is called first,
+ * before any other await. Returns false when the URL is invalid or access is denied.
+ */
+async function ensureCustomHostPermission(baseUrl: string): Promise<boolean> {
+  const pattern = originPatternForUrl(baseUrl);
+  if (!pattern) return false;
+  try {
+    return await chrome.permissions.request({ origins: [pattern] });
+  } catch {
+    return false;
   }
 }
 
-function openSettingsTab() {
-  (document.querySelector('.tab[data-tab="settings"]') as HTMLElement | null)?.click();
+/** Endpoints the user configured that need an optional host permission. */
+function configuredEndpointPatterns(): Array<{ label: string; pattern: string }> {
+  const out: Array<{ label: string; pattern: string }> = [];
+  const rag = settings.ragEnabled ? settings.ragEndpointUrl?.trim() : '';
+  if (rag) {
+    const p = originPatternForUrl(rag);
+    if (p) out.push({ label: 'RAG / Cloud Sync server', pattern: p });
+  }
+  const custom = settings.customBaseUrl?.trim();
+  if (settings.apiProvider === 'custom' && custom) {
+    const p = originPatternForUrl(custom);
+    if (p && !out.some((o) => o.pattern === p)) out.push({ label: 'Local / Custom AI server', pattern: p });
+  }
+  return out;
 }
 
-async function ensureCustomHostPermission(baseUrl: string): Promise<boolean> {
+/** S-8: show "Grant access" when a configured endpoint lost (or never had) host access. */
+async function refreshPermissionBanner() {
+  const banner = document.getElementById('perm-banner');
+  const text = document.getElementById('perm-banner-text');
+  if (!banner || !text) return;
+  if (permBannerDismissed) {
+    banner.classList.add('hidden');
+    return;
+  }
+  const missing: Array<{ label: string; pattern: string }> = [];
+  for (const ep of configuredEndpointPatterns()) {
+    try {
+      if (!(await chrome.permissions.contains({ origins: [ep.pattern] }))) missing.push(ep);
+    } catch {
+      // Invalid pattern for this Chrome; nothing we can request.
+    }
+  }
+  if (missing.length === 0) {
+    banner.classList.add('hidden');
+    banner.dataset.patterns = '';
+    return;
+  }
+  const hosts = missing.map((m) => m.pattern.replace(/\/\*$/, '')).join(', ');
+  text.textContent = `ChapterMind needs your permission to reach your ${missing
+    .map((m) => m.label)
+    .join(' and ')} (${hosts}).`;
+  banner.dataset.patterns = missing.map((m) => m.pattern).join(' ');
+  banner.classList.remove('hidden');
+}
+
+function setInlineMsg(id: string, msg: string | null) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.textContent = msg ?? '';
+  el.classList.toggle('hidden', !msg);
+}
+
+/** Alt+Z inside the panel: same UNDO_LAST_SKIP the YouTube page uses (U-21). */
+async function undoLastSkipFromPanel() {
+  const tabId = await resolveTargetYouTubeTabId();
+  if (!tabId) {
+    showBanner('No YouTube video tab found to undo a skip in.', 'error');
+    return;
+  }
   try {
-    const url = new URL(baseUrl);
-    if (url.protocol !== 'https:') return true; // localhost is covered by manifest host_permissions
-    const origins = [`${url.origin}/*`];
-    if (await chrome.permissions.contains({ origins })) return true;
-    return await chrome.permissions.request({ origins });
+    const res = await sendTabMessage<{ ok?: boolean }>(tabId, { type: 'UNDO_LAST_SKIP' });
+    if (res?.ok) showBanner('Undid last skip and restored playback position.', 'info');
+    else showBanner('No skip to undo yet.', 'info');
   } catch {
-    return false;
+    showBanner('Refresh the YouTube tab once (F5) so ChapterMind reconnects.', 'error');
   }
 }
 
 function bindEvents() {
   document.getElementById('banner')?.addEventListener('click', () => hideBanner());
 
-  // Tabs
-  document.querySelectorAll('.tab').forEach((btn) => {
+  // Tabs (WAI-ARIA tablist: click, Left/Right/Home/End with automatic activation)
+  document.querySelectorAll<HTMLElement>('.tab').forEach((btn) => {
     btn.addEventListener('click', () => {
-      hideBanner();
-      const target = (btn as HTMLElement).dataset.tab;
-      document.querySelectorAll('.tab').forEach((b) => b.classList.remove('active'));
-      document.querySelectorAll('.panel').forEach((p) => p.classList.remove('active'));
-      btn.classList.add('active');
-      document.getElementById(`tab-${target}`)?.classList.add('active');
-      if (target === 'kb') void loadKb();
+      const target = btn.dataset.tab;
+      if (target) activateTab(target);
     });
+  });
+  document.querySelector('.tabs')?.addEventListener('keydown', (e) => {
+    const ev = e as KeyboardEvent;
+    const current = (ev.target as HTMLElement | null)?.dataset?.tab;
+    if (!current) return;
+    const idx = TAB_ORDER.indexOf(current as (typeof TAB_ORDER)[number]);
+    const next = nextTabIndex(idx, TAB_ORDER.length, ev.key);
+    if (next === null) return;
+    ev.preventDefault();
+    activateTab(TAB_ORDER[next]!, { focus: true });
+  });
+
+  // U-21: Alt+Z in the panel reverses the last skip on the YouTube tab.
+  document.addEventListener('keydown', (e) => {
+    if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (e.key.toLowerCase() !== 'z' && e.code !== 'KeyZ') return;
+    e.preventDefault();
+    void undoLastSkipFromPanel();
+  });
+
+  // S-8: permission banner for user-configured endpoints
+  document.getElementById('perm-banner-grant-btn')?.addEventListener('click', async () => {
+    const banner = document.getElementById('perm-banner');
+    const patterns = (banner?.dataset.patterns ?? '').split(' ').filter(Boolean);
+    if (patterns.length === 0) return;
+    let granted = false;
+    try {
+      granted = await chrome.permissions.request({ origins: patterns });
+    } catch {
+      granted = false;
+    }
+    if (granted) {
+      showBanner('Access granted. Cloud Sync / custom AI server can be reached again.', 'success');
+    } else {
+      showBanner(
+        'Access not granted. Sync and RAG to that server stay off until you click "Grant access".',
+        'error'
+      );
+    }
+    void refreshPermissionBanner();
+  });
+  document.getElementById('perm-banner-dismiss-btn')?.addEventListener('click', () => {
+    permBannerDismissed = true;
+    document.getElementById('perm-banner')?.classList.add('hidden');
   });
 
   // Interest filter quick controls (Now Watching tab)
@@ -3322,13 +3733,8 @@ function bindEvents() {
     }
   });
 
-  document.getElementById('undo-last-skip-btn')?.addEventListener('click', async () => {
-    const tabId = await resolveTargetYouTubeTabId();
-    if (!tabId) return;
-    const res = await sendTabMessage<{ ok?: boolean }>(tabId, { type: 'UNDO_LAST_SKIP' });
-    if (res?.ok) {
-      showBanner('Undid last skip and restored playback position.', 'info');
-    }
+  document.getElementById('undo-last-skip-btn')?.addEventListener('click', () => {
+    void undoLastSkipFromPanel();
   });
 
   // Smart Pace popover toggle + custom speed controls
@@ -3500,7 +3906,11 @@ function bindEvents() {
   });
 
   // Analyze via API (safe across concurrent multi-tab / multi-video switches)
-  document.getElementById('analyze-api-btn')?.addEventListener('click', async () => {
+  document.getElementById('analyze-api-btn')?.addEventListener('click', async (e) => {
+    if ((e.currentTarget as HTMLElement).dataset.mode === 'setup') {
+      openAiEngineSettings();
+      return;
+    }
     if (!videoState?.meta) return;
     if (videoState.transcript.length === 0) {
       showBanner('No transcript available for this video yet.', 'error');
@@ -3550,7 +3960,13 @@ function bindEvents() {
         'success'
       );
     } catch (err) {
-      showBanner(err instanceof Error ? err.message : 'API analysis failed', 'error');
+      const raw = err instanceof Error ? err.message : 'API analysis failed';
+      const friendly = friendlyAiError(raw, aiProviderLabels());
+      if (friendly !== raw) {
+        showBanner(friendly, 'error', { label: 'Set up AI →', onClick: () => openAiEngineSettings() });
+      } else {
+        showBanner(raw, 'error');
+      }
     } finally {
       analyzingVideoIds.delete(targetVideoId);
       updateAnalyzeButtonState();
@@ -3857,10 +4273,27 @@ function bindEvents() {
   document.getElementById('save-rag-settings-btn')?.addEventListener('click', async () => {
     const partial = collectSettingsFromForm();
     if (partial.ragEndpointUrl) {
-      if (!(await ensureCustomHostPermission(partial.ragEndpointUrl))) {
-        showBanner('Permission to reach that RAG server was not granted.', 'error');
+      const statusEl = document.getElementById('rag-status-msg');
+      const showRagError = (msg: string) => {
+        showBanner(msg, 'error');
+        if (statusEl) {
+          statusEl.classList.remove('hidden');
+          statusEl.textContent = msg;
+          statusEl.style.color = '#fca5a5';
+        }
+      };
+      if (!originPatternForUrl(partial.ragEndpointUrl)) {
+        showRagError('RAG Endpoint URL must be https:// (http only for localhost / 127.0.0.1).');
         return;
       }
+      // S-8: request the exact origin from this click (user gesture) before saving.
+      if (!(await ensureCustomHostPermission(partial.ragEndpointUrl))) {
+        showRagError(
+          'Chrome access to that RAG server was not granted, so settings were not saved. Click Save again and choose Allow.'
+        );
+        return;
+      }
+      statusEl?.classList.add('hidden');
     }
     const res = await sendMessage<{ settings: ExtensionSettings }>({
       type: 'SETTINGS_SAVE',
@@ -3868,6 +4301,7 @@ function bindEvents() {
     });
     settings = res.settings;
     renderSettingsTab();
+    void refreshPermissionBanner();
     showBanner('Cloudflare Sync & RAG settings saved!', 'success');
   });
 
@@ -3949,7 +4383,14 @@ function bindEvents() {
     }
     setRagStatus('Testing Cloudflare Worker (/health)...', 'info');
     try {
-      await ensureCustomHostPermission(partial.ragEndpointUrl);
+      if (!(await ensureCustomHostPermission(partial.ragEndpointUrl))) {
+        setRagStatus(
+          'Chrome access to that server was not granted (or the URL is not https / localhost).',
+          'error'
+        );
+        return;
+      }
+      void refreshPermissionBanner();
       const res = await sendMessage<{
         health: {
           backend: string;
@@ -4080,6 +4521,18 @@ function bindEvents() {
   });
 
   document.getElementById('kb-empty-trash-btn')?.addEventListener('click', async () => {
+    const count = getTrashedEntries(kbEntries).length;
+    if (count === 0) {
+      showBanner('Recycle Bin is already empty.', 'info');
+      return;
+    }
+    // U-3: confirm with a count before deleting everything in the bin.
+    const ok = await confirmAction({
+      title: 'Empty Recycle Bin?',
+      message: `${count} item${count === 1 ? '' : 's'} will be deleted permanently. This cannot be undone.`,
+      confirmLabel: `Delete ${count}`,
+    });
+    if (!ok) return;
     const res = await sendMessage<{ ok: boolean; deletedCount: number }>({ type: 'KB_EMPTY_TRASH' });
     await loadKb();
     showBanner(`Permanently deleted ${res.deletedCount} trashed item(s).`, 'info');
@@ -4217,6 +4670,14 @@ function bindEvents() {
   });
 
   document.getElementById('or-oauth-disconnect-btn')?.addEventListener('click', async () => {
+    // U-3: removing the stored key is not reversible from the panel.
+    const ok = await confirmAction({
+      title: 'Disconnect OpenRouter?',
+      message:
+        'The stored OpenRouter key will be removed from this browser. You will need to reconnect or paste a key again to use the API.',
+      confirmLabel: 'Disconnect',
+    });
+    if (!ok) return;
     try {
       const res = await sendMessage<{ settings: ExtensionSettings }>({
         type: 'SETTINGS_SAVE',
@@ -4239,26 +4700,25 @@ function bindEvents() {
   });
 
   document.getElementById('engine-chip')?.addEventListener('click', () => {
-    openSettingsTab();
-    document.getElementById('ai-config-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    openAiEngineSettings();
   });
 
   document.getElementById('save-settings-btn')?.addEventListener('click', async () => {
     const partial = collectSettingsFromForm();
+    setInlineMsg('ai-settings-msg', null);
     if (partial.apiProvider === 'custom' && partial.customBaseUrl) {
-      try {
-        const u = new URL(partial.customBaseUrl);
-        const local = ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname);
-        if (u.protocol !== 'https:' && !(u.protocol === 'http:' && local)) {
-          showBanner('Custom Base URL must use https:// (http only for localhost).', 'error');
-          return;
-        }
-      } catch {
-        showBanner('Custom Base URL is not a valid URL.', 'error');
+      if (!originPatternForUrl(partial.customBaseUrl)) {
+        const msg = 'Custom Base URL must be a valid https:// URL (http only for localhost / 127.0.0.1).';
+        setInlineMsg('ai-settings-msg', msg);
+        showBanner(msg, 'error');
         return;
       }
+      // S-8: localhost is no longer a required permission; ask for the exact host on this click.
       if (!(await ensureCustomHostPermission(partial.customBaseUrl))) {
-        showBanner('Permission to reach that server was not granted.', 'error');
+        const msg =
+          'Chrome access to that server was not granted, so settings were not saved. Click Save again and choose Allow.';
+        setInlineMsg('ai-settings-msg', msg);
+        showBanner(msg, 'error');
         return;
       }
     }
@@ -4270,6 +4730,7 @@ function bindEvents() {
     for (const k of Object.keys(keyDrafts)) delete keyDrafts[k as AiProviderId];
     renderEngineChip();
     if (settings.apiProvider === 'openrouter') void loadOpenRouterStatus(true);
+    void refreshPermissionBanner();
     showBanner('Settings saved!', 'success');
   });
 
@@ -4337,6 +4798,15 @@ function bindEvents() {
   document.getElementById('logs-clear-btn')?.addEventListener('click', async (e) => {
     e.preventDefault();
     e.stopPropagation();
+    if (activityLogs.length === 0) return;
+    // U-3: confirm before discarding the activity history.
+    const n = activityLogs.length;
+    const ok = await confirmAction({
+      title: 'Clear activity logs?',
+      message: `${n} log ${n === 1 ? 'entry' : 'entries'} will be deleted. Use Copy first if you need them.`,
+      confirmLabel: 'Clear logs',
+    });
+    if (!ok) return;
     await sendMessage({ type: 'LOGS_CLEAR' });
     activityLogs = [];
     renderLogsDrawer();
@@ -4458,6 +4928,15 @@ function bindEvents() {
   document.getElementById('test-api-btn')?.addEventListener('click', async () => {
     const candidate = { ...settings, ...collectSettingsFromForm() };
     const btn = document.getElementById('test-api-btn') as HTMLButtonElement;
+    // S-8: a local/custom server needs its optional host permission (requested on this click).
+    if (candidate.apiProvider === 'custom' && candidate.customBaseUrl?.trim()) {
+      if (!(await ensureCustomHostPermission(candidate.customBaseUrl))) {
+        const msg = 'Chrome access to that server was not granted (or the URL is not https / localhost).';
+        setInlineMsg('ai-settings-msg', msg);
+        showBanner(msg, 'error');
+        return;
+      }
+    }
     btn.disabled = true;
     showBanner(`Testing ${PROVIDER_META[candidate.apiProvider].label} connection...`, 'info');
     try {
@@ -4470,7 +4949,8 @@ function bindEvents() {
         'success'
       );
     } catch (err) {
-      showBanner(err instanceof Error ? err.message : 'API test failed', 'error');
+      const raw = err instanceof Error ? err.message : 'API test failed';
+      showBanner(friendlyAiError(raw, aiProviderLabels()), 'error');
     } finally {
       btn.disabled = false;
       if (candidate.apiProvider === 'openrouter') void loadOpenRouterStatus(false);
@@ -4503,11 +4983,15 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, sender) => {
       renderTranscriptTab();
     }
     renderOpenTabsBar();
+  } else if (sender.tab) {
+    // Everything below is a broadcast from the service worker; content scripts may not send it (S-11).
+    return;
   } else if (msg.type === 'SETTINGS_UPDATED') {
     settings = msg.settings;
     renderWatchingTab();
     renderTranscriptTab();
     renderSettingsInterestChips();
+    void refreshPermissionBanner();
   } else if (msg.type === 'ANALYSIS_COMPLETED') {
     for (const [tid, st] of tabStateByTabId.entries()) {
       if (st.meta?.videoId === msg.entry.videoId) {
@@ -4656,6 +5140,7 @@ function renderQueueCard() {
       forceRetryBtn.className = 'btn btn-ghost btn-xs';
       forceRetryBtn.textContent = '↻';
       forceRetryBtn.title = 'Cancel stuck attempt & retry now';
+      forceRetryBtn.setAttribute('aria-label', `Retry ${job.title || job.videoId} now`);
       forceRetryBtn.addEventListener('click', async () => {
         await sendMessage({ type: 'QUEUE_REMOVE', videoId: job.videoId });
         const res = await sendMessage<{ jobs: QueueJob[] }>({
@@ -4675,6 +5160,7 @@ function renderQueueCard() {
     rmBtn.className = 'btn btn-ghost btn-xs';
     rmBtn.textContent = '✕';
     rmBtn.title = 'Remove / cancel from queue';
+    rmBtn.setAttribute('aria-label', `Remove ${job.title || job.videoId} from queue`);
     rmBtn.addEventListener('click', () => {
       void sendMessage<{ jobs: QueueJob[] }>({
         type: 'QUEUE_REMOVE',
@@ -4821,10 +5307,16 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
 });
 
 async function init() {
+  const app = document.getElementById('app');
+  if (app) observeGlyphButtons(app);
   bindEvents();
   const res = await sendMessage<{ settings: ExtensionSettings }>({ type: 'SETTINGS_GET' });
   settings = res.settings;
   renderSettingsTab();
+  updateAnalyzeButtonState();
+  void refreshPermissionBanner();
+  chrome.permissions?.onAdded?.addListener(() => void refreshPermissionBanner());
+  chrome.permissions?.onRemoved?.addListener(() => void refreshPermissionBanner());
   void loadOpenRouterStatus(false);
   // Keep the "resets in" countdown fresh.
   window.setInterval(() => {

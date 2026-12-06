@@ -33,17 +33,25 @@
         </div>
       </header>
 
-      <nav class="tabs" role="tablist">
-        <button class="tab active" data-tab="watching">Now</button>
-        <button class="tab" data-tab="transcript">Transcript</button>
-        <button class="tab" data-tab="kb">Library</button>
-        <button class="tab" data-tab="settings">Settings</button>
+      <nav class="tabs" role="tablist" aria-label="ChapterMind sections">
+        <button class="tab active" type="button" role="tab" id="tabbtn-watching" aria-controls="tab-watching" aria-selected="true" tabindex="0" data-tab="watching">Now</button>
+        <button class="tab" type="button" role="tab" id="tabbtn-transcript" aria-controls="tab-transcript" aria-selected="false" tabindex="-1" data-tab="transcript">Transcript</button>
+        <button class="tab" type="button" role="tab" id="tabbtn-kb" aria-controls="tab-kb" aria-selected="false" tabindex="-1" data-tab="kb">Library</button>
+        <button class="tab" type="button" role="tab" id="tabbtn-settings" aria-controls="tab-settings" aria-selected="false" tabindex="-1" data-tab="settings">Settings</button>
       </nav>
 
       <div id="banner" class="banner hidden" role="status" aria-live="polite"></div>
 
+      <div id="perm-banner" class="perm-banner hidden" role="region" aria-label="Permission needed">
+        <span id="perm-banner-text"></span>
+        <span class="perm-banner-actions">
+          <button id="perm-banner-grant-btn" type="button" class="btn btn-primary btn-xs">Grant access</button>
+          <button id="perm-banner-dismiss-btn" type="button" class="btn btn-ghost btn-xs" aria-label="Dismiss permission notice" title="Dismiss">✕</button>
+        </span>
+      </div>
+
       <!-- TAB 1: NOW WATCHING -->
-      <section id="tab-watching" class="panel active">
+      <section id="tab-watching" class="panel active" role="tabpanel" aria-labelledby="tabbtn-watching">
         <div id="open-tabs-bar" class="open-tabs-bar hidden">
           <div id="open-tabs-list" class="open-tabs-list" aria-label="Open YouTube video tabs"></div>
           <button id="queue-open-tabs-btn" class="btn btn-xs btn-ghost shrink-0" type="button" title="Queue all unsaved open YouTube tabs headlessly">
@@ -71,7 +79,7 @@
                   aria-expanded="false"
                   title="Smart Pace, 4 speed modes, Crisp Voice &amp; silent gaps"
                 >⚡ 1.00x</button>
-                <span id="kb-saved-badge" class="badge-dot hidden" title="Saved in Library">KB</span>
+                <span id="kb-saved-badge" class="badge-dot hidden" title="Saved in Library" aria-label="Saved in Library">KB</span>
               </div>
             </div>
             <div class="video-meta">
@@ -120,7 +128,7 @@
                 <div class="hero-cut-btns">
                   <button id="plan-cut-btn" type="button" class="btn btn-primary btn-xs">✂ Plan Cut</button>
                   <button id="whats-new-btn" type="button" class="btn btn-xs" title="Compare this video against your kept Library clips">🆕 New?</button>
-                  <button id="undo-last-skip-btn" type="button" class="btn btn-xs hidden" title="Undo last automatic skip (Alt+Z)">↩ Undo</button>
+                  <button id="undo-last-skip-btn" type="button" class="btn btn-xs hidden" title="Undo last automatic skip (Alt+Z)" aria-keyshortcuts="Alt+Z">↩ Undo</button>
                 </div>
               </div>
               <div id="watch-plan-preview" class="watch-plan-preview hidden"></div>
@@ -132,7 +140,7 @@
               <div class="pace-top-row">
                 <span id="pace-wpm-badge" class="pace-badge" title="Estimated speaker pace from sponsor-free transcript — click to view silent gaps">Pace: —</span>
                 <div class="pace-controls" aria-label="Custom playback speed">
-                  <button id="pace-dec-btn" type="button" class="tool-btn pace-step-btn" title="Slower (-0.10x)">−</button>
+                  <button id="pace-dec-btn" type="button" class="tool-btn pace-step-btn" title="Slower (-0.10x)" aria-label="Slower, minus 0.10x">−</button>
                   <input
                     id="pace-rate-input"
                     class="pace-rate-input mono"
@@ -144,8 +152,8 @@
                     title="Custom playback speed (0.5x – 3.0x)"
                   />
                   <span class="pace-x">x</span>
-                  <button id="pace-inc-btn" type="button" class="tool-btn pace-step-btn" title="Faster (+0.10x)">+</button>
-                  <button id="pace-reset-btn" type="button" class="tool-btn pace-step-btn" title="Reset to 1.0x">1x</button>
+                  <button id="pace-inc-btn" type="button" class="tool-btn pace-step-btn" title="Faster (+0.10x)" aria-label="Faster, plus 0.10x">+</button>
+                  <button id="pace-reset-btn" type="button" class="tool-btn pace-step-btn" title="Reset to 1.0x" aria-label="Reset speed to 1.0x">1x</button>
                 </div>
               </div>
               <div class="pace-modes-row">
@@ -256,8 +264,8 @@
                 placeholder="Filter chapters..."
               />
               <div class="nav-arrows">
-                <button id="prev-ch-btn" class="btn btn-icon" title="Previous Chapter ([)">◀</button>
-                <button id="next-ch-btn" class="btn btn-icon" title="Next Chapter (])">▶</button>
+                <button id="prev-ch-btn" class="btn btn-icon" title="Previous Chapter ([)" aria-label="Previous chapter">◀</button>
+                <button id="next-ch-btn" class="btn btn-icon" title="Next Chapter (])" aria-label="Next chapter">▶</button>
               </div>
             </div>
 
@@ -290,7 +298,7 @@
       </section>
 
       <!-- TAB 2: TRANSCRIPT -->
-      <section id="tab-transcript" class="panel">
+      <section id="tab-transcript" class="panel" role="tabpanel" aria-labelledby="tabbtn-transcript">
         <div class="toolbar-sticky">
           <div class="section-head">
             <label class="toggle-inline">
@@ -311,7 +319,7 @@
       </section>
 
       <!-- TAB 3: LIBRARY (KNOWLEDGE BASE) -->
-      <section id="tab-kb" class="panel">
+      <section id="tab-kb" class="panel" role="tabpanel" aria-labelledby="tabbtn-kb">
         <div class="lib-header">
           <div class="lib-stats">
             <span><strong id="stat-videos">0</strong> videos</span>
@@ -329,9 +337,9 @@
             </div>
             <div class="tool-group" aria-label="GitHub Sync">
               <span class="tool-group-lbl">Git</span>
-              <button id="git-push-btn" class="tool-btn" title="Push Knowledge Base to GitHub">↑</button>
-              <button id="git-fetch-btn" class="tool-btn" title="Fetch Knowledge Base from GitHub">↓</button>
-              <button id="git-open-btn" class="tool-btn" title="Open GitHub Knowledge Base repo">↗</button>
+              <button id="git-push-btn" class="tool-btn" title="Push Knowledge Base to GitHub" aria-label="Push Knowledge Base to GitHub">↑</button>
+              <button id="git-fetch-btn" class="tool-btn" title="Fetch Knowledge Base from GitHub" aria-label="Fetch Knowledge Base from GitHub">↓</button>
+              <button id="git-open-btn" class="tool-btn" title="Open GitHub Knowledge Base repo" aria-label="Open GitHub Knowledge Base repo">↗</button>
             </div>
             <div class="tool-group" aria-label="Export & Import">
               <button id="export-all-md-btn" class="tool-btn" title="Export Markdown">.md</button>
@@ -453,7 +461,7 @@
       </section>
 
       <!-- TAB 4: SETTINGS -->
-      <section id="tab-settings" class="panel">
+      <section id="tab-settings" class="panel" role="tabpanel" aria-labelledby="tabbtn-settings">
         <details class="accordion" id="ai-config-card" open>
           <summary class="accordion-summary">
             <span class="chevron">▸</span>
@@ -590,6 +598,7 @@
               <button id="test-api-btn" class="btn btn-ghost btn-sm">Test connection</button>
               <button id="save-settings-btn" class="btn btn-primary btn-sm">Save</button>
             </div>
+            <div id="ai-settings-msg" class="inline-msg hidden" role="alert"></div>
           </div>
         </details>
 
@@ -723,7 +732,7 @@
               <button id="cf-sync-pull-settings-btn" type="button" class="btn btn-ghost btn-sm">☁ Pull</button>
               <button id="save-rag-settings-btn" type="button" class="btn btn-primary btn-sm">Save</button>
             </div>
-            <div id="rag-status-msg" class="muted-small hidden"></div>
+            <div id="rag-status-msg" class="muted-small hidden" role="status" aria-live="polite"></div>
           </div>
         </details>
 
