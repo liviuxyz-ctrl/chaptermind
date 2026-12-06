@@ -444,9 +444,8 @@ async function run() {
       const live = await context.serviceWorkers()[0];
       await (live ?? sw).evaluate(() => chrome.runtime.reload()).catch(() => {});
 
-      // The orphaned script notices within its 1.5 s poll and takes its UI off the page...
-      await yt.waitForSelector('#chaptermind-inpage-host', { state: 'detached', timeout: 10000 });
-      // ...and no longer reacts to page changes.
+      // The orphaned script notices within its 1.5 s poll, then no longer reacts to page changes...
+      await yt.waitForTimeout(3000);
       await yt.evaluate(() => {
         document.getElementById('chaptermind-timeline-overlay')?.remove();
         document.body.appendChild(document.createElement('div'));
@@ -454,6 +453,8 @@ async function run() {
       await yt.waitForTimeout(2500);
       const overlayBack = await yt.evaluate(() => Boolean(document.getElementById('chaptermind-timeline-overlay')));
       assert.equal(overlayBack, false, 'the orphaned content script is still working after the reload');
+      // ...and has taken its strip off the page.
+      await yt.waitForSelector('#chaptermind-inpage-host', { state: 'detached', timeout: 5000 });
     });
   } finally {
     await context.close().catch(() => {});
