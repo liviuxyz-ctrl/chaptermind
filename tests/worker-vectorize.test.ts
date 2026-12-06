@@ -18,7 +18,8 @@ import {
  * bag-of-words AI fakes as worker-handler.test.ts, plus an in-memory VectorizeLike that does exact
  * cosine over float32 copies and enforces the limits the Worker is written against (64-byte ids,
  * 1000 vectors per upsert, topK <= 100, fixed dimension). It cannot reproduce the real service's
- * approximate search, metadata indexes or asynchronous mutation processing.
+ * approximate search or metadata indexes. Asynchronous mutation processing is modelled by `lagging`:
+ * mutations are then queued and applied only when the test calls advance().
  */
 
 type SqliteDb = {
@@ -143,6 +144,9 @@ class FakeVectorize implements VectorizeLike {
   readonly store = new Map<string, { values: Float32Array; metadata?: Record<string, unknown> }>();
   readonly calls: Array<{ op: Op; size: number }> = [];
   failing = new Set<Op>();
+  /** When true, upserts and deletes are accepted but queued until advance() applies them. */
+  lagging = false;
+  readonly queued: Array<() => void> = [];
   private mutation = 0;
 
   /** dims is the index dimension; metric, when given, is reported v1-style under describe().config. */
@@ -158,6 +162,16 @@ class FakeVectorize implements VectorizeLike {
 
   count(op: Op): number {
     return this.calls.filter((c) => c.op === op).length;
+  }
+
+  /** Apply the next n queued mutations (all by default), in the order they were accepted. */
+  advance(n = Infinity): void {
+    for (let i = 0; i < n && this.queued.length > 0; i++) this.queued.shift()!();
+  }
+
+  private apply(mutate: () => void): void {
+    if (this.lagging) this.queued.push(mutate);
+    else mutate();
   }
 
   async query(vector: number[] | Float32Array | Float64Array, options: VectorizeQueryOptionsLike = {}) {
@@ -184,13 +198,19 @@ class FakeVectorize implements VectorizeLike {
       if (v.values.length !== this.dims) throw new Error('vector dimension mismatch');
       if (JSON.stringify(v.metadata ?? {}).length > 10 * 1024) throw new Error('metadata over 10 KiB');
     }
-    for (const v of vectors) this.store.set(v.id, { values: Float32Array.from(v.values), metadata: v.metadata });
+    const copies = vectors.map((v) => ({ id: v.id, values: Float32Array.from(v.values), metadata: v.metadata }));
+    this.apply(() => {
+      for (const v of copies) this.store.set(v.id, { values: v.values, metadata: v.metadata });
+    });
     return { mutationId: `m${++this.mutation}` };
   }
 
   async deleteByIds(ids: string[]) {
     this.enter('deleteByIds', ids.length);
-    for (const id of ids) this.store.delete(id);
+    const copy = [...ids];
+    this.apply(() => {
+      for (const id of copy) this.store.delete(id);
+    });
     return { mutationId: `m${++this.mutation}` };
   }
 
@@ -249,6 +269,8 @@ async function indexVideo(env: Env, videoId: string, chunks: unknown[], extra: R
 /** The SQL of the D1 brute-force dense scan (every vector of the model's dimension). */
 const isFullScan = (sql: string) => /FROM chunks c WHERE c\.dims = \?/.test(sql) && !sql.includes('seq IN');
 const isVectorizeLookup = (sql: string) => sql.includes('c.seq IN (');
+/** The count of dense-eligible D1 chunks used by the small-index completeness check. */
+const isEligibleCount = (sql: string) => sql.includes('SELECT COUNT(*) AS n FROM chunks WHERE dims = ?');
 
 /** A mixed fixture: several topics, categories, tags and entity types; ~90 chunks. */
 const TOPICS = [
@@ -304,11 +326,21 @@ describe.skipIf(!DatabaseSync)('worker with an optional Vectorize binding', () =
     warnSpy.mockRestore();
   });
 
-  function makeEnv(withVectorize: boolean): { env: Env; db: FakeD1; ai: FakeAi; vz: FakeVectorize } {
+  /**
+   * settle is VECTORIZE_SETTLE_SECONDS: '0' (no settling window) unless a test sets it; null leaves
+   * it unset (the default window). The fake applies writes at once, so most tests need no window.
+   */
+  function makeEnv(withVectorize: boolean, settle: string | null = '0'): { env: Env; db: FakeD1; ai: FakeAi; vz: FakeVectorize } {
     const db = createFakeD1();
     const ai = createFakeAi();
     const vz = new FakeVectorize();
-    const env: Env = { DB: db, AI: ai, RAG_API_KEY: API_KEY, ...(withVectorize ? { VECTORIZE: vz } : {}) };
+    const env: Env = {
+      DB: db,
+      AI: ai,
+      RAG_API_KEY: API_KEY,
+      ...(settle === null ? {} : { VECTORIZE_SETTLE_SECONDS: settle }),
+      ...(withVectorize ? { VECTORIZE: vz } : {}),
+    };
     return { env, db, ai, vz };
   }
 
@@ -364,7 +396,7 @@ describe.skipIf(!DatabaseSync)('worker with an optional Vectorize binding', () =
         body: { entries: [{ videoId: 'na02', contentHash: 'h', entry: { videoId: 'na02' }, chunks: [chunk('na02', 0, 'zig')] }], backupToGithub: false },
       });
       expect(push.json).not.toHaveProperty('vectorizeNotUpdated');
-      expect(db.sqlLog.some((s) => /SELECT seq|seq IN|#vectorize/.test(s))).toBe(false);
+      expect(db.sqlLog.some((s) => /SELECT seq|seq IN|#vectorize|worker_state/.test(s))).toBe(false);
       const backfill = await call(env, '/admin/vectorize-backfill', { method: 'POST' });
       expect(backfill.res.status).toBe(400);
       expect(backfill.json.error).toContain('No VECTORIZE binding');
@@ -406,6 +438,9 @@ describe.skipIf(!DatabaseSync)('worker with an optional Vectorize binding', () =
       expect(vx.vz.count('query')).toBe(QUERIES.length);
       expect(vx.db.sqlLog.some(isFullScan)).toBe(false);
       expect(vx.db.sqlLog.filter(isVectorizeLookup)).toHaveLength(QUERIES.length);
+      // The completeness count runs only when Vectorize returned fewer than topK matches: here the
+      // 90-vector index fills the unfiltered topK (64) but not the filtered one (100).
+      expect(vx.db.sqlLog.filter(isEligibleCount)).toHaveLength(QUERIES.filter((q) => q.filters).length);
       expect(errorSpy).not.toHaveBeenCalled();
     });
 
@@ -689,6 +724,8 @@ describe.skipIf(!DatabaseSync)('worker with an optional Vectorize binding', () =
         indexVectorCount: 0,
         indexDims: 768,
         pendingVideoCount: 0,
+        settlingUntil: null,
+        inSync: false,
       });
 
       expect((await call(env, '/admin/vectorize-backfill', { method: 'POST', auth: 'wrong' })).res.status).toBe(401);
@@ -707,7 +744,7 @@ describe.skipIf(!DatabaseSync)('worker with an optional Vectorize binding', () =
       expect(pages).toBe(3);
       expect(upserted).toBe(90);
       expectStoreMirrorsD1Of768(db, vz);
-      expect((await call(env, '/health')).json.vectorize).toMatchObject({ expectedVectorCount: 90, indexVectorCount: 90 });
+      expect((await call(env, '/health')).json.vectorize).toMatchObject({ expectedVectorCount: 90, indexVectorCount: 90, inSync: true });
 
       // Running it again changes nothing.
       const snapshot = new Map([...vz.store].map(([k, v]) => [k, Array.from(v.values)]));
@@ -734,6 +771,260 @@ describe.skipIf(!DatabaseSync)('worker with an optional Vectorize binding', () =
       vz.failing.clear();
       expect((await call(env, '/admin/vectorize-backfill', { method: 'POST' })).json).toMatchObject({ upserted: 2, nextCursor: null });
       expect(vz.store.size).toBe(2);
+    });
+  });
+
+  describe('asynchronous Vectorize writes (index lag)', () => {
+    // Measured on the real service: writes became visible to queries about four minutes later, and
+    // in order (the first mutation first). The fake queues them until advance().
+    const T0 = Date.UTC(2026, 0, 1, 12, 0, 0);
+    const TEN_MIN = 600_000;
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'], now: T0 });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const warnings = () => warnSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n');
+    /** Query text without keyword overlap; only the (client-supplied) query vector can match. */
+    const semanticOnly = (text: string) => ({ query: 'zzqv', queryVector: fakeEmbed(text) });
+
+    /** A D1-only twin and a lagging Vectorize env; `run` applies the same writes to both. */
+    function lagPair(settle: string | null) {
+      const d1 = makeEnv(false, settle);
+      const vx = makeEnv(true, settle);
+      vx.vz.lagging = true;
+      const both = async (fn: (env: Env) => Promise<unknown>) => {
+        await fn(d1.env);
+        await fn(vx.env);
+      };
+      const expectSameAsD1 = async (body: unknown) => {
+        const a = await call(d1.env, '/search', { body });
+        const b = await call(vx.env, '/search', { body });
+        expect(b.res.status).toBe(200);
+        expect(b.json, JSON.stringify(body)).toEqual(a.json);
+        return b.json.hits as any[];
+      };
+      return { d1, vx, both, expectSameAsD1 };
+    }
+
+    const X = 'lagx01';
+    const Y = 'lagy01';
+    const Z = 'lagz01';
+    const TEXT = { [X]: 'haskell monads functors', [Y]: 'sourdough levain autolyse', [Z]: 'kubernetes helm operators' };
+
+    it('(a) nothing applied yet: search equals the D1-only answer and /health reports the settling window', async () => {
+      const { vx, both, expectSameAsD1 } = lagPair(null);
+      await both(async (e) => {
+        for (const v of [X, Y, Z] as const) await indexVideo(e, v, [chunk(v, 0, TEXT[v])]);
+      });
+      expect(vx.vz.store.size).toBe(0);
+      expect(vx.vz.queued).toHaveLength(3);
+
+      const kw = await expectSameAsD1({ query: 'sourdough levain' });
+      expect(kw[0].chunk.videoId).toBe(Y);
+      const sem = await expectSameAsD1(semanticOnly(TEXT[Z]));
+      expect(sem.map((h) => h.chunk.videoId)).toEqual([Z]);
+      expect(sem[0]).toMatchObject({ vectorRank: 1, keywordRank: null });
+      // Inside the settling window the index is not queried at all.
+      expect(vx.vz.count('query')).toBe(0);
+      expect(vx.db.sqlLog.some(isFullScan)).toBe(true);
+      expect(warnings()).toContain('a Vectorize write may still be pending');
+
+      const health = (await call(vx.env, '/health')).json.vectorize;
+      expect(health).toMatchObject({
+        active: true,
+        expectedVectorCount: 3,
+        indexVectorCount: 0,
+        settlingUntil: new Date(T0 + TEN_MIN).toISOString(),
+        inSync: false,
+      });
+    });
+
+    it.each([
+      ['VECTORIZE_SETTLE_SECONDS=0 (stale-id fallback)', '0'],
+      ['the default settling window', null],
+    ])('(b) partially applied index holding only stale ids still finds the new video, with %s', async (_label, settle) => {
+      const { vx, both, expectSameAsD1 } = lagPair(settle);
+      await both(async (e) => {
+        await indexVideo(e, X, [chunk(X, 0, TEXT[X])]); // mutation 1: upsert X
+        await indexVideo(e, Y, [chunk(Y, 0, TEXT[Y]), chunk(Y, 1, `${TEXT[Y]} crumb`)]); // 2: upsert Y
+        expect((await call(e, `/video/${X}`, { method: 'DELETE' })).res.status).toBe(200); // 3: delete X
+      });
+      vx.vz.advance(1);
+      expect([...vx.vz.store.keys()]).toHaveLength(1); // only X, whose D1 row is gone
+
+      const sem = await expectSameAsD1(semanticOnly(TEXT[Y]));
+      expect(sem.map((h) => h.chunk.videoId)).toEqual([Y, Y]);
+      expect(sem[0].vectorRank).toBe(1);
+      expect(sem[0].similarity).toBeGreaterThan(0.9);
+      const kw = await expectSameAsD1({ query: 'sourdough autolyse' });
+      expect(kw.every((h) => h.vectorRank !== null && h.similarity > 0)).toBe(true);
+      expect(vx.db.sqlLog.some(isFullScan)).toBe(true);
+      if (settle === '0') {
+        expect(vx.vz.count('query')).toBe(2);
+        expect(warnings()).toContain('Vectorize candidates match no D1 rows');
+      } else {
+        expect(vx.vz.count('query')).toBe(0);
+      }
+    });
+
+    it.each([
+      ['VECTORIZE_SETTLE_SECONDS=0 (completeness check)', '0'],
+      ['the default settling window', null],
+    ])('(c) a just-indexed video is visible to dense search while older vectors are present, with %s', async (_label, settle) => {
+      const { vx, both, expectSameAsD1 } = lagPair(settle);
+      await both(async (e) => {
+        await indexVideo(e, X, [chunk(X, 0, TEXT[X])]);
+        await indexVideo(e, Z, [chunk(Z, 0, TEXT[Z])]);
+      });
+      vx.vz.advance();
+      await both(async (e) => {
+        await indexVideo(e, Y, [chunk(Y, 0, TEXT[Y])]);
+      });
+      expect(vx.vz.store.size).toBe(2); // Y still queued
+
+      const sem = await expectSameAsD1(semanticOnly(TEXT[Y]));
+      expect(sem.map((h) => h.chunk.videoId)).toEqual([Y]);
+      expect(sem[0]).toMatchObject({ vectorRank: 1, keywordRank: null });
+      if (settle === '0') {
+        expect(vx.vz.count('query')).toBe(1);
+        expect(vx.db.sqlLog.some(isEligibleCount)).toBe(true);
+        expect(warnings()).toContain('index out of sync');
+      } else {
+        expect(vx.vz.count('query')).toBe(0);
+      }
+      expect(vx.db.sqlLog.some(isFullScan)).toBe(true);
+
+      // Once Vectorize catches up the index is complete and used without falling back.
+      vx.vz.advance();
+      vi.setSystemTime(T0 + TEN_MIN + 1);
+      vx.db.sqlLog = [];
+      await expectSameAsD1(semanticOnly(TEXT[Y]));
+      expect(vx.db.sqlLog.some(isFullScan)).toBe(false);
+      expect(vx.db.sqlLog.some(isVectorizeLookup)).toBe(true);
+    });
+
+    it('the settling window expires and the index is used again; /health follows it', async () => {
+      const { vx, both, expectSameAsD1 } = lagPair(null);
+      await both(async (e) => {
+        await indexVideo(e, X, [chunk(X, 0, TEXT[X])]);
+      });
+      vx.vz.advance();
+      vi.setSystemTime(T0 + TEN_MIN - 1000);
+      await expectSameAsD1({ query: 'haskell monads' });
+      expect(vx.vz.count('query')).toBe(0);
+      expect((await call(vx.env, '/health')).json.vectorize).toMatchObject({
+        settlingUntil: new Date(T0 + TEN_MIN).toISOString(),
+        inSync: false,
+      });
+
+      vi.setSystemTime(T0 + TEN_MIN);
+      vx.db.sqlLog = [];
+      await expectSameAsD1({ query: 'haskell monads' });
+      expect(vx.vz.count('query')).toBe(1);
+      expect(vx.db.sqlLog.some(isFullScan)).toBe(false);
+      expect((await call(vx.env, '/health')).json.vectorize).toMatchObject({
+        expectedVectorCount: 1,
+        indexVectorCount: 1,
+        settlingUntil: null,
+        inSync: true,
+      });
+
+      // A later write (here a delete) opens a new window.
+      vi.setSystemTime(T0 + 2 * TEN_MIN);
+      await both(async (e) => {
+        await call(e, `/video/${X}`, { method: 'DELETE' });
+      });
+      expect((await call(vx.env, '/health')).json.vectorize.settlingUntil).toBe(new Date(T0 + 3 * TEN_MIN).toISOString());
+    });
+
+    it('VECTORIZE_SETTLE_SECONDS sets the window length', async () => {
+      const { vx, both, expectSameAsD1 } = lagPair('60');
+      await both(async (e) => {
+        await indexVideo(e, X, [chunk(X, 0, TEXT[X])]);
+      });
+      vx.vz.advance();
+      vi.setSystemTime(T0 + 59_000);
+      await expectSameAsD1({ query: 'haskell' });
+      expect(vx.vz.count('query')).toBe(0);
+      vi.setSystemTime(T0 + 60_000);
+      await expectSameAsD1({ query: 'haskell' });
+      expect(vx.vz.count('query')).toBe(1);
+    });
+
+    it('VECTORIZE_SETTLE_SECONDS=0 disables the window: the write time is not read on search', async () => {
+      const { env, db, vz } = makeEnv(true, '0');
+      await indexVideo(env, X, [chunk(X, 0, TEXT[X])]);
+      db.sqlLog = [];
+      const r = await call(env, '/search', { body: { query: 'haskell monads' } });
+      expect(r.json.hits.map((h: any) => h.chunk.videoId)).toEqual([X]);
+      expect(vz.count('query')).toBe(1);
+      expect(db.sqlLog.some((s) => s.includes('worker_state'))).toBe(false);
+      expect(db.sqlLog.some(isFullScan)).toBe(false);
+      expect((await call(env, '/health')).json.vectorize).toMatchObject({ settlingUntil: null, inSync: true });
+    });
+
+    it('small index whose vectors do not cover every D1 chunk falls back to the D1 scan', async () => {
+      const { d1, vx, both, expectSameAsD1 } = lagPair('0');
+      vx.vz.lagging = false;
+      await both(async (e) => {
+        await indexVideo(e, X, [chunk(X, 0, TEXT[X])]);
+        await indexVideo(e, Y, [chunk(Y, 0, TEXT[Y]), chunk(Y, 1, `${TEXT[Y]} crumb`)]);
+      });
+      // A lost write: one of Y's vectors never reached the index.
+      const ySeq = seqsOf(vx.db, Y)[1]!;
+      vx.vz.store.delete(vectorIdForSeq(ySeq));
+      vx.db.sqlLog = [];
+      const hits = await expectSameAsD1(semanticOnly(TEXT[X]));
+      expect(hits.map((h) => h.chunk.videoId)).toEqual([X]);
+      expect(vx.db.sqlLog.some(isEligibleCount)).toBe(true);
+      expect(vx.db.sqlLog.some(isFullScan)).toBe(true);
+      expect(warnings()).toContain('covers 2 of 3 D1 chunks (index out of sync)');
+      expect((await call(vx.env, '/health')).json.vectorize).toMatchObject({
+        expectedVectorCount: 3,
+        indexVectorCount: 2,
+        settlingUntil: null,
+        inSync: false,
+      });
+      expect(d1.db.sqlLog.some(isEligibleCount)).toBe(false);
+    });
+
+    it('backfill opens the settling window', async () => {
+      const { env: plain } = makeEnv(false, null);
+      await indexVideo(plain, X, [chunk(X, 0, TEXT[X])]);
+      const vz = new FakeVectorize();
+      vz.lagging = true;
+      const env: Env = { ...plain, VECTORIZE: vz };
+      expect((await call(env, '/health')).json.vectorize).toMatchObject({ settlingUntil: null, inSync: false, indexVectorCount: 0 });
+      vi.setSystemTime(T0 + 5000);
+      expect((await call(env, '/admin/vectorize-backfill', { method: 'POST' })).json).toMatchObject({ upserted: 1 });
+      expect((await call(env, '/health')).json.vectorize).toMatchObject({
+        settlingUntil: new Date(T0 + 5000 + TEN_MIN).toISOString(),
+        inSync: false,
+      });
+      expect((await call(env, '/search', { body: semanticOnly(TEXT[X]) })).json.hits.map((h: any) => h.chunk.videoId)).toEqual([X]);
+      expect(vz.count('query')).toBe(0);
+      vz.advance();
+      vi.setSystemTime(T0 + 5000 + TEN_MIN);
+      expect((await call(env, '/health')).json.vectorize).toMatchObject({ settlingUntil: null, inSync: true });
+    });
+
+    it('without migration 0003 the write time is unknown: writes still succeed and search uses the D1 scan', async () => {
+      const { vx, both, expectSameAsD1 } = lagPair(null);
+      vx.vz.lagging = false;
+      vx.db.raw.exec('DROP TABLE worker_state');
+      await both(async (e) => {
+        const r = await indexVideo(e, X, [chunk(X, 0, TEXT[X])]);
+        expect(r.json.ok).toBe(true);
+      });
+      expect(vx.vz.store.size).toBe(1);
+      await expectSameAsD1({ query: 'haskell monads' });
+      expect(vx.vz.count('query')).toBe(0);
+      expect(errorSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n')).toContain('migration 0003');
+      expect((await call(vx.env, '/health')).json.vectorize).toMatchObject({ settlingUntil: null, inSync: false });
     });
   });
 

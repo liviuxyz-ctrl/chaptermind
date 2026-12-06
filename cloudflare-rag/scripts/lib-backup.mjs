@@ -31,9 +31,15 @@ function sqlText(s) {
   return `'${String(s).replace(/'/g, "''")}'`;
 }
 
-/** One query that returns { t, n } (table name, row count) for every table; run with `d1 execute --json`. */
+/**
+ * One query that returns { t, n } (table name, row count) for every table; run with `d1 execute --json`.
+ * A single SELECT over a VALUES list, not a UNION ALL chain: D1 rejects a compound SELECT of six
+ * terms ("too many terms in compound SELECT", seen on local D1 once migration 0003 added the sixth
+ * table), and that limit does not apply to the rows of a VALUES clause.
+ */
 export function rowCountQuery(tables) {
-  return tables.map((t) => `SELECT ${sqlText(t)} AS t, count(*) AS n FROM ${sqlIdent(t)}`).join(' UNION ALL ');
+  const rows = tables.map((t) => `(${sqlText(t)}, (SELECT count(*) FROM ${sqlIdent(t)}))`).join(', ');
+  return `SELECT column1 AS t, column2 AS n FROM (VALUES ${rows})`;
 }
 
 /** Rows of rowCountQuery() -> Map(table -> count). */

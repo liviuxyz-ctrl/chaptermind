@@ -214,6 +214,33 @@ export interface VectorizeWriteReport {
   error?: string;
 }
 
+/**
+ * worker_state key (migration 0003) holding the time, in ms, of the last upsert or delete this
+ * Worker sent to Vectorize.
+ */
+export const VECTORIZE_LAST_WRITE_KEY = 'vectorize_last_write_at';
+/**
+ * Default settling window after a Vectorize write. Vectorize applies mutations asynchronously; on
+ * the real service an upsert took about four minutes to become visible to queries. While a write
+ * may still be pending, the dense branch uses the D1 scan.
+ */
+export const VECTORIZE_SETTLE_DEFAULT_SECONDS = 600;
+
+/** VECTORIZE_SETTLE_SECONDS -> window in ms. Unset, empty or invalid: the default; 0 disables it. */
+export function parseSettleMs(raw: string | undefined): number {
+  if (raw == null || raw.trim() === '') return VECTORIZE_SETTLE_DEFAULT_SECONDS * 1000;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) return VECTORIZE_SETTLE_DEFAULT_SECONDS * 1000;
+  return Math.floor(n * 1000);
+}
+
+/** End of the settling window (ms), or null when there is none at `now`. */
+export function settlingUntil(lastWriteAt: number | null, settleMs: number, now: number): number | null {
+  if (settleMs <= 0 || lastWriteAt === null || !Number.isFinite(lastWriteAt)) return null;
+  const until = lastWriteAt + settleMs;
+  return now < until ? until : null;
+}
+
 /** Parse ?cursor= and ?limit= for the backfill route. Cursor is the last chunks.seq processed. */
 export function parseBackfillParams(params: URLSearchParams): { after: number; limit: number } | { error: string } {
   const rawCursor = params.get('cursor');
