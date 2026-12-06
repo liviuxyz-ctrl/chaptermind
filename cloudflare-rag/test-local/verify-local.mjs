@@ -14,6 +14,8 @@
 //   B  fresh database: migrations apply on an empty DB.
 //   C  the Worker on workerd (wrangler dev --local) driven over HTTP.
 //   D  one /index of a 1,000-chunk video at the size caps (single db.batch).
+//   E  backup (as deploy.mjs takes it, row counts verified) of the POST-migration schema, then
+//      restore over a modified DB: seq, embed_key, triggers and the contentless FTS5 table intact.
 // Exits non-zero if any check fails.
 
 import { createServer } from 'node:net';
@@ -21,7 +23,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, statSync, cpSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { RAG_DIR, DB_NAME, resolveWrangler, runWrangler, spawnWrangler, killTree, parseD1Json } from '../scripts/lib-wrangler.mjs';
-import { SCHEMA_QUERY, exportableTables, buildRestoreSql } from '../scripts/lib-backup.mjs';
+import { SCHEMA_QUERY, exportableTables, buildRestoreSql, rowCountQuery, rowCountsFromResults, countInsertsPerTable, verifyBackupCounts } from '../scripts/lib-backup.mjs';
 
 const SKIP_LARGE = process.argv.includes('--skip-large');
 const VERIFY_DIR = join(RAG_DIR, '.wrangler-verify');
@@ -197,6 +199,11 @@ async function scenarioA() {
   const dumpFile = join(VERIFY_DIR, 'backup-tables.sql');
   const dump = await exportLocal(persist, dumpFile, tables);
   check('A tables-only export works and is non-empty', dump.ok && statSync(dumpFile).size > 0, `${tables.join(',')} ${dump.ok ? statSync(dumpFile).size + ' bytes' : dump.output.slice(-300)}`);
+  if (dump.ok) {
+    const live = rowCountsFromResults(await q(persist, rowCountQuery(tables)));
+    const problems = verifyBackupCounts(tables, live, countInsertsPerTable(readFileSync(dumpFile, 'utf8')));
+    check('A backup verification: row count per table == INSERTs in the export', problems.length === 0 && live.get('chunks') === 12, problems.join('; ') || JSON.stringify([...live]));
+  }
   const restoreFile = join(VERIFY_DIR, 'backup.restore.sql');
   if (dump.ok) writeFileSync(restoreFile, buildRestoreSql(schemaRows, readFileSync(dumpFile, 'utf8')));
 
@@ -304,6 +311,97 @@ async function exportLocal(persist, outFile, tables) {
   rmSync(outFile, { force: true });
   const r = await runWrangler(['d1', 'export', DB_NAME, '--local', '-c', CONFIG, '-y', `--output=${outFile}`, ...tables.flatMap((t) => ['--table', t])]);
   return { ok: r.code === 0 && existsSync(outFile), output: r.stdout + r.stderr };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Scenario E: backup + restore of the post-migration schema (what deploy.mjs backs up from now on)
+async function scenarioE() {
+  console.log('\n== Scenario E: backup and restore of the post-migration schema ==');
+  const persist = join(VERIFY_DIR, 'state-e');
+  const apply = await runWrangler(['d1', 'migrations', 'apply', DB_NAME, ...d1Args(persist)]);
+  check('E migrations apply on an empty DB', apply.code === 0, apply.code === 0 ? '' : (apply.stderr + apply.stdout).slice(-600));
+  if (apply.code !== 0) return;
+
+  // Rows with gaps in seq, a mix of NULL / non-NULL embed_key, a text with ';' and a quote.
+  const rows = [
+    { seq: 10, id: 'vidEcho001:0', vid: 'vidEcho001', text: "Echo overview; it's about saxophones.", tags: ['music', 'jazz'], key: 'a'.repeat(64) },
+    { seq: 20, id: 'vidEcho001:1', vid: 'vidEcho001', text: 'Second chunk on embouchure technique.', tags: ['music'], key: null },
+    { seq: 35, id: 'vidFoxt001:0', vid: 'vidFoxt001', text: 'Foxtrot chunk about permaculture swales.', tags: ['garden'], key: 'b'.repeat(64) },
+  ];
+  const now = 1765000000000;
+  const seed = [
+    `INSERT INTO video_meta (video_id, content_hash, embedding_model, chunk_count, updated_at) VALUES ('vidEcho001', 'he', '${MODEL}', 2, ${now}), ('vidFoxt001', 'hf', '${MODEL}', 1, ${now});`,
+    ...rows.map((r) =>
+      `INSERT INTO chunks (seq, id, video_id, title, kind, category, tags_json, text, embed_text, vec_int8, content_hash, updated_at, embed_key) VALUES (` +
+      [r.seq, sqlStr(r.id), sqlStr(r.vid), sqlStr(`Title ${r.vid}`), sqlStr('chapter'), sqlStr('Cat'), sqlStr(JSON.stringify(r.tags)), sqlStr(r.text), sqlStr(r.text), `X'${vecHex(r.id)}'`, sqlStr('h'), now, r.key ? sqlStr(r.key) : 'NULL'].join(', ') +
+      ');'),
+    `INSERT INTO kb_entries (video_id, content_hash, entry_json, trashed_at, updated_at) VALUES ('vidEcho001', 'he', '{"videoId":"vidEcho001"}', NULL, ${now});`,
+    `INSERT INTO kb_profile (id, profile_json, updated_at) VALUES (1, '{"name":"p"}', ${now});`,
+  ];
+  const seedFile = join(VERIFY_DIR, 'seed-e.sql');
+  writeFileSync(seedFile, seed.join('\n') + '\n');
+  await d1Exec(persist, seedFile, { file: true });
+  const ftsMatch = async (term) =>
+    (await q(persist, `SELECT c.id AS id FROM chunks_fts JOIN chunks c ON c.seq = chunks_fts.rowid WHERE chunks_fts MATCH '"${term}"' ORDER BY c.seq`)).map((r) => r.id);
+  const seeded = await ftsMatch('saxophones');
+  check('E seed: rows written, FTS filled by the insert trigger', seeded.join(',') === 'vidEcho001:0', seeded.join(','));
+
+  // Backup exactly as deploy.mjs step 4: schema, row counts, per-table export, verify, restore script.
+  const schemaRows = await q(persist, SCHEMA_QUERY);
+  const tables = exportableTables(schemaRows);
+  const live = rowCountsFromResults(await q(persist, rowCountQuery(tables)));
+  const dumpFile = join(VERIFY_DIR, 'backup-e-tables.sql');
+  const dump = await exportLocal(persist, dumpFile, tables);
+  check('E tables-only export of the migrated DB works', dump.ok, `${tables.join(',')} ${dump.ok ? '' : dump.output.slice(-400)}`);
+  if (!dump.ok) return;
+  const dumpSql = readFileSync(dumpFile, 'utf8');
+  const problems = verifyBackupCounts(tables, live, countInsertsPerTable(dumpSql));
+  check('E backup verification: row count per table == INSERTs in the export',
+    problems.length === 0 && live.get('chunks') === 3 && live.get('d1_migrations') === 2, problems.join('; ') || JSON.stringify([...live]));
+  const restoreFile = join(VERIFY_DIR, 'backup-e.restore.sql');
+  writeFileSync(restoreFile, buildRestoreSql(schemaRows, dumpSql));
+  const restoreSql = readFileSync(restoreFile, 'utf8');
+  check('E restore script recreates the contentless FTS keyed by seq', /content\s*=\s*''/.test(restoreSql) && restoreSql.includes('SELECT seq, title, category'), '');
+
+  // Change the DB after the backup: delete, insert, update, drop a trigger.
+  await d1Exec(persist, "DELETE FROM chunks WHERE id = 'vidFoxt001:0'");
+  await d1Exec(persist, `INSERT INTO chunks (id, video_id, title, kind, text, embed_text, vec_int8, content_hash, updated_at) VALUES ('vidEcho001:9', 'vidEcho001', 'T', 'chapter', 'after backup marmalade', 'x', X'${vecHex('e9')}', 'h', 1)`);
+  await d1Exec(persist, "UPDATE chunks SET embed_key = 'changed' WHERE seq = 10");
+  await d1Exec(persist, 'DROP TRIGGER chunks_fts_au');
+
+  const rs = await runWrangler(['d1', 'execute', DB_NAME, ...d1Args(persist), '-y', `--file=${restoreFile}`]);
+  check('E restore script runs on the changed, migrated DB', rs.code === 0, rs.code === 0 ? '' : (rs.stderr || rs.stdout).slice(-600));
+  if (rs.code !== 0) return;
+
+  const got = await q(persist, 'SELECT seq, id, embed_key, length(vec_int8) AS vl FROM chunks ORDER BY seq');
+  check('E restored chunks: same seq values, ids and embed_key (incl. NULL), vectors intact',
+    JSON.stringify(got.map((r) => [r.seq, r.id, r.embed_key, r.vl])) === JSON.stringify(rows.map((r) => [r.seq, r.id, r.key, 768])),
+    JSON.stringify(got.map((r) => [r.seq, r.id, r.embed_key && r.embed_key.slice(0, 4), r.vl])));
+  const cols = (await q(persist, 'PRAGMA table_info(chunks)')).map((r) => r.name);
+  const counts = (await q(persist, "SELECT (SELECT COUNT(*) FROM video_meta) AS m, (SELECT COUNT(*) FROM kb_entries) AS k, (SELECT COUNT(*) FROM kb_profile) AS p, (SELECT COUNT(*) FROM d1_migrations) AS mig"))[0];
+  check('E restored schema: chunks has seq PK + embed_key; other tables and d1_migrations (2 rows) back',
+    cols[0] === 'seq' && cols.includes('embed_key') && counts.m === 2 && counts.k === 1 && counts.p === 1 && counts.mig === 2, `${cols.join(',')} ${JSON.stringify(counts)}`);
+  const triggers = (await q(persist, "SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name")).map((r) => r.name);
+  check('E restored triggers (chunks_fts_ad, _ai, _au)', triggers.join(',') === 'chunks_fts_ad,chunks_fts_ai,chunks_fts_au', triggers.join(','));
+  const ftsSql = await scalar(persist, "SELECT sql FROM sqlite_master WHERE name = 'chunks_fts'");
+  check('E restored chunks_fts is the contentless FTS5 table', /fts5/i.test(ftsSql) && /content\s*=\s*''/.test(ftsSql), ftsSql);
+  const m1 = await ftsMatch('saxophones');
+  const m2 = await ftsMatch('swales');
+  const m3 = await ftsMatch('jazz');
+  const m4 = await ftsMatch('marmalade');
+  check('E FTS MATCH after restore: text and tag terms map back to the right seq; post-backup row gone',
+    m1.join(',') === 'vidEcho001:0' && m2.join(',') === 'vidFoxt001:0' && m3.join(',') === 'vidEcho001:0' && m4.length === 0,
+    `sax=${m1} swales=${m2} jazz=${m3} marmalade=${m4}`);
+  await d1Exec(persist, "UPDATE chunks SET text = 'now about theremins' WHERE seq = 20");
+  await d1Exec(persist, "DELETE FROM chunks WHERE seq = 35");
+  const m5 = await ftsMatch('theremins');
+  const m6 = await ftsMatch('embouchure');
+  const m7 = await ftsMatch('swales');
+  check('E triggers work after restore (update re-indexes, delete removes)', m5.join(',') === 'vidEcho001:1' && m6.length === 0 && m7.length === 0, `new=${m5} old=${m6} deleted=${m7}`);
+  const integ = await runWrangler(['d1', 'execute', DB_NAME, ...d1Args(persist), '-y', "--command=INSERT INTO chunks_fts(chunks_fts, rank) VALUES('integrity-check', 0)"]);
+  check('E FTS5 integrity-check passes after restore + trigger writes', integ.code === 0, integ.code === 0 ? '' : (integ.stderr || integ.stdout).slice(-300));
+  const again = await runWrangler(['d1', 'migrations', 'apply', DB_NAME, ...d1Args(persist)]);
+  check('E restored DB needs no migrations (d1_migrations restored)', again.code === 0 && /No migrations to apply/i.test(again.stdout + again.stderr), (again.stdout + again.stderr).trim().split('\n').slice(-1)[0]);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -483,23 +581,31 @@ async function scenarioC(persist) {
     re.json?.chunkCount === 2 && gone.json?.hits?.length === 0 && zep.json?.hits?.[0]?.chunk?.id === `${A}:0`,
     `old=${gone.json?.hits?.length} new=${zep.json?.hits?.[0]?.chunk?.id}`);
 
-  // atomicity: make the batch fail on its 2nd insert. Chunk ids only need the "<videoId>:" prefix,
-  // so video "vidAlpha01:x" may own "vidAlpha01:x:0"; re-indexing vidAlpha01 with that same id hits
-  // UNIQUE(id) after the DELETE already ran inside the batch.
+  // The chunk-id prefix collision that used to be reachable through the API (video "vidAlpha01:x"
+  // owning "vidAlpha01:x:0") is closed: VIDEO_ID_RE rejects ':' (and '.', '/', spaces) in videoId.
   const X = `${A}:x`;
   const idxX = await call('POST', '/index', { videoId: X, contentHash: 'x1', chunks: [chunk(X, 0, 'Prefix collision owner.')] });
+  const badIds = await Promise.all(['../etc', 'a.b.c.d', 'abc'].map((v) => call('POST', '/index', { videoId: v, contentHash: 'z', chunks: [chunk(v, 0, 'no')] })));
+  check('C videoId outside [A-Za-z0-9_-]{4,32} (":", "..", ".", too short) -> 400 on /index',
+    idxX.status === 400 && badIds.every((r) => r.status === 400), `${idxX.status} ${badIds.map((r) => r.status).join(',')}`);
+  // atomicity: make the batch fail on its 2nd insert. A row owned by another video but carrying the
+  // id "vidAlpha01:7" is written straight into D1 (no API path can create it any more); re-indexing
+  // vidAlpha01 with that chunk id then hits UNIQUE(id) after the DELETE already ran inside the batch.
+  const O = 'vidOther01';
+  await d1Exec(persist,
+    `INSERT INTO video_meta (video_id, content_hash, embedding_model, chunk_count, updated_at) VALUES ('${O}', 'o1', '${MODEL}', 1, 1); ` +
+    `INSERT INTO chunks (id, video_id, title, kind, text, embed_text, vec_int8, content_hash, updated_at) VALUES ('${A}:7', '${O}', 'Other', 'chapter', 'collision owner row', 'x', X'${vecHex('o')}', 'o1', 1);`);
   const fail = await call('POST', '/index', {
     videoId: A, contentHash: 'a3',
-    chunks: [chunk(A, 7, 'Should never become visible kumquat.'), { ...chunk(X, 0, 'collides'), id: `${X}:0` }],
+    chunks: [chunk(A, 6, 'Should never become visible kumquat.'), chunk(A, 7, 'collides')],
   });
   const afterFail = await call('POST', '/search', { query: 'zeppelins gliders kumquat', topK: 10, queryVector: KW });
   const ids = (afterFail.json?.hits ?? []).map((h) => h.chunk.id).sort();
   check('C re-index that fails mid-batch rolls back (old chunks intact, nothing partial)',
-    idxX.status === 200 && fail.status === 500 && ids.join(',') === `${A}:0,${A}:5`,
+    fail.status === 500 && ids.join(',') === `${A}:0,${A}:5`,
     `collision=${fail.status} ${fail.json?.error ?? ''} visible=${ids.join(',')}`);
-  note(`chunk-id prefix collision: video "${X}" can own ids that also satisfy the "${A}:" prefix rule; the other video's re-index then fails with 500 (rolled back). Consider requiring ids of the form <videoId>:<suffix without ':'> or rejecting ':' in videoId.`);
   const hAfterFail = await call('GET', '/health');
-  check('C counts unchanged by failed re-index', hAfterFail.json?.chunkCount === 5, String(hAfterFail.json?.chunkCount)); // A:2 + B:2 + X:1
+  check('C counts unchanged by failed re-index', hAfterFail.json?.chunkCount === 5, String(hAfterFail.json?.chunkCount)); // A:2 + B:2 + O:1
 
   // delete
   const del = await call('DELETE', `/video/${B}`);
@@ -634,6 +740,11 @@ async function main() {
     await scenarioA();
   } catch (err) {
     check('Scenario A ran to completion', false, String(err.message || err).slice(0, 500));
+  }
+  try {
+    await scenarioE();
+  } catch (err) {
+    check('Scenario E ran to completion', false, String(err.message || err).slice(0, 500));
   }
   let persistB = null;
   try {

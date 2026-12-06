@@ -27,8 +27,18 @@ import { maybeApplyDynamicPace } from './playback/pace';
 import { runPlanPlayback } from './playback/plan';
 import { renderInPageStrip } from './hud/strip';
 import { renderTimelineOverlay } from './hud/timeline';
-import { queueJobsById, refreshAllThumbnailQueueButtons, setKbVideoIds } from './hud/thumbnails';
+import { queueJobsById, reattachWatchlistBadges, refreshAllThumbnailQueueButtons, setKbVideoIds } from './hud/thumbnails';
+import {
+  applyWatchlistSettingsChange,
+  clearWatchlistBadges,
+  invalidateWatchlistScores,
+  libraryIdsChanged,
+  snapshotWatchlistSettings,
+} from './hud/watchlist-badge';
 import { ensureTheaterMode, loadVideoContext } from './capture/video-context';
+
+/** Library video ids from the last QUEUE_UPDATED (null until the first one arrives). */
+let lastLibraryIds: Set<string> | null = null;
 
 /** chrome.runtime.onMessage listener (registered by youtube-content.ts). */
 
@@ -170,9 +180,15 @@ export function handleRuntimeMessage(
 
   if (msg.type === 'SETTINGS_UPDATED') {
     const prevMode = getEffectivePaceMode();
+    const prevWatchlist = snapshotWatchlistSettings(settings);
     setSettings(msg.settings);
     const nextMode = getEffectivePaceMode();
     if (!IS_HEADLESS_TAB) {
+      applyWatchlistSettingsChange(prevWatchlist, settings, {
+        clear: clearWatchlistBadges,
+        reattach: reattachWatchlistBadges,
+        invalidate: invalidateWatchlistScores,
+      });
       const video = getVideoElement();
       syncCrispVoice(video, Boolean(settings.crispVoiceEnabled), video?.playbackRate ?? state.playbackRate ?? 1);
       syncSilenceBoostLoop();
@@ -195,7 +211,11 @@ export function handleRuntimeMessage(
       queueJobsById.set(job.videoId, job);
     }
     if (msg.kbVideoIds) {
+      const libraryChanged = libraryIdsChanged(lastLibraryIds, msg.kbVideoIds);
+      lastLibraryIds = new Set(msg.kbVideoIds);
       setKbVideoIds(new Set(msg.kbVideoIds));
+      // "May update what you saved" depends on the Library: a save / delete invalidates the scores.
+      if (libraryChanged && !IS_HEADLESS_TAB) invalidateWatchlistScores();
     }
     if (!IS_HEADLESS_TAB) {
       refreshAllThumbnailQueueButtons();

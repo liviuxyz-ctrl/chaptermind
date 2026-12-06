@@ -52,6 +52,14 @@ let cached = null;
 /** Returns { bin, version } for a wrangler 4.x CLI script. */
 export function resolveWrangler() {
   if (cached) return cached;
+  // Test hook: test-local/deploy-dry-run.mjs points this at a stub script (run with node) so the
+  // scripts' real code paths can be exercised without Cloudflare.
+  const stub = process.env.CHAPTERMIND_WRANGLER_BIN;
+  if (stub) {
+    if (!existsSync(stub)) throw new Error(`CHAPTERMIND_WRANGLER_BIN does not exist: ${stub}`);
+    cached = { bin: resolve(stub), version: 'stub' };
+    return cached;
+  }
   cached = wranglerFromPackageDir(join(RAG_DIR, 'node_modules', 'wrangler')) || findInNpxCache();
   if (!cached) {
     // Populate the npx cache once (read-only command), then look again.

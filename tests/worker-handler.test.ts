@@ -276,12 +276,12 @@ describe.skipIf(!DatabaseSync)('worker fetch handler (in-memory D1 + AI fakes)',
     });
 
     it('rejects too many chunks with 413 and truncates over-long chunk text', async () => {
-      const many = Array.from({ length: LIMITS.maxChunksPerVideo + 1 }, (_, i) => chunk('v1', i, 'hello'));
-      expect((await call(env, '/index', { body: { videoId: 'v1', contentHash: 'h', chunks: many } })).res.status).toBe(413);
-      const long = [chunk('v1', 0, 'x'.repeat(LIMITS.maxChunkTextChars + 1))];
+      const many = Array.from({ length: LIMITS.maxChunksPerVideo + 1 }, (_, i) => chunk('v1_vid', i, 'hello'));
+      expect((await call(env, '/index', { body: { videoId: 'v1_vid', contentHash: 'h', chunks: many } })).res.status).toBe(413);
+      const long = [chunk('v1_vid', 0, 'x'.repeat(LIMITS.maxChunkTextChars + 1))];
       expect(ai.calls).toHaveLength(0);
-      expect((await call(env, '/index', { body: { videoId: 'v1', contentHash: 'h', chunks: long } })).res.status).toBe(200);
-      const stored = db.raw.prepare('SELECT LENGTH(text) AS n FROM chunks WHERE video_id = ?').get('v1')!;
+      expect((await call(env, '/index', { body: { videoId: 'v1_vid', contentHash: 'h', chunks: long } })).res.status).toBe(200);
+      const stored = db.raw.prepare('SELECT LENGTH(text) AS n FROM chunks WHERE video_id = ?').get('v1_vid')!;
       expect(stored.n).toBe(LIMITS.maxChunkTextChars);
     });
 
@@ -289,11 +289,11 @@ describe.skipIf(!DatabaseSync)('worker fetch handler (in-memory D1 + AI fakes)',
       const entries = Array.from({ length: LIMITS.maxEntriesPerPush + 1 }, (_, i) => ({ videoId: `v${i}`, contentHash: 'h', entry: { videoId: `v${i}` } }));
       expect((await call(env, '/sync/push', { body: { entries } })).res.status).toBe(413);
       const bad = await call(env, '/sync/push', {
-        body: { entries: [{ videoId: 'v1', contentHash: 'h', entry: { videoId: 'v1' }, chunks: [{ id: 'a', kind: 'chapter' }] }] },
+        body: { entries: [{ videoId: 'v1_vid', contentHash: 'h', entry: { videoId: 'v1_vid' }, chunks: [{ id: 'a', kind: 'chapter' }] }] },
       });
       expect(bad.res.status).toBe(200);
       expect(bad.json.notIndexed).toHaveLength(1);
-      expect(bad.json.notIndexed[0].videoId).toBe('v1');
+      expect(bad.json.notIndexed[0].videoId).toBe('v1_vid');
       expect(bad.json.notIndexed[0].error).toContain('entries[0]');
       expect(bad.json.indexedCount).toBe(0);
       expect(db.raw.prepare('SELECT COUNT(*) AS n FROM kb_entries').get()!.n).toBe(1);
@@ -303,7 +303,7 @@ describe.skipIf(!DatabaseSync)('worker fetch handler (in-memory D1 + AI fakes)',
 
     it('rejects a client-chosen embedding model and never calls it', async () => {
       const r = await call(env, '/index', {
-        body: { videoId: 'v1', contentHash: 'h', embeddingModel: '@cf/meta/llama-3-8b-instruct', chunks: [chunk('v1', 0, 'hello')] },
+        body: { videoId: 'v1_vid', contentHash: 'h', embeddingModel: '@cf/meta/llama-3-8b-instruct', chunks: [chunk('v1_vid', 0, 'hello')] },
       });
       expect(r.res.status).toBe(400);
       expect(ai.calls).toHaveLength(0);
@@ -352,14 +352,14 @@ describe.skipIf(!DatabaseSync)('worker fetch handler (in-memory D1 + AI fakes)',
 
     it('rejects pre-computed vectors of the wrong dimension (400)', async () => {
       const b64 = btoa(String.fromCharCode(...new Array(384).fill(1)));
-      const r = await call(env, '/index', { body: { videoId: 'v1', contentHash: 'h', chunks: [chunk('v1', 0, 'hello', { vecInt8B64: b64 })] } });
+      const r = await call(env, '/index', { body: { videoId: 'v1_vid', contentHash: 'h', chunks: [chunk('v1_vid', 0, 'hello', { vecInt8B64: b64 })] } });
       expect(r.res.status).toBe(400);
       expect(r.json.error).toContain('384');
     });
 
     it('fails with 502 when Workers AI returns the wrong dimension, without writing', async () => {
       ai.dims = 384;
-      const r = await call(env, '/index', { body: { videoId: 'v1', contentHash: 'h', chunks: [chunk('v1', 0, 'hello')] } });
+      const r = await call(env, '/index', { body: { videoId: 'v1_vid', contentHash: 'h', chunks: [chunk('v1_vid', 0, 'hello')] } });
       expect(r.res.status).toBe(502);
       expect(db.raw.prepare('SELECT COUNT(*) AS n FROM chunks').get()!.n).toBe(0);
     });
@@ -381,7 +381,7 @@ describe.skipIf(!DatabaseSync)('worker fetch handler (in-memory D1 + AI fakes)',
 
   describe('retrieval behaviour', () => {
     it('embeds queries with the bge prefix and passages without it (R-14)', async () => {
-      await indexVideo(env, 'v1', [chunk('v1', 0, 'rust borrow checker')]);
+      await indexVideo(env, 'v1_vid', [chunk('v1_vid', 0, 'rust borrow checker')]);
       await call(env, '/search', { body: { query: 'rust ownership' } });
       const indexCall = ai.calls[0]!;
       const searchCall = ai.calls[1]!;
@@ -391,12 +391,12 @@ describe.skipIf(!DatabaseSync)('worker fetch handler (in-memory D1 + AI fakes)',
     });
 
     it('returns no hits for an unrelated query instead of padding with dense noise (R-11)', async () => {
-      await indexVideo(env, 'v1', [chunk('v1', 0, 'rust borrow checker lifetimes'), chunk('v1', 1, 'tokio async runtime')]);
+      await indexVideo(env, 'v1_vid', [chunk('v1_vid', 0, 'rust borrow checker lifetimes'), chunk('v1_vid', 1, 'tokio async runtime')]);
       const off = await call(env, '/search', { body: { query: 'sourdough bread hydration' } });
       expect(off.res.status).toBe(200);
       expect(off.json.hits).toEqual([]);
       const on = await call(env, '/search', { body: { query: 'rust lifetimes' } });
-      expect(on.json.hits[0].chunk.id).toBe('v1:tx:0');
+      expect(on.json.hits[0].chunk.id).toBe('v1_vid:tx:0');
       expect(on.json.hits[0].similarity).toBeGreaterThan(0.4);
     });
 
@@ -419,20 +419,20 @@ describe.skipIf(!DatabaseSync)('worker fetch handler (in-memory D1 + AI fakes)',
     });
 
     it('applies tag and entity filters to both branches', async () => {
-      await indexVideo(env, 'a', [chunk('a', 0, 'vector database benchmarks', { tags: ['Databases'], entityTypes: ['tool'] })]);
-      await indexVideo(env, 'b', [chunk('b', 0, 'vector database benchmarks', { tags: ['ml'], entityTypes: ['model'] })]);
+      await indexVideo(env, 'a_vid', [chunk('a_vid', 0, 'vector database benchmarks', { tags: ['Databases'], entityTypes: ['tool'] })]);
+      await indexVideo(env, 'b_vid', [chunk('b_vid', 0, 'vector database benchmarks', { tags: ['ml'], entityTypes: ['model'] })]);
       const byTag = await call(env, '/search', { body: { query: 'vector database', filters: { tag: 'databases' } } });
-      expect(byTag.json.hits.map((h: any) => h.chunk.videoId)).toEqual(['a']);
+      expect(byTag.json.hits.map((h: any) => h.chunk.videoId)).toEqual(['a_vid']);
       const byEntity = await call(env, '/search', { body: { query: 'vector database', filters: { entityType: 'model' } } });
-      expect(byEntity.json.hits.map((h: any) => h.chunk.videoId)).toEqual(['b']);
+      expect(byEntity.json.hits.map((h: any) => h.chunk.videoId)).toEqual(['b_vid']);
       const uncategorized = await call(env, '/search', { body: { query: 'vector database', filters: { category: 'uncategorized' } } });
       expect(uncategorized.json.hits).toHaveLength(2);
     });
 
     it('matches dotted versions and survives FTS operator input (R-13)', async () => {
-      await indexVideo(env, 'glm', [chunk('glm', 0, 'GLM 5.4 release notes and benchmarks')]);
+      await indexVideo(env, 'glm_vid', [chunk('glm_vid', 0, 'GLM 5.4 release notes and benchmarks')]);
       const r = await call(env, '/search', { body: { query: 'GLM 5.4' } });
-      expect(r.json.hits[0].chunk.id).toBe('glm:tx:0');
+      expect(r.json.hits[0].chunk.id).toBe('glm_vid:tx:0');
       expect(r.json.hits[0].keywordRank).toBe(1);
       const weird = await call(env, '/search', { body: { query: 'NEAR( "glm" * ^ : OR AND' } });
       expect(weird.res.status).toBe(200);
@@ -473,7 +473,7 @@ describe.skipIf(!DatabaseSync)('worker fetch handler (in-memory D1 + AI fakes)',
     });
 
     it('runs query embedding, vector load and FTS concurrently (R-16)', async () => {
-      await indexVideo(env, 'v1', [chunk('v1', 0, 'rust borrow checker')]);
+      await indexVideo(env, 'v1_vid', [chunk('v1_vid', 0, 'rust borrow checker')]);
       ai.timeline = [];
       ai.delayMs = 30;
       db.onAll = (sql) => {
@@ -572,15 +572,15 @@ describe.skipIf(!DatabaseSync)('worker fetch handler (in-memory D1 + AI fakes)',
     });
 
     it('sync push indexes chunks and deletes trashed videos', async () => {
-      const chunks = [chunk('s1', 0, 'zig comptime generics')];
+      const chunks = [chunk('s1_vid', 0, 'zig comptime generics')];
       const push = await call(env, '/sync/push', {
-        body: { entries: [{ videoId: 's1', contentHash: 'h1', entry: { videoId: 's1', title: 'Zig' }, chunks }], backupToGithub: false },
+        body: { entries: [{ videoId: 's1_vid', contentHash: 'h1', entry: { videoId: 's1_vid', title: 'Zig' }, chunks }], backupToGithub: false },
       });
       expect(push.res.status).toBe(200);
       expect(push.json).toMatchObject({ ok: true, syncedCount: 1, indexedCount: 1 });
       expect((await call(env, '/search', { body: { query: 'zig comptime' } })).json.hits).toHaveLength(1);
       await call(env, '/sync/push', {
-        body: { entries: [{ videoId: 's1', contentHash: 'h2', entry: { videoId: 's1', trashedAt: 5 } }] },
+        body: { entries: [{ videoId: 's1_vid', contentHash: 'h2', entry: { videoId: 's1_vid', trashedAt: 5 } }] },
       });
       expect((await call(env, '/search', { body: { query: 'zig comptime' } })).json.hits).toHaveLength(0);
     });
@@ -645,18 +645,18 @@ describe.skipIf(!DatabaseSync)('worker fetch handler (in-memory D1 + AI fakes)',
 
   describe('FTS kept in step with chunks by triggers (R-20)', () => {
     it('re-index, delete and even raw SQL deletes leave no orphan FTS rows', async () => {
-      await indexVideo(env, 'f1', [chunk('f1', 0, 'alpha beta', { tags: ['Tagone'] }), chunk('f1', 1, 'gamma delta')]);
-      await indexVideo(env, 'f2', [chunk('f2', 0, 'alpha omega')]);
-      expect(ftsHits('alpha')).toEqual(['f1:tx:0', 'f2:tx:0']);
-      expect(ftsHits('tagone')).toEqual(['f1:tx:0']);
+      await indexVideo(env, 'f1_vid', [chunk('f1_vid', 0, 'alpha beta', { tags: ['Tagone'] }), chunk('f1_vid', 1, 'gamma delta')]);
+      await indexVideo(env, 'f2_vid', [chunk('f2_vid', 0, 'alpha omega')]);
+      expect(ftsHits('alpha')).toEqual(['f1_vid:tx:0', 'f2_vid:tx:0']);
+      expect(ftsHits('tagone')).toEqual(['f1_vid:tx:0']);
       // Re-index f1 with different text: old terms disappear from FTS.
-      await indexVideo(env, 'f1', [chunk('f1', 0, 'epsilon')], { contentHash: 'h-f1-v2' });
-      expect(ftsHits('alpha')).toEqual(['f2:tx:0']);
+      await indexVideo(env, 'f1_vid', [chunk('f1_vid', 0, 'epsilon')], { contentHash: 'h-f1-v2' });
+      expect(ftsHits('alpha')).toEqual(['f2_vid:tx:0']);
       expect(ftsHits('gamma')).toEqual([]);
       expect(ftsHits('tagone')).toEqual([]);
-      expect(ftsHits('epsilon')).toEqual(['f1:tx:0']);
+      expect(ftsHits('epsilon')).toEqual(['f1_vid:tx:0']);
       // A delete that bypasses the Worker entirely still removes the FTS row.
-      db.raw.exec(`DELETE FROM chunks WHERE video_id = 'f2'`);
+      db.raw.exec(`DELETE FROM chunks WHERE video_id = 'f2_vid'`);
       expect(ftsHits('alpha')).toEqual([]);
       expect(ftsHits('omega')).toEqual([]);
       db.raw.exec(`INSERT INTO chunks_fts (chunks_fts, rank) VALUES ('integrity-check', 0)`);
@@ -671,102 +671,102 @@ describe.skipIf(!DatabaseSync)('worker fetch handler (in-memory D1 + AI fakes)',
 
     it('writes a large video in a single db.batch', async () => {
       db.batchCalls = 0;
-      await indexVideo(env, 'big', many('big', 120, 'kotlin'));
+      await indexVideo(env, 'big_vid', many('big_vid', 120, 'kotlin'));
       expect(db.batchCalls).toBe(1);
-      expect(count(`SELECT COUNT(*) AS n FROM chunks WHERE video_id = 'big'`)).toBe(120);
+      expect(count(`SELECT COUNT(*) AS n FROM chunks WHERE video_id = 'big_vid'`)).toBe(120);
     });
 
     it('keeps the previous chunks, FTS rows and video_meta when an insert fails mid-way', async () => {
-      await indexVideo(env, 'big', many('big', 120, 'kotlin'), { contentHash: 'h-v1' });
+      await indexVideo(env, 'big_vid', many('big_vid', 120, 'kotlin'), { contentHash: 'h-v1' });
       // Fail on the 100th insert of the re-index (beyond the old 80-statement batch boundary).
-      db.failOn = (sql, params) => sql.includes('INSERT INTO chunks') && params[0] === 'big:tx:99';
-      const r = await call(env, '/index', { body: { videoId: 'big', contentHash: 'h-v2', chunks: many('big', 120, 'scala') } });
+      db.failOn = (sql, params) => sql.includes('INSERT INTO chunks') && params[0] === 'big_vid:tx:99';
+      const r = await call(env, '/index', { body: { videoId: 'big_vid', contentHash: 'h-v2', chunks: many('big_vid', 120, 'scala') } });
       expect(r.res.status).toBe(500);
       db.failOn = undefined;
-      expect(count(`SELECT COUNT(*) AS n FROM chunks WHERE video_id = 'big'`)).toBe(120);
-      expect(count(`SELECT COUNT(*) AS n FROM chunks WHERE video_id = 'big' AND text LIKE 'kotlin%'`)).toBe(120);
+      expect(count(`SELECT COUNT(*) AS n FROM chunks WHERE video_id = 'big_vid'`)).toBe(120);
+      expect(count(`SELECT COUNT(*) AS n FROM chunks WHERE video_id = 'big_vid' AND text LIKE 'kotlin%'`)).toBe(120);
       expect(ftsHits('kotlin')).toHaveLength(120);
       expect(ftsHits('scala')).toEqual([]);
-      expect(db.raw.prepare(`SELECT content_hash FROM video_meta WHERE video_id = 'big'`).get()!.content_hash).toBe('h-v1');
+      expect(db.raw.prepare(`SELECT content_hash FROM video_meta WHERE video_id = 'big_vid'`).get()!.content_hash).toBe('h-v1');
       // The failed attempt did not record the new hash, so a retry re-indexes.
-      const retry = await call(env, '/index', { body: { videoId: 'big', contentHash: 'h-v2', chunks: many('big', 120, 'scala') } });
+      const retry = await call(env, '/index', { body: { videoId: 'big_vid', contentHash: 'h-v2', chunks: many('big_vid', 120, 'scala') } });
       expect(retry.json.skipped).toBe(false);
       expect(ftsHits('scala')).toHaveLength(120);
     });
 
     it('rejects chunk ids outside the video namespace before anything is written', async () => {
-      await indexVideo(env, 'vid1', [chunk('vid1', 0, 'first')]);
-      const r = await call(env, '/index', { body: { videoId: 'vid2', contentHash: 'h', chunks: [chunk('vid1', 0, 'hijack')] } });
+      await indexVideo(env, 'vid1_vid', [chunk('vid1_vid', 0, 'first')]);
+      const r = await call(env, '/index', { body: { videoId: 'vid2_vid', contentHash: 'h', chunks: [chunk('vid1_vid', 0, 'hijack')] } });
       expect(r.res.status).toBe(400);
-      expect(db.raw.prepare(`SELECT text FROM chunks WHERE id = 'vid1:tx:0'`).get()!.text).toBe('first');
+      expect(db.raw.prepare(`SELECT text FROM chunks WHERE id = 'vid1_vid:tx:0'`).get()!.text).toBe('first');
     });
   });
 
   describe('per-chunk vector reuse (R-10)', () => {
     it('calls Workers AI only for chunks whose embed text changed', async () => {
-      await indexVideo(env, 'r1', [chunk('r1', 0, 'one fish'), chunk('r1', 1, 'two fish'), chunk('r1', 2, 'red fish')], { contentHash: 'v1' });
+      await indexVideo(env, 'r1_vid', [chunk('r1_vid', 0, 'one fish'), chunk('r1_vid', 1, 'two fish'), chunk('r1_vid', 2, 'red fish')], { contentHash: 'v1' });
       expect(embeddedTexts()).toHaveLength(3);
-      const before = db.raw.prepare(`SELECT vec_int8 FROM chunks WHERE id = 'r1:tx:0'`).get()!.vec_int8;
+      const before = db.raw.prepare(`SELECT vec_int8 FROM chunks WHERE id = 'r1_vid:tx:0'`).get()!.vec_int8;
       ai.calls = [];
       const r = await indexVideo(
         env,
-        'r1',
-        [chunk('r1', 0, 'one fish'), chunk('r1', 1, 'two fish CHANGED'), chunk('r1', 2, 'red fish'), chunk('r1', 3, 'blue fish')],
+        'r1_vid',
+        [chunk('r1_vid', 0, 'one fish'), chunk('r1_vid', 1, 'two fish CHANGED'), chunk('r1_vid', 2, 'red fish'), chunk('r1_vid', 3, 'blue fish')],
         { contentHash: 'v2' }
       );
       expect(r.json).toMatchObject({ skipped: false, chunkCount: 4 });
       expect(embeddedTexts().sort()).toEqual(['blue fish', 'two fish CHANGED']);
-      expect(db.raw.prepare(`SELECT vec_int8 FROM chunks WHERE id = 'r1:tx:0'`).get()!.vec_int8).toEqual(before);
+      expect(db.raw.prepare(`SELECT vec_int8 FROM chunks WHERE id = 'r1_vid:tx:0'`).get()!.vec_int8).toEqual(before);
       // Reused vectors are still searchable.
       const hit = await call(env, '/search', { body: { query: 'red fish' } });
-      expect(hit.json.hits.map((h: any) => h.chunk.id)).toContain('r1:tx:2');
+      expect(hit.json.hits.map((h: any) => h.chunk.id)).toContain('r1_vid:tx:2');
     });
 
     it('a metadata-only change (same embedText) re-embeds nothing but updates columns and FTS', async () => {
       const base = { embedText: 'stable embed text about compilers' };
-      await indexVideo(env, 'r2', [chunk('r2', 0, 'compilers', { ...base, tags: ['oldtag'], category: 'Tech' })], { contentHash: 'v1' });
+      await indexVideo(env, 'r2_vid', [chunk('r2_vid', 0, 'compilers', { ...base, tags: ['oldtag'], category: 'Tech' })], { contentHash: 'v1' });
       ai.calls = [];
-      await indexVideo(env, 'r2', [chunk('r2', 0, 'compilers', { ...base, tags: ['newtag'], category: 'Science' })], { contentHash: 'v2' });
+      await indexVideo(env, 'r2_vid', [chunk('r2_vid', 0, 'compilers', { ...base, tags: ['newtag'], category: 'Science' })], { contentHash: 'v2' });
       expect(ai.calls).toHaveLength(0);
-      const row = db.raw.prepare(`SELECT tags_json, category FROM chunks WHERE id = 'r2:tx:0'`).get()!;
+      const row = db.raw.prepare(`SELECT tags_json, category FROM chunks WHERE id = 'r2_vid:tx:0'`).get()!;
       expect(row).toMatchObject({ tags_json: '["newtag"]', category: 'Science' });
-      expect(ftsHits('newtag')).toEqual(['r2:tx:0']);
+      expect(ftsHits('newtag')).toEqual(['r2_vid:tx:0']);
       expect(ftsHits('oldtag')).toEqual([]);
     });
 
     it('embeds identical inputs once and never reuses client-supplied vectors', async () => {
-      await indexVideo(env, 'r3', [chunk('r3', 0, 'same words'), chunk('r3', 1, 'same words')], { contentHash: 'v1' });
+      await indexVideo(env, 'r3_vid', [chunk('r3_vid', 0, 'same words'), chunk('r3_vid', 1, 'same words')], { contentHash: 'v1' });
       expect(embeddedTexts()).toEqual(['same words']);
       const b64 = btoa(String.fromCharCode(...new Array(DIMS).fill(3)));
-      await indexVideo(env, 'r4', [chunk('r4', 0, 'client vector', { vecInt8B64: b64 })], { contentHash: 'v1' });
-      expect(db.raw.prepare(`SELECT embed_key FROM chunks WHERE id = 'r4:tx:0'`).get()!.embed_key).toBeNull();
+      await indexVideo(env, 'r4_vid', [chunk('r4_vid', 0, 'client vector', { vecInt8B64: b64 })], { contentHash: 'v1' });
+      expect(db.raw.prepare(`SELECT embed_key FROM chunks WHERE id = 'r4_vid:tx:0'`).get()!.embed_key).toBeNull();
       ai.calls = [];
-      await indexVideo(env, 'r4', [chunk('r4', 0, 'client vector')], { contentHash: 'v2' });
+      await indexVideo(env, 'r4_vid', [chunk('r4_vid', 0, 'client vector')], { contentHash: 'v2' });
       expect(embeddedTexts()).toEqual(['client vector']);
     });
 
     it('does not reuse a vector stored for a different model', async () => {
-      await indexVideo(env, 'r5', [chunk('r5', 0, 'model switch')], { contentHash: 'v1' });
+      await indexVideo(env, 'r5_vid', [chunk('r5_vid', 0, 'model switch')], { contentHash: 'v1' });
       ai.calls = [];
       ai.dims = 384;
       const small = { ...env, EMBEDDING_MODEL: '@cf/baai/bge-small-en-v1.5' };
-      const r = await call(small, '/index', { body: { videoId: 'r5', contentHash: 'v1', chunks: [chunk('r5', 0, 'model switch')] } });
+      const r = await call(small, '/index', { body: { videoId: 'r5_vid', contentHash: 'v1', chunks: [chunk('r5_vid', 0, 'model switch')] } });
       expect(r.json.skipped).toBe(false);
       expect(ai.calls).toHaveLength(1);
       expect(ai.calls[0]!.model).toBe('@cf/baai/bge-small-en-v1.5');
-      expect(db.raw.prepare(`SELECT dims FROM chunks WHERE id = 'r5:tx:0'`).get()!.dims).toBe(384);
+      expect(db.raw.prepare(`SELECT dims FROM chunks WHERE id = 'r5_vid:tx:0'`).get()!.dims).toBe(384);
     });
   });
 
   describe('routes', () => {
     it('/health reports counts, synced videos (excluding trashed), stale dims and backup config', async () => {
-      await indexVideo(env, 'h1', [chunk('h1', 0, 'a b'), chunk('h1', 1, 'c d')]);
-      await indexVideo(env, 'h2', [chunk('h2', 0, 'e f')]);
+      await indexVideo(env, 'h1_vid', [chunk('h1_vid', 0, 'a b'), chunk('h1_vid', 1, 'c d')]);
+      await indexVideo(env, 'h2_vid', [chunk('h2_vid', 0, 'e f')]);
       await call(env, '/sync/push', {
         body: {
           entries: [
-            { videoId: 'k1', contentHash: 'x', entry: { videoId: 'k1' } },
-            { videoId: 'k2', contentHash: 'x', entry: { videoId: 'k2', trashedAt: 9 } },
+            { videoId: 'k1_vid', contentHash: 'x', entry: { videoId: 'k1_vid' } },
+            { videoId: 'k2_vid', contentHash: 'x', entry: { videoId: 'k2_vid', trashedAt: 9 } },
           ],
           backupToGithub: false,
         },
@@ -786,14 +786,14 @@ describe.skipIf(!DatabaseSync)('worker fetch handler (in-memory D1 + AI fakes)',
     });
 
     it('/index is idempotent by contentHash: no AI call and no writes on a repeat', async () => {
-      const chunks = [chunk('i1', 0, 'idempotent text')];
-      const first = await indexVideo(env, 'i1', chunks);
+      const chunks = [chunk('i1_vid', 0, 'idempotent text')];
+      const first = await indexVideo(env, 'i1_vid', chunks);
       expect(first.json).toMatchObject({ ok: true, skipped: false, chunkCount: 1, embeddingModel: '@cf/baai/bge-base-en-v1.5' });
       ai.calls = [];
       db.sqlLog = [];
       db.batchCalls = 0;
-      const again = await indexVideo(env, 'i1', chunks);
-      expect(again.json).toEqual({ ok: true, skipped: true, videoId: 'i1', chunkCount: 1 });
+      const again = await indexVideo(env, 'i1_vid', chunks);
+      expect(again.json).toEqual({ ok: true, skipped: true, videoId: 'i1_vid', chunkCount: 1 });
       expect(ai.calls).toHaveLength(0);
       expect(db.batchCalls).toBe(0);
       expect(db.sqlLog.every((s) => s.trimStart().startsWith('SELECT'))).toBe(true);
@@ -817,12 +817,40 @@ describe.skipIf(!DatabaseSync)('worker fetch handler (in-memory D1 + AI fakes)',
       expect(db.sqlLog).toEqual([]);
     });
 
+    it('one videoId rule (VIDEO_ID_RE) for /index, /sync/push and DELETE: what can be indexed can be deleted', async () => {
+      for (const bad of ['../x', 'a.b.c.d', 'has space', 'abc', 'x'.repeat(33), 'vid:colon', 'a/b/c/d']) {
+        const r = await call(env, '/index', { body: { videoId: bad, contentHash: 'h', chunks: [chunk(bad, 0, 'nope')] } });
+        expect(r.res.status, bad).toBe(400);
+        expect(r.json.error).toContain('videoId must be 4-32 characters');
+      }
+      expect(count('SELECT COUNT(*) AS n FROM chunks')).toBe(0);
+      // sync/push: the bad entry is reported in `rejected`, the good one in the same batch goes through.
+      const push = await call(env, '/sync/push', {
+        body: {
+          entries: [
+            { videoId: '../x', contentHash: 'h', entry: { videoId: '../x' }, chunks: [chunk('../x', 0, 'bad')] },
+            { videoId: 'okay_vid', contentHash: 'h', entry: { videoId: 'okay_vid' }, chunks: [chunk('okay_vid', 0, 'good')] },
+          ],
+          backupToGithub: false,
+        },
+      });
+      expect(push.res.status).toBe(200);
+      expect(push.json).toMatchObject({ syncedCount: 1, indexedCount: 1 });
+      expect(push.json.rejected).toEqual([{ videoId: '../x', error: expect.stringContaining('entries[0]: videoId must be') }]);
+      expect(push.json.notIndexed).toBeUndefined();
+      expect(count(`SELECT COUNT(*) AS n FROM kb_entries WHERE video_id = '../x'`)).toBe(0);
+      expect(count(`SELECT COUNT(*) AS n FROM kb_entries`)).toBe(1);
+      // Every accepted id is deletable through the same rule.
+      expect((await call(env, '/video/okay_vid', { method: 'DELETE' })).res.status).toBe(200);
+      expect(count(`SELECT COUNT(*) AS n FROM chunks WHERE video_id = 'okay_vid'`)).toBe(0);
+    });
+
     describe('/sync/pull', () => {
       async function seed(n: number, updatedAt: (i: number) => number) {
         const entries = Array.from({ length: n }, (_, i) => ({
-          videoId: `p${String(i).padStart(2, '0')}`,
+          videoId: `page${String(i).padStart(2, '0')}`,
           contentHash: `h${i}`,
-          entry: { videoId: `p${String(i).padStart(2, '0')}`, updatedAt: updatedAt(i) },
+          entry: { videoId: `page${String(i).padStart(2, '0')}`, updatedAt: updatedAt(i) },
         }));
         for (let i = 0; i < entries.length; i += LIMITS.maxEntriesPerPush) {
           const r = await call(env, '/sync/push', {
@@ -835,12 +863,12 @@ describe.skipIf(!DatabaseSync)('worker fetch handler (in-memory D1 + AI fakes)',
       it('legacy mode returns everything newest-first, honours since, and adds no paging fields', async () => {
         await seed(5, (i) => 1000 + i);
         const all = await call(env, '/sync/pull');
-        expect(all.json.entries.map((e: any) => e.videoId)).toEqual(['p04', 'p03', 'p02', 'p01', 'p00']);
+        expect(all.json.entries.map((e: any) => e.videoId)).toEqual(['page04', 'page03', 'page02', 'page01', 'page00']);
         expect(all.json.profile).toEqual({ topicsCare: ['rust'] });
         expect(typeof all.json.serverTime).toBe('number');
         expect(all.json).not.toHaveProperty('nextCursor');
         const since = await call(env, '/sync/pull?since=1002');
-        expect(since.json.entries.map((e: any) => e.videoId)).toEqual(['p04', 'p03']);
+        expect(since.json.entries.map((e: any) => e.videoId)).toEqual(['page04', 'page03']);
       });
 
       it('paged mode walks every entry exactly once, including ties on updated_at', async () => {
@@ -862,33 +890,33 @@ describe.skipIf(!DatabaseSync)('worker fetch handler (in-memory D1 + AI fakes)',
         expect(new Set(seen).size).toBe(30);
         // since + limit combine; the last page reports nextCursor null.
         const later = await call(env, '/sync/pull?since=5005&limit=100');
-        expect(later.json.entries.map((e: any) => e.videoId)).toEqual(['p24', 'p25', 'p26', 'p27', 'p28', 'p29']);
+        expect(later.json.entries.map((e: any) => e.videoId)).toEqual(['page24', 'page25', 'page26', 'page27', 'page28', 'page29']);
         expect(later.json.nextCursor).toBeNull();
         expect((await call(env, '/sync/pull?cursor=garbage')).res.status).toBe(400);
       });
     });
 
     it('trashing an entry removes its chunks and does not re-index it; restoring re-indexes', async () => {
-      const chunks = [chunk('t1', 0, 'haskell monads explained')];
+      const chunks = [chunk('t1_vid', 0, 'haskell monads explained')];
       await call(env, '/sync/push', {
-        body: { entries: [{ videoId: 't1', contentHash: 'h1', entry: { videoId: 't1' }, chunks }], backupToGithub: false },
+        body: { entries: [{ videoId: 't1_vid', contentHash: 'h1', entry: { videoId: 't1_vid' }, chunks }], backupToGithub: false },
       });
-      expect(count(`SELECT COUNT(*) AS n FROM chunks WHERE video_id = 't1'`)).toBe(1);
+      expect(count(`SELECT COUNT(*) AS n FROM chunks WHERE video_id = 't1_vid'`)).toBe(1);
       ai.calls = [];
       const trash = await call(env, '/sync/push', {
-        body: { entries: [{ videoId: 't1', contentHash: 'h2', entry: { videoId: 't1', trashedAt: 7 }, chunks }], backupToGithub: false },
+        body: { entries: [{ videoId: 't1_vid', contentHash: 'h2', entry: { videoId: 't1_vid', trashedAt: 7 }, chunks }], backupToGithub: false },
       });
       expect(trash.json).toMatchObject({ syncedCount: 1, indexedCount: 0 });
       expect(ai.calls).toHaveLength(0);
-      expect(count(`SELECT COUNT(*) AS n FROM chunks WHERE video_id = 't1'`)).toBe(0);
-      expect(count(`SELECT COUNT(*) AS n FROM video_meta WHERE video_id = 't1'`)).toBe(0);
+      expect(count(`SELECT COUNT(*) AS n FROM chunks WHERE video_id = 't1_vid'`)).toBe(0);
+      expect(count(`SELECT COUNT(*) AS n FROM video_meta WHERE video_id = 't1_vid'`)).toBe(0);
       expect(ftsHits('haskell')).toEqual([]);
-      expect(db.raw.prepare(`SELECT trashed_at FROM kb_entries WHERE video_id = 't1'`).get()!.trashed_at).toBe(7);
+      expect(db.raw.prepare(`SELECT trashed_at FROM kb_entries WHERE video_id = 't1_vid'`).get()!.trashed_at).toBe(7);
       const restore = await call(env, '/sync/push', {
-        body: { entries: [{ videoId: 't1', contentHash: 'h3', entry: { videoId: 't1' }, chunks }], backupToGithub: false },
+        body: { entries: [{ videoId: 't1_vid', contentHash: 'h3', entry: { videoId: 't1_vid' }, chunks }], backupToGithub: false },
       });
       expect(restore.json).toMatchObject({ syncedCount: 1, indexedCount: 1 });
-      expect(ftsHits('haskell')).toEqual(['t1:tx:0']);
+      expect(ftsHits('haskell')).toEqual(['t1_vid:tx:0']);
     });
   });
 
@@ -896,8 +924,8 @@ describe.skipIf(!DatabaseSync)('worker fetch handler (in-memory D1 + AI fakes)',
     const routes: Array<[string, Parameters<typeof req>[1]]> = [
       ['/health', { method: 'GET' }],
       ['/sync/pull', { method: 'GET' }],
-      ['/sync/push', { body: { entries: [{ videoId: 'a1', contentHash: 'h', entry: { videoId: 'a1' } }] } }],
-      ['/index', { body: { videoId: 'a1', contentHash: 'h', chunks: [chunk('a1', 0, 'x')] } }],
+      ['/sync/push', { body: { entries: [{ videoId: 'a1_vid', contentHash: 'h', entry: { videoId: 'a1_vid' } }] } }],
+      ['/index', { body: { videoId: 'a1_vid', contentHash: 'h', chunks: [chunk('a1_vid', 0, 'x')] } }],
       ['/search', { body: { query: 'x' } }],
       ['/video/abcd', { method: 'DELETE' }],
       ['/nope', { method: 'GET' }],
@@ -974,8 +1002,8 @@ describe.skipIf(!DatabaseSync)('worker fetch handler (in-memory D1 + AI fakes)',
     it('commits changed entries, notes and index.json in one tree and moves the branch', async () => {
       const json = await push({
         entries: [
-          { videoId: 'g1', contentHash: 'h1', entry: { videoId: 'g1', title: 'Rust & Go!', tags: ['x'] }, chunks: [chunk('g1', 0, 'rust')] },
-          { videoId: 'g2', contentHash: 'h1', entry: { videoId: 'g2', title: 'Old', trashedAt: 42 } },
+          { videoId: 'g1_vid', contentHash: 'h1', entry: { videoId: 'g1_vid', title: 'Rust & Go!', tags: ['x'] }, chunks: [chunk('g1_vid', 0, 'rust')] },
+          { videoId: 'g2_vid', contentHash: 'h1', entry: { videoId: 'g2_vid', title: 'Old', trashedAt: 42 } },
         ],
         profile: { topicsCare: ['rust'] },
       });
@@ -991,18 +1019,33 @@ describe.skipIf(!DatabaseSync)('worker fetch handler (in-memory D1 + AI fakes)',
       const tree = recorded[2]!.body;
       expect(tree.base_tree).toBe('bbbbbbbb');
       const paths = tree.tree.map((t: any) => t.path).sort();
-      expect(paths).toEqual(['knowledge-base/index.json', 'knowledge-base/notes/g1-rust-go.md', 'knowledge-base/videos/g1.json']);
+      expect(paths).toEqual(['knowledge-base/index.json', 'knowledge-base/notes/g1_vid-rust-go.md', 'knowledge-base/videos/g1_vid.json']);
       const index = JSON.parse(tree.tree.find((t: any) => t.path.endsWith('index.json')).content);
-      expect(index.trashedVideos).toEqual([{ videoId: 'g2', trashedAt: 42 }]);
-      expect(index.videos.map((v: any) => v.videoId)).toEqual(['g1']);
+      expect(index.trashedVideos).toEqual([{ videoId: 'g2_vid', trashedAt: 42 }]);
+      expect(index.videos.map((v: any) => v.videoId)).toEqual(['g1_vid']);
       expect(index.topicsCare).toEqual(['rust']);
       expect(recorded[3]!.body).toMatchObject({ tree: 'cccccccc', parents: ['aaaaaaaa'] });
       expect(recorded[4]!.body).toEqual({ sha: 'dddddddd' });
       expect(errorSpy).not.toHaveBeenCalled();
     });
 
+    it('never lets a bad videoId reach GitHub paths; front matter uses the validated id', async () => {
+      await push({
+        entries: [
+          { videoId: '../escape', contentHash: 'h1', entry: { videoId: '../escape', title: 'x' } },
+          { videoId: 'good_vid', contentHash: 'h1', entry: { videoId: 'evil"\nid: x', title: 'Good' } },
+        ],
+      });
+      const tree = recorded.find((r) => r.url.endsWith('/git/trees'))!.body;
+      const paths: string[] = tree.tree.map((t: any) => t.path);
+      expect(paths.some((p) => p.includes('..') || p.includes('escape'))).toBe(false);
+      const note = tree.tree.find((t: any) => t.path.includes('/notes/')).content as string;
+      expect(note).toContain('video_id: "good_vid"');
+      expect(note).not.toContain('evil');
+    });
+
     it('does not queue a backup when opted out or when nothing changed', async () => {
-      const entries = [{ videoId: 'g1', contentHash: 'h1', entry: { videoId: 'g1' } }];
+      const entries = [{ videoId: 'g1_vid', contentHash: 'h1', entry: { videoId: 'g1_vid' } }];
       expect((await push({ entries, backupToGithub: false })).githubBackupQueued).toBe(false);
       expect(recorded).toHaveLength(0);
       expect((await push({ entries })).githubBackupQueued).toBe(false); // same hash: unchanged
@@ -1013,7 +1056,7 @@ describe.skipIf(!DatabaseSync)('worker fetch handler (in-memory D1 + AI fakes)',
       'logs a failed backup step (%s) instead of swallowing it (R-18)',
       async (step) => {
         failStep = step;
-        const json = await push({ entries: [{ videoId: 'g9', contentHash: 'h1', entry: { videoId: 'g9', title: 'T' } }] });
+        const json = await push({ entries: [{ videoId: 'g9_vid', contentHash: 'h1', entry: { videoId: 'g9_vid', title: 'T' } }] });
         expect(json.ok).toBe(true); // the sync itself succeeded
         const logged = errorSpy.mock.calls.map((c: unknown[]) => c.map(String).join(' ')).join('\n');
         expect(logged).toContain('GitHub backup failed');

@@ -117,14 +117,21 @@ export function scanThumbnailQueueButtons() {
   const cards = document.querySelectorAll<HTMLElement>(cardSelector);
 
   for (const card of cards) {
-    if (card.querySelector('.cm-thumb-queue-btn')) continue;
+    const link = card.querySelector<HTMLAnchorElement>('a[href*="/watch"], a[href*="/shorts/"]');
+    const vid = link ? extractYouTubeVideoId(link.href) : null;
+
+    const existing = card.querySelector<HTMLButtonElement>('.cm-thumb-queue-btn');
+    if (existing) {
+      // YouTube recycles card elements (feed refresh, infinite scroll): the same node can now show
+      // another video. A slot built for the previous one would queue the wrong video and keep its
+      // badge, so it is dropped and rebuilt below.
+      if (!vid || existing.dataset.cmVid === vid) continue;
+      (existing.closest('.cm-thumb-slot') ?? existing).remove();
+    }
     const parentCard = card.parentElement?.closest(cardSelector);
     if (parentCard?.querySelector('.cm-thumb-queue-btn')) continue;
 
-    const link = card.querySelector<HTMLAnchorElement>('a[href*="/watch"], a[href*="/shorts/"]');
-    if (!link) continue;
-    const vid = extractYouTubeVideoId(link.href);
-    if (!vid) continue;
+    if (!link || !vid) continue;
 
     const menuHost =
       card.querySelector<HTMLElement>(
@@ -196,10 +203,22 @@ export function scanThumbnailQueueButtons() {
     // node's layout with !important rules and inserting into it.
     const slot = document.createElement('span');
     slot.className = 'cm-thumb-slot';
+    slot.dataset.cmVid = vid;
+    slot.dataset.cmTitle = title;
+    if (channelName) slot.dataset.cmChannel = channelName;
     slot.appendChild(btn);
     menuHost.parentElement.insertBefore(slot, menuHost);
     attachWatchlistBadge(slot, vid, title, channelName);
   }
+}
+
+/** Re-attach watchlist badges to every existing slot (the `watchlistBadges` setting was turned back on). */
+export function reattachWatchlistBadges() {
+  if (IS_HEADLESS_TAB) return;
+  document.querySelectorAll<HTMLElement>('.cm-thumb-slot[data-cm-vid]').forEach((slot) => {
+    const vid = slot.dataset.cmVid;
+    if (vid) attachWatchlistBadge(slot, vid, slot.dataset.cmTitle || `YouTube Video (${vid})`, slot.dataset.cmChannel || undefined);
+  });
 }
 
 export function scheduleScanThumbnailButtons() {

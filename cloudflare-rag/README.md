@@ -54,6 +54,7 @@ Behaviour:
 
 - Re-indexing a video is all-or-nothing: the delete, every chunk insert and the `video_meta` update run in one `db.batch`, which D1 executes as one transaction. If anything fails, the previous chunks stay searchable and the next attempt re-indexes.
 - Chunk ids must start with `<videoId>:` (400 otherwise).
+- One rule for video ids everywhere: `^[A-Za-z0-9_-]{4,32}$`. `/index` answers 400 for any other id; `/sync/push` stores and indexes the rest of the batch and lists such entries in `rejected` (`[{ videoId, error }]`); `DELETE /video/:id` answers 404. So every video that can be indexed can also be deleted, and ids never put `..`, `/` or quotes into GitHub backup paths or Markdown front matter.
 - When a video is re-indexed, a chunk whose embedding input (model + `embedText`, first 2000 characters) is unchanged keeps its stored vector; only new or changed chunks are sent to Workers AI. Client-supplied vectors are never reused.
 - `chunks_fts` is a contentless FTS5 table maintained by triggers on `chunks`, so deleting or replacing chunks (including by hand in the D1 console) always updates keyword search.
 - `GET /sync/pull` without parameters (or with `?since=`) returns every entry newest-first, as before. With `?limit=N` (1..500) it pages in ascending `(updated_at, video_id)` order and returns `nextCursor`; pass it back as `?cursor=` until it is `null`.
@@ -138,13 +139,14 @@ node cloudflare-rag/scripts/deploy.mjs --smoke-config .local-cf-rag-import.json 
 ```
 
 1. `wrangler whoami` must show a logged-in account (otherwise it prints `run: npx wrangler login`).
-2. With `--smoke-config`: `/health` and one `/search` before the deploy (counts remembered).
-3. Backup into `cloudflare-rag/backups/<timestamp>.sql` (gitignored), plus `<timestamp>.restore.sql`. A plain `wrangler d1 export` refuses databases that contain an FTS5 table, so the script exports the real tables with `--table` and rebuilds `chunks_fts`, the indexes and the triggers in the restore script.
-4. `wrangler d1 migrations list --remote`.
-5. Confirmation prompt (unless `--yes`).
-6. Records `0001_init.sql` as applied if the database came from the old `schema.sql` (no `d1_migrations` table), then `wrangler d1 migrations apply --remote`.
-7. `wrangler deploy`.
-8. With `--smoke-config`: `/health` counts must equal the "before" counts and report `expectedDims`, `/search` must return hits, a wrong key must get 401. It prints `SMOKE TEST: PASS` or `FAIL` with the restore commands (`wrangler d1 time-travel restore ... --timestamp=<before>`, or `wrangler d1 execute --remote --file=backups/<timestamp>.restore.sql`, and `wrangler rollback`).
+2. Build check: `wrangler deploy --dry-run --outdir <temp dir>` (compiles and bundles, uploads nothing). If the Worker does not build, the script stops before anything touches the database.
+3. With `--smoke-config`: `/health` and one `/search` before the deploy (counts remembered).
+4. Backup into `cloudflare-rag/backups/<timestamp>.sql` (gitignored), plus `<timestamp>.restore.sql`. A plain `wrangler d1 export` refuses databases that contain an FTS5 table, so the script exports the real tables with `--table` and rebuilds `chunks_fts`, the indexes and the triggers in the restore script. Before the export it counts the rows of every table (`SELECT count(*)`); the number of `INSERT` statements per table in the export must match, otherwise it stops (nothing changed yet; writes during the export cause this too, so just re-run). A database with no tables at all stops the deploy unless you pass `--allow-empty` (a brand-new database).
+5. `wrangler d1 migrations list --remote`.
+6. Confirmation prompt (unless `--yes`).
+7. Records `0001_init.sql` as applied if the database came from the old `schema.sql` (no `d1_migrations` table), then `wrangler d1 migrations apply --remote`.
+8. `wrangler deploy`.
+9. With `--smoke-config`: `/health` counts must equal the "before" counts and report `expectedDims`, `/search` must return hits, a wrong key must get 401. It prints `SMOKE TEST: PASS` or `FAIL` with the restore commands (`wrangler d1 time-travel restore ... --timestamp=<before>`, `wrangler d1 execute --remote --file=backups/<timestamp>.restore.sql` when that file was written, and `wrangler rollback`).
 
 The smoke config is a JSON file with `ragEndpointUrl`, `ragApiKey`, and `ragCfAccessClientId` / `ragCfAccessClientSecret` if the Worker is behind Cloudflare Access. Add `smokeQuery` with a phrase from your library if the default query finds nothing. The script never prints the URL, key or headers. `--dry-run` prints the wrangler commands without running them (no login needed).
 
@@ -154,6 +156,6 @@ Rotating the API key:
 node cloudflare-rag/scripts/rotate-rag-key.mjs .local-cf-rag-import.json   # --dry-run to check first
 ```
 
-It generates a new 32-byte key, sets it with `wrangler secret put RAG_API_KEY` (key piped on stdin, never shown) and writes it into the file's `ragApiKey` field, leaving the other fields alone. The file must be gitignored. Then paste the new key from that file into the extension's Search index settings. The Cloudflare Access service token is not rotated by the script: create a new one in the Zero Trust dashboard (Access → Service Auth), paste its client id and secret into the same file and the same settings, then revoke the old token.
+It generates a new 32-byte key, writes it to `<name>.tmp.json` next to the file, sets it with `wrangler secret put RAG_API_KEY` (key piped on stdin, never shown) and then moves the temp file over the original, so the file's `ragApiKey` changes and the other fields stay. The file and its temp file must both be gitignored (`.local-*.json` covers both). If `secret put` fails, the temp file is deleted and nothing changed; if only the final move fails, the new key is already active and the script names the temp file that holds it. Then paste the new key from that file into the extension's Search index settings. The Cloudflare Access service token is not rotated by the script: create a new one in the Zero Trust dashboard (Access → Service Auth), paste its client id and secret into the same file and the same settings, then revoke the old token.
 
-Local checks (no Cloudflare account needed): `node cloudflare-rag/test-local/verify-local.mjs` runs the migrations and the Worker on wrangler's local runtime (workerd + local D1), and `node cloudflare-rag/test-local/deploy-dry-run.mjs` tests both scripts against a local stub.
+Local checks (no Cloudflare account needed): `node cloudflare-rag/test-local/verify-local.mjs` runs the migrations, a backup and restore of both the old and the migrated schema, and the Worker on wrangler's local runtime (workerd + local D1), and `node cloudflare-rag/test-local/deploy-dry-run.mjs` tests both scripts against local stubs (an HTTP stub Worker and a stub wrangler; `CHAPTERMIND_WRANGLER_BIN` points the scripts at the stub).

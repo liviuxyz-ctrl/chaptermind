@@ -24,6 +24,89 @@ export function exportableTables(schemaRows) {
     .map((r) => r.name);
 }
 
+function sqlIdent(name) {
+  return `"${String(name).replace(/"/g, '""')}"`;
+}
+function sqlText(s) {
+  return `'${String(s).replace(/'/g, "''")}'`;
+}
+
+/** One query that returns { t, n } (table name, row count) for every table; run with `d1 execute --json`. */
+export function rowCountQuery(tables) {
+  return tables.map((t) => `SELECT ${sqlText(t)} AS t, count(*) AS n FROM ${sqlIdent(t)}`).join(' UNION ALL ');
+}
+
+/** Rows of rowCountQuery() -> Map(table -> count). */
+export function rowCountsFromResults(rows) {
+  const out = new Map();
+  for (const r of rows ?? []) out.set(String(r.t), Number(r.n));
+  return out;
+}
+
+/**
+ * Split SQL text into statements on ';' outside quoted strings / identifiers and comments, and count
+ * the INSERT statements per target table. A value containing "...;\nINSERT INTO ..." is inside a
+ * string literal and does not count.
+ */
+export function countInsertsPerTable(sql) {
+  const counts = new Map();
+  const finish = (stmt) => {
+    const body = stmt.replace(/^(?:\s*--[^\n]*(?:\n|$)|\s*\/\*[\s\S]*?\*\/)*/, '');
+    const m = /^\s*INSERT\s+(?:OR\s+\w+\s+)?INTO\s+("(?:[^"]|"")+"|`[^`]+`|\[[^\]]+\]|[^\s(]+)/i.exec(body);
+    if (!m) return;
+    let name = m[1];
+    if (name.startsWith('"')) name = name.slice(1, -1).replace(/""/g, '"');
+    else if (name.startsWith('`') || name.startsWith('[')) name = name.slice(1, -1);
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  };
+  let start = 0;
+  let i = 0;
+  const n = sql.length;
+  while (i < n) {
+    const c = sql[i];
+    if (c === "'" || c === '"' || c === '`') {
+      // quoted: a doubled quote char is an escaped quote and keeps us inside
+      i += 1;
+      while (i < n) {
+        if (sql[i] === c) {
+          if (sql[i + 1] === c) i += 2;
+          else break;
+        } else i += 1;
+      }
+      i += 1;
+    } else if (c === '-' && sql[i + 1] === '-') {
+      while (i < n && sql[i] !== '\n') i += 1;
+    } else if (c === '/' && sql[i + 1] === '*') {
+      const end = sql.indexOf('*/', i + 2);
+      i = end < 0 ? n : end + 2;
+    } else if (c === ';') {
+      finish(sql.slice(start, i));
+      i += 1;
+      start = i;
+    } else i += 1;
+  }
+  finish(sql.slice(start));
+  return counts;
+}
+
+/**
+ * Compare the live row counts taken before the export with the INSERTs in the dump.
+ * Returns a list of human-readable mismatches (empty = the dump holds every row).
+ */
+export function verifyBackupCounts(tables, liveCounts, dumpCounts) {
+  const problems = [];
+  for (const t of tables) {
+    if (!liveCounts.has(t)) {
+      problems.push(`${t}: no row count`);
+      continue;
+    }
+    const want = liveCounts.get(t);
+    const got = dumpCounts.get(t) ?? 0;
+    if (want !== got) problems.push(`${t}: ${want} rows in the database, ${got} in the backup`);
+  }
+  return problems;
+}
+
 function tagsExpr(col) {
   return `coalesce((SELECT group_concat(value, ' ') FROM json_each(CASE WHEN json_valid(${col}) THEN ${col} ELSE '[]' END)), '')`;
 }

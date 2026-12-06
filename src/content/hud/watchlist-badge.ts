@@ -18,6 +18,10 @@ export const WATCHLIST_BADGE_CLASS = 'cm-wl-badge';
 export const WATCHLIST_DEBOUNCE_MS = 400;
 /** Per-page score cache bound (oldest evicted first). */
 export const WATCHLIST_CACHE_MAX = 500;
+/** A failed batch is retried this many times (then left uncached until the card is attached again). */
+export const WATCHLIST_MAX_RETRIES = 3;
+/** Delay before retry n is n * this (linear backoff: 2 s, 4 s, 6 s). */
+export const WATCHLIST_RETRY_MS = 2000;
 
 interface WatchlistResponse {
   ok?: boolean;
@@ -95,6 +99,10 @@ export function createWatchlistBadgeController(deps: WatchlistBadgeDeps) {
   const hosts = new Map<string, BadgeHost[]>();
   const pending = new Set<string>();
   const inFlight = new Set<string>();
+  /** Failed attempts per videoId since it was last attached. */
+  const failures = new Map<string, number>();
+  /** Bumped by invalidate(): replies to requests sent before it are stale and are not cached. */
+  let generation = 0;
   let timer: unknown = null;
 
   function ensureStyles() {
@@ -147,39 +155,52 @@ export function createWatchlistBadgeController(deps: WatchlistBadgeDeps) {
       pending.clear();
       return;
     }
-    const ids = [...pending].filter((id) => !cache.has(id) && !inFlight.has(id));
-    pending.clear();
+    for (const id of [...pending]) if (cache.has(id)) pending.delete(id);
+    // Ids already in flight stay pending: if invalidate() re-queued them, they go out again after.
+    const ids = [...pending].filter((id) => !inFlight.has(id));
+    ids.forEach((id) => pending.delete(id));
+    let retryDelay = 0;
     for (let i = 0; i < ids.length; i += WATCHLIST_BATCH_MAX) {
       const batch = ids.slice(i, i + WATCHLIST_BATCH_MAX);
+      const gen = generation;
       batch.forEach((id) => inFlight.add(id));
       try {
         const res = (await deps.send({
           type: 'WATCHLIST_SCORE',
           videos: batch.map((videoId) => ({ videoId, ...(meta.get(videoId) ?? { title: '' }) })),
         })) as WatchlistResponse | undefined;
-        if (res?.enabled === false) {
-          batch.forEach((id) => inFlight.delete(id));
-          return;
-        }
+        if (res?.enabled === false) return;
+        if (!res || res.ok === false) throw new Error('watchlist scoring failed');
+        if (gen !== generation) continue; // topics / Library changed meanwhile: invalidate() re-queued these
         for (const id of batch) {
-          const score = res?.scores?.[id];
-          // Unknown / failed ids are cached as 'none' so a page does not re-ask on every scan.
+          failures.delete(id);
+          const score = res.scores?.[id];
+          // Ids the worker did not score are cached as 'none' so a page does not re-ask on every scan.
           remember(id, score ?? { level: 'none', matchedTopics: [], reason: '', relatedTitles: [], mayUpdate: false });
           renderVideo(id);
         }
       } catch {
-        // Worker asleep or extension reloaded: leave uncached so the next scan retries.
+        // Worker asleep or extension reloaded: not cached; retried with a bounded count and backoff.
+        for (const id of batch) {
+          const n = (failures.get(id) ?? 0) + 1;
+          failures.set(id, n);
+          if (n <= WATCHLIST_MAX_RETRIES && hosts.has(id)) {
+            pending.add(id);
+            retryDelay = Math.max(retryDelay, n * WATCHLIST_RETRY_MS);
+          }
+        }
       } finally {
         batch.forEach((id) => inFlight.delete(id));
       }
     }
+    if (pending.size > 0) schedule(retryDelay || WATCHLIST_DEBOUNCE_MS);
   }
 
-  function schedule() {
+  function schedule(delay = WATCHLIST_DEBOUNCE_MS) {
     if (timer !== null) return;
     timer = deps.setTimer(() => {
       void flush();
-    }, WATCHLIST_DEBOUNCE_MS);
+    }, delay);
   }
 
   return {
@@ -194,6 +215,7 @@ export function createWatchlistBadgeController(deps: WatchlistBadgeDeps) {
         render(host, cache.get(videoId));
         return;
       }
+      failures.delete(videoId);
       pending.add(videoId);
       schedule();
     },
@@ -202,10 +224,25 @@ export function createWatchlistBadgeController(deps: WatchlistBadgeDeps) {
       if (timer !== null) deps.clearTimer(timer);
       timer = null;
       pending.clear();
+      failures.clear();
       for (const list of hosts.values()) {
         for (const host of list) host.querySelector(`.${WATCHLIST_BADGE_CLASS}`)?.remove();
       }
       hosts.clear();
+    },
+    /**
+     * Care / ignore topics or the Library changed: every cached score may be wrong. Drops the cache
+     * and re-scores the cards on the page (their badges stay until the new scores arrive).
+     */
+    invalidate() {
+      generation += 1;
+      cache.clear();
+      failures.clear();
+      if (!deps.isEnabled()) return;
+      for (const [id, list] of hosts) {
+        if (list.some((h) => h.isConnected)) pending.add(id);
+      }
+      if (pending.size > 0) schedule();
     },
     /** Test hook. */
     flushNow: flush,
@@ -240,4 +277,56 @@ export function attachWatchlistBadge(slot: HTMLElement, videoId: string, title: 
 /** Removes all thumbnail badges (e.g. when `watchlistBadges` is switched off). */
 export function clearWatchlistBadges(): void {
   defaultController?.clear();
+}
+
+/** Drops cached scores and re-scores the visible cards (topics or Library changed). */
+export function invalidateWatchlistScores(): void {
+  defaultController?.invalidate();
+}
+
+/** The settings fields the watchlist badges depend on. */
+export interface WatchlistSettingsView {
+  watchlistBadges?: boolean;
+  topicsCare?: readonly string[];
+  topicsIgnore?: readonly string[];
+}
+
+export function snapshotWatchlistSettings(s: WatchlistSettingsView): WatchlistSettingsView {
+  return { watchlistBadges: s.watchlistBadges, topicsCare: [...(s.topicsCare ?? [])], topicsIgnore: [...(s.topicsIgnore ?? [])] };
+}
+
+function sameList(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  const x = a ?? [];
+  const y = b ?? [];
+  return x.length === y.length && x.every((v, i) => v === y[i]);
+}
+
+export interface WatchlistActions {
+  clear: () => void;
+  reattach: () => void;
+  invalidate: () => void;
+}
+
+/**
+ * SETTINGS_UPDATED: switching `watchlistBadges` off removes every badge, switching it on attaches
+ * them again; a change to care / ignore topics invalidates the score cache.
+ */
+export function applyWatchlistSettingsChange(prev: WatchlistSettingsView, next: WatchlistSettingsView, actions: WatchlistActions): void {
+  const wasOn = prev.watchlistBadges !== false;
+  const isOn = next.watchlistBadges !== false;
+  const topicsChanged = !sameList(prev.topicsCare, next.topicsCare) || !sameList(prev.topicsIgnore, next.topicsIgnore);
+  if (wasOn && !isOn) {
+    actions.clear();
+    if (topicsChanged) actions.invalidate(); // scores cached now would be stale when it is turned back on
+    return;
+  }
+  if (topicsChanged) actions.invalidate();
+  if (!wasOn && isOn) actions.reattach();
+}
+
+/** QUEUE_UPDATED: true when the Library's video ids differ from the last known list (null = none known yet). */
+export function libraryIdsChanged(prev: ReadonlySet<string> | null, next: readonly string[]): boolean {
+  if (!prev) return false;
+  if (prev.size !== new Set(next).size) return true;
+  return next.some((id) => !prev.has(id));
 }

@@ -20,9 +20,16 @@ import {
   WATCHLIST_BADGE_CLASS,
   WATCHLIST_CACHE_MAX,
   WATCHLIST_DEBOUNCE_MS,
+  WATCHLIST_MAX_RETRIES,
+  WATCHLIST_RETRY_MS,
+  applyWatchlistSettingsChange,
   createWatchlistBadgeController,
+  libraryIdsChanged,
+  snapshotWatchlistSettings,
   type BadgeDoc,
 } from '../src/content/hud/watchlist-badge';
+// @ts-ignore -- node:fs exists at runtime under vitest (see sidepanel-ui-logic.test.ts)
+import { readFileSync } from 'node:fs';
 import { fetchWatchlistScores, renderWatchlistBadge } from '../src/sidepanel/components/watchlist-badge';
 
 class FakeEl {
@@ -191,7 +198,7 @@ describe('thumbnail watchlist badges (content script)', () => {
     expect(ctl.cacheSize()).toBe(0);
   });
 
-  it('a failed request is not cached, so the next scan retries', async () => {
+  it('a failed batch is not cached and is retried by itself (no new scan needed)', async () => {
     let fail = true;
     const { send, ctl } = setup({
       reply: (msg) => {
@@ -199,13 +206,90 @@ describe('thumbnail watchlist badges (content script)', () => {
         return { ok: true, enabled: true, scores: { [msg.videos[0].videoId]: view({ level: 'maybe', reason: 'r' }) } };
       },
     });
-    ctl.attach(new FakeEl('span'), vid(1), 't');
-    await vi.advanceTimersByTimeAsync(WATCHLIST_DEBOUNCE_MS);
-    expect(ctl.cacheSize()).toBe(0);
-    fail = false;
     const host = new FakeEl('span');
     ctl.attach(host, vid(1), 't');
     await vi.advanceTimersByTimeAsync(WATCHLIST_DEBOUNCE_MS);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(ctl.cacheSize()).toBe(0);
+    fail = false;
+    await vi.advanceTimersByTimeAsync(WATCHLIST_RETRY_MS);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1]![0].videos.map((v: { videoId: string }) => v.videoId)).toEqual([vid(1)]);
+    expect(host.querySelector(`.${WATCHLIST_BADGE_CLASS}`)!.textContent).toBe('Related');
+  });
+
+  it('retries a failing batch a bounded number of times, with backoff, then stops', async () => {
+    const { send, ctl } = setup({
+      reply: () => {
+        throw new Error('worker asleep');
+      },
+    });
+    ctl.attach(new FakeEl('span'), vid(1), 't');
+    await vi.advanceTimersByTimeAsync(WATCHLIST_DEBOUNCE_MS);
+    expect(send).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(WATCHLIST_RETRY_MS - 1);
+    expect(send).toHaveBeenCalledTimes(1); // backoff: not before the retry delay
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(send).toHaveBeenCalledTimes(1 + WATCHLIST_MAX_RETRIES);
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(send).toHaveBeenCalledTimes(1 + WATCHLIST_MAX_RETRIES);
+    expect(ctl.cacheSize()).toBe(0);
+  });
+
+  it('an ok:false reply counts as a failure (retried, not cached as "none")', async () => {
+    let n = 0;
+    const { send, ctl } = setup({
+      reply: (msg) =>
+        ++n === 1 ? { ok: false, error: 'boom' } : { ok: true, enabled: true, scores: { [msg.videos[0].videoId]: view({ level: 'maybe' }) } },
+    });
+    const host = new FakeEl('span');
+    ctl.attach(host, vid(1), 't');
+    await vi.advanceTimersByTimeAsync(WATCHLIST_DEBOUNCE_MS + WATCHLIST_RETRY_MS);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(host.querySelector(`.${WATCHLIST_BADGE_CLASS}`)!.textContent).toBe('Related');
+  });
+
+  it('invalidate() drops the cache and re-scores the cards on the page', async () => {
+    let level: WatchlistScoreView['level'] = 'match';
+    const { send, ctl } = setup({
+      reply: (msg) => ({
+        ok: true,
+        enabled: true,
+        scores: Object.fromEntries(msg.videos.map((v: { videoId: string }) => [v.videoId, view({ level, matchedTopics: ['rust'], reason: 'Matches: rust' })])),
+      }),
+    });
+    const host = new FakeEl('span');
+    const gone = new FakeEl('span');
+    ctl.attach(host, vid(1), 'rust talk');
+    ctl.attach(gone, vid(2), 'other');
+    await vi.advanceTimersByTimeAsync(WATCHLIST_DEBOUNCE_MS);
+    expect(host.querySelector(`.${WATCHLIST_BADGE_CLASS}`)!.className).toBe('cm-wl-badge is-match');
+    gone.isConnected = false;
+    level = 'none'; // e.g. "rust" removed from the care topics
+    ctl.invalidate();
+    expect(ctl.cacheSize()).toBe(0);
+    await vi.advanceTimersByTimeAsync(WATCHLIST_DEBOUNCE_MS);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1]![0].videos.map((v: { videoId: string }) => v.videoId)).toEqual([vid(1)]); // only connected cards
+    expect(host.querySelector(`.${WATCHLIST_BADGE_CLASS}`)).toBeNull();
+  });
+
+  it('a reply for a request sent before invalidate() is not cached; the card is re-scored', async () => {
+    let resolveFirst: ((v: unknown) => void) | null = null;
+    let call = 0;
+    const { send, ctl } = setup({
+      reply: (msg) => {
+        call += 1;
+        if (call === 1) return new Promise((r) => (resolveFirst = r));
+        return { ok: true, enabled: true, scores: { [msg.videos[0].videoId]: view({ level: 'maybe' }) } };
+      },
+    });
+    const host = new FakeEl('span');
+    ctl.attach(host, vid(1), 't');
+    await vi.advanceTimersByTimeAsync(WATCHLIST_DEBOUNCE_MS); // first request in flight
+    ctl.invalidate();
+    resolveFirst!({ ok: true, enabled: true, scores: { [vid(1)]: view({ level: 'match', matchedTopics: ['old'], reason: 'stale' }) } });
+    await vi.advanceTimersByTimeAsync(WATCHLIST_DEBOUNCE_MS * 3);
     expect(send).toHaveBeenCalledTimes(2);
     expect(host.querySelector(`.${WATCHLIST_BADGE_CLASS}`)!.textContent).toBe('Related');
   });
@@ -232,6 +316,58 @@ describe('thumbnail watchlist badges (content script)', () => {
     await vi.advanceTimersByTimeAsync(WATCHLIST_DEBOUNCE_MS);
     expect(h.sent).toEqual([{ type: 'WATCHLIST_SCORE', videos: [{ videoId: vid(9), title: 'Title', channelName: 'Chan' }] }]);
     vi.unstubAllGlobals();
+  });
+});
+
+describe('watchlist badges follow settings and Library changes', () => {
+  const actions = () => ({ clear: vi.fn(), reattach: vi.fn(), invalidate: vi.fn() });
+  const on = { watchlistBadges: true, topicsCare: ['rust'], topicsIgnore: ['crypto'] };
+
+  it('turning watchlistBadges off clears the badges; turning it on re-attaches them', () => {
+    const a = actions();
+    applyWatchlistSettingsChange(on, { ...on, watchlistBadges: false }, a);
+    expect(a.clear).toHaveBeenCalledTimes(1);
+    expect(a.reattach).not.toHaveBeenCalled();
+    const b = actions();
+    applyWatchlistSettingsChange({ ...on, watchlistBadges: false }, on, b);
+    expect(b.reattach).toHaveBeenCalledTimes(1);
+    expect(b.clear).not.toHaveBeenCalled();
+    const c = actions();
+    applyWatchlistSettingsChange(on, { ...on }, c);
+    expect([c.clear, c.reattach, c.invalidate].every((f) => f.mock.calls.length === 0)).toBe(true);
+  });
+
+  it('a change to care or ignore topics invalidates the score cache', () => {
+    for (const next of [{ ...on, topicsCare: ['rust', 'zig'] }, { ...on, topicsIgnore: [] }, { ...on, topicsCare: ['go'] }]) {
+      const a = actions();
+      applyWatchlistSettingsChange(on, next, a);
+      expect(a.invalidate).toHaveBeenCalledTimes(1);
+    }
+    // snapshot is a copy: mutating the live settings later does not change the "previous" view
+    const live = { ...on, topicsCare: ['rust'] };
+    const snap = snapshotWatchlistSettings(live);
+    live.topicsCare.push('zig');
+    const a = actions();
+    applyWatchlistSettingsChange(snap, live, a);
+    expect(a.invalidate).toHaveBeenCalledTimes(1);
+  });
+
+  it('Library change detection (first list is a baseline, not a change)', () => {
+    expect(libraryIdsChanged(null, ['a'])).toBe(false);
+    expect(libraryIdsChanged(new Set(['a', 'b']), ['b', 'a'])).toBe(false);
+    expect(libraryIdsChanged(new Set(['a', 'b']), ['a'])).toBe(true);
+    expect(libraryIdsChanged(new Set(['a']), ['a', 'c'])).toBe(true);
+    expect(libraryIdsChanged(new Set(['a', 'b']), ['a', 'c'])).toBe(true);
+  });
+
+  it('the content script wires both into SETTINGS_UPDATED and QUEUE_UPDATED', () => {
+    const src = readFileSync(new URL('../src/content/runtime-messages.ts', import.meta.url), 'utf8') as string;
+    const settingsBlock = src.slice(src.indexOf("msg.type === 'SETTINGS_UPDATED'"), src.indexOf("msg.type === 'QUEUE_UPDATED'"));
+    expect(settingsBlock).toMatch(/const prevWatchlist = snapshotWatchlistSettings\(settings\);\s*setSettings\(msg\.settings\);/);
+    expect(settingsBlock).toMatch(/applyWatchlistSettingsChange\(prevWatchlist, settings, \{\s*clear: clearWatchlistBadges,\s*reattach: reattachWatchlistBadges,\s*invalidate: invalidateWatchlistScores,/);
+    const queueBlock = src.slice(src.indexOf("msg.type === 'QUEUE_UPDATED'"));
+    expect(queueBlock).toMatch(/libraryIdsChanged\(lastLibraryIds, msg\.kbVideoIds\)/);
+    expect(queueBlock).toMatch(/if \(libraryChanged && !IS_HEADLESS_TAB\) invalidateWatchlistScores\(\);/);
   });
 });
 

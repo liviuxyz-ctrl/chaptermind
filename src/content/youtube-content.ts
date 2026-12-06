@@ -97,8 +97,9 @@ function checkNavigation() {
 startBridgeHandshake();
 
 chrome.runtime.onMessage.addListener(handleRuntimeMessage);
-// #26: playback ticks over a port while the side panel holds one open.
-if (!IS_HEADLESS_TAB) initPlaybackTickPort();
+// #26: playback ticks over a port while the side panel holds one open; each new port gets one
+// full state broadcast at once (broadcasts are thinned out while a panel port is open).
+if (!IS_HEADLESS_TAB) initPlaybackTickPort(chrome.runtime, () => broadcastStateToPanel(true));
 
 document.addEventListener('keydown', handleShortcutKeydown);
 

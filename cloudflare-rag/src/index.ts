@@ -1,6 +1,8 @@
 import {
   HttpError,
   LIMITS,
+  VIDEO_ID_RE,
+  VIDEO_ID_RULE,
   assertDims,
   base64ToInt8,
   buildCorsHeaders,
@@ -12,6 +14,7 @@ import {
   encodeSyncCursor,
   fuseRrf,
   isAllowedOrigin,
+  isValidVideoId,
   parseSimilarityFloor,
   parseSyncPullParams,
   quantizeInt8,
@@ -458,9 +461,9 @@ function slugify(s: string): string {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'video';
 }
 
-function renderEntryMarkdown(e: Record<string, unknown>): string {
+/** `videoId` is the validated sync item id (VIDEO_ID_RE), never the free-form entry.videoId. */
+function renderEntryMarkdown(videoId: string, e: Record<string, unknown>): string {
   const title = String(e.title || 'Untitled');
-  const videoId = String(e.videoId || '');
   const channel = String(e.channelName || '');
   const tldr = String(e.tldr || '');
   const category = typeof e.category === 'string' && e.category.trim() ? e.category.trim() : '';
@@ -542,7 +545,7 @@ async function commitToGithubAtomic(
       path: `${folder}/notes/${item.videoId}-${slugify(String(item.entry.title || 'video'))}.md`,
       mode: '100644',
       type: 'blob',
-      content: renderEntryMarkdown(item.entry),
+      content: renderEntryMarkdown(item.videoId, item.entry),
     });
   }
 
@@ -627,12 +630,25 @@ async function handleSyncPush(request: Request, env: Env, ctx: ExecutionContextL
     throw new HttpError(400, 'profile must be an object.');
   }
 
+  // An entry whose videoId breaks VIDEO_ID_RE is neither stored nor indexed (it could never be
+  // deleted, and the id reaches GitHub paths and Markdown); it is reported in `rejected` and the
+  // rest of the batch goes through, like an entry with invalid chunks below.
+  const rejected: Array<{ videoId: string; error: string }> = [];
+  const entries: Array<{ item: SyncPushItem; i: number }> = [];
+  body.entries.forEach((item, i) => {
+    if (item && typeof item === 'object' && item.videoId != null && !isValidVideoId(item.videoId)) {
+      rejected.push({ videoId: String(item.videoId).slice(0, 64), error: `entries[${i}]: ${VIDEO_ID_RULE}` });
+      return;
+    }
+    entries.push({ item, i });
+  });
+
   // Validate every chunk payload up front (S-5). An entry whose chunks are invalid is still
   // synced, but not indexed, and is reported in `notIndexed` so one bad video cannot block the batch.
   const notIndexed: Array<{ videoId: string; error: string }> = [];
   const spec = resolveEmbeddingModel(env.EMBEDDING_MODEL);
   const validIndexBodies = new Map<SyncPushItem, ValidIndexRequest>();
-  body.entries.forEach((item, i) => {
+  entries.forEach(({ item, i }) => {
     if (!isIndexableItem(item)) return;
     try {
       validIndexBodies.set(
@@ -679,7 +695,7 @@ async function handleSyncPush(request: Request, env: Env, ctx: ExecutionContextL
   const itemsToIndex: SyncPushItem[] = [];
   const upserts: D1StatementLike[] = [];
 
-  for (const item of body.entries) {
+  for (const { item } of entries) {
     if (!item?.videoId || !item.contentHash || !item.entry) continue;
     const entryUnchanged = existingHashes.get(item.videoId) === item.contentHash;
     const indexUnchanged = Boolean(item.entry.trashedAt) || indexedHashes.get(item.videoId) === item.contentHash;
@@ -768,6 +784,7 @@ async function handleSyncPush(request: Request, env: Env, ctx: ExecutionContextL
     skippedCount,
     indexedCount,
     ...(notIndexed.length > 0 ? { notIndexed } : {}),
+    ...(rejected.length > 0 ? { rejected } : {}),
     githubBackupQueued,
     serverTime: now,
   });
@@ -859,8 +876,8 @@ async function route(request: Request, env: Env, ctx: ExecutionContextLike, url:
   if (request.method === 'POST' && url.pathname === '/search') {
     return handleSearch(request, env);
   }
-  const delMatch = url.pathname.match(/^\/video\/([A-Za-z0-9_-]{4,32})$/);
-  if (request.method === 'DELETE' && delMatch?.[1]) {
+  const delMatch = url.pathname.match(/^\/video\/([^/]+)$/);
+  if (request.method === 'DELETE' && delMatch?.[1] && VIDEO_ID_RE.test(delMatch[1])) {
     return handleDeleteVideo(delMatch[1], env);
   }
   return jsonResponse({ ok: false, error: 'Not found' }, 404);

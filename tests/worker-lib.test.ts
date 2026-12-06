@@ -28,6 +28,7 @@ import {
   sanitizeFtsQuery,
   validateIndexRequest,
   validateSearchRequest,
+  VIDEO_ID_RE,
 } from '../cloudflare-rag/src/lib';
 
 const spec = resolveEmbeddingModel(undefined);
@@ -250,6 +251,17 @@ describe('worker: payload validation (S-5, R-5)', () => {
     expectHttpError(() => validateIndexRequest({ ...base, chunks: 'x' }, spec), 400);
     expectHttpError(() => validateIndexRequest({ ...base, chunks: [{ id: 'vid12345:a', kind: 'chapter' }] }, spec), 400, 'text');
     expectHttpError(() => validateIndexRequest({ ...base, chunks: [chunk(1), chunk(1)] }, spec), 400, 'Duplicate');
+  });
+
+  it('videoId must match VIDEO_ID_RE (the DELETE /video/:id rule)', () => {
+    for (const ok of ['abcd', 'dQw4w9WgXcQ', 'a_b-c', 'x'.repeat(32)]) {
+      expect(VIDEO_ID_RE.test(ok)).toBe(true);
+      expect(() => validateIndexRequest({ ...base, videoId: ok, chunks: [chunk(0, { id: `${ok}:tx:0` })] }, spec)).not.toThrow();
+    }
+    for (const bad of ['abc', 'x'.repeat(33), '../x', 'a.b.c.d', 'a/bcd', 'has space', 'vid12345:x', 'quote"id']) {
+      expect(VIDEO_ID_RE.test(bad)).toBe(false);
+      expectHttpError(() => validateIndexRequest({ ...base, videoId: bad, chunks: [chunk(0, { id: `${bad}:tx:0` })] }, spec), 400, 'videoId must be 4-32');
+    }
   });
 
   it('requires chunk ids in the video namespace (R-15)', () => {

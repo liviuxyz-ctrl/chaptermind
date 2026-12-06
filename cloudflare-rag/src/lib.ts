@@ -349,6 +349,20 @@ export function buildFilterSql(filters: SearchFilters, alias = 'c'): { sql: stri
 // Limits and request validation (R-21, S-5)
 // ---------------------------------------------------------------------------
 
+/**
+ * The one rule for video ids, shared by /index, /sync/push and DELETE /video/:id. YouTube ids are
+ * 11 characters of [A-Za-z0-9_-]; the range leaves room for other sources without letting through
+ * ':' (chunk ids are "<videoId>:<suffix>"), '/', '.', spaces or quotes, which end up in GitHub
+ * backup paths and Markdown front matter. An id that cannot be deleted must not be indexable.
+ */
+export const VIDEO_ID_RE = /^[A-Za-z0-9_-]{4,32}$/;
+
+export function isValidVideoId(v: unknown): v is string {
+  return typeof v === 'string' && VIDEO_ID_RE.test(v);
+}
+
+export const VIDEO_ID_RULE = 'videoId must be 4-32 characters of A-Z, a-z, 0-9, "_" or "-".';
+
 export const LIMITS = Object.freeze({
   /** /index and /sync/push carry full entries + chunks; the extension batches 3 videos per push. */
   maxWriteBodyBytes: 10 * 1024 * 1024,
@@ -439,10 +453,10 @@ export function validateIndexRequest(raw: unknown, spec: EmbeddingModelSpec): Va
   if (typeof b.videoId !== 'string' || !b.videoId || typeof b.contentHash !== 'string' || !b.contentHash || !Array.isArray(b.chunks)) {
     throw new HttpError(400, 'Missing videoId, contentHash, or chunks.');
   }
-  const videoId = reqString(b.videoId, 'videoId', LIMITS.maxIdChars);
-  // Chunk ids are "<videoId>:<suffix>"; a colon inside the videoId would let one video's ids
-  // collide with another's (e.g. "abc" and "abc:x").
-  if (videoId.includes(':')) throw new HttpError(400, 'videoId must not contain ":".');
+  // VIDEO_ID_RE also excludes ':', so one video's chunk ids ("<videoId>:<suffix>") can never
+  // collide with another's (e.g. "abcd" and "abcd:x").
+  if (!isValidVideoId(b.videoId)) throw new HttpError(400, VIDEO_ID_RULE);
+  const videoId = b.videoId;
   const contentHash = reqString(b.contentHash, 'contentHash', LIMITS.maxIdChars);
   if (b.embeddingModel != null && b.embeddingModel !== '' && b.embeddingModel !== spec.id) {
     throw new HttpError(

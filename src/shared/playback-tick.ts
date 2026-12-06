@@ -17,8 +17,17 @@ export const TICK_HEARTBEAT_MS = 1000;
 export const TICK_TIME_EPSILON_SEC = 0.05;
 /** Legacy periodic full broadcast interval (unchanged when no port is open). */
 export const FULL_BROADCAST_INTERVAL_MS = 900;
-/** With a port open, still send a full broadcast this often as a safety net for unsignalled fields. */
-export const FULL_BROADCAST_SAFETY_MS = 15_000;
+/**
+ * With a side-panel port open, still send a full broadcast this often. Full broadcasts go to every
+ * extension page, ticks only to panels that hold a port. The content script cannot tell which
+ * window's side panel opened a port (the sender has no tab / window id, and the content script
+ * does not know its own window), so a panel in another window that tracks this tab without a port
+ * of its own would see the playhead only through these broadcasts. 5 s bounds how stale it gets
+ * (it was 15 s) while still cutting the 900 ms legacy rate by more than 5x.
+ */
+export const FULL_BROADCAST_SAFETY_MS = 5_000;
+/** manifest.json side_panel.default_path: ports from this page (and no tab) are the side panel. */
+export const SIDE_PANEL_PATH = 'sidepanel.html';
 
 export interface PlaybackTick {
   type: 'PLAYBACK_TICK';
@@ -99,32 +108,55 @@ export function gateTick(gate: TickGate, next: PlaybackTick, now: number): boole
   return send;
 }
 
+/** 32-bit FNV-1a, hex. Keeps the signature short however many spans / segments there are. */
+function fnv1a(str: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16);
+}
+
 /**
  * Cheap signature of the non-tick parts of the state. If it changes while a port is open, the
- * periodic full broadcast still goes out (it is not a pure time advance).
+ * periodic full broadcast still goes out (it is not a pure time advance). Span / segment / chapter
+ * bounds are hashed, not just counted, so an edit that keeps the count (move a pinned span, retime
+ * a plan segment, rename a chapter) still counts as a change.
  */
 export function nonTickStateSignature(s: ActiveVideoState): string {
+  const plan = s.activeWatchPlan;
+  const bounds = [
+    (s.youtubeChapters ?? []).map((c) => `${c.id}@${c.startTime}-${c.endTime}:${c.title}`).join(','),
+    (s.protectedSpans ?? []).map((p) => `${p.id}@${p.startSec}-${p.endSec}`).join(','),
+    plan
+      ? `${plan.videoId}:${plan.budgetSec}:` +
+        plan.segments.map((g) => `${g.id}@${g.startSec}-${g.endSec}:${g.action}:${g.protected ? 1 : 0}`).join(',')
+      : '',
+    [...(s.sponsorSegments ?? []), ...(s.aiSponsors ?? [])]
+      .map((x) => `${x.uuid}@${x.startTime}-${x.endTime}:${x.disabled ? 1 : 0}`)
+      .join(','),
+  ].join('#');
+  const v = s.transcriptVerification;
   return [
     s.meta?.videoId ?? '',
     s.meta?.durationSec ?? 0,
     s.transcriptStatus,
+    s.transcriptError ?? '',
     s.transcript?.length ?? 0,
-    s.youtubeChapters?.length ?? 0,
     s.heatmapPeaks?.length ?? 0,
-    (s.sponsorSegments ?? []).map((x) => `${x.uuid}:${x.disabled ? 1 : 0}`).join(','),
-    (s.aiSponsors ?? []).map((x) => `${x.uuid}:${x.disabled ? 1 : 0}`).join(','),
-    s.activeWatchPlan ? `${s.activeWatchPlan.videoId}:${s.activeWatchPlan.segments.length}:${s.activeWatchPlan.budgetSec}` : '',
-    s.protectedSpans?.length ?? 0,
     s.lastSkipInfo ? `${s.lastSkipInfo.fromSec}>${s.lastSkipInfo.toSec}` : '',
     s.kbEntry?.updatedAt ?? 0,
-    s.transcriptVerification?.confidence ?? '',
+    v ? `${v.ok ? 1 : 0}:${v.confidence}` : '',
+    fnv1a(bounds),
   ].join('|');
 }
 
 /**
  * Should the tick loop send the periodic full `VIDEO_STATE_CHANGED` now?
  * - No port open: exactly the legacy rule (more than 900 ms since the last periodic broadcast).
- * - Port open: only if non-tick state changed since the last full broadcast, or the 15 s safety net.
+ * - Side-panel port open: only if non-tick state changed since the last full broadcast, or the
+ *   FULL_BROADCAST_SAFETY_MS safety net.
  */
 export function shouldSendPeriodicFullBroadcast(input: {
   portConnected: boolean;

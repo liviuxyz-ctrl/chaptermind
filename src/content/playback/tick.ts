@@ -202,8 +202,9 @@ export function handlePlaybackTick() {
   renderInPageStripActiveOnly();
 
   const now = Date.now();
-  // #26: with a cm-playback port open the tick goes over it and pure time advances skip the full
-  // broadcast; with none open this is exactly the legacy 900 ms broadcast.
+  // #26: ticks go over every open cm-playback port; only while one of them is the side panel page
+  // do pure time advances skip the full broadcast (non-tick changes and the safety net still send).
+  // With no side-panel port this is exactly the legacy 900 ms broadcast.
   const portConnected = offerPlaybackTick(buildPlaybackTick(state), now);
   const signature = portConnected ? nonTickStateSignature(state) : undefined;
   if (
