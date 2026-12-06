@@ -1,5 +1,8 @@
--- ChapterMind Cloudflare D1 Schema (Hybrid FTS5 + int8 Vector Store)
--- Apply with: npx wrangler d1 execute chaptermind-rag-db --remote --file=schema.sql
+-- Migration 0001: initial ChapterMind D1 schema (Hybrid FTS5 + int8 Vector Store).
+-- Identical in SQL to the schema.sql that shipped before migrations existed. A database created
+-- from that file already has these tables: mark this migration as applied instead of re-running it
+-- (see README.md, "Upgrading an existing database").
+-- Apply all migrations with: npm run db:migrate:remote (wrangler d1 migrations apply ... --remote)
 
 CREATE TABLE IF NOT EXISTS video_meta (
   video_id TEXT PRIMARY KEY,

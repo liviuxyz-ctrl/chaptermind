@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleRequest, type AiLike, type D1Like, type D1StatementLike, type Env } from '../cloudflare-rag/src/index';
-import { BGE_QUERY_PREFIX, LIMITS } from '../cloudflare-rag/src/lib';
-import { indexEntryToRag, searchRag } from '../src/shared/rag-client';
+import { BGE_QUERY_PREFIX, LIMITS, quantizeInt8 as quantizeVec } from '../cloudflare-rag/src/lib';
+import { deleteVideoFromRag, indexEntryToRag, pullCloudSync, pushCloudSync, searchRag } from '../src/shared/rag-client';
 import type { KnowledgeEntry } from '../src/shared/types';
 
 /*
  * Fetch-handler tests with in-memory fakes:
- *  - D1: backed by node:sqlite (real SQLite with FTS5 + json_each) running cloudflare-rag/schema.sql,
- *        so the Worker's SQL is executed for real. BLOBs are returned as number[] like D1 does.
+ *  - D1: backed by node:sqlite (real SQLite with FTS5 + json_each) with every migration in
+ *        cloudflare-rag/migrations/ applied in order, so the Worker's SQL (and the FTS triggers) run
+ *        for real. BLOBs are returned as number[] like D1 does. db.batch is one transaction, like D1.
  *  - AI: deterministic bag-of-words "embedding" (hashing trick) that records every input.
  * The suite is skipped on runtimes without node:sqlite.
  */
@@ -22,14 +23,32 @@ type SqliteDb = {
 };
 
 let DatabaseSync: (new (path: string) => SqliteDb) | null = null;
-let schemaSql = '';
+/** Migration files in apply order (wrangler applies `migrations/*.sql` in file-name order). */
+let migrations: Array<{ name: string; sql: string }> = [];
+let readRepoFile: (rel: string) => string = () => '';
 try {
   const sqliteMod = (await import('node:sqlite' as string)) as { DatabaseSync: new (path: string) => SqliteDb };
-  const fsMod = (await import('node:fs' as string)) as { readFileSync(p: URL, enc: string): string };
+  const fsMod = (await import('node:fs' as string)) as {
+    readFileSync(p: URL, enc: string): string;
+    readdirSync(p: URL): string[];
+  };
   DatabaseSync = sqliteMod.DatabaseSync;
-  schemaSql = fsMod.readFileSync(new URL('../cloudflare-rag/schema.sql', import.meta.url), 'utf8');
+  const dir = new URL('../cloudflare-rag/migrations/', import.meta.url);
+  migrations = fsMod
+    .readdirSync(dir)
+    .filter((f) => f.endsWith('.sql'))
+    .sort()
+    .map((name) => ({ name, sql: fsMod.readFileSync(new URL(name, dir), 'utf8') }));
+  readRepoFile = (rel) => fsMod.readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
 } catch {
   DatabaseSync = null;
+}
+
+function applyMigrations(db: SqliteDb, upTo = Infinity): void {
+  for (const m of migrations) {
+    if (Number.parseInt(m.name, 10) > upTo) break;
+    db.exec(m.sql);
+  }
 }
 
 const DIMS = 768;
@@ -39,7 +58,10 @@ const BASE = 'https://rag.example.workers.dev';
 
 interface FakeD1 extends D1Like {
   sqlLog: string[];
+  batchCalls: number;
   onAll?: (sql: string) => Promise<void> | void;
+  /** Throw from inside a batch when this returns true (simulates a D1 statement failure). */
+  failOn?: (sql: string, params: unknown[]) => boolean;
   raw: SqliteDb;
 }
 
@@ -49,11 +71,12 @@ function normalizeRow(row: Record<string, unknown>): Record<string, unknown> {
   return out;
 }
 
-function createFakeD1(): FakeD1 {
-  const db = new DatabaseSync!(':memory:');
-  db.exec(schemaSql);
+function createFakeD1(existing?: SqliteDb): FakeD1 {
+  const db = existing ?? new DatabaseSync!(':memory:');
+  if (!existing) applyMigrations(db);
   const fake: FakeD1 = {
     sqlLog: [],
+    batchCalls: 0,
     raw: db,
     prepare(sql: string): D1StatementLike {
       const make = (params: unknown[]): D1StatementLike & { runSync(): void } => ({
@@ -70,12 +93,14 @@ function createFakeD1(): FakeD1 {
         },
         runSync() {
           fake.sqlLog.push(sql);
+          if (fake.failOn?.(sql, params)) throw new Error('D1_ERROR: injected failure');
           db.prepare(sql).run(...params);
         },
       });
       return make([]);
     },
     async batch(statements: D1StatementLike[]) {
+      fake.batchCalls += 1;
       db.exec('BEGIN');
       try {
         for (const s of statements) (s as unknown as { runSync(): void }).runSync();
@@ -520,6 +545,32 @@ describe.skipIf(!DatabaseSync)('worker fetch handler (in-memory D1 + AI fakes)',
       expect(none).toEqual([]);
     });
 
+    it('push, pull and delete through the real client (multi-batch push, legacy pull, re-index reuse)', async () => {
+      const fetchFn = (async (url: string | URL | Request, init?: RequestInit) =>
+        handleRequest(new Request(url, init), env, ctx)) as typeof fetch;
+      const entries = [0, 1, 2, 3].map((i) => ({ ...makeEntry(), videoId: `vidc000${i}`, title: `Entry ${i}`, updatedAt: 3000 + i }));
+      const pushed = await pushCloudSync(BASE, API_KEY, entries, { topicsCare: ['agents'] }, fetchFn);
+      expect(pushed).toMatchObject({ ok: true, syncedCount: 4, skippedCount: 0, indexedCount: 4 });
+      expect(typeof pushed.serverTime).toBe('number');
+
+      const pulled = await pullCloudSync(BASE, API_KEY, 0, fetchFn);
+      expect(pulled.entries.map((e) => e.videoId)).toEqual(['vidc0003', 'vidc0002', 'vidc0001', 'vidc0000']);
+      expect(pulled.profile).toEqual({ topicsCare: ['agents'] });
+      expect((await pullCloudSync(BASE, API_KEY, 3001, fetchFn)).entries).toHaveLength(2);
+
+      // Editing one chapter summary re-embeds only the chunks whose text changed.
+      ai.calls = [];
+      const edited = { ...entries[0]!, chapters: entries[0]!.chapters.map((c, i) => (i === 1 ? { ...c, summary: 'A new summary.' } : c)) };
+      const repush = await pushCloudSync(BASE, API_KEY, [edited], {}, fetchFn);
+      expect(repush.indexedCount).toBe(1);
+      const total = count(`SELECT COUNT(*) AS n FROM chunks WHERE video_id = 'vidc0000'`);
+      expect(embeddedTexts().length).toBeGreaterThan(0);
+      expect(embeddedTexts().length).toBeLessThan(total);
+
+      await deleteVideoFromRag(BASE, API_KEY, 'vidc0001', fetchFn);
+      expect(count(`SELECT COUNT(*) AS n FROM chunks WHERE video_id = 'vidc0001'`)).toBe(0);
+    });
+
     it('sync push indexes chunks and deletes trashed videos', async () => {
       const chunks = [chunk('s1', 0, 'zig comptime generics')];
       const push = await call(env, '/sync/push', {
@@ -533,5 +584,441 @@ describe.skipIf(!DatabaseSync)('worker fetch handler (in-memory D1 + AI fakes)',
       });
       expect((await call(env, '/search', { body: { query: 'zig comptime' } })).json.hits).toHaveLength(0);
     });
+  });
+
+  // -------------------------------------------------------------------------
+  // Tier 2 #24: migrations, atomic re-index, vector reuse, FTS triggers, route coverage
+  // -------------------------------------------------------------------------
+
+  const count = (sql: string, ...p: unknown[]) => Number(db.raw.prepare(sql).get(...p)!.n);
+  const ftsHits = (term: string) =>
+    db.raw
+      .prepare('SELECT c.id AS id FROM chunks_fts JOIN chunks c ON c.seq = chunks_fts.rowid WHERE chunks_fts MATCH ? ORDER BY c.id')
+      .all(`"${term}"`)
+      .map((r) => r.id);
+  const embeddedTexts = () => ai.calls.flatMap((c) => c.text);
+
+  describe('D1 migrations (R-19)', () => {
+    it('are numbered 0001.. without gaps and wired into wrangler.jsonc and package.json', () => {
+      expect(migrations.length).toBeGreaterThanOrEqual(2);
+      migrations.forEach((m, i) => {
+        expect(m.name).toMatch(/^\d{4}_[a-z0-9_]+\.sql$/);
+        expect(Number.parseInt(m.name, 10)).toBe(i + 1);
+      });
+      expect(migrations[0]!.name).toBe('0001_init.sql');
+      expect(readRepoFile('cloudflare-rag/wrangler.jsonc')).toMatch(/"migrations_dir":\s*"migrations"/);
+      const scripts = JSON.parse(readRepoFile('cloudflare-rag/package.json')).scripts as Record<string, string>;
+      expect(scripts['db:init:local']).toBe('wrangler d1 migrations apply chaptermind-rag-db --local');
+      expect(scripts['db:init:remote']).toBe('wrangler d1 migrations apply chaptermind-rag-db --remote');
+    });
+
+    it('upgrades a database created from the old schema.sql without losing chunks or FTS matches', async () => {
+      const raw = new DatabaseSync!(':memory:');
+      applyMigrations(raw, 1); // == the pre-migrations schema.sql
+      // A row written by the previous Worker version: chunks + standalone FTS row.
+      const vec = new Uint8Array(quantizeVec(fakeEmbed('legacy rust borrow checker')).buffer);
+      raw
+        .prepare(
+          `INSERT INTO chunks (id, video_id, title, kind, text, embed_text, vec_int8, dims, content_hash, updated_at, tags_json)
+           VALUES ('old1:tx:0', 'old1', 'Legacy', 'transcript', 'legacy rust borrow checker', 'legacy rust borrow checker', ?, 768, 'h-old', 1, '["systems"]')`
+        )
+        .run(vec);
+      raw
+        .prepare(
+          `INSERT INTO chunks_fts (chunk_id, video_id, title, category, tags, text) VALUES ('old1:tx:0', 'old1', 'Legacy', '', 'systems', 'legacy rust borrow checker')`
+        )
+        .run();
+      raw.prepare(`INSERT INTO video_meta VALUES ('old1', 'h-old', '@cf/baai/bge-base-en-v1.5', 1, 1)`).run();
+      for (const m of migrations.slice(1)) raw.exec(m.sql);
+
+      db = createFakeD1(raw);
+      env = { ...env, DB: db };
+      const r = await call(env, '/search', { body: { query: 'rust borrow checker' } });
+      expect(r.json.hits.map((h: any) => h.chunk.id)).toEqual(['old1:tx:0']);
+      expect(r.json.hits[0].keywordRank).toBe(1);
+      expect(ftsHits('systems')).toEqual(['old1:tx:0']);
+      await call(env, '/video/old1', { method: 'DELETE' });
+      expect(ftsHits('rust')).toEqual([]);
+      expect(count('SELECT COUNT(*) AS n FROM chunks')).toBe(0);
+    });
+  });
+
+  describe('FTS kept in step with chunks by triggers (R-20)', () => {
+    it('re-index, delete and even raw SQL deletes leave no orphan FTS rows', async () => {
+      await indexVideo(env, 'f1', [chunk('f1', 0, 'alpha beta', { tags: ['Tagone'] }), chunk('f1', 1, 'gamma delta')]);
+      await indexVideo(env, 'f2', [chunk('f2', 0, 'alpha omega')]);
+      expect(ftsHits('alpha')).toEqual(['f1:tx:0', 'f2:tx:0']);
+      expect(ftsHits('tagone')).toEqual(['f1:tx:0']);
+      // Re-index f1 with different text: old terms disappear from FTS.
+      await indexVideo(env, 'f1', [chunk('f1', 0, 'epsilon')], { contentHash: 'h-f1-v2' });
+      expect(ftsHits('alpha')).toEqual(['f2:tx:0']);
+      expect(ftsHits('gamma')).toEqual([]);
+      expect(ftsHits('tagone')).toEqual([]);
+      expect(ftsHits('epsilon')).toEqual(['f1:tx:0']);
+      // A delete that bypasses the Worker entirely still removes the FTS row.
+      db.raw.exec(`DELETE FROM chunks WHERE video_id = 'f2'`);
+      expect(ftsHits('alpha')).toEqual([]);
+      expect(ftsHits('omega')).toEqual([]);
+      db.raw.exec(`INSERT INTO chunks_fts (chunks_fts, rank) VALUES ('integrity-check', 0)`);
+      // The Worker never writes chunks_fts itself any more.
+      expect(db.sqlLog.some((s) => /INSERT INTO chunks_fts|DELETE FROM chunks_fts/.test(s))).toBe(false);
+    });
+  });
+
+  describe('atomic re-index (R-15)', () => {
+    const many = (videoId: string, n: number, word: string) =>
+      Array.from({ length: n }, (_, i) => chunk(videoId, i, `${word} passage number ${i}`));
+
+    it('writes a large video in a single db.batch', async () => {
+      db.batchCalls = 0;
+      await indexVideo(env, 'big', many('big', 120, 'kotlin'));
+      expect(db.batchCalls).toBe(1);
+      expect(count(`SELECT COUNT(*) AS n FROM chunks WHERE video_id = 'big'`)).toBe(120);
+    });
+
+    it('keeps the previous chunks, FTS rows and video_meta when an insert fails mid-way', async () => {
+      await indexVideo(env, 'big', many('big', 120, 'kotlin'), { contentHash: 'h-v1' });
+      // Fail on the 100th insert of the re-index (beyond the old 80-statement batch boundary).
+      db.failOn = (sql, params) => sql.includes('INSERT INTO chunks') && params[0] === 'big:tx:99';
+      const r = await call(env, '/index', { body: { videoId: 'big', contentHash: 'h-v2', chunks: many('big', 120, 'scala') } });
+      expect(r.res.status).toBe(500);
+      db.failOn = undefined;
+      expect(count(`SELECT COUNT(*) AS n FROM chunks WHERE video_id = 'big'`)).toBe(120);
+      expect(count(`SELECT COUNT(*) AS n FROM chunks WHERE video_id = 'big' AND text LIKE 'kotlin%'`)).toBe(120);
+      expect(ftsHits('kotlin')).toHaveLength(120);
+      expect(ftsHits('scala')).toEqual([]);
+      expect(db.raw.prepare(`SELECT content_hash FROM video_meta WHERE video_id = 'big'`).get()!.content_hash).toBe('h-v1');
+      // The failed attempt did not record the new hash, so a retry re-indexes.
+      const retry = await call(env, '/index', { body: { videoId: 'big', contentHash: 'h-v2', chunks: many('big', 120, 'scala') } });
+      expect(retry.json.skipped).toBe(false);
+      expect(ftsHits('scala')).toHaveLength(120);
+    });
+
+    it('rejects chunk ids outside the video namespace before anything is written', async () => {
+      await indexVideo(env, 'vid1', [chunk('vid1', 0, 'first')]);
+      const r = await call(env, '/index', { body: { videoId: 'vid2', contentHash: 'h', chunks: [chunk('vid1', 0, 'hijack')] } });
+      expect(r.res.status).toBe(400);
+      expect(db.raw.prepare(`SELECT text FROM chunks WHERE id = 'vid1:tx:0'`).get()!.text).toBe('first');
+    });
+  });
+
+  describe('per-chunk vector reuse (R-10)', () => {
+    it('calls Workers AI only for chunks whose embed text changed', async () => {
+      await indexVideo(env, 'r1', [chunk('r1', 0, 'one fish'), chunk('r1', 1, 'two fish'), chunk('r1', 2, 'red fish')], { contentHash: 'v1' });
+      expect(embeddedTexts()).toHaveLength(3);
+      const before = db.raw.prepare(`SELECT vec_int8 FROM chunks WHERE id = 'r1:tx:0'`).get()!.vec_int8;
+      ai.calls = [];
+      const r = await indexVideo(
+        env,
+        'r1',
+        [chunk('r1', 0, 'one fish'), chunk('r1', 1, 'two fish CHANGED'), chunk('r1', 2, 'red fish'), chunk('r1', 3, 'blue fish')],
+        { contentHash: 'v2' }
+      );
+      expect(r.json).toMatchObject({ skipped: false, chunkCount: 4 });
+      expect(embeddedTexts().sort()).toEqual(['blue fish', 'two fish CHANGED']);
+      expect(db.raw.prepare(`SELECT vec_int8 FROM chunks WHERE id = 'r1:tx:0'`).get()!.vec_int8).toEqual(before);
+      // Reused vectors are still searchable.
+      const hit = await call(env, '/search', { body: { query: 'red fish' } });
+      expect(hit.json.hits.map((h: any) => h.chunk.id)).toContain('r1:tx:2');
+    });
+
+    it('a metadata-only change (same embedText) re-embeds nothing but updates columns and FTS', async () => {
+      const base = { embedText: 'stable embed text about compilers' };
+      await indexVideo(env, 'r2', [chunk('r2', 0, 'compilers', { ...base, tags: ['oldtag'], category: 'Tech' })], { contentHash: 'v1' });
+      ai.calls = [];
+      await indexVideo(env, 'r2', [chunk('r2', 0, 'compilers', { ...base, tags: ['newtag'], category: 'Science' })], { contentHash: 'v2' });
+      expect(ai.calls).toHaveLength(0);
+      const row = db.raw.prepare(`SELECT tags_json, category FROM chunks WHERE id = 'r2:tx:0'`).get()!;
+      expect(row).toMatchObject({ tags_json: '["newtag"]', category: 'Science' });
+      expect(ftsHits('newtag')).toEqual(['r2:tx:0']);
+      expect(ftsHits('oldtag')).toEqual([]);
+    });
+
+    it('embeds identical inputs once and never reuses client-supplied vectors', async () => {
+      await indexVideo(env, 'r3', [chunk('r3', 0, 'same words'), chunk('r3', 1, 'same words')], { contentHash: 'v1' });
+      expect(embeddedTexts()).toEqual(['same words']);
+      const b64 = btoa(String.fromCharCode(...new Array(DIMS).fill(3)));
+      await indexVideo(env, 'r4', [chunk('r4', 0, 'client vector', { vecInt8B64: b64 })], { contentHash: 'v1' });
+      expect(db.raw.prepare(`SELECT embed_key FROM chunks WHERE id = 'r4:tx:0'`).get()!.embed_key).toBeNull();
+      ai.calls = [];
+      await indexVideo(env, 'r4', [chunk('r4', 0, 'client vector')], { contentHash: 'v2' });
+      expect(embeddedTexts()).toEqual(['client vector']);
+    });
+
+    it('does not reuse a vector stored for a different model', async () => {
+      await indexVideo(env, 'r5', [chunk('r5', 0, 'model switch')], { contentHash: 'v1' });
+      ai.calls = [];
+      ai.dims = 384;
+      const small = { ...env, EMBEDDING_MODEL: '@cf/baai/bge-small-en-v1.5' };
+      const r = await call(small, '/index', { body: { videoId: 'r5', contentHash: 'v1', chunks: [chunk('r5', 0, 'model switch')] } });
+      expect(r.json.skipped).toBe(false);
+      expect(ai.calls).toHaveLength(1);
+      expect(ai.calls[0]!.model).toBe('@cf/baai/bge-small-en-v1.5');
+      expect(db.raw.prepare(`SELECT dims FROM chunks WHERE id = 'r5:tx:0'`).get()!.dims).toBe(384);
+    });
+  });
+
+  describe('routes', () => {
+    it('/health reports counts, synced videos (excluding trashed), stale dims and backup config', async () => {
+      await indexVideo(env, 'h1', [chunk('h1', 0, 'a b'), chunk('h1', 1, 'c d')]);
+      await indexVideo(env, 'h2', [chunk('h2', 0, 'e f')]);
+      await call(env, '/sync/push', {
+        body: {
+          entries: [
+            { videoId: 'k1', contentHash: 'x', entry: { videoId: 'k1' } },
+            { videoId: 'k2', contentHash: 'x', entry: { videoId: 'k2', trashedAt: 9 } },
+          ],
+          backupToGithub: false,
+        },
+      });
+      const r = await call({ ...env, GITHUB_TOKEN: 't', GITHUB_REPO: 'o/r' }, '/health');
+      expect(r.json).toMatchObject({
+        ok: true,
+        backend: 'cloudflare-d1',
+        chunkCount: 3,
+        videoCount: 2,
+        syncedVideos: 1,
+        staleDimChunkCount: 0,
+        expectedDims: 768,
+        githubBackupConfigured: true,
+      });
+      expect((await call(env, '/health')).json.githubBackupConfigured).toBe(false);
+    });
+
+    it('/index is idempotent by contentHash: no AI call and no writes on a repeat', async () => {
+      const chunks = [chunk('i1', 0, 'idempotent text')];
+      const first = await indexVideo(env, 'i1', chunks);
+      expect(first.json).toMatchObject({ ok: true, skipped: false, chunkCount: 1, embeddingModel: '@cf/baai/bge-base-en-v1.5' });
+      ai.calls = [];
+      db.sqlLog = [];
+      db.batchCalls = 0;
+      const again = await indexVideo(env, 'i1', chunks);
+      expect(again.json).toEqual({ ok: true, skipped: true, videoId: 'i1', chunkCount: 1 });
+      expect(ai.calls).toHaveLength(0);
+      expect(db.batchCalls).toBe(0);
+      expect(db.sqlLog.every((s) => s.trimStart().startsWith('SELECT'))).toBe(true);
+    });
+
+    it('DELETE /video/:id removes chunks, FTS rows and video_meta for that video only', async () => {
+      await indexVideo(env, 'd1xx', [chunk('d1xx', 0, 'shared term one')]);
+      await indexVideo(env, 'd2xx', [chunk('d2xx', 0, 'shared term two')]);
+      const r = await call(env, '/video/d1xx', { method: 'DELETE' });
+      expect(r.json).toEqual({ ok: true, deletedVideoId: 'd1xx' });
+      expect(count(`SELECT COUNT(*) AS n FROM chunks WHERE video_id = 'd1xx'`)).toBe(0);
+      expect(count(`SELECT COUNT(*) AS n FROM video_meta WHERE video_id = 'd1xx'`)).toBe(0);
+      expect(ftsHits('shared')).toEqual(['d2xx:tx:0']);
+      // Idempotent, and a re-index after delete is not skipped.
+      expect((await call(env, '/video/d1xx', { method: 'DELETE' })).res.status).toBe(200);
+      expect((await indexVideo(env, 'd1xx', [chunk('d1xx', 0, 'back')])).json.skipped).toBe(false);
+      // Ids outside the allowed pattern never reach the database.
+      db.sqlLog = [];
+      expect((await call(env, '/video/a', { method: 'DELETE' })).res.status).toBe(404);
+      expect((await call(env, '/video/bad%20id!', { method: 'DELETE' })).res.status).toBe(404);
+      expect(db.sqlLog).toEqual([]);
+    });
+
+    describe('/sync/pull', () => {
+      async function seed(n: number, updatedAt: (i: number) => number) {
+        const entries = Array.from({ length: n }, (_, i) => ({
+          videoId: `p${String(i).padStart(2, '0')}`,
+          contentHash: `h${i}`,
+          entry: { videoId: `p${String(i).padStart(2, '0')}`, updatedAt: updatedAt(i) },
+        }));
+        for (let i = 0; i < entries.length; i += LIMITS.maxEntriesPerPush) {
+          const r = await call(env, '/sync/push', {
+            body: { entries: entries.slice(i, i + LIMITS.maxEntriesPerPush), profile: { topicsCare: ['rust'] }, backupToGithub: false },
+          });
+          expect(r.res.status).toBe(200);
+        }
+      }
+
+      it('legacy mode returns everything newest-first, honours since, and adds no paging fields', async () => {
+        await seed(5, (i) => 1000 + i);
+        const all = await call(env, '/sync/pull');
+        expect(all.json.entries.map((e: any) => e.videoId)).toEqual(['p04', 'p03', 'p02', 'p01', 'p00']);
+        expect(all.json.profile).toEqual({ topicsCare: ['rust'] });
+        expect(typeof all.json.serverTime).toBe('number');
+        expect(all.json).not.toHaveProperty('nextCursor');
+        const since = await call(env, '/sync/pull?since=1002');
+        expect(since.json.entries.map((e: any) => e.videoId)).toEqual(['p04', 'p03']);
+      });
+
+      it('paged mode walks every entry exactly once, including ties on updated_at', async () => {
+        await seed(30, (i) => 5000 + Math.floor(i / 4)); // groups of 4 share a timestamp
+        const seen: string[] = [];
+        let cursor: string | null = null;
+        let pages = 0;
+        do {
+          const q: string = `/sync/pull?since=0&limit=7${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+          const r = await call(env, q);
+          expect(r.res.status).toBe(200);
+          expect(r.json.entries.length).toBeLessThanOrEqual(7);
+          seen.push(...r.json.entries.map((e: any) => e.videoId));
+          cursor = r.json.nextCursor;
+          pages += 1;
+        } while (cursor && pages < 20);
+        expect(pages).toBe(5);
+        expect(seen).toHaveLength(30);
+        expect(new Set(seen).size).toBe(30);
+        // since + limit combine; the last page reports nextCursor null.
+        const later = await call(env, '/sync/pull?since=5005&limit=100');
+        expect(later.json.entries.map((e: any) => e.videoId)).toEqual(['p24', 'p25', 'p26', 'p27', 'p28', 'p29']);
+        expect(later.json.nextCursor).toBeNull();
+        expect((await call(env, '/sync/pull?cursor=garbage')).res.status).toBe(400);
+      });
+    });
+
+    it('trashing an entry removes its chunks and does not re-index it; restoring re-indexes', async () => {
+      const chunks = [chunk('t1', 0, 'haskell monads explained')];
+      await call(env, '/sync/push', {
+        body: { entries: [{ videoId: 't1', contentHash: 'h1', entry: { videoId: 't1' }, chunks }], backupToGithub: false },
+      });
+      expect(count(`SELECT COUNT(*) AS n FROM chunks WHERE video_id = 't1'`)).toBe(1);
+      ai.calls = [];
+      const trash = await call(env, '/sync/push', {
+        body: { entries: [{ videoId: 't1', contentHash: 'h2', entry: { videoId: 't1', trashedAt: 7 }, chunks }], backupToGithub: false },
+      });
+      expect(trash.json).toMatchObject({ syncedCount: 1, indexedCount: 0 });
+      expect(ai.calls).toHaveLength(0);
+      expect(count(`SELECT COUNT(*) AS n FROM chunks WHERE video_id = 't1'`)).toBe(0);
+      expect(count(`SELECT COUNT(*) AS n FROM video_meta WHERE video_id = 't1'`)).toBe(0);
+      expect(ftsHits('haskell')).toEqual([]);
+      expect(db.raw.prepare(`SELECT trashed_at FROM kb_entries WHERE video_id = 't1'`).get()!.trashed_at).toBe(7);
+      const restore = await call(env, '/sync/push', {
+        body: { entries: [{ videoId: 't1', contentHash: 'h3', entry: { videoId: 't1' }, chunks }], backupToGithub: false },
+      });
+      expect(restore.json).toMatchObject({ syncedCount: 1, indexedCount: 1 });
+      expect(ftsHits('haskell')).toEqual(['t1:tx:0']);
+    });
+  });
+
+  describe('auth on every route', () => {
+    const routes: Array<[string, Parameters<typeof req>[1]]> = [
+      ['/health', { method: 'GET' }],
+      ['/sync/pull', { method: 'GET' }],
+      ['/sync/push', { body: { entries: [{ videoId: 'a1', contentHash: 'h', entry: { videoId: 'a1' } }] } }],
+      ['/index', { body: { videoId: 'a1', contentHash: 'h', chunks: [chunk('a1', 0, 'x')] } }],
+      ['/search', { body: { query: 'x' } }],
+      ['/video/abcd', { method: 'DELETE' }],
+      ['/nope', { method: 'GET' }],
+    ];
+
+    it.each(routes)('%s returns 401 without or with a wrong key and touches nothing', async (path, init) => {
+      for (const auth of [null, 'wrong', `${API_KEY}x`, '']) {
+        const r = await call(env, path, { ...init, auth });
+        expect(r.res.status).toBe(401);
+        expect(r.json).toEqual({ ok: false, error: 'Unauthorized' });
+      }
+      expect(db.sqlLog).toEqual([]);
+      expect(ai.calls).toHaveLength(0);
+    });
+
+    it('refuses every request when RAG_API_KEY is unset', async () => {
+      expect((await call({ ...env, RAG_API_KEY: '' }, '/health', { auth: '' })).res.status).toBe(401);
+      expect((await call({ ...env, RAG_API_KEY: '' }, '/health')).res.status).toBe(401);
+    });
+
+    it('unknown routes return 404 once authenticated', async () => {
+      expect((await call(env, '/nope')).res.status).toBe(404);
+      expect((await call(env, '/index', { method: 'GET' })).res.status).toBe(404);
+    });
+  });
+
+  describe('server-side GitHub backup (fetch mocked, no network)', () => {
+    interface Recorded {
+      method: string;
+      url: string;
+      body: any;
+      auth: string | null;
+    }
+    const GH = 'https://api.github.com/repos/owner/kb';
+    let recorded: Recorded[];
+    let failStep: string | null;
+    let pending: Promise<unknown>[];
+    const ghCtx = { waitUntil: (p: Promise<unknown>) => void pending.push(p) };
+    const ghEnv = (): Env => ({ ...env, GITHUB_TOKEN: 'ghp_test', GITHUB_REPO: 'https://github.com/owner/kb.git', GITHUB_BRANCH: 'main' });
+
+    beforeEach(() => {
+      recorded = [];
+      failStep = null;
+      pending = [];
+      vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input instanceof Request ? input.url : input);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (!url.startsWith(`${GH}/`)) throw new Error(`unexpected network call: ${url}`);
+        const headers = new Headers(init?.headers);
+        recorded.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : null, auth: headers.get('Authorization') });
+        const step = `${method} ${url.slice(GH.length).replace(/[0-9a-f]{6,}$/, ':sha')}`;
+        if (failStep && step.startsWith(failStep)) return new Response('{"message":"nope"}', { status: 422 });
+        const json = (b: unknown) => new Response(JSON.stringify(b), { status: 200 });
+        if (step === 'GET /git/ref/heads/main') return json({ object: { sha: 'aaaaaaaa' } });
+        if (step === 'GET /git/commits/:sha') return json({ tree: { sha: 'bbbbbbbb' } });
+        if (step === 'POST /git/trees') return json({ sha: 'cccccccc' });
+        if (step === 'POST /git/commits') return json({ sha: 'dddddddd' });
+        if (step === 'PATCH /git/refs/heads/main') return json({ ref: 'refs/heads/main' });
+        throw new Error(`unmocked GitHub call: ${step}`);
+      });
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    async function push(body: unknown) {
+      const res = await handleRequest(req('/sync/push', { body }), ghEnv(), ghCtx);
+      const json = (await res.json()) as any;
+      await Promise.all(pending);
+      return json;
+    }
+
+    it('commits changed entries, notes and index.json in one tree and moves the branch', async () => {
+      const json = await push({
+        entries: [
+          { videoId: 'g1', contentHash: 'h1', entry: { videoId: 'g1', title: 'Rust & Go!', tags: ['x'] }, chunks: [chunk('g1', 0, 'rust')] },
+          { videoId: 'g2', contentHash: 'h1', entry: { videoId: 'g2', title: 'Old', trashedAt: 42 } },
+        ],
+        profile: { topicsCare: ['rust'] },
+      });
+      expect(json.githubBackupQueued).toBe(true);
+      expect(recorded.map((r) => `${r.method} ${r.url.slice(GH.length)}`)).toEqual([
+        'GET /git/ref/heads/main',
+        'GET /git/commits/aaaaaaaa',
+        'POST /git/trees',
+        'POST /git/commits',
+        'PATCH /git/refs/heads/main',
+      ]);
+      expect(recorded.every((r) => r.auth === 'Bearer ghp_test')).toBe(true);
+      const tree = recorded[2]!.body;
+      expect(tree.base_tree).toBe('bbbbbbbb');
+      const paths = tree.tree.map((t: any) => t.path).sort();
+      expect(paths).toEqual(['knowledge-base/index.json', 'knowledge-base/notes/g1-rust-go.md', 'knowledge-base/videos/g1.json']);
+      const index = JSON.parse(tree.tree.find((t: any) => t.path.endsWith('index.json')).content);
+      expect(index.trashedVideos).toEqual([{ videoId: 'g2', trashedAt: 42 }]);
+      expect(index.videos.map((v: any) => v.videoId)).toEqual(['g1']);
+      expect(index.topicsCare).toEqual(['rust']);
+      expect(recorded[3]!.body).toMatchObject({ tree: 'cccccccc', parents: ['aaaaaaaa'] });
+      expect(recorded[4]!.body).toEqual({ sha: 'dddddddd' });
+      expect(errorSpy).not.toHaveBeenCalled();
+    });
+
+    it('does not queue a backup when opted out or when nothing changed', async () => {
+      const entries = [{ videoId: 'g1', contentHash: 'h1', entry: { videoId: 'g1' } }];
+      expect((await push({ entries, backupToGithub: false })).githubBackupQueued).toBe(false);
+      expect(recorded).toHaveLength(0);
+      expect((await push({ entries })).githubBackupQueued).toBe(false); // same hash: unchanged
+      expect(recorded).toHaveLength(0);
+    });
+
+    it.each(['GET /git/ref', 'POST /git/trees', 'PATCH /git/refs'])(
+      'logs a failed backup step (%s) instead of swallowing it (R-18)',
+      async (step) => {
+        failStep = step;
+        const json = await push({ entries: [{ videoId: 'g9', contentHash: 'h1', entry: { videoId: 'g9', title: 'T' } }] });
+        expect(json.ok).toBe(true); // the sync itself succeeded
+        const logged = errorSpy.mock.calls.map((c: unknown[]) => c.map(String).join(' ')).join('\n');
+        expect(logged).toContain('GitHub backup failed');
+        expect(logged).toContain('422');
+      }
+    );
   });
 });

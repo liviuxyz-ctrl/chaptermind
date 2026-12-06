@@ -459,6 +459,10 @@ export function validateIndexRequest(raw: unknown, spec: EmbeddingModelSpec): Va
     }
     const c = rawChunk as Record<string, unknown>;
     const id = reqString(c.id, `chunks[${i}].id`, LIMITS.maxIdChars);
+    // R-15: ids are global primary keys; a chunk may only use its own video's id namespace.
+    if (!id.startsWith(`${videoId}:`)) {
+      throw new HttpError(400, `chunks[${i}].id must start with "${videoId.slice(0, 80)}:".`);
+    }
     if (seen.has(id)) throw new HttpError(400, `Duplicate chunk id "${id.slice(0, 80)}".`);
     seen.add(id);
     // Over-long text is truncated, not rejected: the extension's chunker can emit one very long
@@ -492,6 +496,63 @@ export function validateIndexRequest(raw: unknown, spec: EmbeddingModelSpec): Va
     };
   });
   return { videoId, title, channelName, contentHash, chunks };
+}
+
+// ---------------------------------------------------------------------------
+// Per-chunk embedding key (R-10)
+// ---------------------------------------------------------------------------
+
+/**
+ * Key under which a stored vector may be reused: sha256 over the model id and the exact text that
+ * is (or would be) sent to Workers AI. Hex-encoded. Same key => same embedding input => same vector.
+ */
+export async function computeEmbedKey(modelId: string, embedInput: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${modelId}\n${embedInput}`));
+  let hex = '';
+  for (const b of new Uint8Array(digest)) hex += b.toString(16).padStart(2, '0');
+  return hex;
+}
+
+// ---------------------------------------------------------------------------
+// /sync/pull paging (R-19)
+// ---------------------------------------------------------------------------
+
+export const SYNC_PULL_MAX_LIMIT = 500;
+
+export interface SyncPullCursor {
+  updatedAt: number;
+  videoId: string;
+}
+
+export interface SyncPullParams {
+  since: number;
+  /** Present only when the caller asked for paging (`limit` or `cursor`). */
+  page?: { limit: number; after: SyncPullCursor | null };
+}
+
+export function encodeSyncCursor(c: SyncPullCursor): string {
+  return `${c.updatedAt}:${c.videoId}`;
+}
+
+export function decodeSyncCursor(raw: string): SyncPullCursor {
+  const m = /^(\d{1,16}(?:\.\d{1,6})?):(.{1,200})$/s.exec(raw);
+  if (!m) throw new HttpError(400, 'cursor is malformed.');
+  return { updatedAt: Number(m[1]), videoId: m[2]! };
+}
+
+/**
+ * Parse `since`, `limit` and `cursor`. Without `limit`/`cursor` the legacy behaviour applies (every
+ * entry newer than `since`, newest first), which is what src/shared/rag-client.ts relies on.
+ */
+export function parseSyncPullParams(params: URLSearchParams): SyncPullParams {
+  const since = Math.max(0, Number(params.get('since') || 0) || 0);
+  const rawLimit = params.get('limit');
+  const rawCursor = params.get('cursor');
+  if (rawLimit == null && rawCursor == null) return { since };
+  const n = rawLimit == null || rawLimit.trim() === '' ? NaN : Number(rawLimit);
+  const limit = Number.isFinite(n) ? Math.min(Math.max(Math.floor(n), 1), SYNC_PULL_MAX_LIMIT) : 100;
+  const after = rawCursor ? decodeSyncCursor(rawCursor) : null;
+  return { since, page: { limit, after } };
 }
 
 export interface ValidSearchRequest {

@@ -10,6 +10,9 @@ import {
   buildFilterSql,
   buildQueryEmbeddingText,
   clampTopK,
+  computeEmbedKey,
+  decodeSyncCursor,
+  encodeSyncCursor,
   constantTimeEqual,
   cosineInt8,
   decodeInt8Blob,
@@ -18,6 +21,7 @@ import {
   normalizeFilters,
   parseAllowedOrigins,
   parseSimilarityFloor,
+  parseSyncPullParams,
   quantizeInt8,
   rankDense,
   resolveEmbeddingModel,
@@ -42,7 +46,7 @@ function expectHttpError(fn: () => unknown, status: number, messagePart?: string
 }
 
 function chunk(i: number, extra: Record<string, unknown> = {}) {
-  return { id: `v:tx:${i}`, kind: 'transcript', startSec: i, endSec: i + 1, text: `chunk ${i}`, ...extra };
+  return { id: `vid12345:tx:${i}`, kind: 'transcript', startSec: i, endSec: i + 1, text: `chunk ${i}`, ...extra };
 }
 
 describe('worker: embedding model pinning (R-5, R-14)', () => {
@@ -237,15 +241,21 @@ describe('worker: payload validation (S-5, R-5)', () => {
 
   it('accepts the extension payload shape and fills defaults', () => {
     const v = validateIndexRequest({ ...base, title: 'T', channelName: 'C' }, spec);
-    expect(v.chunks[0]).toMatchObject({ id: 'v:tx:0', title: 'T', channelName: 'C', embedText: 'chunk 0', tags: [], category: '' });
+    expect(v.chunks[0]).toMatchObject({ id: 'vid12345:tx:0', title: 'T', channelName: 'C', embedText: 'chunk 0', tags: [], category: '' });
   });
 
   it('rejects missing fields (400)', () => {
     expectHttpError(() => validateIndexRequest(null, spec), 400);
     expectHttpError(() => validateIndexRequest({ ...base, videoId: '' }, spec), 400);
     expectHttpError(() => validateIndexRequest({ ...base, chunks: 'x' }, spec), 400);
-    expectHttpError(() => validateIndexRequest({ ...base, chunks: [{ id: 'a', kind: 'chapter' }] }, spec), 400, 'text');
+    expectHttpError(() => validateIndexRequest({ ...base, chunks: [{ id: 'vid12345:a', kind: 'chapter' }] }, spec), 400, 'text');
     expectHttpError(() => validateIndexRequest({ ...base, chunks: [chunk(1), chunk(1)] }, spec), 400, 'Duplicate');
+  });
+
+  it('requires chunk ids in the video namespace (R-15)', () => {
+    expectHttpError(() => validateIndexRequest({ ...base, chunks: [chunk(0, { id: 'other:tx:0' })] }, spec), 400, 'must start with');
+    expectHttpError(() => validateIndexRequest({ ...base, chunks: [chunk(0, { id: 'vid12345tx0' })] }, spec), 400, 'must start with');
+    expect(() => validateIndexRequest({ ...base, chunks: [chunk(0, { id: 'vid12345:ov:0' })] }, spec)).not.toThrow();
   });
 
   it('rejects a client-chosen embedding model other than the server model', () => {
@@ -322,5 +332,41 @@ describe('worker: CORS origin allow-list (S-4)', () => {
     expect(constantTimeEqual(a, new Uint8Array([1, 2, 3]).buffer)).toBe(true);
     expect(constantTimeEqual(a, new Uint8Array([1, 2, 4]).buffer)).toBe(false);
     expect(constantTimeEqual(a, new Uint8Array([1, 2]).buffer)).toBe(false);
+  });
+});
+
+describe('worker: per-chunk embed key (R-10)', () => {
+  it('is a stable sha256 hex over model and input, sensitive to both', async () => {
+    const a = await computeEmbedKey('@cf/baai/bge-base-en-v1.5', 'hello');
+    expect(a).toMatch(/^[0-9a-f]{64}$/);
+    expect(await computeEmbedKey('@cf/baai/bge-base-en-v1.5', 'hello')).toBe(a);
+    expect(await computeEmbedKey('@cf/baai/bge-small-en-v1.5', 'hello')).not.toBe(a);
+    expect(await computeEmbedKey('@cf/baai/bge-base-en-v1.5', 'hello!')).not.toBe(a);
+  });
+});
+
+describe('worker: /sync/pull params (R-19)', () => {
+  it('keeps the legacy unpaged mode when neither limit nor cursor is given', () => {
+    expect(parseSyncPullParams(new URLSearchParams(''))).toEqual({ since: 0 });
+    expect(parseSyncPullParams(new URLSearchParams('since=123'))).toEqual({ since: 123 });
+    expect(parseSyncPullParams(new URLSearchParams('since=abc'))).toEqual({ since: 0 });
+  });
+
+  it('clamps limit and decodes the cursor', () => {
+    expect(parseSyncPullParams(new URLSearchParams('limit=0')).page).toEqual({ limit: 1, after: null });
+    expect(parseSyncPullParams(new URLSearchParams('limit=99999')).page!.limit).toBe(500);
+    expect(parseSyncPullParams(new URLSearchParams('limit=abc')).page!.limit).toBe(100);
+    const cursor = encodeSyncCursor({ updatedAt: 1700000000000, videoId: 'abc:def' });
+    expect(decodeSyncCursor(cursor)).toEqual({ updatedAt: 1700000000000, videoId: 'abc:def' });
+    expect(parseSyncPullParams(new URLSearchParams({ cursor })).page).toEqual({
+      limit: 100,
+      after: { updatedAt: 1700000000000, videoId: 'abc:def' },
+    });
+  });
+
+  it('rejects a malformed cursor with 400', () => {
+    for (const bad of ['nope', ':x', '12:', '-1:x']) {
+      expectHttpError(() => parseSyncPullParams(new URLSearchParams({ cursor: bad })), 400, 'cursor');
+    }
   });
 });

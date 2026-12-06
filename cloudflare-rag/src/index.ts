@@ -6,10 +6,14 @@ import {
   buildCorsHeaders,
   buildFilterSql,
   buildQueryEmbeddingText,
+  computeEmbedKey,
   constantTimeEqual,
+  decodeInt8Blob,
+  encodeSyncCursor,
   fuseRrf,
   isAllowedOrigin,
   parseSimilarityFloor,
+  parseSyncPullParams,
   quantizeInt8,
   rankDense,
   resolveEmbeddingModel,
@@ -220,17 +224,17 @@ async function indexVideo(
   spec: EmbeddingModelSpec
 ): Promise<{ skipped: boolean; chunkCount: number }> {
   // Decode + dimension-check client-supplied vectors before anything is written or embedded (R-5).
-  const int8Vectors: Int8Array[] = new Array(body.chunks.length);
-  const needEmbedIdx: number[] = [];
-  const textsToEmbed: string[] = [];
+  const int8Vectors: Array<Int8Array | undefined> = new Array(body.chunks.length);
+  /** embed_key per chunk; null for client-supplied vectors (their provenance is unknown, never reused). */
+  const embedKeys: Array<string | null> = new Array(body.chunks.length).fill(null);
+  const embedInputs: Array<string | null> = new Array(body.chunks.length).fill(null);
   body.chunks.forEach((ch: ValidChunk, i) => {
     if (ch.vecInt8B64) {
       const vec = base64ToInt8(ch.vecInt8B64);
       assertDims(vec.length, spec, `chunks[${i}].vecInt8B64`);
       int8Vectors[i] = vec;
     } else {
-      needEmbedIdx.push(i);
-      textsToEmbed.push(ch.embedText.slice(0, EMBED_INPUT_CHARS));
+      embedInputs[i] = ch.embedText.slice(0, EMBED_INPUT_CHARS);
     }
   });
 
@@ -244,19 +248,43 @@ async function indexVideo(
     return { skipped: true, chunkCount: existing.chunk_count };
   }
 
-  if (textsToEmbed.length > 0) {
-    // Passages are embedded without the query prefix (bge instruction is for queries only).
-    const embedded = await embedTexts(env, spec, textsToEmbed);
-    for (let k = 0; k < needEmbedIdx.length; k++) {
-      int8Vectors[needEmbedIdx[k]!] = quantizeInt8(embedded[k]!);
+  // R-10: reuse the stored vector of every chunk whose (model, embed input) is unchanged.
+  const pending = embedInputs.flatMap((input, i) => (input === null ? [] : [i]));
+  if (pending.length > 0) {
+    const keys = await Promise.all(pending.map((i) => computeEmbedKey(spec.id, embedInputs[i]!)));
+    pending.forEach((i, k) => (embedKeys[i] = keys[k]!));
+    const prior = await env.DB.prepare(
+      'SELECT embed_key, vec_int8 FROM chunks WHERE video_id = ? AND dims = ? AND embed_key IS NOT NULL'
+    )
+      .bind(body.videoId, spec.dims)
+      .all<{ embed_key: string; vec_int8: number[] | ArrayBuffer | ArrayBufferView }>();
+    const reusable = new Map<string, Int8Array>();
+    for (const row of prior.results ?? []) {
+      const vec = decodeInt8Blob(row.vec_int8);
+      if (vec.length === spec.dims) reusable.set(row.embed_key, vec);
+    }
+
+    // Embed each distinct missing input once (passages get no query prefix).
+    const toEmbed = new Map<string, string>(); // embed_key -> input
+    for (const i of pending) {
+      const key = embedKeys[i]!;
+      const hit = reusable.get(key);
+      if (hit) int8Vectors[i] = hit;
+      else toEmbed.set(key, embedInputs[i]!);
+    }
+    if (toEmbed.size > 0) {
+      const keysToEmbed = [...toEmbed.keys()];
+      const embedded = await embedTexts(env, spec, keysToEmbed.map((k) => toEmbed.get(k)!));
+      keysToEmbed.forEach((k, j) => reusable.set(k, quantizeInt8(embedded[j]!)));
+      for (const i of pending) int8Vectors[i] ??= reusable.get(embedKeys[i]!);
     }
   }
 
   const now = Date.now();
-  const stmts: D1StatementLike[] = [
-    env.DB.prepare('DELETE FROM chunks WHERE video_id = ?').bind(body.videoId),
-    env.DB.prepare('DELETE FROM chunks_fts WHERE video_id = ?').bind(body.videoId),
-  ];
+  // R-15: delete + inserts + video_meta run in ONE db.batch, which D1 executes as a single
+  // transaction (and bills as a single query): on any failure the previous chunks stay in place.
+  // chunks_fts is maintained by triggers on chunks (migration 0002, R-20).
+  const stmts: D1StatementLike[] = [env.DB.prepare('DELETE FROM chunks WHERE video_id = ?').bind(body.videoId)];
 
   for (let i = 0; i < body.chunks.length; i++) {
     const ch = body.chunks[i]!;
@@ -267,8 +295,8 @@ async function indexVideo(
         `INSERT INTO chunks (
           id, video_id, title, channel_name, kind, start_sec, end_sec,
           category, tags_json, entity_types_json, text, embed_text,
-          vec_int8, dims, content_hash, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          vec_int8, dims, content_hash, updated_at, embed_key
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).bind(
         ch.id,
         body.videoId,
@@ -285,13 +313,9 @@ async function indexVideo(
         bytes,
         vec.length,
         body.contentHash,
-        now
+        now,
+        embedKeys[i]
       )
-    );
-    stmts.push(
-      env.DB.prepare(
-        'INSERT INTO chunks_fts (chunk_id, video_id, title, category, tags, text) VALUES (?, ?, ?, ?, ?, ?)'
-      ).bind(ch.id, body.videoId, ch.title, ch.category, ch.tags.join(' '), ch.text)
     );
   }
 
@@ -307,10 +331,7 @@ async function indexVideo(
     ).bind(body.videoId, body.contentHash, spec.id, body.chunks.length, now)
   );
 
-  // D1 batch limit safety: run in chunks of 80 statements
-  for (let i = 0; i < stmts.length; i += 80) {
-    await env.DB.batch(stmts.slice(i, i + 80));
-  }
+  await env.DB.batch(stmts);
 
   return { skipped: false, chunkCount: body.chunks.length };
 }
@@ -356,8 +377,8 @@ async function handleSearch(request: Request, env: Env): Promise<Response> {
     if (!ftsQuery) return [];
     try {
       const res = await env.DB.prepare(
-        `SELECT chunks_fts.chunk_id AS id, c.video_id AS video_id
-         FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.chunk_id
+        `SELECT c.id AS id, c.video_id AS video_id
+         FROM chunks_fts JOIN chunks c ON c.seq = chunks_fts.rowid
          WHERE chunks_fts MATCH ?${filter.sql}
          ORDER BY bm25(chunks_fts) LIMIT ${CANDIDATE_POOL}`
       )
@@ -426,8 +447,8 @@ async function handleSearch(request: Request, env: Env): Promise<Response> {
 
 async function handleDeleteVideo(videoId: string, env: Env): Promise<Response> {
   await env.DB.batch([
+    // chunks_fts rows are removed by the chunks delete trigger (migration 0002).
     env.DB.prepare('DELETE FROM chunks WHERE video_id = ?').bind(videoId),
-    env.DB.prepare('DELETE FROM chunks_fts WHERE video_id = ?').bind(videoId),
     env.DB.prepare('DELETE FROM video_meta WHERE video_id = ?').bind(videoId),
   ]);
   return jsonResponse({ ok: true, deletedVideoId: videoId });
@@ -495,17 +516,18 @@ async function commitToGithubAtomic(
   };
   const api = `https://api.github.com/repos/${repo}`;
 
+  // R-18: every step throws on failure so the caller's catch logs it (it used to return silently).
   const refRes = await fetch(`${api}/git/ref/heads/${encodeURIComponent(branch)}`, { headers });
-  if (!refRes.ok) return;
+  if (!refRes.ok) throw new Error(`GitHub backup: reading ref failed (${refRes.status})`);
   const refData = (await refRes.json()) as { object?: { sha?: string } };
   const headSha = refData.object?.sha;
-  if (!headSha) return;
+  if (!headSha) throw new Error('GitHub backup: ref has no sha');
 
   const commitRes = await fetch(`${api}/git/commits/${headSha}`, { headers });
-  if (!commitRes.ok) return;
+  if (!commitRes.ok) throw new Error(`GitHub backup: reading head commit failed (${commitRes.status})`);
   const commitData = (await commitRes.json()) as { tree?: { sha?: string } };
   const baseTreeSha = commitData.tree?.sha;
-  if (!baseTreeSha) return;
+  if (!baseTreeSha) throw new Error('GitHub backup: head commit has no tree');
 
   const treeEntries: Array<{ path: string; mode: string; type: string; content: string }> = [];
   for (const item of changedItems) {
@@ -550,9 +572,9 @@ async function commitToGithubAtomic(
     headers,
     body: JSON.stringify({ base_tree: baseTreeSha, tree: treeEntries }),
   });
-  if (!newTreeRes.ok) return;
+  if (!newTreeRes.ok) throw new Error(`GitHub backup: creating tree failed (${newTreeRes.status})`);
   const newTree = (await newTreeRes.json()) as { sha?: string };
-  if (!newTree.sha) return;
+  if (!newTree.sha) throw new Error('GitHub backup: created tree has no sha');
 
   const newCommitRes = await fetch(`${api}/git/commits`, {
     method: 'POST',
@@ -563,15 +585,16 @@ async function commitToGithubAtomic(
       parents: [headSha],
     }),
   });
-  if (!newCommitRes.ok) return;
+  if (!newCommitRes.ok) throw new Error(`GitHub backup: creating commit failed (${newCommitRes.status})`);
   const newCommit = (await newCommitRes.json()) as { sha?: string };
-  if (!newCommit.sha) return;
+  if (!newCommit.sha) throw new Error('GitHub backup: created commit has no sha');
 
-  await fetch(`${api}/git/refs/heads/${encodeURIComponent(branch)}`, {
+  const updateRes = await fetch(`${api}/git/refs/heads/${encodeURIComponent(branch)}`, {
     method: 'PATCH',
     headers,
     body: JSON.stringify({ sha: newCommit.sha }),
   });
+  if (!updateRes.ok) throw new Error(`GitHub backup: updating ref failed (${updateRes.status})`);
 }
 
 interface SyncPushRequest {
@@ -751,23 +774,46 @@ async function handleSyncPush(request: Request, env: Env, ctx: ExecutionContextL
 }
 
 async function handleSyncPull(url: URL, env: Env): Promise<Response> {
-  const since = Math.max(0, Number(url.searchParams.get('since') || 0) || 0);
-  const [entryRows, profileRow] = await Promise.all([
-    since > 0
-      ? env.DB.prepare('SELECT entry_json FROM kb_entries WHERE updated_at > ? ORDER BY updated_at DESC')
-          .bind(since)
-          .all<{ entry_json: string }>()
-      : env.DB.prepare('SELECT entry_json FROM kb_entries ORDER BY updated_at DESC').all<{
-          entry_json: string;
-        }>(),
+  const { since, page } = parseSyncPullParams(url.searchParams);
+  type PullRow = { entry_json: string; updated_at: number; video_id: string };
+  let entryQuery: Promise<{ results?: PullRow[] }>;
+  if (page) {
+    // R-19 paging: stable ascending order on (updated_at, video_id); fetch one extra row to detect more.
+    const after = page.after;
+    entryQuery = env.DB.prepare(
+      `SELECT entry_json, updated_at, video_id FROM kb_entries
+       WHERE updated_at > ?${after ? ' AND (updated_at > ? OR (updated_at = ? AND video_id > ?))' : ''}
+       ORDER BY updated_at ASC, video_id ASC LIMIT ?`
+    )
+      .bind(since, ...(after ? [after.updatedAt, after.updatedAt, after.videoId] : []), page.limit + 1)
+      .all<PullRow>();
+  } else {
+    entryQuery = (
+      since > 0
+        ? env.DB.prepare(
+            'SELECT entry_json, updated_at, video_id FROM kb_entries WHERE updated_at > ? ORDER BY updated_at DESC'
+          ).bind(since)
+        : env.DB.prepare('SELECT entry_json, updated_at, video_id FROM kb_entries ORDER BY updated_at DESC')
+    ).all<PullRow>();
+  }
+  const [entryRowsRaw, profileRow] = await Promise.all([
+    entryQuery,
     env.DB.prepare('SELECT profile_json, updated_at FROM kb_profile WHERE id = 1').first<{
       profile_json: string;
       updated_at: number;
     }>(),
   ]);
 
+  let rows = entryRowsRaw.results ?? [];
+  let nextCursor: string | null = null;
+  if (page && rows.length > page.limit) {
+    rows = rows.slice(0, page.limit);
+    const last = rows[rows.length - 1]!;
+    nextCursor = encodeSyncCursor({ updatedAt: Number(last.updated_at), videoId: last.video_id });
+  }
+
   const entries: unknown[] = [];
-  for (const r of entryRows.results ?? []) {
+  for (const r of rows) {
     try {
       entries.push(JSON.parse(r.entry_json));
     } catch {}
@@ -784,6 +830,8 @@ async function handleSyncPull(url: URL, env: Env): Promise<Response> {
     entries,
     profile,
     serverTime: Date.now(),
+    // Paged mode only (additive; legacy callers never send limit/cursor).
+    ...(page ? { nextCursor } : {}),
   });
 }
 
