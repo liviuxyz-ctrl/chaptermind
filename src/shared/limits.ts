@@ -49,6 +49,8 @@ export interface LimitRow {
   /** How the quota resets when there is no exact time ("Daily at 00:00 UTC"). */
   resetText?: string;
   note?: string;
+  /** Replaces the state's default label when it says more ("Needs redeploy"). */
+  label?: string;
   /** When the value was measured (epoch ms); older than "now" for values recorded on past calls. */
   measuredAt: number | null;
   docUrl?: string;
@@ -103,14 +105,15 @@ export function notMeasuredRow(input: Omit<RowInput, 'state' | 'note'> & { why: 
 
 // ---------------------------------------------------------------------------- formatting
 
+/** Binary units (1 KB = 1024 B), matching how Chrome and the service docs state quotas. */
 export function formatBytes(n: number): string {
   if (!Number.isFinite(n) || n < 0) return '?';
-  if (n < 1000) return `${Math.round(n)} B`;
+  if (n < 1024) return `${Math.round(n)} B`;
   const units = ['KB', 'MB', 'GB', 'TB'];
-  let v = n / 1000;
+  let v = n / 1024;
   let i = 0;
-  while (v >= 1000 && i < units.length - 1) {
-    v /= 1000;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
     i += 1;
   }
   return `${v >= 100 ? Math.round(v) : v.toFixed(1).replace(/\.0$/, '')} ${units[i]}`;
@@ -132,7 +135,7 @@ export const STATE_LABELS: Record<LimitState, string> = {
   ok: 'OK',
   close: 'Getting close',
   'nearly-out': 'Nearly out',
-  info: 'No cap',
+  info: 'Count only',
   'not-measured': 'Not reported',
   off: 'Not set up',
   error: 'Check failed',
@@ -360,7 +363,7 @@ export function workerLimitRows(reply: WorkerLimitsReply, now = Date.now()): Lim
         limit: D1_MAX_DATABASE_BYTES_FREE,
         unit: 'bytes',
         measuredAt,
-        note: `${counts} Compared with the Workers Free cap of 500 MB per database; Workers Paid allows ${D1_MAX_DATABASE_BYTES_PAID / 1e9} GB.`,
+        note: `${counts} Compared with the Workers Free cap of ${formatBytes(D1_MAX_DATABASE_BYTES_FREE)} per database; Workers Paid allows ${formatBytes(D1_MAX_DATABASE_BYTES_PAID)}.`,
         docUrl: D1_LIMITS_DOC,
       })
     );
@@ -453,6 +456,7 @@ export function workerNeedsRedeployRow(now = Date.now()): LimitRow {
     group: 'cloudflare',
     name: 'Cloudflare Worker',
     state: 'error',
+    label: 'Needs redeploy',
     measuredAt: now,
     note: 'Worker needs redeploy: it has no /limits route yet. Deploy the current cloudflare-rag Worker and apply its D1 migrations to see its limits here.',
     docUrl: WORKERS_LIMITS_DOC,

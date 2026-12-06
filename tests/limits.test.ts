@@ -70,9 +70,11 @@ describe('limitState thresholds', () => {
 describe('formatting', () => {
   it('formats bytes, usage and times', () => {
     expect(formatBytes(512)).toBe('512 B');
-    expect(formatBytes(1500)).toBe('1.5 KB');
-    expect(formatBytes(10_485_760)).toBe('10.5 MB');
-    expect(formatBytes(500_000_000)).toBe('500 MB');
+    expect(formatBytes(1536)).toBe('1.5 KB');
+    expect(formatBytes(10_485_760)).toBe('10 MB');
+    expect(formatBytes(6 * 1024 * 1024)).toBe('6 MB');
+    expect(formatBytes(D1_MAX_DATABASE_BYTES_FREE)).toBe('500 MB');
+    expect(formatBytes(10 * 1024 ** 3)).toBe('10 GB');
     expect(formatUsage({ used: 12, limit: 50, unit: 'count' })).toBe('12 / 50');
     expect(formatUsage({ used: 1234, limit: null, unit: 'count' })).toBe('1,234');
     expect(formatUsage({ used: null, limit: 50, unit: 'count' })).toBe('');
@@ -172,7 +174,7 @@ describe('Cloudflare Worker GET /limits', () => {
   const reply = {
     ok: true,
     serverTime: now,
-    d1: { sizeBytes: 460_000_000, videoCount: 12, chunkCount: 340, kbEntryCount: 12 },
+    d1: { sizeBytes: 460 * 1024 * 1024, videoCount: 12, chunkCount: 340, kbEntryCount: 12 },
     workersAi: { day: '2026-12-06', calls: 37, counterAvailable: true, neuronsReported: false },
     github: { configured: false },
   };
@@ -180,7 +182,9 @@ describe('Cloudflare Worker GET /limits', () => {
   it('measures D1 size against the 500 MB Free cap and counts AI calls without inventing neurons', () => {
     const rows = workerLimitRows(reply, now);
     const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
-    expect(byId['cf-d1-size']).toMatchObject({ used: 460_000_000, limit: D1_MAX_DATABASE_BYTES_FREE, unit: 'bytes', state: 'nearly-out', percent: 92 });
+    expect(byId['cf-d1-size']).toMatchObject({ used: 460 * 1024 * 1024, limit: D1_MAX_DATABASE_BYTES_FREE, unit: 'bytes', state: 'nearly-out', percent: 92 });
+    expect(formatUsage(byId['cf-d1-size']!)).toBe('460 MB / 500 MB');
+    expect(byId['cf-d1-size']!.note).toContain('Workers Free cap of 500 MB per database; Workers Paid allows 10 GB');
     expect(byId['cf-d1-size']!.note).toContain('12 indexed videos, 340 chunks');
     expect(byId['cf-ai-calls']).toMatchObject({ used: 37, limit: null, state: 'info', resetsAt: Date.UTC(2026, 11, 7) });
     expect(byId['cf-ai-calls']!.note).toMatch(/does not report neurons/);
@@ -213,7 +217,7 @@ describe('Cloudflare Worker GET /limits', () => {
     const fetch404 = (async () => new Response('{"ok":false,"error":"Not found"}', { status: 404 })) as unknown as typeof fetch;
     expect(await fetchRagLimits('https://rag.example.workers.dev', 'k', fetch404)).toEqual({ outdated: true });
     const row = workerNeedsRedeployRow(now);
-    expect(row).toMatchObject({ id: 'cf-worker', state: 'error', used: null, limit: null });
+    expect(row).toMatchObject({ id: 'cf-worker', state: 'error', label: 'Needs redeploy', used: null, limit: null });
     expect(row.note).toMatch(/^Worker needs redeploy/);
   });
 

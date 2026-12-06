@@ -4,8 +4,11 @@
  * service changes a quota, change it here.
  */
 
-const MB = 1_000_000;
-const GB = 1_000_000_000;
+// Byte sizes are binary (1 MB = 1,048,576 bytes), as Chrome states its storage quotas. Cloudflare
+// writes "500 MB" / "10 GB" without saying which; binary is assumed here, so the panel shows the
+// same round numbers as the docs.
+const MB = 1024 * 1024;
+const GB = 1024 * MB;
 
 /** Cloudflare D1: maximum size of one database. https://developers.cloudflare.com/d1/platform/limits/ */
 export const D1_MAX_DATABASE_BYTES_FREE = 500 * MB;

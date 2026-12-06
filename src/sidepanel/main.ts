@@ -61,6 +61,7 @@ import {
   renderOpenRouterPanel,
   bindSettingsEvents,
 } from './tabs/settings';
+import { bindLimitsEvents } from './tabs/limits';
 
 /** Wires every tab and shared component; called once from init(). Order follows the old single bindEvents(). */
 function bindEvents() {
@@ -72,6 +73,7 @@ function bindEvents() {
   bindTranscriptEvents();
   bindLibraryEvents();
   bindSetupCardEvents();
+  bindLimitsEvents();
 }
 
 chrome.runtime.onMessage.addListener((msg: RuntimeMessage, sender) => {
