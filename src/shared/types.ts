@@ -470,7 +470,7 @@ export type RuntimeMessage =
   | { type: 'LOGS_CLEAR' }
   // Tab-targeted messages
   | { type: 'GET_ACTIVE_VIDEO_STATE' }
-  | { type: 'SEEK_TO'; seconds: number }
+  | { type: 'SEEK_TO'; seconds: number; /** Set for skips (e.g. "Jump past") so they are undoable via Alt+Z. */ skipReason?: string; skipSegmentUuid?: string }
   | { type: 'SET_PLAYBACK_RATE'; rate: number }
   | { type: 'REFRESH_VIDEO' }
   | { type: 'APPLY_ANALYSIS'; entry: KnowledgeEntry }

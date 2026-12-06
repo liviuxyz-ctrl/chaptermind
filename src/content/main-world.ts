@@ -9,7 +9,9 @@ import {
   isTranscriptFingerprintFromOtherVideo,
   parseJson3Transcript,
   parseXmlTranscript,
+  transcriptExceedsDuration,
 } from '../shared/transcript';
+import { validateIsolatedWorldMessage } from '../shared/bridge-validate';
 
 interface MoviePlayerElement extends HTMLElement {
   getPlayerResponse?: () => Record<string, unknown> | undefined;
@@ -493,8 +495,7 @@ async function fetchTranscriptViaYouTubePanel(
     const cues = readTranscriptFromDom();
     const fp = computeTranscriptFingerprint(cues);
     const lastCueStart = cues[cues.length - 1]?.startSec ?? 0;
-    const exceedsDuration =
-      expectedDurationSec > 30 && lastCueStart > expectedDurationSec * 1.15 + 30;
+    const exceedsDuration = transcriptExceedsDuration(lastCueStart, expectedDurationSec);
     if (
       !exceedsDuration &&
       !isTranscriptFingerprintFromOtherVideo(
@@ -680,20 +681,15 @@ function postVideoData(attempt = 0) {
 }
 
 window.addEventListener('message', (event) => {
-  if (event.source !== window) return;
-  const data = event.data as {
-    source?: string;
-    type?: string;
-    videoId?: string;
-    forceRefresh?: boolean;
-    seconds?: number;
-  } | null;
-  if (!data || data.source !== 'chaptermind-isolated') return;
+  if (event.source !== window || event.origin !== window.location.origin) return;
+  // S-2 stopgap: shape-validate (not sender authentication; nonce is roadmap Tier 2).
+  const data = validateIsolatedWorldMessage(event.data);
+  if (!data) return;
 
   if (data.type === 'CHAPTERMIND_REQUEST_VIDEO_DATA') {
     postVideoData(0);
-  } else if (data.type === 'CHAPTERMIND_FETCH_TRANSCRIPT' && data.videoId) {
-    void fetchTranscriptForVideo(data.videoId, Boolean(data.forceRefresh)).then((result) => {
+  } else if (data.type === 'CHAPTERMIND_FETCH_TRANSCRIPT') {
+    void fetchTranscriptForVideo(data.videoId, data.forceRefresh).then((result) => {
       window.postMessage(
         {
           source: 'chaptermind-main',
@@ -703,7 +699,7 @@ window.addEventListener('message', (event) => {
         '*'
       );
     });
-  } else if (data.type === 'CHAPTERMIND_SEEK_TO' && typeof data.seconds === 'number') {
+  } else if (data.type === 'CHAPTERMIND_SEEK_TO') {
     const target = Math.max(0, data.seconds);
     const player = document.getElementById('movie_player') as MoviePlayerElement | null;
     if (player && typeof player.seekTo === 'function') {

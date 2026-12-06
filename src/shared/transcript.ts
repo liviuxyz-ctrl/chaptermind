@@ -210,6 +210,15 @@ export function isTranscriptFingerprintFromOtherVideo(
   return Boolean(owner && owner !== targetVideoId);
 }
 
+/**
+ * Duration guard shared by the panel scraper (main-world) and verifyTranscriptBelongsToVideo:
+ * true when the last cue starts well past the video's end (e.g. 48:34 cues on a 6:44 video).
+ * Unknown / very short durations (<= 30s) never trip the guard.
+ */
+export function transcriptExceedsDuration(lastCueStartSec: number, videoDurationSec: number): boolean {
+  return videoDurationSec > 30 && lastCueStartSec > videoDurationSec * 1.15 + 30;
+}
+
 export interface TranscriptVerificationResult {
   ok: boolean;
   confidence: 'verified' | 'low' | 'mismatch';
@@ -265,7 +274,7 @@ export function verifyTranscriptBelongsToVideo(
   }
 
   const lastStart = cues[cues.length - 1]?.startSec ?? 0;
-  if (meta.durationSec > 30 && lastStart > meta.durationSec * 1.15 + 30) {
+  if (transcriptExceedsDuration(lastStart, meta.durationSec)) {
     return {
       ok: false,
       confidence: 'mismatch',
@@ -305,4 +314,35 @@ export function verifyTranscriptBelongsToVideo(
   }
 
   return { ok: true, confidence: 'verified', overlapRatio };
+}
+
+const MAX_REMEMBERED_FINGERPRINTS = 200;
+
+/**
+ * Runtime ownership check (G-4): verifies with the caller's fingerprint map so a transcript
+ * already accepted for a different video is rejected, then records the fingerprint's owner
+ * when the transcript is accepted. Mutates `seenFingerprints`.
+ */
+export function verifyTranscriptOwnership(
+  meta: { videoId: string; title: string; channelName: string; durationSec: number },
+  cues: TranscriptCue[],
+  seenFingerprints: Map<string, string>
+): TranscriptVerificationResult {
+  const result = verifyTranscriptBelongsToVideo(meta, cues, seenFingerprints);
+  // Record the owner only on a real title/channel match. A pass that could not be checked
+  // (too few title tokens) must not claim the fingerprint, or a stale transcript accepted
+  // for video B would later block video A's own transcript.
+  const checkable = extractDistinctTokens(`${meta.title} ${meta.channelName}`).length >= 4;
+  if (result.ok && result.confidence === 'verified' && checkable) {
+    const fp = computeTranscriptFingerprint(cues);
+    if (fp && !seenFingerprints.has(fp)) {
+      seenFingerprints.set(fp, meta.videoId);
+      while (seenFingerprints.size > MAX_REMEMBERED_FINGERPRINTS) {
+        const oldest = seenFingerprints.keys().next().value;
+        if (oldest === undefined) break;
+        seenFingerprints.delete(oldest);
+      }
+    }
+  }
+  return result;
 }
