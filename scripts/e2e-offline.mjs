@@ -1463,6 +1463,7 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts }) {
     await sw.evaluate((worker) => {
       self.__cmLimitsCalls = [];
       self.__cmLimitsStatus = 200;
+      self.__cmLimitsUsage = null;
       self.__cmLimitsOn = true;
       if (!self.__cmLimitsWrapped) {
         const prevFetch = self.fetch;
@@ -1480,6 +1481,8 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts }) {
                     d1: { sizeBytes: 460 * 1024 * 1024, videoCount: 12, chunkCount: 340, kbEntryCount: 12 },
                     workersAi: { day: new Date().toISOString().slice(0, 10), calls: 37, counterAvailable: true, neuronsReported: false },
                     github: { configured: false },
+                    // A Worker with CF_ANALYTICS_TOKEN + CF_ACCOUNT_ID adds this; an older one sends nothing.
+                    ...(self.__cmLimitsUsage ? { cloudflareUsage: self.__cmLimitsUsage } : {}),
                   };
             return Promise.resolve(
               new Response(JSON.stringify(body), { status: self.__cmLimitsStatus, headers: { 'content-type': 'application/json' } })
@@ -1540,6 +1543,74 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts }) {
       assert.equal(JSON.stringify(rows).includes('e2e-placeholder-rag-key'), false, 'the key never reaches the panel');
       await panel.evaluate(() => window.scrollTo(0, 0));
       await shot(panel, '25-limits.png');
+
+      // A Worker with an analytics token: the daily Cloudflare quotas become meters.
+      await sw.evaluate(() => {
+        self.__cmLimitsUsage = {
+          configured: true,
+          available: true,
+          day: new Date().toISOString().slice(0, 10),
+          scope: 'account',
+          plan: 'unknown',
+          measuredAt: Date.now(),
+          workerRequests: 1234,
+          d1RowsRead: 812345,
+          d1RowsWritten: 4321,
+          neurons: 8340,
+        };
+      });
+      await panel.click('#limits-refresh-btn');
+      await panel.waitForSelector('#limits-list .limit-row[data-limit-id="cf-ai-neurons"][data-state="close"]', { timeout: 8000 });
+      const measured = await panel.$$eval('#limits-list .limit-row', (els) =>
+        Object.fromEntries(
+          els.map((e) => [
+            e.dataset.limitId,
+            {
+              state: e.dataset.state,
+              usage: e.querySelector('.limit-usage')?.textContent?.trim() ?? '',
+              label: e.querySelector('.limit-state')?.textContent?.trim() ?? '',
+              note: e.querySelector('.limit-note')?.textContent ?? '',
+              meter: e.querySelector('[role="meter"]')?.getAttribute('aria-valuenow') ?? null,
+            },
+          ])
+        )
+      );
+      console.log(
+        `       measured: ${['cf-ai-neurons', 'cf-requests', 'cf-d1-rows-read', 'cf-d1-rows-written'].map((id) => `${id}=${measured[id]?.state} (${measured[id]?.usage})`).join(', ')}`
+      );
+      assert.deepEqual(
+        { state: measured['cf-ai-neurons']?.state, usage: measured['cf-ai-neurons']?.usage, label: measured['cf-ai-neurons']?.label, meter: measured['cf-ai-neurons']?.meter },
+        { state: 'close', usage: '8,340 / 10,000', label: 'Getting close', meter: '83' }
+      );
+      assert.match(measured['cf-ai-neurons'].note, /compared with the Free allowance/);
+      assert.deepEqual(
+        { state: measured['cf-requests']?.state, usage: measured['cf-requests']?.usage },
+        { state: 'ok', usage: '1,234 / 100,000' }
+      );
+      assert.equal(measured['cf-d1-rows-read']?.usage, '812,345 / 5,000,000');
+      assert.equal(measured['cf-d1-rows-written']?.usage, '4,321 / 100,000');
+      assert.equal(measured['cf-d1-rows'], undefined, 'the combined not-reported D1 row is replaced');
+      assert.equal(measured['cf-ai-calls']?.usage, '37', 'the call counter row stays');
+      assert.match((await panel.textContent('#limits-summary')) ?? '', /1 nearly out/);
+      await panel.$eval('.limit-row[data-limit-id="cf-ai-neurons"]', (e) => e.scrollIntoView({ block: 'center' }));
+      await shot(panel, '25c-limits-cloudflare-usage.png');
+
+      // Analytics failed upstream: the three rows say so, the rest still render.
+      await sw.evaluate(() => {
+        self.__cmLimitsUsage = { configured: true, available: false, day: new Date().toISOString().slice(0, 10), measuredAt: Date.now(), error: 'Cloudflare analytics answered HTTP 429' };
+      });
+      await panel.click('#limits-refresh-btn');
+      await panel.waitForSelector('#limits-list .limit-row[data-limit-id="cf-requests"][data-state="error"]', { timeout: 8000 });
+      const down = await panel.$eval('#limits-list .limit-row[data-limit-id="cf-requests"]', (e) => ({
+        label: e.querySelector('.limit-state')?.textContent?.trim() ?? '',
+        note: e.querySelector('.limit-note')?.textContent ?? '',
+      }));
+      assert.equal(down.label, 'Analytics unavailable');
+      assert.match(down.note, /Cloudflare analytics unavailable \(Cloudflare analytics answered HTTP 429\)/);
+      assert.ok(await panel.$('#limits-list .limit-row[data-limit-id="cf-d1-size"]'), 'other Worker rows still shown');
+      await sw.evaluate(() => {
+        self.__cmLimitsUsage = null;
+      });
 
       // A Worker deployed before /limits answers 404: one clear row, no error banner.
       await sw.evaluate(() => {
