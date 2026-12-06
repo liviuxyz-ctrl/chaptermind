@@ -1,8 +1,8 @@
 /**
- * S-2 stopgap: shape + size validation for the MAIN <-> isolated window.postMessage channel.
- * This does NOT authenticate the sender (any page script can still post a well-formed message;
- * the nonce redesign is roadmap Tier 2). It rejects malformed / oversized payloads and strips
- * unexpected fields before they reach state, AI prompts, or the Knowledge Base.
+ * Shape + size validation for the MAIN <-> isolated channel. Since S-2 (Tier 2) the traffic runs
+ * over a private MessageChannel set up by a one-time handshake (src/content/bridge-channel.ts);
+ * this module still validates every message on both ends. It rejects malformed / oversized
+ * payloads and strips unexpected fields before they reach state, AI prompts, or the Library.
  */
 import type { Chapter, ChapterSource, HeatmapPeak, TranscriptCue, VideoMetadata } from './types';
 
@@ -129,6 +129,30 @@ export function validateMainWorldMessage(data: unknown): MainWorldMessage | null
   }
 
   return null;
+}
+
+export const BRIDGE_PROTOCOL_VERSION = 1;
+export const HANDSHAKE_TYPE = 'CHAPTERMIND_HANDSHAKE';
+export const HANDSHAKE_ACK_TYPE = 'CHAPTERMIND_HANDSHAKE_ACK';
+
+/** The one window.postMessage the isolated script sends: it carries the private port. */
+export function isHandshakeOffer(data: unknown): boolean {
+  return (
+    isObject(data) &&
+    data.source === 'chaptermind-isolated' &&
+    data.type === HANDSHAKE_TYPE &&
+    data.v === BRIDGE_PROTOCOL_VERSION
+  );
+}
+
+/** The MAIN script's reply on the private port once it has claimed it. */
+export function isHandshakeAck(data: unknown): boolean {
+  return (
+    isObject(data) &&
+    data.source === 'chaptermind-main' &&
+    data.type === HANDSHAKE_ACK_TYPE &&
+    data.v === BRIDGE_PROTOCOL_VERSION
+  );
 }
 
 /** Validates a message received by the MAIN-world script from the isolated content script. */

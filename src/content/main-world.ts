@@ -11,7 +11,42 @@ import {
   parseXmlTranscript,
   transcriptExceedsDuration,
 } from '../shared/transcript';
-import { validateIsolatedWorldMessage } from '../shared/bridge-validate';
+import { MainBridgeEndpoint, type PortLike } from './bridge-channel';
+
+// S-2: this script runs at document_start in the page's own JS world, so page scripts that run
+// later share every prototype with it. Capture the primitives the private channel needs NOW,
+// before any page script can patch them to observe the port (e.g. a patched
+// MessagePort.prototype.postMessage or MessageEvent.prototype.data getter would receive `this`).
+const reflectApply = Reflect.apply;
+function protoGetter(proto: object, name: string): (this: unknown) => unknown {
+  const get = Object.getOwnPropertyDescriptor(proto, name)?.get;
+  if (!get) throw new Error(`ChapterMind: missing ${name} getter`);
+  return get as (this: unknown) => unknown;
+}
+const msgEventData = protoGetter(MessageEvent.prototype, 'data');
+const msgEventPorts = protoGetter(MessageEvent.prototype, 'ports');
+const msgEventSource = protoGetter(MessageEvent.prototype, 'source');
+const msgEventOrigin = protoGetter(MessageEvent.prototype, 'origin');
+const eventStopImmediate = Event.prototype.stopImmediatePropagation;
+const portPostMessage = MessagePort.prototype.postMessage;
+const portStart = MessagePort.prototype.start;
+const portClose = MessagePort.prototype.close;
+const targetAddListener = EventTarget.prototype.addEventListener;
+const pageOrigin = window.location.origin;
+const pageWindow = window;
+
+function wrapPort(port: MessagePort): PortLike {
+  return {
+    postMessage: (message: unknown) => {
+      reflectApply(portPostMessage, port, [message]);
+    },
+    close: () => {
+      reflectApply(portClose, port, []);
+    },
+  };
+}
+
+const bridge = new MainBridgeEndpoint();
 
 interface MoviePlayerElement extends HTMLElement {
   getPlayerResponse?: () => Record<string, unknown> | undefined;
@@ -670,34 +705,28 @@ function postVideoData(attempt = 0) {
     return;
   }
 
-  window.postMessage(
-    {
-      source: 'chaptermind-main',
-      type: 'CHAPTERMIND_VIDEO_DATA',
-      payload,
-    },
-    '*'
-  );
+  // Before the handshake there is nobody to tell; the isolated script asks again once connected.
+  bridge.send({
+    source: 'chaptermind-main',
+    type: 'CHAPTERMIND_VIDEO_DATA',
+    payload,
+  });
 }
 
-window.addEventListener('message', (event) => {
-  if (event.source !== window || event.origin !== window.location.origin) return;
-  // S-2 stopgap: shape-validate (not sender authentication; nonce is roadmap Tier 2).
-  const data = validateIsolatedWorldMessage(event.data);
+function handleIsolatedRequest(raw: unknown) {
+  // Shape/size validation still runs on every message that arrives on the private port.
+  const data = bridge.handlePortMessage(raw);
   if (!data) return;
 
   if (data.type === 'CHAPTERMIND_REQUEST_VIDEO_DATA') {
     postVideoData(0);
   } else if (data.type === 'CHAPTERMIND_FETCH_TRANSCRIPT') {
     void fetchTranscriptForVideo(data.videoId, data.forceRefresh).then((result) => {
-      window.postMessage(
-        {
-          source: 'chaptermind-main',
-          type: 'CHAPTERMIND_TRANSCRIPT_RESULT',
-          payload: result,
-        },
-        '*'
-      );
+      bridge.send({
+        source: 'chaptermind-main',
+        type: 'CHAPTERMIND_TRANSCRIPT_RESULT',
+        payload: result,
+      });
     });
   } else if (data.type === 'CHAPTERMIND_SEEK_TO') {
     const target = Math.max(0, data.seconds);
@@ -712,7 +741,33 @@ window.addEventListener('message', (event) => {
       if (video) video.currentTime = target;
     }
   }
-});
+}
+
+// S-2 handshake. Registered at document_start as a capture listener, so it is the first
+// 'message' listener on window and runs before any listener a page script adds later. The
+// claimed event is stopped here, so later page listeners never see it or its port. Window
+// messages other than the handshake are not acted on at all.
+reflectApply(targetAddListener, pageWindow, [
+  'message',
+  (event: MessageEvent) => {
+    if (reflectApply(msgEventSource, event, []) !== pageWindow) return;
+    if (reflectApply(msgEventOrigin, event, []) !== pageOrigin) return;
+    const ports = reflectApply(msgEventPorts, event, []) as readonly MessagePort[];
+    const port = ports.length === 1 ? ports[0] : undefined;
+    if (!port) return;
+    const result = bridge.offer(reflectApply(msgEventData, event, []), [wrapPort(port)]);
+    if (result === 'ignored') return;
+    reflectApply(eventStopImmediate, event, []);
+    if (result === 'claimed') {
+      reflectApply(targetAddListener, port, [
+        'message',
+        (e: MessageEvent) => handleIsolatedRequest(reflectApply(msgEventData, e, [])),
+      ]);
+      reflectApply(portStart, port, []);
+    }
+  },
+  true,
+]);
 
 window.addEventListener('yt-navigate-start', () => {
   markCurrentDomTranscriptStaleIfOwnerChanged(null);

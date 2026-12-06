@@ -20,7 +20,21 @@ import {
 import { extractMostReplayedPeaksFromSvgPath } from '../shared/heatmap';
 import { verifyTranscriptOwnership } from '../shared/transcript';
 import { SkipHistory, type SkipHistoryRecord, type SkipUndoType } from '../shared/skip-history';
-import { validateMainWorldMessage } from '../shared/bridge-validate';
+import type { IsolatedWorldMessage, MainWorldMessage } from '../shared/bridge-validate';
+import { IsolatedBridgeEndpoint, buildHandshakeOffer } from './bridge-channel';
+import {
+  buildSpeedMenu,
+  buildStripModel,
+  formatStripTitle,
+  isSpeakerPaceApplied,
+  isOutsideClick,
+  menuKeyAction,
+  menuTriggerKeyAction,
+  resolveYouTubeTheme,
+  speedButtonLabel,
+  stripEmptyText,
+  type SpeedItemId,
+} from './strip-ui';
 import type { WatchPlan } from '../shared/watch-plan';
 import { measureAudioRmsDb, syncCrispVoice } from './voice-enhancer';
 import {
@@ -324,10 +338,7 @@ function maybeApplyDynamicPace(video: HTMLVideoElement | null, force = false) {
 function seekTo(seconds: number) {
   const video = getVideoElement();
   const target = Math.max(0, seconds);
-  window.postMessage(
-    { source: 'chaptermind-isolated', type: 'CHAPTERMIND_SEEK_TO', seconds: target },
-    '*'
-  );
+  sendToMainWorld({ type: 'CHAPTERMIND_SEEK_TO', seconds: target });
   if (video) {
     video.currentTime = target;
   }
@@ -961,393 +972,419 @@ function ensureHudMounted(): ShadowRoot | null {
       parent.prepend(hudHost);
     }
   }
+  syncStripTheme();
   return hudShadow;
 }
 
-function renderInPageStrip() {
-  const shadow = ensureHudMounted();
-  if (!shadow) return;
+// In-page strip (U-7, U-25, D10): Prev / title / Next, Peak, Undo when there is something to
+// undo, one speed menu, one auto-skip pill and a "⋯" overflow. Decisions live in strip-ui.ts.
+type StripMenuKind = 'speed' | 'more';
+let openStripMenu: StripMenuKind | null = null;
 
-  const chapters = getEffectiveChapters();
-  const active = getActiveChapter(chapters, state.currentTimeSec);
-  const skipSegs = getAllSkipSegments().filter(
-    (s) => s.category !== 'chapter' && s.category !== 'poi_highlight' && !s.disabled
-  );
-  const highlight = getAllSkipSegments().find((s) => s.category === 'poi_highlight');
-  const totalSponsorSec = Math.round(
-    skipSegs.reduce((sum, s) => sum + Math.max(0, s.endTime - s.startTime), 0)
-  );
+// Colours follow YouTube's theme: html[dark] -> :host([data-theme="dark"]) (see syncStripTheme).
+const STRIP_CSS = `
+  :host {
+    display: block !important;
+    position: relative !important;
+    z-index: 25 !important;
+    opacity: 1 !important;
+    visibility: visible !important;
+    --cm-bg: #f2f2f2;
+    --cm-border: rgba(0, 0, 0, 0.1);
+    --cm-fg: #0f0f0f;
+    --cm-muted: #606060;
+    --cm-btn-bg: rgba(0, 0, 0, 0.06);
+    --cm-btn-hover: rgba(0, 0, 0, 0.12);
+    --cm-on-fg: #065f46;
+    --cm-on-bg: rgba(16, 185, 129, 0.16);
+    --cm-on-border: rgba(5, 150, 105, 0.45);
+    --cm-peak: #be185d;
+    --cm-skip-fg: #9a3412;
+    --cm-skip-bg: rgba(249, 115, 22, 0.12);
+    --cm-skip-border: rgba(234, 88, 12, 0.45);
+    --cm-pill-bg: #ffffff;
+    --cm-pill-hover: #e5e5e5;
+    --cm-pill-active-bg: #0f0f0f;
+    --cm-pill-active-fg: #ffffff;
+    --cm-pill-active-muted: #d4d4d4;
+    --cm-menu-bg: #ffffff;
+    --cm-menu-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+    --cm-input-bg: #ffffff;
+    --cm-focus: #065fd4;
+  }
+  :host([data-theme="dark"]) {
+    --cm-bg: #0f0f0f;
+    --cm-border: rgba(255, 255, 255, 0.1);
+    --cm-fg: #f1f1f1;
+    --cm-muted: #aaaaaa;
+    --cm-btn-bg: #272727;
+    --cm-btn-hover: #3f3f3f;
+    --cm-on-fg: #6ee7b7;
+    --cm-on-bg: rgba(16, 185, 129, 0.12);
+    --cm-on-border: rgba(16, 185, 129, 0.35);
+    --cm-peak: #f472b6;
+    --cm-skip-fg: #fdba74;
+    --cm-skip-bg: rgba(249, 115, 22, 0.14);
+    --cm-skip-border: rgba(249, 115, 22, 0.38);
+    --cm-pill-bg: #212121;
+    --cm-pill-hover: #2c2c2c;
+    --cm-pill-active-bg: #f1f1f1;
+    --cm-pill-active-fg: #0f0f0f;
+    --cm-pill-active-muted: #52525b;
+    --cm-menu-bg: #282828;
+    --cm-menu-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
+    --cm-input-bg: #0f0f0f;
+    --cm-focus: #3ea6ff;
+  }
+  .cm-bar {
+    font-family: "YouTube Sans", "Roboto", system-ui, -apple-system, sans-serif;
+    background: var(--cm-bg);
+    border: 1px solid var(--cm-border);
+    border-radius: 12px;
+    padding: 8px 12px;
+    color: var(--cm-fg);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  button:focus-visible, input:focus-visible {
+    outline: 2px solid var(--cm-focus);
+    outline-offset: 2px;
+  }
+  .cm-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .cm-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1 1 240px;
+  }
+  .cm-active {
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--cm-fg);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+    max-width: 440px;
+  }
+  .cm-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .cm-btn {
+    background: var(--cm-btn-bg);
+    color: var(--cm-fg);
+    border: 1px solid transparent;
+    border-radius: 999px;
+    padding: 4px 10px;
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+  }
+  .cm-btn:hover { background: var(--cm-btn-hover); }
+  .cm-btn-icon { padding: 4px 8px; flex-shrink: 0; }
+  .cm-btn-highlight { color: var(--cm-peak); }
+  .cm-btn-on { color: var(--cm-on-fg); border-color: var(--cm-on-border); background: var(--cm-on-bg); }
+  .cm-btn-off { color: var(--cm-muted); }
+  .cm-menu-anchor { position: relative; display: inline-flex; }
+  .cm-menu {
+    position: absolute;
+    top: calc(100% + 4px);
+    right: 0;
+    z-index: 30;
+    min-width: 220px;
+    display: flex;
+    flex-direction: column;
+    padding: 6px 0;
+    background: var(--cm-menu-bg);
+    color: var(--cm-fg);
+    border: 1px solid var(--cm-border);
+    border-radius: 10px;
+    box-shadow: var(--cm-menu-shadow);
+  }
+  .cm-menu[hidden] { display: none; }
+  .cm-menu-item {
+    background: transparent;
+    border: none;
+    color: var(--cm-fg);
+    text-align: left;
+    font: inherit;
+    font-size: 12.5px;
+    padding: 7px 14px 7px 30px;
+    cursor: pointer;
+    position: relative;
+    white-space: nowrap;
+  }
+  .cm-menu-item:hover, .cm-menu-item:focus-visible { background: var(--cm-btn-hover); }
+  .cm-menu-item:focus-visible { outline-offset: -2px; }
+  .cm-menu-item[aria-checked="true"]::before {
+    content: "✓";
+    position: absolute;
+    left: 12px;
+    color: var(--cm-on-fg);
+  }
+  .cm-menu-sep { height: 1px; margin: 4px 0; background: var(--cm-border); }
+  .cm-menu-note { font-size: 11.5px; color: var(--cm-muted); padding: 4px 14px 6px; white-space: nowrap; }
+  .cm-filters-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px 8px;
+    background: var(--cm-btn-bg);
+    border: 1px solid var(--cm-border);
+    border-radius: 8px;
+  }
+  .cm-filter-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: var(--cm-skip-bg);
+    border: 1px solid var(--cm-skip-border);
+    color: var(--cm-skip-fg);
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-size: 11px;
+    cursor: pointer;
+  }
+  .cm-filter-chip:hover { filter: brightness(1.08); }
+  .cm-filter-input {
+    background: var(--cm-input-bg);
+    color: var(--cm-fg);
+    border: 1px solid var(--cm-border);
+    border-radius: 999px;
+    padding: 3px 10px;
+    font-size: 11px;
+    width: 190px;
+  }
+  .cm-pills {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    overflow-x: auto;
+    padding-bottom: 2px;
+    scrollbar-width: thin;
+  }
+  .cm-pill-wrap {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: stretch;
+    background: var(--cm-pill-bg);
+    border: 1px solid var(--cm-border);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  .cm-pill-wrap:hover { background: var(--cm-pill-hover); }
+  .cm-pill-wrap.active {
+    background: var(--cm-pill-active-bg);
+    border-color: var(--cm-pill-active-bg);
+  }
+  .cm-pill-wrap.is-care { border-color: var(--cm-on-border); }
+  .cm-pill-wrap.is-skip {
+    opacity: 0.6;
+    border-color: var(--cm-skip-border);
+  }
+  .cm-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: transparent;
+    border: none;
+    color: var(--cm-fg);
+    padding: 5px 7px 5px 9px;
+    font-size: 12px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .cm-pill-wrap.active .cm-pill {
+    color: var(--cm-pill-active-fg);
+    font-weight: 600;
+  }
+  .cm-pill-wrap.is-skip .cm-pill-title { text-decoration: line-through; }
+  .cm-pill-wrap.active .cm-pill-time { color: var(--cm-pill-active-muted); }
+  .cm-pill-act {
+    background: transparent;
+    border: none;
+    border-left: 1px solid var(--cm-border);
+    color: var(--cm-muted);
+    padding: 0 7px;
+    font-size: 11px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+  }
+  .cm-pill-act:hover { color: var(--cm-fg); background: var(--cm-btn-hover); }
+  .cm-pill-wrap.active .cm-pill-act {
+    border-left-color: var(--cm-border);
+    color: var(--cm-pill-active-muted);
+  }
+  .cm-pill-wrap.is-skip .cm-pill-act { color: var(--cm-skip-fg); }
+  .cm-pill-time {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    color: var(--cm-muted);
+  }
+  .cm-src-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    flex-shrink: 0;
+  }
+  .cm-empty {
+    font-size: 12px;
+    color: var(--cm-muted);
+  }
+`;
 
-  shadow.textContent = '';
+function syncStripTheme() {
+  if (hudHost) hudHost.dataset.theme = resolveYouTubeTheme(document.documentElement);
+}
 
-  const style = document.createElement('style');
-  style.textContent = `
-    :host {
-      display: block !important;
-      position: relative !important;
-      z-index: 25 !important;
-      opacity: 1 !important;
-      visibility: visible !important;
-    }
-    .cm-bar {
-      font-family: "YouTube Sans", "Roboto", system-ui, -apple-system, sans-serif;
-      background: #0f0f0f;
-      border: 1px solid rgba(255, 255, 255, 0.1);
-      border-radius: 12px;
-      padding: 8px 12px;
-      color: #f1f1f1;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-    .cm-top {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
-    .cm-left {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      min-width: 0;
-    }
-    .cm-brand {
-      font-size: 11px;
-      font-weight: 600;
-      color: #34d399;
-      background: rgba(16, 185, 129, 0.12);
-      border: 1px solid rgba(16, 185, 129, 0.25);
-      padding: 2px 7px;
-      border-radius: 6px;
-      flex-shrink: 0;
-    }
-    .cm-active {
-      font-size: 12.5px;
-      font-weight: 500;
-      color: #f1f1f1;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      max-width: 440px;
-    }
-    .cm-actions {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      flex-wrap: wrap;
-    }
-    .cm-btn {
-      background: #272727;
-      color: #f1f1f1;
-      border: 1px solid transparent;
-      border-radius: 999px;
-      padding: 4px 10px;
-      font-size: 11.5px;
-      font-weight: 500;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-    }
-    .cm-btn:hover { background: #3f3f3f; }
-    .cm-btn-highlight { color: #f472b6; }
-    .cm-btn-panel { color: #7dd3fc; }
-    .cm-btn-on { color: #6ee7b7; border-color: rgba(16, 185, 129, 0.35); background: rgba(16, 185, 129, 0.12); }
-    .cm-btn-off { color: #a1a1aa; }
-    .cm-sb-badge {
-      font-size: 11px;
-      font-weight: 500;
-      color: #6ee7b7;
-      background: rgba(16, 185, 129, 0.1);
-      border-radius: 999px;
-      padding: 2px 8px;
-    }
-    .cm-filters-row {
-      display: flex;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 6px;
-      padding: 6px 8px;
-      background: #171717;
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      border-radius: 8px;
-    }
-    .cm-filter-chip {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      background: rgba(249, 115, 22, 0.14);
-      border: 1px solid rgba(249, 115, 22, 0.38);
-      color: #fdba74;
-      border-radius: 999px;
-      padding: 2px 8px;
-      font-size: 11px;
-      cursor: pointer;
-    }
-    .cm-filter-chip:hover { background: rgba(249, 115, 22, 0.25); }
-    .cm-filter-input {
-      background: #0f0f0f;
-      color: #f1f1f1;
-      border: 1px solid rgba(255, 255, 255, 0.12);
-      border-radius: 999px;
-      padding: 3px 10px;
-      font-size: 11px;
-      outline: none;
-      width: 190px;
-    }
-    .cm-pills {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      overflow-x: auto;
-      padding-bottom: 2px;
-      scrollbar-width: thin;
-    }
-    .cm-pill-wrap {
-      flex-shrink: 0;
-      display: inline-flex;
-      align-items: stretch;
-      background: #212121;
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      border-radius: 8px;
-      overflow: hidden;
-    }
-    .cm-pill-wrap:hover { background: #2c2c2c; }
-    .cm-pill-wrap.active {
-      background: #f1f1f1;
-      border-color: #f1f1f1;
-    }
-    .cm-pill-wrap.is-care {
-      border-color: rgba(16, 185, 129, 0.45);
-    }
-    .cm-pill-wrap.is-skip {
-      opacity: 0.55;
-      border-color: rgba(249, 115, 22, 0.4);
-    }
-    .cm-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      background: transparent;
-      border: none;
-      color: #d4d4d8;
-      padding: 5px 7px 5px 9px;
-      font-size: 12px;
-      cursor: pointer;
-      white-space: nowrap;
-    }
-    .cm-pill-wrap.active .cm-pill {
-      color: #0f0f0f;
-      font-weight: 600;
-    }
-    .cm-pill-wrap.is-skip .cm-pill-title {
-      text-decoration: line-through;
-    }
-    .cm-pill-wrap.active .cm-pill-time {
-      color: #52525b;
-    }
-    .cm-pill-act {
-      background: transparent;
-      border: none;
-      border-left: 1px solid rgba(255, 255, 255, 0.08);
-      color: #71717a;
-      padding: 0 7px;
-      font-size: 11px;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-    }
-    .cm-pill-act:hover { color: #f4f4f5; background: rgba(255, 255, 255, 0.08); }
-    .cm-pill-wrap.active .cm-pill-act {
-      border-left-color: rgba(0, 0, 0, 0.14);
-      color: #52525b;
-    }
-    .cm-pill-wrap.is-skip .cm-pill-act {
-      color: #fdba74;
-    }
-    .cm-pill-time {
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 11px;
-      color: #a1a1aa;
-    }
-    .cm-src-dot {
-      width: 6px;
-      height: 6px;
-      border-radius: 999px;
-      flex-shrink: 0;
-    }
-    .cm-empty {
-      font-size: 12px;
-      color: #a1a1aa;
-    }
-  `;
-
-  const bar = document.createElement('div');
-  bar.className = 'cm-bar';
-
-  const top = document.createElement('div');
-  top.className = 'cm-top';
-
-  const left = document.createElement('div');
-  left.className = 'cm-left';
-
-  const brand = document.createElement('span');
-  brand.className = 'cm-brand';
-  brand.textContent = 'ChapterMind';
-
-  const activeLabel = document.createElement('span');
-  activeLabel.className = 'cm-active';
-  activeLabel.id = 'cm-active-title';
-  if (active) {
-    const idx = chapters.findIndex((c) => c.id === active.id) + 1;
-    activeLabel.textContent = `${idx}/${chapters.length} · ${active.title}`;
+async function saveStripSettings(partial: Partial<ExtensionSettings>) {
+  const res = await sendRuntimeMessage<{ settings?: ExtensionSettings }>({
+    type: 'SETTINGS_SAVE',
+    settings: partial,
+  }).catch(() => ({ settings: undefined }));
+  if (res.settings) {
+    settings = res.settings;
   } else {
-    activeLabel.textContent = state.meta?.title || 'Ready';
+    settings = { ...settings, ...partial };
   }
+  renderTimelineOverlay();
+  renderInPageStrip();
+}
 
-  left.append(brand, activeLabel);
+function getStripMenuParts(kind: StripMenuKind): { menu: HTMLElement; trigger: HTMLElement } | null {
+  const menu = hudShadow?.querySelector<HTMLElement>(`[data-menu="${kind}"]`);
+  const trigger = hudShadow?.querySelector<HTMLElement>(`[data-menu-trigger="${kind}"]`);
+  return menu && trigger ? { menu, trigger } : null;
+}
 
-  const actions = document.createElement('div');
-  actions.className = 'cm-actions';
+function getStripMenuItems(menu: HTMLElement): HTMLElement[] {
+  return Array.from(menu.querySelectorAll<HTMLElement>('[role^="menuitem"]'));
+}
 
-  if (skipSegs.length > 0) {
-    const sbBadge = document.createElement('span');
-    sbBadge.className = 'cm-sb-badge';
-    sbBadge.textContent = `SB: ${skipSegs.length} seg (${formatTimestamp(totalSponsorSec)})`;
-    actions.appendChild(sbBadge);
+/** Opens one strip menu (or closes all with null) without a full re-render. */
+function setStripMenuOpen(kind: StripMenuKind | null, focus: 'first' | 'last' | 'trigger' | null = null) {
+  const previous = openStripMenu;
+  openStripMenu = kind;
+  for (const k of ['speed', 'more'] as const) {
+    const parts = getStripMenuParts(k);
+    if (!parts) continue;
+    parts.menu.hidden = k !== kind;
+    parts.trigger.setAttribute('aria-expanded', String(k === kind));
   }
-
-  if (highlight) {
-    const hlBtn = document.createElement('button');
-    hlBtn.type = 'button';
-    hlBtn.className = 'cm-btn cm-btn-highlight';
-    hlBtn.textContent = `★ Highlight ${formatTimestamp(highlight.startTime)}`;
-    hlBtn.addEventListener('click', () =>
-      performSkip(
-        getVideoElement()?.currentTime ?? state.currentTimeSec,
-        highlight.startTime,
-        'Jumped to highlight'
-      )
-    );
-    actions.appendChild(hlBtn);
+  if (focus === 'trigger') {
+    if (previous) getStripMenuParts(previous)?.trigger.focus();
+  } else if (kind && focus) {
+    const parts = getStripMenuParts(kind);
+    const items = parts ? getStripMenuItems(parts.menu) : [];
+    (focus === 'first' ? items[0] : items[items.length - 1])?.focus();
   }
+}
 
-  const topPeak = [...(state.heatmapPeaks ?? [])].sort((a, b) => b.intensity - a.intensity)[0];
-  if (topPeak) {
-    const peakBtn = document.createElement('button');
-    peakBtn.type = 'button';
-    peakBtn.className = 'cm-btn cm-btn-highlight';
-    peakBtn.textContent = `🔥 Peak ${formatTimestamp(topPeak.startSec)}`;
-    peakBtn.title = `Jump to YouTube's Most Replayed moment (${Math.round(topPeak.intensity * 100)}% intensity)`;
-    peakBtn.addEventListener('click', () => seekTo(topPeak.startSec));
-    actions.appendChild(peakBtn);
-  }
+function createStripButton(cmId: string, text: string, className = 'cm-btn'): HTMLButtonElement {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = className;
+  btn.dataset.cmId = cmId;
+  btn.textContent = text;
+  return btn;
+}
 
-  const prevBtn = document.createElement('button');
-  prevBtn.type = 'button';
-  prevBtn.className = 'cm-btn';
-  prevBtn.title = 'Previous Chapter ( [ )';
-  prevBtn.textContent = '◀ Prev';
-  prevBtn.addEventListener('click', () => {
-    const target = getAdjacentChapter(getEffectiveChapters(), state.currentTimeSec, 'prev');
-    if (target) seekTo(target.startTime);
+function createStripMenu(
+  kind: StripMenuKind,
+  triggerText: string,
+  triggerLabel: string,
+  build: (menu: HTMLElement) => void
+): HTMLElement {
+  const anchor = document.createElement('span');
+  anchor.className = 'cm-menu-anchor';
+
+  const trigger = createStripButton(kind, triggerText);
+  trigger.dataset.menuTrigger = kind;
+  trigger.title = triggerLabel;
+  trigger.setAttribute('aria-label', triggerLabel);
+  trigger.setAttribute('aria-haspopup', 'menu');
+  trigger.setAttribute('aria-controls', `cm-menu-${kind}`);
+  trigger.setAttribute('aria-expanded', String(openStripMenu === kind));
+
+  const menu = document.createElement('div');
+  menu.id = `cm-menu-${kind}`;
+  menu.className = 'cm-menu';
+  menu.dataset.menu = kind;
+  menu.setAttribute('role', 'menu');
+  menu.setAttribute('aria-label', triggerLabel);
+  menu.hidden = openStripMenu !== kind;
+  build(menu);
+
+  trigger.addEventListener('click', () => {
+    const opening = openStripMenu !== kind;
+    setStripMenuOpen(opening ? kind : null, opening ? 'first' : null);
   });
-
-  const nextBtn = document.createElement('button');
-  nextBtn.type = 'button';
-  nextBtn.className = 'cm-btn';
-  nextBtn.title = 'Next Chapter ( ] )';
-  nextBtn.textContent = 'Next ▶';
-  nextBtn.addEventListener('click', () => {
-    const target = getAdjacentChapter(getEffectiveChapters(), state.currentTimeSec, 'next');
-    if (target) seekTo(target.startTime);
+  trigger.addEventListener('keydown', (e) => {
+    const where = menuTriggerKeyAction(e.key);
+    if (!where) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setStripMenuOpen(kind, where);
   });
-
-  const panelBtn = document.createElement('button');
-  panelBtn.type = 'button';
-  panelBtn.className = 'cm-btn cm-btn-panel';
-  panelBtn.textContent = state.kbEntry ? 'KB + AI Panel' : '✨ AI Chapters / KB';
-  panelBtn.addEventListener('click', () => {
-    void sendRuntimeMessage({ type: 'OPEN_SIDEPANEL' }).catch(() => {});
-  });
-
-  const savePartialSettings = async (partial: Partial<ExtensionSettings>) => {
-    const res = await sendRuntimeMessage<{ settings?: ExtensionSettings }>({
-      type: 'SETTINGS_SAVE',
-      settings: partial,
-    }).catch(() => ({ settings: undefined }));
-    if (res.settings) {
-      settings = res.settings;
+  menu.addEventListener('keydown', (e) => {
+    const items = getStripMenuItems(menu);
+    const idx = items.indexOf(hudShadow?.activeElement as HTMLElement);
+    const res = menuKeyAction(e.key, idx, items.length);
+    if (res.kind === 'none') return;
+    // Keep YouTube's own shortcuts (arrows = volume, Esc = exit player modes) out of the menu.
+    e.stopPropagation();
+    if (res.kind === 'focus') {
+      e.preventDefault();
+      items[res.index]?.focus();
     } else {
-      settings = { ...settings, ...partial };
+      if (res.preventDefault) e.preventDefault();
+      setStripMenuOpen(null, 'trigger');
     }
-    renderTimelineOverlay();
-    renderInPageStrip();
-  };
-
-  const autoSkipBtn = document.createElement('button');
-  autoSkipBtn.type = 'button';
-  autoSkipBtn.className = `cm-btn ${settings.autoSkipIgnoredChapters ? 'cm-btn-on' : 'cm-btn-off'}`;
-  autoSkipBtn.title = 'Toggle automatic skipping of Don’t Care chapters';
-  autoSkipBtn.textContent = settings.autoSkipIgnoredChapters ? 'Auto-Skip ON' : 'Auto-Skip OFF';
-  autoSkipBtn.addEventListener('click', () => {
-    void savePartialSettings({ autoSkipIgnoredChapters: !settings.autoSkipIgnoredChapters });
   });
 
-  const filtersBtn = document.createElement('button');
-  filtersBtn.type = 'button';
-  filtersBtn.className = 'cm-btn';
-  filtersBtn.title = 'Show / remove Don’t Care ignore filters';
-  filtersBtn.textContent = `Filters (${settings.topicsIgnore.length})`;
-  filtersBtn.addEventListener('click', () => {
-    filtersExpanded = !filtersExpanded;
-    renderInPageStrip();
+  anchor.append(trigger, menu);
+  return anchor;
+}
+
+function addStripMenuItem(
+  menu: HTMLElement,
+  cmId: string,
+  label: string,
+  role: 'menuitem' | 'menuitemcheckbox' | 'menuitemradio',
+  checked: boolean | null,
+  onSelect: () => void
+) {
+  const item = createStripButton(cmId, label, 'cm-menu-item');
+  item.setAttribute('role', role);
+  item.tabIndex = -1;
+  if (checked !== null) item.setAttribute('aria-checked', String(checked));
+  item.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setStripMenuOpen(null, 'trigger');
+    onSelect();
   });
+  menu.appendChild(item);
+}
 
-  const collapseBtn = document.createElement('button');
-  collapseBtn.type = 'button';
-  collapseBtn.className = 'cm-btn';
-  collapseBtn.textContent = stripCollapsed ? 'Show' : 'Hide';
-  collapseBtn.addEventListener('click', () => {
-    stripCollapsed = !stripCollapsed;
-    renderInPageStrip();
-  });
-
-  const pace = estimateSpeakerPace(
-    state.transcript,
-    state.sponsorSegments,
-    settings.targetWpm ?? 185
-  );
-  const currentRate = normalizePlaybackRate(state.playbackRate ?? getVideoElement()?.playbackRate ?? 1);
-  const paceBtn = document.createElement('button');
-  paceBtn.type = 'button';
-  if (pace) {
-    const isApplied = Math.abs(currentRate - pace.recommendedRate) < 0.03 && pace.recommendedRate > 1;
-    paceBtn.className = `cm-btn ${isApplied ? 'cm-btn-on' : ''}`;
-    paceBtn.textContent =
-      pace.recommendedRate > 1
-        ? `${isApplied ? '⚡' : '🐢'} ${currentRate !== 1 ? `${currentRate}x` : `${pace.recommendedRate}x`}`
-        : `⚡ ${currentRate}x`;
-    paceBtn.title = `Speaker: ${pace.wpm} WPM (${pace.label}) · Target: ${pace.targetWpm} WPM → Recommended: ${pace.recommendedRate}x (click to toggle)`;
-    paceBtn.addEventListener('click', () => {
-      const target = isApplied ? 1.0 : pace.recommendedRate;
-      if (settings.dynamicPaceEnabled) {
-        settings = { ...settings, dynamicPaceEnabled: false };
-        void savePartialSettings({ dynamicPaceEnabled: false });
-      }
-      setPlaybackRate(target);
-    });
-  } else {
-    paceBtn.className = 'cm-btn';
-    paceBtn.textContent = `${currentRate}x`;
-    paceBtn.title = 'Click to toggle 1.5x / 1.0x (transcript needed for WPM estimate)';
-    paceBtn.addEventListener('click', () => {
-      setPlaybackRate(currentRate > 1.05 ? 1.0 : 1.5);
-    });
-  }
-
+function buildSpeedMenuContent(menu: HTMLElement, chapters: Chapter[], currentRate: number) {
+  const pace = estimateSpeakerPace(state.transcript, state.sponsorSegments, settings.targetWpm ?? 185);
   const paceMode = getEffectivePaceMode();
   const winSec = Math.min(180, Math.max(15, settings.dynamicWindowSec ?? 60));
   const localPace = estimateLocalPace(
@@ -1366,93 +1403,218 @@ function renderInPageStrip() {
     state.currentTimeSec,
     settings.targetWpm ?? 185
   );
-
-  const dynBtn = document.createElement('button');
-  dynBtn.type = 'button';
-  dynBtn.className = `cm-btn ${paceMode === 'window' ? 'cm-btn-on' : ''}`;
-  const dynDisplayRate =
-    paceMode === 'window' ? currentRate : (localPace?.recommendedRate ?? currentRate);
-  dynBtn.textContent = `🌊 ${winSec}s ${dynDisplayRate.toFixed(2)}x`;
-  dynBtn.title = `Windowed Dynamic Pace (${winSec}s rolling window): adapts smoothly per section`;
-  dynBtn.addEventListener('click', () => {
-    const nextMode: PaceMode = paceMode === 'window' ? 'off' : 'window';
-    settings = { ...settings, paceMode: nextMode, dynamicPaceEnabled: nextMode === 'window' };
-    syncSilenceBoostLoop();
-    if (nextMode === 'window') maybeApplyDynamicPace(getVideoElement(), true);
-    void savePartialSettings({ paceMode: nextMode, dynamicPaceEnabled: nextMode === 'window' });
+  const items = buildSpeedMenu({
+    currentRate,
+    speaker: pace ? { recommendedRate: pace.recommendedRate, wpm: pace.wpm } : null,
+    paceMode,
+    windowSec: winSec,
+    windowRate: paceMode === 'window' ? currentRate : (localPace?.recommendedRate ?? currentRate),
+    chapterRate: paceMode === 'chapter' ? currentRate : (chPace?.recommendedRate ?? currentRate),
+    silenceBoostRate: normalizePlaybackRate(settings.silenceBoostRate ?? 2.5, 1.5, 3.0),
+    crispOn: Boolean(settings.crispVoiceEnabled),
   });
 
-  const chPaceBtn = document.createElement('button');
-  chPaceBtn.type = 'button';
-  chPaceBtn.className = `cm-btn ${paceMode === 'chapter' ? 'cm-btn-on' : ''}`;
-  const chDisplayRate =
-    paceMode === 'chapter' ? currentRate : (chPace?.recommendedRate ?? currentRate);
-  chPaceBtn.textContent = `📑 Ch ${chDisplayRate.toFixed(2)}x`;
-  chPaceBtn.title = 'Per-Chapter Pace: sets optimal speed for each YouTube/AI chapter';
-  chPaceBtn.addEventListener('click', () => {
-    const nextMode: PaceMode = paceMode === 'chapter' ? 'off' : 'chapter';
-    settings = { ...settings, paceMode: nextMode, dynamicPaceEnabled: false };
-    syncSilenceBoostLoop();
-    if (nextMode === 'chapter') maybeApplyDynamicPace(getVideoElement(), true);
-    void savePartialSettings({ paceMode: nextMode, dynamicPaceEnabled: false });
-  });
+  const actions: Record<SpeedItemId, () => void> = {
+    speaker: () => {
+      if (!pace) {
+        setPlaybackRate(currentRate > 1.05 ? 1.0 : 1.5);
+        return;
+      }
+      const target = isSpeakerPaceApplied(currentRate, pace.recommendedRate) ? 1.0 : pace.recommendedRate;
+      if (settings.dynamicPaceEnabled) {
+        settings = { ...settings, dynamicPaceEnabled: false };
+        void saveStripSettings({ dynamicPaceEnabled: false });
+      }
+      setPlaybackRate(target);
+    },
+    window: () => {
+      const nextMode: PaceMode = paceMode === 'window' ? 'off' : 'window';
+      settings = { ...settings, paceMode: nextMode, dynamicPaceEnabled: nextMode === 'window' };
+      syncSilenceBoostLoop();
+      if (nextMode === 'window') maybeApplyDynamicPace(getVideoElement(), true);
+      void saveStripSettings({ paceMode: nextMode, dynamicPaceEnabled: nextMode === 'window' });
+    },
+    chapter: () => {
+      const nextMode: PaceMode = paceMode === 'chapter' ? 'off' : 'chapter';
+      settings = { ...settings, paceMode: nextMode, dynamicPaceEnabled: false };
+      syncSilenceBoostLoop();
+      if (nextMode === 'chapter') maybeApplyDynamicPace(getVideoElement(), true);
+      void saveStripSettings({ paceMode: nextMode, dynamicPaceEnabled: false });
+    },
+    silence: () => {
+      const nextMode: PaceMode = paceMode === 'silence' ? 'off' : 'silence';
+      settings = { ...settings, paceMode: nextMode, dynamicPaceEnabled: false };
+      syncSilenceBoostLoop();
+      void saveStripSettings({ paceMode: nextMode, dynamicPaceEnabled: false });
+    },
+    crisp: () => {
+      const nextEnabled = !settings.crispVoiceEnabled;
+      const video = getVideoElement();
+      syncCrispVoice(video, nextEnabled, video?.playbackRate ?? state.playbackRate ?? 1);
+      void saveStripSettings({ crispVoiceEnabled: nextEnabled });
+    },
+  };
 
-  const silBtn = document.createElement('button');
-  silBtn.type = 'button';
-  silBtn.className = `cm-btn ${paceMode === 'silence' ? 'cm-btn-on' : ''}`;
-  const boostVal = normalizePlaybackRate(settings.silenceBoostRate ?? 2.5, 1.5, 3.0);
-  silBtn.textContent = `🔇 Sil ${boostVal.toFixed(1)}x`;
-  silBtn.title = `Live Audio Silence Boost: detects silence directly from audio stream (< ${settings.silenceThresholdDb ?? -38} dB) & speeds through pauses at ${boostVal.toFixed(1)}x`;
-  silBtn.addEventListener('click', () => {
-    const nextMode: PaceMode = paceMode === 'silence' ? 'off' : 'silence';
-    settings = { ...settings, paceMode: nextMode, dynamicPaceEnabled: false };
-    syncSilenceBoostLoop();
-    void savePartialSettings({ paceMode: nextMode, dynamicPaceEnabled: false });
-  });
+  for (const item of items) {
+    if (item.id === 'crisp') {
+      const sep = document.createElement('div');
+      sep.className = 'cm-menu-sep';
+      sep.setAttribute('role', 'separator');
+      menu.appendChild(sep);
+    }
+    addStripMenuItem(menu, `speed:${item.id}`, item.label, item.role, item.checked, actions[item.id]);
+  }
+}
 
-  const crispBtn = document.createElement('button');
-  crispBtn.type = 'button';
-  crispBtn.className = `cm-btn ${settings.crispVoiceEnabled ? 'cm-btn-on' : ''}`;
-  crispBtn.textContent = settings.crispVoiceEnabled ? '🎙 Crisp ON' : '🎙 Crisp';
-  crispBtn.title = 'Real-time Web Audio voice clarity (EQ + compressor) for sped-up speech';
-  crispBtn.addEventListener('click', () => {
-    const nextEnabled = !settings.crispVoiceEnabled;
-    const video = getVideoElement();
-    syncCrispVoice(video, nextEnabled, video?.playbackRate ?? state.playbackRate ?? 1);
-    void savePartialSettings({ crispVoiceEnabled: nextEnabled });
-  });
+function renderInPageStrip() {
+  const shadow = ensureHudMounted();
+  if (!shadow) return;
 
+  // Full re-render: remember which control had focus so keyboard users keep their place (U-19).
+  const focusedCmId = (shadow.activeElement as HTMLElement | null)?.dataset?.cmId ?? null;
+
+  const chapters = getEffectiveChapters();
+  const active = getActiveChapter(chapters, state.currentTimeSec);
+  const skipSegs = getAllSkipSegments().filter(
+    (s) => s.category !== 'chapter' && s.category !== 'poi_highlight' && !s.disabled
+  );
+  const highlight = getAllSkipSegments().find((s) => s.category === 'poi_highlight');
+  const topPeak = [...(state.heatmapPeaks ?? [])].sort((a, b) => b.intensity - a.intensity)[0];
   const lastSkip = skipHistory.peek();
-  if (lastSkip) {
-    const undoSkipBtn = document.createElement('button');
-    undoSkipBtn.type = 'button';
-    undoSkipBtn.className = 'cm-btn cm-btn-on';
-    undoSkipBtn.textContent = '↩ Undo Skip';
-    undoSkipBtn.title = `Undo last skip (Alt+Z): ${lastSkip.reason}`;
-    undoSkipBtn.setAttribute('aria-label', undoSkipBtn.title);
-    undoSkipBtn.addEventListener('click', () => {
-      undoLastSkip();
-    });
-    actions.appendChild(undoSkipBtn);
+  const currentRate = normalizePlaybackRate(state.playbackRate ?? getVideoElement()?.playbackRate ?? 1);
+
+  const model = buildStripModel({
+    chapterCount: chapters.length,
+    activeIndex: active ? chapters.findIndex((c) => c.id === active.id) : -1,
+    activeTitle: active?.title ?? null,
+    videoTitle: state.meta?.title ?? null,
+    peakSec: topPeak ? topPeak.startSec : null,
+    highlightSec: highlight ? highlight.startTime : null,
+    canUndo: Boolean(lastSkip),
+    autoSkipOn: Boolean(settings.autoSkipIgnoredChapters),
+    ignoreTopicCount: settings.topicsIgnore.length,
+    sponsorSegmentCount: skipSegs.length,
+    sponsorTotalSec: Math.round(skipSegs.reduce((sum, s) => sum + Math.max(0, s.endTime - s.startTime), 0)),
+    collapsed: stripCollapsed,
+  });
+
+  shadow.textContent = '';
+
+  const style = document.createElement('style');
+  style.textContent = STRIP_CSS;
+
+  const bar = document.createElement('div');
+  bar.className = 'cm-bar';
+
+  const top = document.createElement('div');
+  top.className = 'cm-top';
+  top.setAttribute('role', 'toolbar');
+  top.setAttribute('aria-label', 'ChapterMind');
+
+  const left = document.createElement('div');
+  left.className = 'cm-left';
+  const actions = document.createElement('div');
+  actions.className = 'cm-actions';
+
+  for (const control of model.controls) {
+    if (control === 'prev' || control === 'next') {
+      const dir = control;
+      const btn = createStripButton(dir, dir === 'prev' ? '◀' : '▶', 'cm-btn cm-btn-icon');
+      btn.title = dir === 'prev' ? 'Previous chapter ( [ )' : 'Next chapter ( ] )';
+      btn.setAttribute('aria-label', dir === 'prev' ? 'Previous chapter' : 'Next chapter');
+      btn.addEventListener('click', () => {
+        const target = getAdjacentChapter(getEffectiveChapters(), state.currentTimeSec, dir);
+        if (target) seekTo(target.startTime);
+      });
+      left.appendChild(btn);
+    } else if (control === 'title') {
+      const activeLabel = document.createElement('span');
+      activeLabel.className = 'cm-active';
+      activeLabel.id = 'cm-active-title';
+      activeLabel.textContent = model.title;
+      left.appendChild(activeLabel);
+    } else if (control === 'peak' && topPeak && model.peakLabel) {
+      const peakBtn = createStripButton('peak', model.peakLabel, 'cm-btn cm-btn-highlight');
+      peakBtn.title = `Jump to YouTube's Most Replayed moment (${Math.round(topPeak.intensity * 100)}% intensity)`;
+      peakBtn.addEventListener('click', () => seekTo(topPeak.startSec));
+      actions.appendChild(peakBtn);
+    } else if (control === 'undo' && lastSkip) {
+      const undoSkipBtn = createStripButton('undo', '↩ Undo', 'cm-btn cm-btn-on');
+      undoSkipBtn.title = `Undo last skip (Alt+Z): ${lastSkip.reason}`;
+      undoSkipBtn.setAttribute('aria-label', undoSkipBtn.title);
+      undoSkipBtn.addEventListener('click', () => {
+        undoLastSkip();
+      });
+      actions.appendChild(undoSkipBtn);
+    } else if (control === 'speed') {
+      actions.appendChild(
+        createStripMenu(
+          'speed',
+          speedButtonLabel(currentRate, getEffectivePaceMode()),
+          `Playback speed ${currentRate}x: pace modes and Crisp voice`,
+          (menu) => buildSpeedMenuContent(menu, chapters, currentRate)
+        )
+      );
+    } else if (control === 'autoskip') {
+      const on = Boolean(settings.autoSkipIgnoredChapters);
+      const autoSkipBtn = createStripButton('autoskip', model.autoSkipLabel, `cm-btn ${on ? 'cm-btn-on' : 'cm-btn-off'}`);
+      autoSkipBtn.title = 'Automatically skip chapters that match your skip topics (click to toggle)';
+      autoSkipBtn.setAttribute('aria-pressed', String(on));
+      autoSkipBtn.addEventListener('click', () => {
+        void saveStripSettings({ autoSkipIgnoredChapters: !settings.autoSkipIgnoredChapters });
+      });
+      actions.appendChild(autoSkipBtn);
+    } else if (control === 'more') {
+      actions.appendChild(
+        createStripMenu('more', '⋯', 'More ChapterMind options', (menu) => {
+          if (model.overflowNote) {
+            const note = document.createElement('div');
+            note.className = 'cm-menu-note';
+            note.setAttribute('role', 'presentation');
+            note.textContent = model.overflowNote;
+            menu.appendChild(note);
+          }
+          for (const item of model.overflow) {
+            addStripMenuItem(menu, `more:${item.id}`, item.label, 'menuitem', null, () => {
+              if (item.id === 'highlight' && highlight) {
+                performSkip(
+                  getVideoElement()?.currentTime ?? state.currentTimeSec,
+                  highlight.startTime,
+                  'Jumped to highlight'
+                );
+              } else if (item.id === 'filters') {
+                filtersExpanded = !filtersExpanded;
+                if (filtersExpanded) stripCollapsed = false;
+                renderInPageStrip();
+                if (filtersExpanded) hudShadow?.querySelector<HTMLInputElement>('.cm-filter-input')?.focus();
+              } else if (item.id === 'panel') {
+                void sendRuntimeMessage({ type: 'OPEN_SIDEPANEL' }).catch(() => {});
+              } else if (item.id === 'collapse') {
+                stripCollapsed = !stripCollapsed;
+                renderInPageStrip();
+              }
+            });
+          }
+        })
+      );
+    }
   }
 
-  actions.append(prevBtn, nextBtn, paceBtn, dynBtn, chPaceBtn, silBtn, crispBtn, autoSkipBtn, filtersBtn, panelBtn, collapseBtn);
   top.append(left, actions);
   bar.appendChild(top);
 
   if (!stripCollapsed && filtersExpanded) {
     const filterRow = document.createElement('div');
     filterRow.className = 'cm-filters-row';
+    filterRow.setAttribute('role', 'group');
+    filterRow.setAttribute('aria-label', 'Skip topics');
 
     for (const topic of settings.topicsIgnore) {
-      const chip = document.createElement('button');
-      chip.type = 'button';
-      chip.className = 'cm-filter-chip';
-      chip.title = `Remove "${topic}" from Don't Care list`;
+      const chip = createStripButton(`topic:${topic}`, `${topic} ✕`, 'cm-filter-chip');
+      chip.title = `Remove "${topic}" from skip topics`;
       chip.setAttribute('aria-label', chip.title);
-      chip.textContent = `${topic} ✕`;
       chip.addEventListener('click', () => {
-        void savePartialSettings({
+        void saveStripSettings({
           topicsIgnore: removeTopic(settings.topicsIgnore, topic),
         });
       });
@@ -1462,14 +1624,18 @@ function renderInPageStrip() {
     const input = document.createElement('input');
     input.type = 'text';
     input.className = 'cm-filter-input';
-    input.placeholder = '+ Ignore topic & Enter...';
+    input.dataset.cmId = 'filter-input';
+    input.placeholder = '+ Skip topic & Enter...';
+    input.setAttribute('aria-label', 'Add a skip topic');
     input.addEventListener('keydown', (e) => {
+      // Typing here must not trigger YouTube's or ChapterMind's single-key shortcuts.
+      e.stopPropagation();
       if (e.key === 'Enter') {
         e.preventDefault();
         const val = input.value.trim();
         if (!val) return;
         input.value = '';
-        void savePartialSettings({
+        void saveStripSettings({
           topicsIgnore: addUniqueTopic(settings.topicsIgnore, val),
           topicsCare: removeTopic(settings.topicsCare, val),
           topicsAllow: removeTopic(settings.topicsAllow, val),
@@ -1495,6 +1661,7 @@ function renderInPageStrip() {
         const pill = document.createElement('button');
         pill.type = 'button';
         pill.className = 'cm-pill';
+        pill.dataset.cmId = `pill:${ch.id}`;
         pill.title = rel.reason
           ? `${ch.title} (${rel.reason})`
           : ch.summary
@@ -1529,6 +1696,7 @@ function renderInPageStrip() {
         const actBtn = document.createElement('button');
         actBtn.type = 'button';
         actBtn.className = 'cm-pill-act';
+        actBtn.dataset.cmId = `pill-act:${ch.id}`;
         actBtn.textContent = rel.relevance === 'skip' ? '↩' : '⊘';
         actBtn.title =
           rel.relevance === 'skip'
@@ -1547,7 +1715,7 @@ function renderInPageStrip() {
             undoneChapterIds.add(ch.id);
             skippedChapterIds.delete(ch.id);
           }
-          void savePartialSettings({
+          void saveStripSettings({
             topicsIgnore: res.topicsIgnore,
             topicsCare: res.topicsCare,
             topicsAllow: res.topicsAllow,
@@ -1561,15 +1729,19 @@ function renderInPageStrip() {
     } else {
       const empty = document.createElement('div');
       empty.className = 'cm-empty';
-      empty.textContent =
-        state.transcriptStatus === 'ready'
-          ? `No native chapters yet — click "✨ AI Chapters / KB" to generate instant skip chapters from ${state.transcript.length} transcript cues.`
-          : 'Waiting for chapters or transcript...';
+      empty.textContent = stripEmptyText(state.transcriptStatus, state.transcript.length);
       bar.appendChild(empty);
     }
   }
 
   shadow.append(style, bar);
+
+  if (focusedCmId) {
+    const again = Array.from(shadow.querySelectorAll<HTMLElement>('[data-cm-id]')).find(
+      (el) => el.dataset.cmId === focusedCmId
+    );
+    again?.focus();
+  }
 }
 
 function renderInPageStripActiveOnly() {
@@ -1578,8 +1750,12 @@ function renderInPageStripActiveOnly() {
   const active = getActiveChapter(chapters, state.currentTimeSec);
   const activeTitle = hudShadow.getElementById('cm-active-title');
   if (activeTitle && active) {
-    const idx = chapters.findIndex((c) => c.id === active.id) + 1;
-    activeTitle.textContent = `${idx}/${chapters.length} · ${active.title}`;
+    activeTitle.textContent = formatStripTitle(
+      chapters.length,
+      chapters.findIndex((c) => c.id === active.id),
+      active.title,
+      state.meta?.title ?? null
+    );
   }
   const pills = hudShadow.querySelectorAll('.cm-pill-wrap');
   pills.forEach((pill) => {
@@ -1653,19 +1829,9 @@ async function loadVideoContext(videoId: string, forceRefresh = false) {
   state.kbEntry = null;
 
   // Ask MAIN world for metadata + chapters + trigger transcript fetch
-  window.postMessage(
-    { source: 'chaptermind-isolated', type: 'CHAPTERMIND_REQUEST_VIDEO_DATA' },
-    '*'
-  );
-  window.postMessage(
-    {
-      source: 'chaptermind-isolated',
-      type: 'CHAPTERMIND_FETCH_TRANSCRIPT',
-      videoId,
-      forceRefresh,
-    },
-    '*'
-  );
+  sendToMainWorld({ type: 'CHAPTERMIND_REQUEST_VIDEO_DATA' });
+  sendToMainWorld({ type: 'CHAPTERMIND_FETCH_TRANSCRIPT', videoId, forceRefresh });
+  if (mainBridge.state === 'failed') markBridgeUnavailable();
 
   if (IS_HEADLESS_TAB) {
     return;
@@ -1725,12 +1891,9 @@ function checkNavigation() {
   }
 }
 
-window.addEventListener('message', (event) => {
-  if (event.source !== window || event.origin !== window.location.origin) return;
-  // S-2 stopgap: shape/size-validate before anything reaches state (not sender authentication).
-  const data = validateMainWorldMessage(event.data);
-  if (!data) return;
-
+// S-2: everything from the MAIN-world script arrives over the private port (bridge-channel.ts),
+// already shape/size-validated by IsolatedBridgeEndpoint. Plain window messages are ignored.
+function handleMainWorldMessage(data: MainWorldMessage) {
   if (data.type === 'CHAPTERMIND_VIDEO_DATA') {
     const payload = data.payload;
     if (payload.meta && payload.meta.videoId === currentVideoId) {
@@ -1773,7 +1936,39 @@ window.addEventListener('message', (event) => {
       broadcastStateToPanel(true);
     }
   }
-});
+}
+
+// S-2 handshake: the only window.postMessage left hands port2 to the MAIN-world script, which
+// claims it at its document_start listener and answers on the port. See bridge-channel.ts.
+const BRIDGE_ACK_TIMEOUT_MS = 5000;
+const bridgeChannel = new MessageChannel();
+const mainBridge = new IsolatedBridgeEndpoint(bridgeChannel.port1, handleMainWorldMessage);
+bridgeChannel.port1.onmessage = (e: MessageEvent) => {
+  mainBridge.handlePortMessage(e.data);
+};
+window.postMessage(buildHandshakeOffer(), window.location.origin, [bridgeChannel.port2]);
+window.setTimeout(() => {
+  if (mainBridge.state !== 'pending') return;
+  mainBridge.fail();
+  markBridgeUnavailable();
+}, BRIDGE_ACK_TIMEOUT_MS);
+
+function sendToMainWorld(msg: IsolatedWorldMessage) {
+  mainBridge.send(msg);
+}
+
+/** No MAIN-world answer: say so instead of showing "loading" forever. */
+function markBridgeUnavailable() {
+  if (state.transcriptStatus !== 'loading') return;
+  state.transcriptStatus = 'unavailable';
+  state.transcriptError = 'ChapterMind could not connect to this page. Reload the tab and try again.';
+  if (IS_HEADLESS_TAB) {
+    maybeReportHeadlessCapture();
+    return;
+  }
+  renderInPageStrip();
+  broadcastStateToPanel(true);
+}
 
 chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse) => {
   if (msg.type === 'GET_ACTIVE_VIDEO_STATE') {
@@ -1936,7 +2131,8 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
 
 document.addEventListener('keydown', (e) => {
   if (!settings.shortcutsEnabled) return;
-  const target = e.target as HTMLElement | null;
+  // composedPath()[0] sees through shadow roots (e.target is retargeted to the strip host).
+  const target = (e.composedPath()[0] ?? e.target) as HTMLElement | null;
   if (
     target &&
     (target.tagName === 'INPUT' ||
@@ -2013,20 +2209,13 @@ function ensureThumbQueueStyles() {
   if (document.getElementById('cm-thumb-btn-style')) return;
   const style = document.createElement('style');
   style.id = 'cm-thumb-btn-style';
+  // Only ChapterMind's own nodes are styled; YouTube's menu nodes are left untouched (U-25).
   style.textContent = `
-    .cm-menu-host {
-      display: inline-flex !important;
-      flex-direction: row !important;
-      align-items: center !important;
-      justify-content: flex-end !important;
-      gap: 4px !important;
-      width: auto !important;
-      min-width: max-content !important;
-      overflow: visible !important;
-      opacity: 1 !important;
-      visibility: visible !important;
-      pointer-events: auto !important;
-      z-index: 30 !important;
+    .cm-thumb-slot {
+      display: inline-flex;
+      align-items: center;
+      flex-shrink: 0;
+      margin-right: 4px;
     }
     .cm-thumb-queue-btn {
       position: relative;
@@ -2136,8 +2325,8 @@ function scanThumbnailQueueButtons() {
       card.querySelector<HTMLElement>('ytd-menu-renderer')?.parentElement ??
       null;
 
-    if (!menuHost || menuHost.closest('a')) continue;
-    if (menuHost.querySelector('.cm-thumb-queue-btn')) continue;
+    if (!menuHost || menuHost.closest('a') || !menuHost.parentElement) continue;
+    if (menuHost.parentElement.querySelector('.cm-thumb-queue-btn')) continue;
 
     const titleEl = card.querySelector(
       '#video-title, h3 a, .ytLockupMetadataViewModelTitle, .yt-lockup-metadata-view-model__title, .yt-lockup-metadata-view-model-wiz__title'
@@ -2181,8 +2370,12 @@ function scanThumbnailQueueButtons() {
       }).catch(() => {});
     });
 
-    menuHost.classList.add('cm-menu-host');
-    menuHost.insertBefore(btn, menuHost.firstChild);
+    // Our own wrapper as a sibling before YouTube's menu button, instead of forcing the menu
+    // node's layout with !important rules and inserting into it.
+    const slot = document.createElement('span');
+    slot.className = 'cm-thumb-slot';
+    slot.appendChild(btn);
+    menuHost.parentElement.insertBefore(slot, menuHost);
   }
 }
 
@@ -2243,5 +2436,22 @@ const observer = new MutationObserver(() => {
   scheduleScanThumbnailButtons();
 });
 observer.observe(document.documentElement, { childList: true, subtree: true });
+
+// Follow YouTube's light / dark theme switch without re-rendering the strip (U-25).
+new MutationObserver(syncStripTheme).observe(document.documentElement, {
+  attributes: true,
+  attributeFilter: ['dark'],
+});
+
+// Strip menus close on a click anywhere outside the open menu and its button.
+document.addEventListener(
+  'pointerdown',
+  (e) => {
+    if (!openStripMenu) return;
+    const parts = getStripMenuParts(openStripMenu);
+    if (!parts || isOutsideClick(e.composedPath(), parts.menu, parts.trigger)) setStripMenuOpen(null);
+  },
+  true
+);
 
 window.setInterval(checkNavigation, 1500);
