@@ -19,7 +19,7 @@ import {
   formatTranscriptForPrompt,
   parseJson3Transcript,
   parseXmlTranscript,
-  verifyTranscriptBelongsToVideo,
+  verifyTranscriptOwnership,
 } from '../shared/transcript';
 import {
   buildCandidateSegments,
@@ -93,7 +93,17 @@ import {
   searchRag,
   testRagConnection,
 } from '../shared/rag-client';
+import { createKbRagSync } from '../shared/kb-rag-sync';
+import { FETCH_TIMEOUTS, fetchWithTimeout } from '../shared/fetch-timeout';
+import {
+  evaluateSenderPolicy,
+  isExpectedHeadlessSender,
+  toBridgeTaskView,
+  type SenderContext,
+} from '../shared/sender-policy';
 
+/** Transcript fingerprint -> videoId, so a transcript already accepted for one video is refused for another (G-4). Lives as long as the service worker. */
+const seenTranscriptFingerprints = new Map<string, string>();
 const SETTINGS_STORAGE_KEY = 'chaptermind_settings';
 const BRIDGE_TASK_KEY = 'chaptermind_bridge_task';
 const ACTIVITY_LOGS_KEY = 'chaptermind_activity_logs_v1';
@@ -103,32 +113,6 @@ const GH_SYNC_STATE_KEY = 'chaptermind_gh_sync_state';
 const OR_MODELS_TTL_MS = 6 * 60 * 60 * 1000;
 const OR_KEYINFO_TTL_MS = 10 * 60 * 1000;
 const EXTENSION_ORIGIN = chrome.runtime.getURL('');
-
-/** Messages content scripts (YouTube / AI chat pages) are allowed to send. Everything else is extension-page only. */
-const CONTENT_SCRIPT_ALLOWED = new Set<RuntimeMessage['type']>([
-  'SETTINGS_GET',
-  'SETTINGS_SAVE',
-  'FETCH_SPONSORBLOCK',
-  'KB_GET',
-  'KB_IDS_GET',
-  'QUEUE_ADD',
-  'QUEUE_LIST',
-  'HEADLESS_TRANSCRIPT_CAPTURED',
-  'OPEN_SIDEPANEL',
-  'GET_BRIDGE_TASK',
-  'CLEAR_BRIDGE_TASK',
-  'IMPORT_BRIDGE_RESPONSE',
-]);
-/** Broadcasts meant for the side panel — the service worker ignores them. */
-const BROADCAST_ONLY = new Set<RuntimeMessage['type']>([
-  'VIDEO_STATE_CHANGED',
-  'ANALYSIS_COMPLETED',
-  'BRIDGE_KB_ANSWER_READY',
-  'BRIDGE_ANALYSIS_READY',
-  'QUEUE_UPDATED',
-  'LOGS_UPDATED',
-  'OPENROUTER_USAGE_UPDATED',
-]);
 
 let keyInfoCache: { keyFingerprint: string; info: OpenRouterKeyInfo } | null = null;
 
@@ -720,25 +704,26 @@ function ragAuthFrom(settings: ExtensionSettings) {
   };
 }
 
-async function maybeAutoIndexRag(settings: ExtensionSettings, entry: KnowledgeEntry): Promise<void> {
-  if (!settings.ragEnabled || !settings.ragAutoIndex || !settings.ragEndpointUrl.trim()) return;
-  try {
-    const res = await indexEntryToRag(settings.ragEndpointUrl, ragAuthFrom(settings), entry);
-    if (!res.skipped) {
-      addActivityLog('ai', 'success', `RAG indexed ${res.chunkCount} chunks`, entry.videoId);
-    }
-  } catch (err) {
-    addActivityLog('ai', 'warn', `RAG index skipped: ${err instanceof Error ? err.message : String(err)}`, entry.videoId);
-  }
+/**
+ * The only path for Library writes: persists the entry and keeps the RAG index in step
+ * (index on save, delete on trash / permanent delete). RAG failures are logged, never thrown.
+ */
+const kbSync = createKbRagSync<ExtensionSettings>({
+  putEntry,
+  deleteEntry,
+  loadSettings,
+  indexEntry: (settings, entry) => indexEntryToRag(settings.ragEndpointUrl, ragAuthFrom(settings), entry),
+  deleteFromIndex: (settings, videoId) =>
+    deleteVideoFromRag(settings.ragEndpointUrl, ragAuthFrom(settings), videoId),
+  log: (level, message, videoId) => addActivityLog('ai', level, message, videoId),
+});
+
+async function saveEntry(entry: KnowledgeEntry, settings?: ExtensionSettings): Promise<void> {
+  await kbSync.saveEntry(entry, settings);
 }
 
-async function maybeDeleteFromRag(settings: ExtensionSettings, videoId: string): Promise<void> {
-  if (!settings.ragEnabled || !settings.ragEndpointUrl.trim()) return;
-  try {
-    await deleteVideoFromRag(settings.ragEndpointUrl, ragAuthFrom(settings), videoId);
-  } catch {
-    // Non-blocking cleanup
-  }
+async function removeEntry(videoId: string, settings?: ExtensionSettings): Promise<void> {
+  await kbSync.removeEntry(videoId, settings);
 }
 
 async function maybeAutoPushGithub(settings: ExtensionSettings): Promise<void> {
@@ -785,15 +770,18 @@ async function purgeExpiredTrash(retentionDays = 30): Promise<void> {
   const entries = await getAllEntries();
   const expiredIds = getExpiredTrashIds(entries, retentionDays);
   for (const id of expiredIds) {
-    await deleteEntry(id);
+    await removeEntry(id);
   }
 }
 
 async function handleMessage(
   msg: RuntimeMessage,
   sender: chrome.runtime.MessageSender,
-  fromExtensionPage: boolean
+  senderContext: SenderContext
 ): Promise<unknown> {
+  const fromExtensionPage = senderContext.kind === 'extension';
+  // A bridge script may only touch the task of the AI site it runs on.
+  const bridgeProvider = senderContext.kind === 'ai-bridge' ? senderContext.provider : undefined;
   switch (msg.type) {
     case 'SETTINGS_GET': {
       const settings = await loadSettings();
@@ -850,13 +838,8 @@ async function handleMessage(
       return { entries };
     }
 
-    case 'KB_SAVE': {
-      await putEntry(msg.entry);
-      return { ok: true };
-    }
-
     case 'KB_DELETE': {
-      await deleteEntry(msg.videoId);
+      await removeEntry(msg.videoId);
       await broadcastQueueUpdated();
       return { ok: true };
     }
@@ -870,9 +853,7 @@ async function handleMessage(
         category: category || undefined,
         updatedAt: Date.now(),
       };
-      await putEntry(updated);
-      const settings = await loadSettings();
-      void maybeAutoIndexRag(settings, updated);
+      await saveEntry(updated);
       return { ok: true, entry: updated };
     }
 
@@ -887,9 +868,7 @@ async function handleMessage(
         tags: cleanTags,
         updatedAt: Date.now(),
       };
-      await putEntry(updated);
-      const settings = await loadSettings();
-      void maybeAutoIndexRag(settings, updated);
+      await saveEntry(updated);
       return { ok: true, entry: updated };
     }
 
@@ -906,8 +885,7 @@ async function handleMessage(
           category: category || undefined,
           updatedAt: now,
         };
-        await putEntry(updated);
-        void maybeAutoIndexRag(settings, updated);
+        await saveEntry(updated, settings);
         updatedCount += 1;
       }
       return { ok: true, updatedCount };
@@ -980,7 +958,7 @@ async function handleMessage(
             category: matched,
             updatedAt: now,
           };
-          await putEntry(updated);
+          await saveEntry(updated, settings);
           categorized += 1;
         }
       }
@@ -1074,7 +1052,7 @@ async function handleMessage(
             tags: cleanTags,
             updatedAt: now,
           };
-          await putEntry(nextEntry);
+          await saveEntry(nextEntry, settings);
           updated += 1;
         }
       }
@@ -1096,11 +1074,14 @@ async function handleMessage(
       for (const entry of active) {
         const nextTags = (entry.tags ?? []).filter((t) => normalizeTag(t) !== target);
         if (nextTags.length === (entry.tags ?? []).length) continue;
-        await putEntry({
-          ...entry,
-          tags: nextTags,
-          updatedAt: now,
-        });
+        await saveEntry(
+          {
+            ...entry,
+            tags: nextTags,
+            updatedAt: now,
+          },
+          settings
+        );
         updatedCount += 1;
       }
       if (updatedCount > 0) {
@@ -1118,10 +1099,9 @@ async function handleMessage(
         trashedAt: Date.now(),
         updatedAt: Date.now(),
       };
-      await putEntry(updated);
+      // saveEntry removes trashed entries from the RAG index.
+      await saveEntry(updated);
       await broadcastQueueUpdated();
-      const settings = await loadSettings();
-      void maybeDeleteFromRag(settings, msg.videoId);
       return { ok: true, entry: updated };
     }
 
@@ -1130,15 +1110,16 @@ async function handleMessage(
       if (!entry) return { ok: false, error: 'Library entry not found.' };
       const updated: KnowledgeEntry = { ...entry, updatedAt: Date.now() };
       delete updated.trashedAt;
-      await putEntry(updated);
+      await saveEntry(updated);
       await broadcastQueueUpdated();
       return { ok: true, entry: updated };
     }
 
     case 'KB_EMPTY_TRASH': {
       const trashed = getTrashedEntries(await getAllEntries());
+      const settings = await loadSettings();
       for (const item of trashed) {
-        await deleteEntry(item.videoId);
+        await removeEntry(item.videoId, settings);
       }
       await broadcastQueueUpdated();
       return { ok: true, deletedCount: trashed.length };
@@ -1155,9 +1136,10 @@ async function handleMessage(
     }
 
     case 'KB_IMPORT_BULK': {
+      const settings = await loadSettings();
       for (const entry of msg.entries) {
         if (entry?.videoId) {
-          await putEntry(entry);
+          await saveEntry(entry, settings);
         }
       }
       return { ok: true, count: msg.entries.length };
@@ -1165,7 +1147,7 @@ async function handleMessage(
 
     case 'PLAN_WATCH_CUT': {
       const settings = await loadSettings();
-      const verification = verifyTranscriptBelongsToVideo(msg.meta, msg.transcript);
+      const verification = verifyTranscriptOwnership(msg.meta, msg.transcript, seenTranscriptFingerprints);
       if (!verification.ok && verification.confidence === 'mismatch') {
         throw new Error(`Refused to build cut: ${verification.reason || 'Transcript does not match video.'}`);
       }
@@ -1281,14 +1263,14 @@ async function handleMessage(
           (t) => Math.abs(t.timestampSec - takeaway.timestampSec) <= 3 && t.text === takeaway.text
         );
         if (!already) {
-          await putEntry({
+          await saveEntry({
             ...existing,
             keyTakeaways: [...existing.keyTakeaways, takeaway],
             updatedAt: now,
           });
         }
       } else {
-        await putEntry({
+        await saveEntry({
           videoId: msg.meta.videoId,
           url: msg.meta.url,
           title: msg.meta.title,
@@ -1397,7 +1379,7 @@ async function handleMessage(
           entry.aiSponsors = [];
         }
 
-        await putEntry(entry);
+        await saveEntry(entry, settings);
         await pushAnalysisToYouTubeTabs(entry);
         chrome.runtime.sendMessage({ type: 'ANALYSIS_COMPLETED', entry }).catch(() => {});
         const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
@@ -1407,7 +1389,6 @@ async function handleMessage(
           `Saved ${entry.chapters.length} ch, ${entry.entities.length} ent in ${elapsedSec}s`,
           msg.meta.videoId
         );
-        void maybeAutoIndexRag(settings, entry);
         void maybeAutoPushGithub(settings).catch((err) => {
           addActivityLog('github', 'warn', err instanceof Error ? err.message : String(err));
         });
@@ -1434,7 +1415,7 @@ async function handleMessage(
         msg.providerLabel || 'subscription-manual',
         settings.kbCategories
       );
-      await putEntry(entry);
+      await saveEntry(entry, settings);
       await pushAnalysisToYouTubeTabs(entry);
       chrome.runtime.sendMessage({ type: 'ANALYSIS_COMPLETED', entry }).catch(() => {});
       void maybeAutoPushGithub(settings).catch(() => {});
@@ -1553,20 +1534,22 @@ async function handleMessage(
 
     case 'GET_BRIDGE_TASK': {
       const [task, settings] = await Promise.all([
-        getBridgeTask(msg.provider),
+        getBridgeTask(bridgeProvider ?? msg.provider),
         loadSettings(),
       ]);
-      return { task, bridgePillEnabled: settings.bridgePillEnabled };
+      // The bridge runs on a third-party site: send only what it needs, never meta/transcript.
+      return { task: toBridgeTaskView(task), bridgePillEnabled: settings.bridgePillEnabled };
     }
 
     case 'CLEAR_BRIDGE_TASK': {
-      await setBridgeTask(null, msg.provider);
+      if (!fromExtensionPage && !bridgeProvider) return { ok: false };
+      await setBridgeTask(null, bridgeProvider ?? msg.provider);
       return { ok: true };
     }
 
     case 'IMPORT_BRIDGE_RESPONSE': {
       const task = await getBridgeTask(undefined, msg.taskId);
-      if (!task || task.id !== msg.taskId) {
+      if (!task || task.id !== msg.taskId || (bridgeProvider && task.provider !== bridgeProvider)) {
         return { ok: false, error: 'Bridge task expired or not found.' };
       }
 
@@ -1581,7 +1564,7 @@ async function handleMessage(
           `subscription:${task.provider}`,
           settings.kbCategories
         );
-        await putEntry(entry);
+        await saveEntry(entry, settings);
         await pushAnalysisToYouTubeTabs(entry, task.tabId);
         await setBridgeTask(null, task.provider);
         chrome.runtime.sendMessage({ type: 'BRIDGE_ANALYSIS_READY', entry }).catch(() => {});
@@ -1748,14 +1731,14 @@ async function handleMessage(
       try {
         const result = await fetchKnowledgeBaseFromGithub(settings, localEntries);
         for (const entry of result.entriesToSave) {
-          await putEntry(entry);
+          await saveEntry(entry, settings);
         }
         // Sync remote Trash state
         if (result.remoteTrashed?.length) {
           for (const t of result.remoteTrashed) {
             const local = await getEntry(t.videoId);
             if (local && !local.trashedAt && t.trashedAt > (local.updatedAt ?? 0)) {
-              await putEntry({ ...local, trashedAt: t.trashedAt, updatedAt: t.trashedAt });
+              await saveEntry({ ...local, trashedAt: t.trashedAt, updatedAt: t.trashedAt }, settings);
             }
           }
         }
@@ -1894,7 +1877,7 @@ async function handleMessage(
         if (!entry?.videoId) continue;
         const local = localById.get(entry.videoId);
         if (!local || (entry.updatedAt ?? 0) > (local.updatedAt ?? 0)) {
-          await putEntry(entry);
+          await saveEntry(entry, settings);
           saved += 1;
         }
       }
@@ -2015,13 +1998,13 @@ async function handleMessage(
     }
 
     case 'HEADLESS_TRANSCRIPT_CAPTURED': {
-      resolvePendingHeadlessCapture(msg.videoId, {
+      const accepted = resolvePendingHeadlessCapture(msg.videoId, sender.tab?.id, {
         meta: msg.meta,
         transcript: msg.transcript,
         youtubeChapters: msg.youtubeChapters,
         error: msg.error,
       });
-      return { ok: true };
+      return { ok: accepted };
     }
 
     default:
@@ -2160,7 +2143,13 @@ function extractBalancedJsonAfter(text: string, marker: string): unknown | null 
 
 async function fetchWatchPageDataHeadless(videoId: string): Promise<HeadlessCaptureResult> {
   try {
-    const res = await fetch(`https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}&hl=en`);
+    const res = await fetchWithTimeout(
+      `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}&hl=en`,
+      {},
+      FETCH_TIMEOUTS.medium,
+      fetch,
+      'YouTube watch page'
+    );
     if (!res.ok) {
       return { meta: null, transcript: [], youtubeChapters: [] };
     }
@@ -2210,7 +2199,9 @@ async function fetchWatchPageDataHeadless(videoId: string): Promise<HeadlessCapt
     let transcript: TranscriptCue[] = [];
     if (preferred?.baseUrl) {
       const json3Url = `${preferred.baseUrl}${preferred.baseUrl.includes('?') ? '&' : '?'}fmt=json3`;
-      const capRes = await fetch(json3Url).catch(() => null);
+      const capRes = await fetchWithTimeout(json3Url, {}, FETCH_TIMEOUTS.medium, fetch, 'YouTube captions').catch(
+        () => null
+      );
       if (capRes?.ok) {
         const body = await capRes.text();
         if (body.trim()) {
@@ -2229,13 +2220,19 @@ async function fetchWatchPageDataHeadless(videoId: string): Promise<HeadlessCapt
   }
 }
 
-function resolvePendingHeadlessCapture(videoId: string, result: HeadlessCaptureResult) {
+function resolvePendingHeadlessCapture(
+  videoId: string,
+  senderTabId: number | undefined,
+  result: HeadlessCaptureResult
+): boolean {
   const pending = pendingHeadlessCaptures.get(videoId);
-  if (!pending) return;
+  // S-10: only the tab opened for this capture may resolve it.
+  if (!pending || !isExpectedHeadlessSender(pending.tabId, senderTabId)) return false;
   pendingHeadlessCaptures.delete(videoId);
   clearTimeout(pending.timer);
   chrome.tabs.remove(pending.tabId).catch(() => {});
   pending.resolve(result);
+  return true;
 }
 
 async function captureViaHeadlessTab(videoId: string): Promise<HeadlessCaptureResult> {
@@ -2498,7 +2495,7 @@ async function runSingleHeadlessJob(videoId: string): Promise<void> {
       settings.kbCategories
     );
 
-    await putEntry(entry);
+    await saveEntry(entry, settings);
     await pushAnalysisToYouTubeTabs(entry);
     chrome.runtime.sendMessage({ type: 'ANALYSIS_COMPLETED', entry }).catch(() => {});
 
@@ -2612,19 +2609,16 @@ void recoverStaleQueueJobs().then((jobs) => {
 });
 
 chrome.runtime.onMessage.addListener((msg: RuntimeMessage, sender, sendResponse) => {
-  // Only accept messages from this extension (its pages or its own content scripts).
-  if (sender.id !== chrome.runtime.id || !msg || typeof msg !== 'object' || typeof msg.type !== 'string') {
-    return false;
-  }
-  if (BROADCAST_ONLY.has(msg.type)) return false;
-
-  const fromExtensionPage = !sender.tab && (sender.url ?? '').startsWith(EXTENSION_ORIGIN);
-  if (!fromExtensionPage && !CONTENT_SCRIPT_ALLOWED.has(msg.type)) {
-    sendResponse({ ok: false, error: `Message "${msg.type}" is not allowed from web pages.` });
+  // Only accept messages from this extension, and only the types each sender origin may send
+  // (extension pages: all; YouTube content script / AI-site bridge: their own small allow-lists).
+  const decision = evaluateSenderPolicy(msg, sender, chrome.runtime.id, EXTENSION_ORIGIN);
+  if (decision.action === 'ignore') return false;
+  if (decision.action === 'reject') {
+    sendResponse({ ok: false, error: decision.error });
     return false;
   }
 
-  handleMessage(msg, sender, fromExtensionPage)
+  handleMessage(msg, sender, decision.context)
     .then((result) => sendResponse(result))
     .catch((err) => {
       sendResponse({

@@ -5,6 +5,8 @@
  * Everything here is pure (or takes an injectable fetch) so it can be unit-tested.
  */
 
+import { FETCH_TIMEOUTS, fetchWithTimeout } from './fetch-timeout';
+
 export const OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1';
 export const OPENROUTER_FREE_ROUTER = 'openrouter/free';
 export const OPENROUTER_APP_URL = 'https://github.com/liviuxyz-ctrl/chaptermind';
@@ -184,11 +186,17 @@ export function buildAutoFreeCandidates(
 }
 
 export async function fetchOpenRouterModels(fetchFn: typeof fetch = fetch): Promise<OpenRouterModel[]> {
-  const res = await fetchFn(`${OPENROUTER_BASE_URL}/models`, {
-    method: 'GET',
-    headers: { Accept: 'application/json' },
-    credentials: 'omit',
-  });
+  const res = await fetchWithTimeout(
+    `${OPENROUTER_BASE_URL}/models`,
+    {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      credentials: 'omit',
+    },
+    FETCH_TIMEOUTS.medium,
+    fetchFn,
+    'OpenRouter models request'
+  );
   if (!res.ok) throw new Error(`OpenRouter models HTTP ${res.status}`);
   return normalizeModels(await res.json());
 }
@@ -201,11 +209,17 @@ export async function fetchOpenRouterKeyInfo(
   apiKey: string,
   fetchFn: typeof fetch = fetch
 ): Promise<OpenRouterKeyInfo> {
-  const res = await fetchFn(`${OPENROUTER_BASE_URL}/key`, {
-    method: 'GET',
-    headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
-    credentials: 'omit',
-  });
+  const res = await fetchWithTimeout(
+    `${OPENROUTER_BASE_URL}/key`,
+    {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
+      credentials: 'omit',
+    },
+    FETCH_TIMEOUTS.short,
+    fetchFn,
+    'OpenRouter key check'
+  );
   if (res.status === 401 || res.status === 403) {
     throw new Error('OpenRouter rejected this API key (401). Create a new one at openrouter.ai/keys.');
   }
@@ -437,16 +451,22 @@ export async function exchangeOpenRouterAuthCode(
   codeVerifier: string,
   fetchFn: typeof fetch = fetch
 ): Promise<{ key: string; userId?: string }> {
-  const res = await fetchFn(`${OPENROUTER_BASE_URL}/auth/keys`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({
-      code,
-      code_verifier: codeVerifier,
-      code_challenge_method: 'S256',
-    }),
-    credentials: 'omit',
-  });
+  const res = await fetchWithTimeout(
+    `${OPENROUTER_BASE_URL}/auth/keys`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        code,
+        code_verifier: codeVerifier,
+        code_challenge_method: 'S256',
+      }),
+      credentials: 'omit',
+    },
+    FETCH_TIMEOUTS.medium,
+    fetchFn,
+    'OpenRouter sign-in'
+  );
   if (!res.ok) {
     const raw = await res.text();
     throw new Error(`OpenRouter OAuth exchange HTTP ${res.status}: ${raw.slice(0, 200)}`);

@@ -5,6 +5,7 @@ import type {
   SponsorSegment,
   TranscriptCue,
 } from './types';
+import { FETCH_TIMEOUTS, fetchWithTimeout } from './fetch-timeout';
 
 export const SPONSORBLOCK_API_BASE = 'https://sponsor.ajay.app/api';
 
@@ -147,11 +148,17 @@ export async function fetchSponsorBlockSegments(
     )}&categories=${categoriesParam}&actionTypes=${actionTypesParam}`;
   }
 
-  const response = await fetchFn(url, {
-    headers: {
-      Accept: 'application/json',
+  const response = await fetchWithTimeout(
+    url,
+    {
+      headers: {
+        Accept: 'application/json',
+      },
     },
-  });
+    FETCH_TIMEOUTS.short,
+    fetchFn,
+    'SponsorBlock request'
+  );
 
   if (response.status === 404) {
     return [];

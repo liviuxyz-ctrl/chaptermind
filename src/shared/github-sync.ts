@@ -1,6 +1,7 @@
 import type { CategoryStyle, ExtensionSettings, KnowledgeEntry } from './types';
 import { exportEntryToMarkdown } from './kb-storage';
 import { computeEntryContentHash } from './chunker';
+import { FETCH_TIMEOUTS, fetchWithTimeout } from './fetch-timeout';
 
 const GITHUB_API_BASE = 'https://api.github.com';
 
@@ -104,10 +105,16 @@ export async function testGithubConnection(
   fetchFn: typeof fetch = fetch
 ): Promise<GithubConnectionInfo> {
   const { owner, repo } = parseGithubRepo(settings.githubRepo);
-  const res = await fetchFn(`${GITHUB_API_BASE}/repos/${owner}/${repo}`, {
-    headers: buildHeaders(settings.githubToken),
-    cache: 'no-store',
-  });
+  const res = await fetchWithTimeout(
+    `${GITHUB_API_BASE}/repos/${owner}/${repo}`,
+    {
+      headers: buildHeaders(settings.githubToken),
+      cache: 'no-store',
+    },
+    FETCH_TIMEOUTS.short,
+    fetchFn,
+    'GitHub request'
+  );
   if (!res.ok) {
     const errText = await res.text();
     throw new Error(`GitHub HTTP ${res.status}: ${errText.slice(0, 220)}`);
@@ -147,7 +154,13 @@ async function getRemoteFile(
   const url = `${GITHUB_API_BASE}/repos/${owner}/${repo}/contents/${encodedPath}?ref=${encodeURIComponent(
     branch
   )}`;
-  const res = await fetchFn(url, { headers: buildHeaders(token), cache: 'no-store' });
+  const res = await fetchWithTimeout(
+    url,
+    { headers: buildHeaders(token), cache: 'no-store' },
+    FETCH_TIMEOUTS.medium,
+    fetchFn,
+    'GitHub request'
+  );
   if (res.status === 404) return null;
   if (!res.ok) {
     const errText = await res.text();
@@ -188,15 +201,21 @@ async function upsertRemoteFile(
       body.sha = existing.sha;
     }
 
-    const res = await fetchFn(url, {
-      method: 'PUT',
-      headers: {
-        ...buildHeaders(token),
-        'Content-Type': 'application/json',
+    const res = await fetchWithTimeout(
+      url,
+      {
+        method: 'PUT',
+        headers: {
+          ...buildHeaders(token),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+        cache: 'no-store',
       },
-      body: JSON.stringify(body),
-      cache: 'no-store',
-    });
+      FETCH_TIMEOUTS.long,
+      fetchFn,
+      'GitHub upload'
+    );
 
     if (res.ok) {
       return 'pushed';
@@ -472,7 +491,13 @@ export async function fetchKnowledgeBaseFromGithub(
     const dirUrl = `${GITHUB_API_BASE}/repos/${owner}/${repo}/contents/${encodeGithubPath(
       `${folder}/videos`
     )}?ref=${encodeURIComponent(branch)}`;
-    const res = await fetchFn(dirUrl, { headers: buildHeaders(token), cache: 'no-store' });
+    const res = await fetchWithTimeout(
+      dirUrl,
+      { headers: buildHeaders(token), cache: 'no-store' },
+      FETCH_TIMEOUTS.medium,
+      fetchFn,
+      'GitHub request'
+    );
     if (res.status === 404) {
       return { entriesToSave: [], syncedHashes: {}, fetchedCount: 0, totalRemote: 0 };
     }

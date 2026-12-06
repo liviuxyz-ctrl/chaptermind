@@ -69,17 +69,6 @@ export async function deleteEntry(videoId: string): Promise<void> {
   });
 }
 
-export async function clearAllEntries(): Promise<void> {
-  const db = await openKbDatabase();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    const store = tx.objectStore(STORE_NAME);
-    store.clear();
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
-}
-
 function tokenizeQuery(query: string): string[] {
   return query
     .toLowerCase()

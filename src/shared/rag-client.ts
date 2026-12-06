@@ -1,4 +1,5 @@
 import { scrubSecret, validateBaseUrl } from './ai-client';
+import { fetchWithTimeout } from './fetch-timeout';
 import { formatTimestamp } from './chapters';
 import { buildEntryChunks, computeEntryContentHash } from './chunker';
 import type { KnowledgeEntry } from './types';
@@ -87,31 +88,66 @@ function authApiKey(auth: string | RagAuthConfig): string {
   return typeof auth === 'string' ? auth : auth.apiKey;
 }
 
-async function fetchWithTimeout(
+/** Thrown when the extension lacks host permission for the configured RAG origin. */
+export class RagPermissionError extends Error {
+  readonly origin: string;
+
+  constructor(origin: string) {
+    super(`ChapterMind needs permission for ${origin} — open Settings → Search index and click Save.`);
+    this.name = 'RagPermissionError';
+    this.origin = origin;
+  }
+}
+
+type PermissionsApi = Pick<typeof chrome.permissions, 'contains'>;
+
+function defaultPermissionsApi(): PermissionsApi | undefined {
+  const c = (globalThis as { chrome?: typeof chrome }).chrome;
+  return typeof c?.permissions?.contains === 'function' ? c.permissions : undefined;
+}
+
+/**
+ * Fail fast with a clear RagPermissionError when the RAG origin is not granted (e.g. an optional
+ * *.workers.dev / localhost permission the user has not approved yet). No-op outside the extension.
+ */
+export async function assertRagOriginPermission(
+  url: string,
+  permissions: PermissionsApi | undefined = defaultPermissionsApi()
+): Promise<void> {
+  if (!permissions) return;
+  let origin: string;
+  try {
+    // Host permissions are granted per scheme + host; a pattern with a port is not a valid match pattern.
+    const u = new URL(url);
+    origin = `${u.protocol}//${u.hostname}`;
+  } catch {
+    return; // validateBaseUrl reports malformed URLs
+  }
+  let granted = true;
+  try {
+    granted = await permissions.contains({ origins: [`${origin}/*`] });
+  } catch {
+    return; // let the request surface its own error
+  }
+  if (!granted) throw new RagPermissionError(origin);
+}
+
+async function ragFetch(
   url: string,
   init: RequestInit,
   timeoutMs: number,
   fetchFn: typeof fetch
 ): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    // Use 'include' so Cloudflare Access-protected Workers reuse the user's Brave/Chrome session cookie,
-    // and redirect:'manual' so a 302 to cloudflareaccess.com gives a clear message instead of Failed to fetch.
-    return await fetchFn(url, {
-      ...init,
-      signal: controller.signal,
-      credentials: 'include',
-      redirect: 'manual',
-    });
-  } catch (err) {
-    if (err instanceof Error && err.name === 'AbortError') {
-      throw new Error(`RAG endpoint timed out after ${Math.round(timeoutMs / 1000)}s.`);
-    }
-    throw err;
-  } finally {
-    clearTimeout(timer);
-  }
+  await assertRagOriginPermission(url);
+  // Use 'include' so Cloudflare Access-protected Workers reuse the user's Brave/Chrome session cookie,
+  // and redirect:'manual' so a 302 to cloudflareaccess.com gives a clear message instead of Failed to fetch.
+  return fetchWithTimeout(
+    url,
+    { ...init, credentials: 'include', redirect: 'manual' },
+    timeoutMs,
+    fetchFn,
+    'RAG endpoint'
+  );
 }
 
 async function parseJsonOrAccessError<T>(res: Response, endpointLabel: string, apiKey: string): Promise<T> {
@@ -139,7 +175,7 @@ export async function testRagConnection(
   fetchFn: typeof fetch = fetch
 ): Promise<RagHealthResponse> {
   const base = validateBaseUrl(endpointUrl);
-  const res = await fetchWithTimeout(
+  const res = await ragFetch(
     `${base}/health`,
     { method: 'GET', headers: buildRagHeaders(auth) },
     8_000,
@@ -165,7 +201,7 @@ export async function indexEntryToRag(
   ]);
   if (chunks.length === 0) return { skipped: true, chunkCount: 0 };
 
-  const res = await fetchWithTimeout(
+  const res = await ragFetch(
     `${base}/index`,
     {
       method: 'POST',
@@ -198,7 +234,7 @@ export async function searchRag(
   fetchFn: typeof fetch = fetch
 ): Promise<RagSearchHit[]> {
   const base = validateBaseUrl(endpointUrl);
-  const res = await fetchWithTimeout(
+  const res = await ragFetch(
     `${base}/search`,
     {
       method: 'POST',
@@ -219,7 +255,7 @@ export async function deleteVideoFromRag(
   fetchFn: typeof fetch = fetch
 ): Promise<void> {
   const base = validateBaseUrl(endpointUrl);
-  const res = await fetchWithTimeout(
+  const res = await ragFetch(
     `${base}/video/${encodeURIComponent(videoId)}`,
     { method: 'DELETE', headers: buildRagHeaders(auth) },
     8_000,
@@ -258,7 +294,7 @@ export async function pushCloudSync(
       }))
     );
     const isLast = i + batchSize >= entries.length;
-    const res = await fetchWithTimeout(
+    const res = await ragFetch(
       `${base}/sync/push`,
       {
         method: 'POST',
@@ -298,7 +334,7 @@ export async function pullCloudSync(
 ): Promise<CloudSyncPullResponse> {
   const base = validateBaseUrl(endpointUrl);
   const q = since > 0 ? `?since=${Math.floor(since)}` : '';
-  const res = await fetchWithTimeout(
+  const res = await ragFetch(
     `${base}/sync/pull${q}`,
     { method: 'GET', headers: buildRagHeaders(auth) },
     20_000,
