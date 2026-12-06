@@ -3,6 +3,7 @@ import { extractYouTubeVideoId } from '../../shared/youtube-url';
 import { IS_HEADLESS_TAB } from '../state';
 import { sendRuntimeMessage } from '../runtime';
 import { queueAddOutcome } from '../strip-ui';
+import { attachWatchlistBadge } from './watchlist-badge';
 
 export const queueJobsById = new Map<string, QueueJob>();
 export let kbVideoIds = new Set<string>();
@@ -197,6 +198,7 @@ export function scanThumbnailQueueButtons() {
     slot.className = 'cm-thumb-slot';
     slot.appendChild(btn);
     menuHost.parentElement.insertBefore(slot, menuHost);
+    attachWatchlistBadge(slot, vid, title, channelName);
   }
 }
 

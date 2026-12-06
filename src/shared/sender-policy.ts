@@ -37,6 +37,8 @@ export const YOUTUBE_ALLOWED: ReadonlySet<MessageType> = new Set<MessageType>([
   'PROTECTED_SPAN_SET',
   // F4: the player may re-read this session's unsaved analysis (read-only; Keep/Discard stay panel-only).
   'GET_EPHEMERAL',
+  // F2: topic watchlist badges on thumbnails (titles in, level/reason out; no transcripts).
+  'WATCHLIST_SCORE',
 ]);
 
 /** Messages the AI-site bridge script (chatgpt.com / claude.ai / gemini.google.com) may send. */

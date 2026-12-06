@@ -17,6 +17,7 @@ import { ragHandlers } from './handlers/rag';
 import { settingsHandlers } from './handlers/settings';
 import { syncHandlers } from './handlers/sync';
 import { youtubeHandlers } from './handlers/youtube';
+import { watchlistHandlers } from './handlers/watchlist';
 
 export type MessageType = RuntimeMessage['type'];
 export type MessageOf<K extends MessageType> = Extract<RuntimeMessage, { type: K }>;
@@ -86,6 +87,7 @@ const noDuplicateHandlers: NoDuplicateKeys<
     typeof queueHandlers,
     typeof youtubeHandlers,
     typeof featuresAnalysisHandlers,
+    typeof watchlistHandlers,
     typeof notForWorkerHandlers,
   ]
 > = true;
@@ -104,6 +106,7 @@ export const handlers = {
   ...queueHandlers,
   ...youtubeHandlers,
   ...featuresAnalysisHandlers,
+  ...watchlistHandlers,
   ...notForWorkerHandlers,
 } satisfies HandlerRegistry;
 

@@ -212,6 +212,8 @@ export interface ExtensionSettings {
    * sends ANALYZE_EPHEMERAL and the result is kept for this session until "Keep in Library".
    */
   analyzeSavesByDefault: boolean;
+  /** Topic watchlist (F2): badge thumbnails / open tabs that match care topics or the Library. */
+  watchlistBadges: boolean;
 }
 
 export const DEFAULT_CATEGORY_RULES: Record<SponsorCategory, CategoryRule> = {
@@ -298,6 +300,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   defaultTheaterMode: true,
   focusPlaybackRate: 1.0,
   analyzeSavesByDefault: true,
+  watchlistBadges: true,
 };
 
 export interface BridgeTask {
@@ -528,6 +531,8 @@ export type RuntimeMessage =
       error?: string;
     }
   | { type: 'KB_IDS_GET' }
+  // Topic watchlist (F2): batch-score open / listed videos against care topics and the Library.
+  | { type: 'WATCHLIST_SCORE'; videos: Array<{ videoId: string; title: string; channelName?: string }> }
   | { type: 'KB_SET_CATEGORY'; videoId: string; category: string }
   | { type: 'KB_SET_TAGS'; videoId: string; tags: string[] }
   | { type: 'KB_BULK_SET_CATEGORY'; videoIds: string[]; category: string }

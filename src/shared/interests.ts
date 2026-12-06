@@ -110,6 +110,24 @@ function findMatchingTopic(haystack: string, topics: string[]): string | null {
   return null;
 }
 
+/**
+ * Every topic from `topics` that matches `haystack` (same alias expansion and substring rule as
+ * chapter relevance). `haystack` must already be lower-case. Used by the topic watchlist (F2).
+ */
+export function matchTopics(haystack: string, topics: readonly string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const topic of topics) {
+    const clean = typeof topic === 'string' ? topic.trim() : '';
+    if (!clean || seen.has(clean.toLowerCase())) continue;
+    if (expandTerms(clean).some((term) => term.length >= 2 && haystack.includes(term))) {
+      seen.add(clean.toLowerCase());
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
 export interface ChapterRelevanceEval {
   relevance: ChapterRelevance;
   reason?: string;

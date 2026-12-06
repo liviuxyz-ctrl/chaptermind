@@ -1,0 +1,39 @@
+/* Topic watchlist pill (F2) for the open-tabs bar. Uses the panel's theme variables when present. */
+.cm-wl-pill {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.35));
+  background: var(--surface, transparent);
+  color: var(--muted, inherit);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
+}
+.cm-wl-pill.is-match {
+  border-color: var(--accent, #38bdf8);
+  color: var(--accent, #0284c7);
+}
+.cm-wl-pill.is-update {
+  border-color: #a78bfa;
+  color: #7c3aed;
+}
+.cm-wl-pill.is-maybe {
+  color: var(--muted, inherit);
+}
+.cm-wl-pill.is-ignored {
+  opacity: 0.6;
+  font-weight: 500;
+}
+@media (prefers-color-scheme: dark) {
+  .cm-wl-pill.is-update {
+    color: #c4b5fd;
+  }
+}
