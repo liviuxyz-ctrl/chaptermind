@@ -7,6 +7,8 @@ import { formatTimestamp } from '../../shared/chapters';
 import { S } from '../strings';
 import { button, iconButton } from './button';
 import { pill } from './chip';
+import { icon } from '../icons';
+import { PASTE_IMAGE_TYPES, firstImageItem } from '../../shared/frame-recovery';
 
 export interface FrameCardActions {
   onSeek: (sec: number) => void;
@@ -102,4 +104,120 @@ export function renderFrameList(
     wrap.appendChild(row);
   });
   return wrap;
+}
+
+export interface FrameFailureAction {
+  label: string;
+  onClick: () => void;
+}
+
+/**
+ * Snap frame failure card: what happened in one plain paragraph, then the next steps as buttons
+ * (Try again, Screenshot the player, Paste image). Focus moves to the first button.
+ */
+export function renderFrameFailure(
+  box: HTMLElement,
+  view: { message: string; actions: FrameFailureAction[] },
+  onClose: () => void
+): void {
+  box.textContent = '';
+  const head = document.createElement('div');
+  head.className = 'frame-head';
+  const title = document.createElement('span');
+  title.className = 'section-title';
+  title.textContent = S.frameCaptureFailed;
+  const close = iconButton({ icon: 'close', label: S.frameClose, className: 'frame-close-btn', onClick: () => onClose() });
+  const btns = document.createElement('div');
+  btns.className = 'btn-row';
+  btns.append(close);
+  head.append(icon('alert', 15), title, btns);
+  const msg = document.createElement('p');
+  msg.className = 'frame-failure-text';
+  msg.setAttribute('role', 'alert');
+  msg.textContent = view.message;
+  const actions = document.createElement('div');
+  actions.className = 'btn-row frame-failure-actions';
+  view.actions.forEach((a, i) => {
+    actions.appendChild(
+      button({ label: a.label, variant: i === 0 ? 'primary' : 'secondary', className: 'frame-failure-action', onClick: () => a.onClick() })
+    );
+  });
+  box.append(head, msg, actions);
+  box.classList.add('frame-failure');
+  box.classList.remove('hidden');
+  actions.querySelector<HTMLButtonElement>('button')?.focus();
+}
+
+/**
+ * Paste zone: a focusable box that takes an image from a paste (Ctrl+V / Cmd+V), a drop or a file
+ * pick. The `paste` event carries the clipboard image without any clipboard permission;
+ * navigator.clipboard.read() is not used.
+ */
+export function renderPasteZone(
+  box: HTMLElement,
+  opts: {
+    timeLabel: string;
+    onFile: (file: File | null) => void;
+    onClose: () => void;
+  }
+): HTMLElement {
+  box.textContent = '';
+  box.classList.remove('frame-failure');
+  const head = document.createElement('div');
+  head.className = 'frame-head';
+  const title = document.createElement('span');
+  title.className = 'section-title';
+  title.textContent = S.framePasteTitle;
+  const btns = document.createElement('div');
+  btns.className = 'btn-row';
+  btns.append(iconButton({ icon: 'close', label: S.frameClose, className: 'frame-close-btn', onClick: () => opts.onClose() }));
+  head.append(icon('paste', 15), title, btns);
+
+  const hint = document.createElement('p');
+  hint.className = 'frame-summary';
+  hint.textContent = `${S.framePasteHint} ${S.framePasteTime(opts.timeLabel)}`;
+
+  const zone = document.createElement('div');
+  zone.className = 'frame-paste-zone';
+  zone.id = 'frame-paste-zone';
+  zone.tabIndex = 0;
+  zone.setAttribute('role', 'group');
+  zone.setAttribute('aria-label', S.framePasteZoneLabel);
+  zone.textContent = S.framePasteZone;
+  zone.addEventListener('paste', (e) => {
+    e.preventDefault();
+    const item = firstImageItem(e.clipboardData?.items);
+    opts.onFile(item ? item.getAsFile() : null);
+  });
+  zone.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    zone.classList.add('drag-over');
+  });
+  zone.addEventListener('dragleave', () => zone.classList.remove('drag-over'));
+  zone.addEventListener('drop', (e) => {
+    e.preventDefault();
+    zone.classList.remove('drag-over');
+    const files = e.dataTransfer?.files;
+    opts.onFile(files && files.length > 0 ? files[0]! : null);
+  });
+
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = PASTE_IMAGE_TYPES.join(',');
+  input.className = 'sr-only';
+  input.id = 'frame-paste-file';
+  input.tabIndex = -1;
+  input.addEventListener('change', () => {
+    const file = input.files?.[0] ?? null;
+    input.value = '';
+    if (file) opts.onFile(file);
+  });
+  const actions = document.createElement('div');
+  actions.className = 'btn-row frame-failure-actions';
+  actions.append(button({ label: S.framePasteChoose, icon: 'upload', className: 'frame-paste-choose', onClick: () => input.click() }));
+
+  box.append(head, hint, zone, actions, input);
+  box.classList.remove('hidden');
+  zone.focus();
+  return zone;
 }

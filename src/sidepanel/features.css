@@ -288,3 +288,39 @@
 .frame-row .frame-text {
   max-height: 140px;
 }
+
+/* Snap frame: failure card and paste zone */
+.frame-artifact-box.frame-failure {
+  border-color: var(--danger-border);
+}
+
+.frame-failure-text {
+  margin: 0;
+  line-height: 1.45;
+}
+
+.frame-failure-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+.frame-paste-zone {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 72px;
+  padding: var(--sp-3);
+  border: 2px dashed var(--border-strong);
+  border-radius: var(--r-md);
+  color: var(--muted);
+  text-align: center;
+  cursor: text;
+}
+
+.frame-paste-zone:focus-visible,
+.frame-paste-zone:focus,
+.frame-paste-zone.drag-over {
+  border-color: var(--accent);
+  color: inherit;
+}

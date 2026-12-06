@@ -44,6 +44,14 @@ describe('Now tab: More, Snap frame', () => {
     expect(ICON_NAMES).toContain('camera');
   });
 
+  it('"Paste frame image…" sits next to Snap frame and starts hidden too', () => {
+    const item = /<button[^>]*id="paste-frame-menu-item"[^>]*>/.exec(html)?.[0] ?? '';
+    expect(item).toMatch(/\shidden>/);
+    expect(item).toContain('role="menuitem"');
+    expect(html.indexOf('id="paste-frame-menu-item"')).toBeGreaterThan(html.indexOf('id="snap-frame-menu-item"'));
+    expect(ICON_NAMES).toContain('paste');
+  });
+
   it('has a result slot that announces updates', () => {
     expect(html).toMatch(/<div id="frame-artifact-box" class="frame-artifact-box hidden" aria-live="polite"><\/div>/);
   });

@@ -516,6 +516,22 @@ export const S = {
   frameRemove: (ts: string) => `Remove the frame at ${ts}`,
   frameRemoved: (ts: string) => `Removed the frame at ${ts}.`,
   frameRemoveFailed: 'Could not remove the frame',
+  // Snap frame: failure card and the two other ways in (screenshot, paste)
+  frameCaptureFailed: 'Could not capture this frame',
+  frameActionLabels: {
+    retry: 'Try again',
+    screenshot: 'Screenshot the player',
+    paste: 'Paste image',
+  } as Record<'retry' | 'screenshot' | 'paste', string>,
+  frameScreenshotting: 'Taking a screenshot of the player',
+  framePasteTitle: 'Paste a screenshot of the video',
+  framePasteHint:
+    'Take a screenshot of the video (Windows: Win+Shift+S; Mac: Cmd+Ctrl+Shift+4), click the box below and press Ctrl+V (Cmd+V on a Mac). You can also drop an image file on it or choose one. Only the text read from it is saved, never the picture.',
+  framePasteZone: 'Click here, then paste (Ctrl+V)',
+  framePasteZoneLabel: 'Paste or drop a screenshot of the video here',
+  framePasteChoose: 'Choose image…',
+  framePasteTime: (ts: string) => `It is saved at the current video time, ${ts}.`,
+  frameMenuPaste: 'Paste frame image…',
 } as const;
 
 export type Strings = typeof S;
