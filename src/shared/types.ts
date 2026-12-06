@@ -104,6 +104,10 @@ export interface AiAnalysisResult {
   keyTakeaways: KnowledgeTakeaway[];
   entities: KnowledgeEntity[];
   tags: string[];
+  /** Optional auto-classified Space id from Analyze. */
+  spaceId?: string;
+  /** Optional auto-extracted structured knowledge cards from Analyze. */
+  knowledgeCards?: import('./spaces').KnowledgeCard[];
 }
 
 export type WatchStatus = 'unwatched' | 'want' | 'watched' | 'tldr_only';

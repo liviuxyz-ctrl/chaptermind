@@ -7,6 +7,13 @@ import {
   nextWatchStatus,
 } from '../../shared/watch-status';
 import {
+  STANCE_META,
+  cloneDefaultSpaces,
+  resolveEntrySpaceId,
+  type Space,
+  type VideoStance,
+} from '../../shared/spaces';
+import {
   collectTagCounts,
   exportAllToMarkdown,
   exportEntryToMarkdown,
@@ -747,6 +754,76 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
   });
   if (frames) detail.appendChild(frames);
 
+  // Space selector + quick Opinion / Stance pills (synced with Adaptive Spaces Studio)
+  const spaceRow = document.createElement('div');
+  spaceRow.className = 'field-inline';
+  const spaceLabel = document.createElement('label');
+  spaceLabel.className = 'field-label';
+  spaceLabel.htmlFor = `kb-space-${entry.videoId}`;
+  spaceLabel.textContent = 'Space';
+  const spaceSel = document.createElement('select');
+  spaceSel.id = `kb-space-${entry.videoId}`;
+  spaceSel.className = 'input kb-cat-select kb-space-select';
+  const currentSpaceId = resolveEntrySpaceId(entry, kbSpaces);
+  for (const sp of kbSpaces) {
+    const opt = document.createElement('option');
+    opt.value = sp.id;
+    opt.textContent = `${sp.name} (${sp.mode === 'full' ? 'Full' : 'Simple'})`;
+    spaceSel.appendChild(opt);
+  }
+  spaceSel.value = currentSpaceId;
+  spaceSel.addEventListener('change', async () => {
+    const nextId = spaceSel.value;
+    entry.spaceId = nextId;
+    await sendMessage({ type: 'KB_SET_SPACE', videoId: entry.videoId, spaceId: nextId });
+    await loadKb();
+  });
+  spaceRow.append(spaceLabel, spaceSel);
+  detail.appendChild(spaceRow);
+
+  const stanceRow = document.createElement('div');
+  stanceRow.className = 'field-inline lib-stance-row';
+  const stanceLabel = document.createElement('span');
+  stanceLabel.className = 'field-label';
+  stanceLabel.textContent = 'Opinion';
+  const stanceGroup = document.createElement('div');
+  stanceGroup.className = 'token-row';
+  stanceGroup.setAttribute('role', 'group');
+  stanceGroup.setAttribute('aria-label', `Opinion for ${entry.title}`);
+  for (const stKey of ['adopt', 'caveat', 'disagree', 'exclude'] as const satisfies readonly VideoStance[]) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    const active = entry.stance === stKey;
+    btn.className = `chip chip-sm lib-stance-chip${active ? ' is-active' : ''}`;
+    btn.dataset.stance = stKey;
+    btn.setAttribute('aria-pressed', String(active));
+    btn.textContent = STANCE_META[stKey].label;
+    btn.title = STANCE_META[stKey].ragHint;
+    btn.addEventListener('click', async () => {
+      const nextStance: VideoStance | undefined = entry.stance === stKey ? undefined : stKey;
+      entry.stance = nextStance;
+      renderKbTab();
+      try {
+        const res = await sendMessage<{ entry?: KnowledgeEntry }>({
+          type: 'KB_SET_STANCE',
+          videoId: entry.videoId,
+          stance: nextStance,
+          myTake: entry.myTake,
+        });
+        if (res?.entry) {
+          setKbEntries(kbEntries.map((e) => (e.videoId === entry.videoId ? res.entry! : e)));
+          renderKbTab();
+        }
+        showBanner(nextStance ? `Opinion: ${STANCE_META[nextStance].label}` : 'Opinion cleared', 'info');
+      } catch (err) {
+        showErrorBanner(err, 'Could not save opinion');
+      }
+    });
+    stanceGroup.appendChild(btn);
+  }
+  stanceRow.append(stanceLabel, stanceGroup);
+  detail.appendChild(stanceRow);
+
   const catRow = document.createElement('div');
   catRow.className = 'field-inline';
   const catLabel = document.createElement('label');
@@ -1201,8 +1278,16 @@ async function refreshGithubSyncPill() {
   }
 }
 
+let kbSpaces: Space[] = cloneDefaultSpaces();
+
 export async function loadKb() {
-  const res = await sendMessage<{ entries: KnowledgeEntry[] }>({ type: 'KB_LIST' });
+  const [res, spRes] = await Promise.all([
+    sendMessage<{ entries: KnowledgeEntry[] }>({ type: 'KB_LIST' }),
+    sendMessage<{ spaces?: Space[] }>({ type: 'SPACES_GET' }).catch(() => ({ spaces: undefined })),
+  ]);
+  if (Array.isArray(spRes?.spaces) && spRes.spaces.length > 0) {
+    kbSpaces = spRes.spaces;
+  }
   setKbEntries(res.entries ?? []);
   setKbLoaded(true);
   renderKbTab();

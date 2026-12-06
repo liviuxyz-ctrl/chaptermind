@@ -15,6 +15,7 @@ import { formatTranscriptForPrompt } from '../../shared/transcript';
 import { buildVideoAnalysisPrompt, parseAiAnalysisResponse } from '../../shared/prompts';
 import { formatHeatmapForPrompt } from '../../shared/heatmap';
 import { getEntry, normalizeCategoryPath } from '../../shared/kb-storage';
+import { getActiveSpaceId, loadSpaces, type Space } from '../../shared/spaces';
 import { addActivityLog } from './logs';
 import { isStrictValidAnalysisJson, runAi } from './ai';
 import { maybeAutoPushGithub } from './github';
@@ -28,9 +29,11 @@ export function buildKnowledgeEntryFromAnalysis(
   sponsorTimeStrippedSec: number,
   rawText: string,
   aiProviderUsed: string,
-  allowedCategories?: string[]
+  allowedCategories?: string[],
+  allowedSpaces?: Space[],
+  fallbackSpaceId?: string
 ): KnowledgeEntry {
-  const parsed = parseAiAnalysisResponse(rawText, meta.durationSec, allowedCategories);
+  const parsed = parseAiAnalysisResponse(rawText, meta.durationSec, allowedCategories, allowedSpaces);
   const now = Date.now();
 
   const chapters: Chapter[] = parsed.chapters.map((c, idx) => ({
@@ -55,6 +58,7 @@ export function buildKnowledgeEntryFromAnalysis(
     source: 'ai' as const,
   }));
 
+  const resolvedSpaceId = parsed.spaceId ?? fallbackSpaceId;
   return {
     videoId: meta.videoId,
     url: meta.url,
@@ -75,6 +79,8 @@ export function buildKnowledgeEntryFromAnalysis(
     entities: parsed.entities,
     tags: parsed.tags,
     cleanedTranscript,
+    ...(resolvedSpaceId ? { spaceId: resolvedSpaceId } : {}),
+    ...(parsed.knowledgeCards?.length ? { knowledgeCards: parsed.knowledgeCards } : {}),
   };
 }
 
@@ -95,6 +101,8 @@ export interface AnalysisReplyInput {
   rawReply: string;
   /** Who answered, e.g. "openai:gpt-4.1-mini" or "subscription:chatgpt". */
   label: string;
+  spaces?: Space[];
+  activeSpaceId?: string;
 }
 
 export interface SaveAnalysisOptions {
@@ -138,7 +146,9 @@ export function buildValidatedEntry(settings: ExtensionSettings, input: Analysis
     input.sponsorTimeStrippedSec,
     input.rawReply,
     input.label,
-    settings.kbCategories
+    settings.kbCategories,
+    input.spaces,
+    input.activeSpaceId
   );
   if (!settings.aiFallbackSponsorDetection) {
     entry.aiSponsors = [];
@@ -147,18 +157,23 @@ export function buildValidatedEntry(settings: ExtensionSettings, input: Analysis
 }
 
 /**
- * A re-analysis rebuilds the entry from the AI reply; snapped-frame text (v0.4 Phase 5 preview)
- * is not part of that reply, so keep the Library's existing artifacts for this video.
+ * A re-analysis rebuilds the entry from the AI reply; snapped-frame text and viewer opinion/stance
+ * are not part of that reply, so keep the Library's existing user metadata for this video.
  */
 async function carryOverFrameArtifacts(entry: KnowledgeEntry): Promise<void> {
-  if (entry.frameArtifacts?.length) return;
   let existing: KnowledgeEntry | null = null;
   try {
     existing = await getEntry(entry.videoId);
   } catch {
     return;
   }
-  if (existing?.frameArtifacts?.length) entry.frameArtifacts = existing.frameArtifacts;
+  if (!existing) return;
+  if (!entry.frameArtifacts?.length && existing.frameArtifacts?.length) {
+    entry.frameArtifacts = existing.frameArtifacts;
+  }
+  if (!entry.stance && existing.stance) entry.stance = existing.stance;
+  if (!entry.myTake && existing.myTake) entry.myTake = existing.myTake;
+  if (!entry.spaceId && existing.spaceId) entry.spaceId = existing.spaceId;
 }
 
 /** The normal save path: Library save (+ index outbox), push to YouTube tabs, broadcast, log, GitHub auto-push. */
@@ -231,6 +246,10 @@ async function requestAnalysisReply(
 
   const sbCount = input.sponsorSegments.filter((s) => s.category !== 'chapter').length;
   const heatmapSummary = formatHeatmapForPrompt(input.heatmapPeaks, stripped.cleanedCues);
+  const [spaces, activeSpaceId] = await Promise.all([
+    loadSpaces().catch(() => [] as Space[]),
+    getActiveSpaceId().catch(() => 'dev'),
+  ]);
   const prompt = buildVideoAnalysisPrompt(
     input.meta,
     formatted.text,
@@ -240,6 +259,8 @@ async function requestAnalysisReply(
       topicsCare: settings.topicsCare,
       topicsIgnore: settings.topicsIgnore,
       categories: settings.kbCategories,
+      spaces,
+      activeSpaceId,
     },
     heatmapSummary || undefined
   );
@@ -255,7 +276,7 @@ async function requestAnalysisReply(
   );
 
   throwIfCancelled(signal);
-  const { text: rawReply, label } = await runAi(settings, prompt, true, 'analysis', signal);
+  const { text: rawReply, label } = await runAi(settings, prompt, true, 'analysis', signal, 'chapters');
   // runAi validates OpenRouter replies; buildValidatedEntry validates every provider the same way.
   return {
     meta: input.meta,
@@ -264,6 +285,8 @@ async function requestAnalysisReply(
     sponsorTimeStrippedSec: stripped.removedDurationSec,
     rawReply,
     label,
+    spaces,
+    activeSpaceId,
   };
 }
 
