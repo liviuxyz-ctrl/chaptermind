@@ -60,6 +60,39 @@ Behaviour:
 - `GET /sync/pull` without parameters (or with `?since=`) returns every entry newest-first, as before. With `?limit=N` (1..500) it pages in ascending `(updated_at, video_id)` order and returns `nextCursor`; pass it back as `?cursor=` until it is `null`.
 - A failed server-side GitHub backup step is logged (`GitHub backup failed: ...`) instead of being dropped silently.
 
+## Vectorize (optional)
+
+By default `/search` reads every int8 vector of the model's dimension from D1 and scores them in the Worker. That is fine for a few hundred videos and grows linearly with the library. With an optional Cloudflare Vectorize index bound as `VECTORIZE`, the dense branch asks Vectorize for candidates instead. Nothing else changes: D1 keeps the text, the FTS index and the int8 vectors and stays the source of truth, and without the binding the Worker behaves exactly as before.
+
+Setup (run from `cloudflare-rag/`):
+
+```bash
+# 1. Create the index: 768 dimensions (bge-base-en-v1.5), cosine metric.
+npx wrangler vectorize create chaptermind-rag-vectors --dimensions=768 --metric=cosine
+
+# 2. Uncomment the "vectorize" block in wrangler.jsonc (binding "VECTORIZE"), then deploy.
+npm run deploy
+
+# 3. Copy the vectors already stored in D1 into the index. Repeat with the returned nextCursor until it is null.
+curl -s -X POST -H "Authorization: Bearer $RAG_API_KEY" "https://chaptermind-rag.<your-subdomain>.workers.dev/admin/vectorize-backfill?limit=500"
+curl -s -X POST -H "Authorization: Bearer $RAG_API_KEY" "https://chaptermind-rag.<your-subdomain>.workers.dev/admin/vectorize-backfill?limit=500&cursor=<nextCursor>"
+
+# 4. Check: vectorize.indexVectorCount should reach vectorize.expectedVectorCount (Vectorize applies writes asynchronously).
+curl -s -H "Authorization: Bearer $RAG_API_KEY" https://chaptermind-rag.<your-subdomain>.workers.dev/health
+```
+
+How it works:
+- **Ids.** One vector per chunk, id `c<chunks.seq>` (chunk ids can exceed Vectorize's 64-byte id limit; `seq` is the integer key from migration `0002`). Metadata: `{ videoId }`. Values are the stored int8 vector divided by 127, on index and on backfill alike, so both write identical vectors.
+- **Index / re-index.** After the D1 transaction commits, the new rows are upserted (500 per call) and the ids of the replaced rows that no longer exist are deleted. `/index` responses then carry `vectorize: { updated, upserted, deleted }`.
+- **Delete.** `DELETE /video/:id` and trashing through `/sync/push` delete the video's vector ids (looked up in D1 before the rows go).
+- **Search.** The query vector (quantised exactly as on the D1 path) is sent to Vectorize with `topK` 64, or 100 when a filter is set. The returned ids are mapped back to D1 rows, which applies the dimension check and the same category / tag / entity filter SQL, and the candidates are re-scored against their int8 vectors in D1. The similarity floor, RRF fusion with the FTS5 branch, the per-video cap and the response (`similarity`, `vectorRank`, `keywordRank`) are therefore the same as on the D1 path.
+- **Filters are post-filters.** Hierarchical category matching (`Tech` matches `Tech / Infra`) and tag / entity-type membership in JSON arrays have no clean Vectorize metadata-filter form, so they are not pushed into Vectorize. Filtered searches over-fetch 100 candidates and filter in D1. If all 100 candidates scored above the floor but filtering (or stale ids) left fewer than the 32-candidate pool, matches beyond the window might qualify, and that query falls back to the D1 scan (logged as `candidate window exhausted`). No metadata index is needed.
+- **Failures.** If the Vectorize query throws, or returns no usable matches (for example before the backfill), the query falls back to the D1 scan and logs it. If a Vectorize write fails during `/index`, the D1 write is kept, the response has `vectorize.updated: false`, `/sync/push` lists the video in `vectorizeNotUpdated`, and the video's `video_meta.content_hash` gets the suffix `#vectorize-pending` so the next `/index` or `/sync/push` of the same content is not skipped: it re-indexes (reusing every stored vector, no Workers AI call) and retries Vectorize. Running the backfill also repairs the index. `/health` reports `vectorize.pendingVideoCount`. Vectors left behind by a failed delete are harmless: their id no longer resolves to a D1 row, so search skips them.
+- **`/health`** (only when bound): `vectorize: { bound, active, expectedVectorCount, indexVectorCount, indexDims, pendingVideoCount }`. `expectedVectorCount` is the number of D1 chunks of the model's dimension. The index is only used with a 768-dimension `EMBEDDING_MODEL`; with another model `active` is `false` and D1 serves dense search.
+- **Backfill.** `POST /admin/vectorize-backfill?cursor=<seq>&limit=<1..1000, default 500>` upserts the stored vectors of the next `limit` chunks in `seq` order and returns `{ scanned, upserted, nextCursor }`. It is idempotent and can be rerun at any time; a failed call returns 500 and can be retried with the same cursor. It does not remove vectors whose chunk was deleted while the index was unreachable (those are skipped at query time).
+
+Not verified against the real service (there is no local Vectorize emulation; the tests use an in-memory fake with exact cosine): the per-call limits assumed above (1000 vectors per upsert, `topK` up to 100 with no values or metadata returned, 64-byte ids), that the cosine `score` is a similarity on the same scale as the D1 floor (it is only used to decide when to fall back; final scores come from D1), approximate-search recall, and how long upserts and deletes take to become visible to queries.
+
 Tests for the Worker live in the repo root (`tests/worker-*.test.ts`) and run with `npx vitest run`. The handler tests apply every file in `migrations/` in order to an in-memory SQLite (`node:sqlite`).
 
 ## Schema migrations
@@ -126,6 +159,7 @@ Environment (unchanged by this release):
 | `MIN_DENSE_SIMILARITY` | var | no (default `0.4`) |
 | `GITHUB_TOKEN` | secret | only for server-side GitHub backup |
 | `GITHUB_REPO`, `GITHUB_BRANCH`, `GITHUB_FOLDER` | vars | only for server-side GitHub backup (defaults `main`, `knowledge-base`) |
+| `VECTORIZE` | Vectorize binding (768 d, cosine) | no; see "Vectorize (optional)" |
 
 After the upgrade, chunks indexed before `0002` have no `embed_key`; each video is embedded once more the next time it is re-indexed, and vectors are reused from then on.
 
