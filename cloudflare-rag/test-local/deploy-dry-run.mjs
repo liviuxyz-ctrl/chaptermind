@@ -71,7 +71,7 @@ check('verifyBackupCounts: zero INSERTs for a non-empty table -> problem',
   verifyBackupCounts(['chunks'], new Map([['chunks', 2]]), new Map())[0] === 'chunks: 2 rows in the database, 0 in the backup');
 check('verifyBackupCounts: an empty table with no INSERTs is fine', verifyBackupCounts(['chunks'], new Map([['chunks', 0]]), new Map()).length === 0);
 check('rowCountQuery / rowCountsFromResults',
-  rowCountQuery(['chunks', `we'ird"t`]) === `SELECT 'chunks' AS t, count(*) AS n FROM "chunks" UNION ALL SELECT 'we''ird"t' AS t, count(*) AS n FROM "we'ird""t"` &&
+  rowCountQuery(['chunks', `we'ird"t`]) === `SELECT column1 AS t, column2 AS n FROM (VALUES ('chunks', (SELECT count(*) FROM "chunks")), ('we''ird"t', (SELECT count(*) FROM "we'ird""t")))` &&
     rowCountsFromResults([{ t: 'chunks', n: 3 }]).get('chunks') === 3);
 
 // --- stub Worker
