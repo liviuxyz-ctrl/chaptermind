@@ -170,12 +170,26 @@ async function build() {
       outfile: path.join(distDir, 'sidepanel.js'),
       format: 'iife',
     }),
+    esbuild.build({
+      ...common,
+      entryPoints: [path.join(rootDir, 'src/studio/studio.ts')],
+      outfile: path.join(distDir, 'studio.js'),
+      format: 'iife',
+    }),
   ]);
 
   fs.copyFileSync(path.join(rootDir, 'manifest.json'), path.join(distDir, 'manifest.json'));
   fs.copyFileSync(
     path.join(rootDir, 'src/sidepanel/sidepanel.html'),
     path.join(distDir, 'sidepanel.html')
+  );
+  fs.copyFileSync(
+    path.join(rootDir, 'src/studio/studio.html'),
+    path.join(distDir, 'studio.html')
+  );
+  fs.copyFileSync(
+    path.join(rootDir, 'src/studio/studio.css'),
+    path.join(distDir, 'studio.css')
   );
   // Every side panel stylesheet (sidepanel.css plus the feature sheets sidepanel.html links).
   const sidepanelDir = path.join(rootDir, 'src/sidepanel');

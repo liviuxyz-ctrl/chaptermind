@@ -69,6 +69,24 @@ import { bindLimitsEvents } from './tabs/limits';
 
 /** Wires every tab and shared component; called once from init(). Order follows the old single bindEvents(). */
 function bindEvents() {
+  document.getElementById('open-studio-btn')?.addEventListener('click', () => {
+    const url = chrome.runtime.getURL('studio.html');
+    if (chrome.tabs?.query && chrome.tabs?.create) {
+      chrome.tabs.query({ url }, (tabs) => {
+        const existing = tabs?.[0];
+        if (existing?.id) {
+          void chrome.tabs.update(existing.id, { active: true });
+          if (typeof existing.windowId === 'number' && chrome.windows?.update) {
+            void chrome.windows.update(existing.windowId, { focused: true });
+          }
+        } else {
+          void chrome.tabs.create({ url });
+        }
+      });
+    } else {
+      window.open(url, '_blank', 'noopener');
+    }
+  });
   bindBannerEvents();
   bindTabNavigation();
   bindNowEvents();
