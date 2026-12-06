@@ -56,7 +56,7 @@ All of these are wired into the Side Panel: the question box and the unsaved-ana
         <img src="docs/sidepanel-preview.png" alt="ChapterMind Side Panel" />
       </a>
       <br />
-      <sub><b>Side Panel</b> — Obsidian minimalist UI (**Now**, **Transcript**, **Library**, **Settings**) with color-coded scrubber, removable **Auto-Skip Filter** chips, ★ prioritized chapters, ⊘ skipped rows with 1-click **`↩`** un-ignore, **`★`** / **`⊘`** training, and live **Headless Queue** tracking.</sub>
+      <sub><b>Side Panel</b> — Obsidian minimalist UI (**Now**, **Transcript**, **Library**, **Settings**, **Limits**) with color-coded scrubber, removable **Auto-Skip Filter** chips, ★ prioritized chapters, ⊘ skipped rows with 1-click **`↩`** un-ignore, **`★`** / **`⊘`** training, and live **Headless Queue** tracking.</sub>
     </td>
   </tr>
 </table>
@@ -186,7 +186,7 @@ Power **"Ask Your Library"** with hybrid **Dense `int8` Cosine + D1 FTS5 BM25 (R
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/liviuxyz-ctrl/chaptermind/tree/main/cloudflare-rag)
 
-- **Worker & Schema**: See [`cloudflare-rag/`](cloudflare-rag/README.md) (`wrangler.jsonc`, `migrations/`, timing-safe Bearer auth, `/health`, `/index`, `/search`, `/video/:id`).
+- **Worker & Schema**: See [`cloudflare-rag/`](cloudflare-rag/README.md) (`wrangler.jsonc`, `migrations/`, timing-safe Bearer auth, `/health`, `/limits`, `/index`, `/search`, `/video/:id`).
 - **Zero-Click GitHub Action**: Copy [`cloudflare-rag/kb-repo-sync.yml`](cloudflare-rag/kb-repo-sync.yml) into your KB repo so any push (even Obsidian edits) automatically updates your D1 index.
 - **Graceful Fallback**: If your RAG node is offline or unconfigured, **Ask Your Library** automatically falls back to built-in local keyword search.
 
@@ -261,7 +261,7 @@ chaptermind/
 │   │   ├── ai-client.ts          # OpenRouter, DeepSeek, Gemini, OpenAI, Anthropic & Ollama client + retries
 │   │   ├── openrouter.ts         # Free-model ranker, OAuth PKCE, separate free/paid daily budget guards
 │   │   ├── chunker.ts            # Layer A/B contextual chunker, SHA-256 contentHash & scalar int8 quantization
-│   │   ├── rag-client.ts         # Hybrid RAG HTTP client (/health, /index, /search, /video/:id)
+│   │   ├── rag-client.ts         # Hybrid RAG HTTP client (/health, /limits, /index, /search, /video/:id)
 │   │   ├── kb-storage.ts         # IndexedDB storage, hierarchical categories, tag counts, 30d Trash & Markdown exporter
 │   │   ├── github-sync.ts        # Incremental delta push/fetch sync, full v2 profile & token validator
 │   │   ├── settings-export.ts    # Separate non-sensitive & sensitive settings JSON export/import
@@ -273,8 +273,8 @@ chaptermind/
 │   │   ├── novelty-rag.ts        # Novelty check through the search index (local fallback in novelty.ts)
 │   │   ├── logs.ts               # Live Activity Logs ring buffer
 │   │   └── types.ts              # Shared TypeScript interfaces, defaults & secret redaction
-│   └── sidepanel/                # 4-tab Side Panel UI (Now, Transcript, Library, Settings)
-└── tests/                        # Vitest unit tests (860 tests across 59 files)
+│   └── sidepanel/                # 5-tab Side Panel UI (Now, Transcript, Library, Settings, Limits)
+└── tests/                        # Vitest unit tests (890 tests across 61 files)
 ```
 
 ---
