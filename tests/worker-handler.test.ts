@@ -1308,7 +1308,7 @@ describe.skipIf(!DatabaseSync)('worker fetch handler (in-memory D1 + AI fakes)',
         );
         const pendingCall = callLimits(cfEnv);
         // The upstream call starts after the (really async) bearer check; only then is the timer set.
-        while (seen.length === 0) await new Promise((r) => setImmediate(r));
+        while (seen.length === 0) await new Promise<void>((r) => (globalThis as unknown as { setImmediate: (f: () => void) => void }).setImmediate(r));
         await vi.advanceTimersByTimeAsync(4_999);
         expect(seen).toHaveLength(1);
         await vi.advanceTimersByTimeAsync(1);
