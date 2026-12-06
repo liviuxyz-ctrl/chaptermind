@@ -9,9 +9,13 @@ import {
   resolveYouTubeTheme,
   speedButtonLabel,
   stripEmptyText,
+  SKIP_TOAST_ID,
+  suggestToastId,
   type SpeedMenuInput,
   type StripModelInput,
 } from '../src/content/strip-ui';
+// @ts-ignore -- node:fs exists at runtime under vitest (see sidepanel-ui-logic.test.ts)
+import { readFileSync } from 'node:fs';
 
 const base: StripModelInput = {
   chapterCount: 5,
@@ -185,5 +189,19 @@ describe('YouTube theme detection (U-25)', () => {
     expect(resolveYouTubeTheme(html(['dark']))).toBe('dark');
     expect(resolveYouTubeTheme(html([]))).toBe('light');
     expect(resolveYouTubeTheme(null)).toBe('light');
+  });
+});
+
+describe('suggestion toasts (review fix 7)', () => {
+  it('segment and plan suggestions each get their own element; the auto-skip id is unchanged', () => {
+    expect(suggestToastId('segment')).not.toBe(suggestToastId('plan'));
+    expect([suggestToastId('segment'), suggestToastId('plan')]).not.toContain(SKIP_TOAST_ID);
+    expect(SKIP_TOAST_ID).toBe('chaptermind-skip-toast');
+  });
+
+  it('the content script looks suggestion toasts up per kind, never through one shared id', () => {
+    const src = readFileSync(new URL('../src/content/youtube-content.ts', import.meta.url), 'utf8') as string;
+    expect(src).not.toMatch(/['"#]chaptermind-suggest-toast['"\[]/);
+    expect(src).toContain('document.getElementById(suggestToastId(opts.kind))');
   });
 });

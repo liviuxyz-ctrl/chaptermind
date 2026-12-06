@@ -107,7 +107,40 @@ describe('S-2 isolated endpoint', () => {
     expect(onMessage).not.toHaveBeenCalled();
   });
 
-  it('fail() after the channel is open does nothing', () => {
+  it('timeOut() keeps the port: a late ACK still opens it and flushes the requests made meanwhile', () => {
+    const port = new FakePort();
+    const onMessage = vi.fn();
+    const ep = new IsolatedBridgeEndpoint(port, onMessage);
+    ep.send({ type: 'CHAPTERMIND_REQUEST_VIDEO_DATA' });
+    expect(ep.timeOut()).toBe(true);
+    expect(ep.state).toBe('timed-out');
+    expect(ep.timeOut()).toBe(false);
+    expect(port.closed).toBe(false);
+    // Data before the ACK is still refused.
+    ep.handlePortMessage(videoData);
+    expect(onMessage).not.toHaveBeenCalled();
+    // The panel refreshes: the transcript is asked again and the endpoint waits once more.
+    ep.send({ type: 'CHAPTERMIND_SEEK_TO', seconds: 3 });
+    expect(ep.retry()).toBe(true);
+    expect(ep.state).toBe('pending');
+    expect(ep.retry()).toBe(false);
+    ep.handlePortMessage(ack);
+    expect(ep.state).toBe('open');
+    expect(port.sent).toEqual([
+      expect.objectContaining({ type: 'CHAPTERMIND_REQUEST_VIDEO_DATA' }),
+      expect.objectContaining({ type: 'CHAPTERMIND_SEEK_TO', seconds: 3 }),
+    ]);
+  });
+
+  it('a late ACK while timed out (before any retry) also opens the channel', () => {
+    const port = new FakePort();
+    const ep = new IsolatedBridgeEndpoint(port, () => {});
+    ep.timeOut();
+    ep.handlePortMessage(ack);
+    expect(ep.state).toBe('open');
+  });
+
+    it('fail() after the channel is open does nothing', () => {
     const port = new FakePort();
     const ep = new IsolatedBridgeEndpoint(port, () => {});
     ep.handlePortMessage(ack);

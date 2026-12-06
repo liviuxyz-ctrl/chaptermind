@@ -302,3 +302,23 @@ export function nextRovingIndex(current: number, count: number, key: string): nu
       return null;
   }
 }
+
+export type ConfirmDialogKeyAction = 'cancel' | 'next' | 'prev' | 'none';
+
+/** Confirm dialog keys, handled at document level while it is open: Esc cancels, Tab cycles. */
+export function confirmDialogKeyAction(key: string, shiftKey: boolean): ConfirmDialogKeyAction {
+  if (key === 'Escape') return 'cancel';
+  if (key === 'Tab') return shiftKey ? 'prev' : 'next';
+  return 'none';
+}
+
+/**
+ * Next control in the dialog's focus cycle. `current` is -1 when focus is not on one of its
+ * controls (e.g. on the dialog itself after a click on its text): Tab goes to the first, Shift+Tab
+ * to the last.
+ */
+export function nextTrapIndex(current: number, count: number, dir: 'next' | 'prev'): number {
+  if (count <= 0) return 0;
+  if (current < 0 || current >= count) return dir === 'next' ? 0 : count - 1;
+  return (current + (dir === 'next' ? 1 : -1) + count) % count;
+}

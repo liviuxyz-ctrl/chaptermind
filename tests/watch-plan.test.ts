@@ -165,6 +165,9 @@ describe('watch plan: focus / normal / Skip? (v0.4 Phase 2)', () => {
   it('focus never speeds a slow viewer up', () => {
     expect(effectiveFocusRate(1, 1.5)).toBe(1);
     expect(effectiveFocusRate(1, 0.75)).toBe(0.75);
+    // Review fix: the viewer's own rate is never clamped up to 0.5x (or rounded).
+    expect(effectiveFocusRate(1, 0.25)).toBe(0.25);
+    expect(effectiveFocusRate(1, 0.33)).toBe(0.33);
     const plan = recalculateWatchPlanTotals({
       videoId: 'v', goalPrompt: '', budgetSec: 60, originalDurationSec: 60, baseRate: 0.75, focusRate: 1,
       estimatedWatchSec: 0, savedSec: 0, focusExceedsBudget: false,

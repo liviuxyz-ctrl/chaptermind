@@ -36,6 +36,31 @@ describe('endpointOrigin / diffEndpoints', () => {
 });
 
 describe('applyOriginSecretPolicy (settings save, S-3)', () => {
+  it('clears the GitHub token when owner/repo changes and the form re-sends the old token', () => {
+    const res = applyOriginSecretPolicy(current, { githubRepo: 'attacker/kb', githubToken: 'ghp_x' });
+    expect(res.patch.githubToken).toBe('');
+    expect(res.clearedSecrets).toEqual(['githubToken']);
+    // Omitted from the patch (import without secrets): the stored token is cleared too.
+    expect(applyOriginSecretPolicy(current, { githubRepo: 'other/kb' })).toEqual({
+      patch: { githubRepo: 'other/kb', githubToken: '' },
+      clearedSecrets: ['githubToken'],
+    });
+  });
+
+  it('keeps the GitHub token for the same repo, a new token, or an explicit confirmation', () => {
+    expect(applyOriginSecretPolicy(current, { githubRepo: ' Me/KB/ ', githubToken: 'ghp_x' }).clearedSecrets).toEqual([]);
+    const fresh = applyOriginSecretPolicy(current, { githubRepo: 'me/other', githubToken: 'ghp_new' });
+    expect(fresh.patch.githubToken).toBe('ghp_new');
+    expect(fresh.clearedSecrets).toEqual([]);
+    const confirmed = applyOriginSecretPolicy(
+      current,
+      { githubRepo: 'me/other', githubToken: 'ghp_x' },
+      { secretsConfirmedForNewOrigin: true }
+    );
+    expect(confirmed.patch.githubToken).toBe('ghp_x');
+    expect(confirmed.clearedSecrets).toEqual([]);
+  });
+
   it('clears RAG secrets when the RAG origin changes and the form re-sends the old values', () => {
     const res = applyOriginSecretPolicy(current, {
       ragEndpointUrl: 'https://other.example',

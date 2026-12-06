@@ -456,7 +456,12 @@ describe('#18 one analyzeAndSave() for the API and the queue path (A-2, K15)', (
 });
 
 const OUTBOX_KEY = 'chaptermind_rag_outbox_v1';
-type StoredOutbox = { records: Record<string, { op: string; attempts: number; nextAttemptAt: number }> };
+type StoredOutbox = {
+  records: Record<string, { videoId: string; op: string; attempts: number; nextAttemptAt: number }>;
+};
+/** The stored outbox record for a video (keys are per video and RAG origin). */
+const outboxRec = (videoId: string) =>
+  Object.values((h.local[OUTBOX_KEY] as StoredOutbox | undefined)?.records ?? {}).find((r) => r.videoId === videoId);
 
 describe('#17 persisted RAG outbox in the service worker', () => {
   it('a failed delete is persisted, reported by RAG_OUTBOX_STATUS, and retried on the next save', async () => {
@@ -464,14 +469,14 @@ describe('#17 persisted RAG outbox in the service worker', () => {
     h.db.set('v1', makeEntry({ trashedAt: 5 }));
     await send({ type: 'KB_DELETE', videoId: 'v1' });
     await vi.waitFor(() =>
-      expect((h.local[OUTBOX_KEY] as StoredOutbox | undefined)?.records.v1?.attempts).toBe(1)
+      expect(outboxRec('v1')?.attempts).toBe(1)
     );
     const status = (await send({ type: 'RAG_OUTBOX_STATUS' })) as { status: Record<string, unknown> };
     expect(status.status).toMatchObject({ pending: 1, blocked: null });
     expect((status.status.lastError as { message: string }).message).toContain('offline');
 
     // No chrome.alarms here: the next Library save drains whatever is due.
-    (h.local[OUTBOX_KEY] as StoredOutbox).records.v1!.nextAttemptAt = 0;
+    outboxRec('v1')!.nextAttemptAt = 0;
     h.db.set('a1', makeEntry({ videoId: 'a1', trashedAt: 9 }));
     await send({ type: 'KB_RESTORE', videoId: 'a1' });
     await vi.waitFor(() => expect(deletedIds()).toEqual(['v1', 'v1']));
@@ -482,7 +487,7 @@ describe('#17 persisted RAG outbox in the service worker', () => {
     enableRag({ ragEnabled: false });
     h.db.set('v1', makeEntry({ trashedAt: 5 }));
     await send({ type: 'KB_DELETE', videoId: 'v1' });
-    await vi.waitFor(() => expect((h.local[OUTBOX_KEY] as StoredOutbox | undefined)?.records.v1?.op).toBe('delete'));
+    await vi.waitFor(() => expect(outboxRec('v1')?.op).toBe('delete'));
     expect(h.deleteVideoFromRag).not.toHaveBeenCalled();
     const status = (await send({ type: 'RAG_OUTBOX_STATUS' })) as { status: Record<string, unknown> };
     expect(status.status).toMatchObject({ pending: 1, blocked: 'rag-off' });

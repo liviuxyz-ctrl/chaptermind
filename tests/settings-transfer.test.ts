@@ -2,9 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_SETTINGS, type ExtensionSettings } from '../src/shared/types';
 import {
   buildSettingsExport,
+  checkSecretsBeforeSave,
   describeSettingsImport,
+  secretSaveFlags,
   settingsImportPatch,
+  settingsSavedMessage,
 } from '../src/sidepanel/settings-transfer';
+import { applyOriginSecretPolicy } from '../src/shared/settings-security';
+// @ts-ignore -- node:fs exists at runtime under vitest (see sidepanel-ui-logic.test.ts)
+import { readFileSync } from 'node:fs';
 
 const current: ExtensionSettings = {
   ...DEFAULT_SETTINGS,
@@ -105,5 +111,78 @@ describe('settings import preview and patch (S-3)', () => {
     const p = describeSettingsImport(current, { apiKey: 'sk-x' } as Partial<ExtensionSettings>);
     expect(p.applyCount).toBe(0);
     expect(p.secretKeys).toEqual(['apiKey']);
+  });
+});
+
+describe('settings save: keep or clear secrets for a new server (review fix 5)', () => {
+  // The form re-sends every stored secret on save.
+  const form: Partial<ExtensionSettings> = {
+    apiProvider: 'openrouter',
+    apiKey: 'sk-or-current',
+    providerKeys: { openrouter: 'sk-or-current' },
+    customBaseUrl: 'http://localhost:11434/v1',
+    githubRepo: 'me/kb',
+    githubToken: 'ghp_current',
+    ragEndpointUrl: 'https://rag.me.workers.dev',
+    ragApiKey: 'rag-current',
+    ragCfAccessClientId: 'id.access',
+    ragCfAccessClientSecret: 'cf-secret',
+  };
+
+  it('does not ask when no server changes', () => {
+    expect(checkSecretsBeforeSave(current, form)).toEqual({ wouldClear: [], ask: false });
+    expect(checkSecretsBeforeSave(current, { ...form, ragEndpointUrl: 'https://rag.me.workers.dev/v2' }).ask).toBe(false);
+  });
+
+  it('asks, naming what would be cleared, when the RAG URL, custom AI URL or GitHub repo changes', () => {
+    expect(checkSecretsBeforeSave(current, { ...form, ragEndpointUrl: 'https://rag.other.dev' })).toEqual({
+      wouldClear: ['RAG API key', 'Cloudflare Access client ID', 'Cloudflare Access secret'],
+      ask: true,
+    });
+    expect(checkSecretsBeforeSave(current, { ...form, customBaseUrl: 'https://llm.other.dev/v1' })).toEqual({
+      wouldClear: ['Local / Custom AI key'],
+      ask: true,
+    });
+    expect(checkSecretsBeforeSave(current, { ...form, githubRepo: 'me/other' })).toEqual({
+      wouldClear: ['GitHub token'],
+      ask: true,
+    });
+  });
+
+  it('does not ask when the save brings a new key for the new server', () => {
+    expect(checkSecretsBeforeSave(current, { ...form, githubRepo: 'me/other', githubToken: 'ghp_new' }).ask).toBe(false);
+  });
+
+  it('"keep" resends with secretsConfirmedForNewOrigin, which keeps them; "clear" does not', () => {
+    const patch = { ...form, githubRepo: 'me/other' };
+    expect(secretSaveFlags(true)).toEqual({ secretsConfirmedForNewOrigin: true });
+    expect(secretSaveFlags(false)).toEqual({});
+    expect(applyOriginSecretPolicy(current, patch, secretSaveFlags(true)).clearedSecrets).toEqual([]);
+    expect(applyOriginSecretPolicy(current, patch, secretSaveFlags(false)).clearedSecrets).toEqual(['githubToken']);
+  });
+
+  it('says which secrets the save cleared', () => {
+    expect(settingsSavedMessage('Settings saved!', [])).toBe('Settings saved!');
+    expect(settingsSavedMessage('Settings saved!', undefined)).toBe('Settings saved!');
+    expect(settingsSavedMessage('Saved!', ['githubToken'])).toBe(
+      'Saved! Cleared GitHub token for the new server; enter it again to use it.'
+    );
+    expect(settingsSavedMessage('Saved!', ['ragApiKey', 'ragCfAccessClientId', 'ragCfAccessClientSecret'])).toBe(
+      'Saved! Cleared RAG API key, Cloudflare Access client ID and Cloudflare Access secret for the new server; enter them again to use it.'
+    );
+  });
+
+  it('every settings-form save in the panel asks first and reports clearedSecrets', () => {
+    const src = readFileSync(new URL('../src/sidepanel/main.ts', import.meta.url), 'utf8') as string;
+    for (const id of ['save-rag-settings-btn', 'save-settings-btn', 'save-gh-settings-btn', 'test-gh-btn']) {
+      const start = src.indexOf(`getElementById('${id}')?.addEventListener('click'`);
+      expect(start, id).toBeGreaterThan(0);
+      const handler = src.slice(start, src.indexOf('\n  });\n', start));
+      expect(handler, id).toContain('askKeepSecretsForNewServer(partial)');
+      expect(handler, id).toContain('saveSettingsForm(partial, keepSecrets)');
+      expect(handler, id).toContain('settingsSavedMessage(');
+      expect(handler, id).not.toContain("type: 'SETTINGS_SAVE'");
+    }
+    expect(src).not.toContain('settings: collectSettingsFromForm()');
   });
 });

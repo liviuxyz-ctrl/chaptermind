@@ -72,9 +72,15 @@ function safeRate(rate: unknown, fallback: number): number {
   return Number.isFinite(n) && n > 0 ? normalizePlaybackRate(n) : fallback;
 }
 
-/** Focus never speeds a viewer up: a viewer below the focus speed keeps their own speed. */
+/**
+ * Focus never speeds a viewer up: a viewer below the focus speed keeps their own speed. The
+ * viewer's rate is used as-is (not clamped to 0.5–3x or rounded), so a viewer at 0.25x stays at
+ * 0.25x in Focus. Only the configured focus rate is normalised.
+ */
 export function effectiveFocusRate(focusRate: number, baseRate: number): number {
-  return Math.min(safeRate(focusRate, DEFAULT_FOCUS_RATE), safeRate(baseRate, 1));
+  const base = Number(baseRate);
+  const rawBase = Number.isFinite(base) && base > 0 ? base : 1;
+  return Math.min(safeRate(focusRate, DEFAULT_FOCUS_RATE), rawBase);
 }
 
 export function buildCandidateSegments(

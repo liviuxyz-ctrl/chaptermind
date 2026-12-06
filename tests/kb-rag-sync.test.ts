@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createKbRagSync, isRagConfigured, type RagSettings } from '../src/shared/kb-rag-sync';
-import { createRagOutbox } from '../src/shared/rag-outbox';
+import { createRagOutbox, outboxRecordKey } from '../src/shared/rag-outbox';
 import type { KnowledgeEntry } from '../src/shared/types';
 
 function makeEntry(overrides: Partial<KnowledgeEntry> = {}): KnowledgeEntry {
@@ -28,6 +28,8 @@ function makeEntry(overrides: Partial<KnowledgeEntry> = {}): KnowledgeEntry {
 }
 
 const ON: RagSettings = { ragEnabled: true, ragAutoIndex: true, ragEndpointUrl: 'https://rag.example.workers.dev' };
+const ORIGIN = 'https://rag.example.workers.dev';
+const K = (videoId: string, origin = ORIGIN) => outboxRecordKey(videoId, origin);
 
 function memoryOutbox(clock = { t: 1_000_000 }) {
   const store: { state?: unknown } = {};
@@ -200,7 +202,7 @@ describe('persisted outbox (#17, R-1)', () => {
     mem.clock.t += 10 * 60_000;
     expect(await sync.drainDue()).toBe(0);
     expect(deps.deleteFromIndex).not.toHaveBeenCalled();
-    const rec = (mem.store.state as { records: Record<string, { attempts: number }> }).records.v1;
+    const rec = (mem.store.state as { records: Record<string, { attempts: number }> }).records[K('v1')];
     expect(rec?.attempts).toBe(0);
 
     settings.ragEnabled = true;
@@ -228,7 +230,7 @@ describe('persisted outbox (#17, R-1)', () => {
     const permErr = Object.assign(new Error('needs permission'), { name: 'RagPermissionError' });
     deps.indexEntry.mockRejectedValueOnce(permErr);
     expect(await (await sync.saveEntry(makeEntry())).rag).toBe('queued');
-    const rec = (mem.store.state as { records: Record<string, { attempts: number }> }).records.v1;
+    const rec = (mem.store.state as { records: Record<string, { attempts: number }> }).records[K('v1')];
     expect(rec?.attempts).toBe(0);
     expect((await sync.outboxStatus()).blocked).toBe('permission');
   });
@@ -284,10 +286,29 @@ describe('persisted outbox (#17, R-1)', () => {
     expect((deps.indexEntry.mock.calls[1]![1] as KnowledgeEntry).tldr).toBe('new');
 
     // index then delete for the same video -> one record, op 'delete'
-    await mem.outbox.put([{ videoId: 'x', op: 'index' }]);
-    await mem.outbox.put([{ videoId: 'x', op: 'delete' }]);
+    await mem.outbox.put([{ videoId: 'x', op: 'index', origin: ORIGIN }]);
+    await mem.outbox.put([{ videoId: 'x', op: 'delete', origin: ORIGIN }]);
     const recs = (mem.store.state as { records: Record<string, { op: string }> }).records;
-    expect(Object.keys(recs)).toEqual(['x']);
-    expect(recs.x!.op).toBe('delete');
+    expect(Object.keys(recs)).toEqual([K('x')]);
+    expect(recs[K('x')]!.op).toBe('delete');
+  });
+
+  it('a queued delete stays for its own server after the RAG URL changes (review fix 6)', async () => {
+    const settings: RagSettings = { ...ON };
+    const { sync, deps, mem } = setup(settings);
+    deps.deleteFromIndex.mockRejectedValueOnce(new Error('HTTP 503'));
+    expect(await (await sync.removeEntry('v1')).rag).toBe('failed');
+
+    settings.ragEndpointUrl = 'https://rag.new.example';
+    mem.clock.t += 24 * 60 * 60_000;
+    expect(await sync.drainDue()).toBe(0);
+    expect(deps.deleteFromIndex).toHaveBeenCalledTimes(1); // never sent to the new server
+    expect(await sync.outboxStatus()).toMatchObject({ pending: 1, waitingForPreviousServer: 1 });
+
+    settings.ragEndpointUrl = ON.ragEndpointUrl;
+    expect(await sync.drainDue()).toBe(1);
+    expect(deps.deleteFromIndex).toHaveBeenLastCalledWith(settings, 'v1');
+    expect(await sync.outboxStatus()).toMatchObject({ pending: 0, waitingForPreviousServer: 0 });
   });
 });
+

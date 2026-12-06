@@ -42,7 +42,7 @@ type OutgoingMain =
   | { source: 'chaptermind-main'; type: 'CHAPTERMIND_VIDEO_DATA'; payload: unknown }
   | { source: 'chaptermind-main'; type: 'CHAPTERMIND_TRANSCRIPT_RESULT'; payload: unknown };
 
-export type IsolatedEndpointState = 'pending' | 'open' | 'failed';
+export type IsolatedEndpointState = 'pending' | 'timed-out' | 'open' | 'failed';
 
 /** Max messages buffered before the ACK; older ones are dropped first. */
 export const MAX_PENDING_MESSAGES = 32;
@@ -50,6 +50,14 @@ export const MAX_PENDING_MESSAGES = 32;
 /**
  * Isolated side. Owns port1. Buffers requests until the MAIN script acknowledges, then flushes
  * them in order. Never accepts data before the ACK.
+ *
+ * Retry (no second offer): when the ACK is late, `timeOut()` reports "unavailable" but keeps port1
+ * open, so a late ACK still opens the channel and flushes what was asked meanwhile, and
+ * `retry()` (on the next transcript request) waits for it again. A new handshake offer is never
+ * posted: the MAIN side claims exactly one offer per page (claim-once, see MainBridgeEndpoint), so
+ * a second offer could not succeed when MAIN already holds port2, and accepting re-claims on the
+ * MAIN side would let a page script take over the channel. Only the holder of port2 can ever send
+ * on port1, so accepting a late ACK on it trusts nobody new.
  */
 export class IsolatedBridgeEndpoint {
   state: IsolatedEndpointState = 'pending';
@@ -63,7 +71,7 @@ export class IsolatedBridgeEndpoint {
   send(msg: IsolatedWorldMessage): void {
     if (this.state === 'failed') return;
     const out = { ...msg, source: 'chaptermind-isolated' } as OutgoingIsolated;
-    if (this.state === 'pending') {
+    if (this.state === 'pending' || this.state === 'timed-out') {
       this.queue.push(out);
       if (this.queue.length > MAX_PENDING_MESSAGES) this.queue.shift();
       return;
@@ -74,7 +82,7 @@ export class IsolatedBridgeEndpoint {
   /** Feed every message that arrives on port1. Returns the validated message, if any. */
   handlePortMessage(data: unknown): MainWorldMessage | null {
     if (this.state === 'failed') return null;
-    if (this.state === 'pending') {
+    if (this.state === 'pending' || this.state === 'timed-out') {
       if (!isHandshakeAck(data)) return null;
       this.state = 'open';
       const queued = this.queue;
@@ -87,9 +95,26 @@ export class IsolatedBridgeEndpoint {
     return valid;
   }
 
-  /** No ACK in time (MAIN script missing, or a page script claimed the handshake first). */
+  /**
+   * No ACK in time: report it, but keep port1 (and the bounded queue) so a late ACK still opens
+   * the channel. Returns true when the state changed.
+   */
+  timeOut(): boolean {
+    if (this.state !== 'pending') return false;
+    this.state = 'timed-out';
+    return true;
+  }
+
+  /** Wait for the ACK again after a time-out (e.g. the transcript is requested again). */
+  retry(): boolean {
+    if (this.state !== 'timed-out') return false;
+    this.state = 'pending';
+    return true;
+  }
+
+  /** Give up for good: close the port and drop the queue. */
   fail(): void {
-    if (this.state !== 'pending') return;
+    if (this.state !== 'pending' && this.state !== 'timed-out') return;
     this.state = 'failed';
     this.queue = [];
     this.port.close?.();

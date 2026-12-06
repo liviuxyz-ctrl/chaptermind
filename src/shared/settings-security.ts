@@ -123,6 +123,16 @@ export function applyOriginSecretPolicy(
     }
   }
 
+  // The GitHub token is bound to the repository (owner/repo) it was entered for.
+  if ('githubRepo' in patch && patch.githubRepo !== undefined) {
+    if (endpointIdentity('githubRepo', patch.githubRepo) !== endpointIdentity('githubRepo', current.githubRepo)) {
+      if (!suppliesNewSecret(patch.githubToken, current.githubToken, confirmed)) {
+        if ((current.githubToken ?? '').trim() || (patch.githubToken ?? '').trim()) cleared.push('githubToken');
+        out.githubToken = '';
+      }
+    }
+  }
+
   return { patch: out, clearedSecrets: cleared };
 }
 

@@ -2,13 +2,17 @@ import { describe, expect, it } from 'vitest';
 import {
   createPlanPlaybackState,
   findPlanSegmentAt,
+  handleRateChange,
   noteExtensionRate,
   onPlaybackRateChange,
   resetPlanSuggestions,
   stepPlanPlayback,
   type PlanPlaybackState,
   type PlanTickInput,
+  viewerRateFromVideo,
 } from '../src/shared/plan-playback';
+// @ts-ignore -- node:fs exists at runtime under vitest (see sidepanel-ui-logic.test.ts)
+import { readFileSync } from 'node:fs';
 import type { WatchPlan, WatchPlanSegment } from '../src/shared/watch-plan';
 import type { ProtectedSpan } from '../src/shared/protected-spans';
 
@@ -266,5 +270,77 @@ describe('plan playback state machine (#20)', () => {
     expect(findPlanSegmentAt(PLAN, 199.8)?.id).toBeUndefined();
     expect(findPlanSegmentAt(PLAN, 199.5)?.id).toBe('f1');
     expect(findPlanSegmentAt(null, 10)).toBeUndefined();
+  });
+});
+
+describe('viewer rates below 0.5x (review fix 1)', () => {
+  it('keeps the raw video rate as the viewer speed', () => {
+    expect(viewerRateFromVideo(0.25)).toBe(0.25);
+    expect(viewerRateFromVideo(3.5)).toBe(3.5);
+    expect(viewerRateFromVideo(Number.NaN)).toBe(1);
+  });
+
+  it('Focus never speeds a 0.25x viewer up, and leaving writes nothing (exact rate kept)', () => {
+    const sim = new Sim(0.25);
+    sim.tick(50);
+    sim.tick(120);
+    expect(sim.state.focusSegId).toBe('f1');
+    expect(sim.rate).toBe(0.25);
+    sim.tick(210);
+    expect(sim.rate).toBe(0.25);
+    expect(sim.rateWrites).toEqual([]);
+  });
+
+  it('restore writes the exact original rate after Focus lowered it', () => {
+    const sim = new Sim(1.37);
+    sim.tick(120);
+    expect(sim.rate).toBe(1);
+    sim.tick(210);
+    expect(sim.rateWrites).toEqual([1, 1.37]);
+  });
+});
+
+describe('automation writes vs viewer choices (review fixes 2 and 3)', () => {
+  const boostOff = { active: false, baseRate: 1 };
+
+  it('a pace write noted as automation is not the viewer choice, inside or outside Focus', () => {
+    let s = createPlanPlaybackState(1);
+    s = noteExtensionRate(s, 1.6);
+    const out = handleRateChange(s, boostOff, 1.6);
+    expect(out.viewerChange).toBe(false);
+    expect(out.state.userBaseRate).toBe(1);
+
+    let inFocus: PlanPlaybackState = { ...createPlanPlaybackState(1.5), focusSegId: 'f1' };
+    inFocus = noteExtensionRate(inFocus, 1.2);
+    const r = handleRateChange(inFocus, boostOff, 1.2);
+    expect(r.state.viewerOverrideInFocus).toBe(false);
+    expect(r.state.userBaseRate).toBe(1.5);
+  });
+
+  it('a change the extension did not make updates the viewer base rate', () => {
+    const out = handleRateChange(createPlanPlaybackState(1), boostOff, 1.75);
+    expect(out.viewerChange).toBe(true);
+    expect(out.state.userBaseRate).toBe(1.75);
+    expect(out.boost.baseRate).toBe(1.75);
+  });
+
+  it('a viewer speed change during a Silence Boost ends the boost and becomes its base rate', () => {
+    let s = createPlanPlaybackState(1);
+    s = noteExtensionRate(s, 2.5); // the boost write
+    const boosting = { active: true, baseRate: 1 };
+    expect(handleRateChange(s, boosting, 2.5)).toMatchObject({ viewerChange: false, boostEnded: false });
+    const out = handleRateChange(s, boosting, 1.25);
+    expect(out).toMatchObject({ viewerChange: true, boostEnded: true, boost: { active: false, baseRate: 1.25 } });
+  });
+
+  it('the content script routes every pace write through writeAutomationRate', () => {
+    const src = readFileSync(new URL('../src/content/youtube-content.ts', import.meta.url), 'utf8') as string;
+    // Only writeAutomationRate (automation) and setPlaybackRate (explicit viewer choice) assign the rate.
+    expect(src.match(/video\.playbackRate = /g)).toHaveLength(2);
+    const dyn = src.slice(src.indexOf('function maybeApplyDynamicPace'), src.indexOf('function seekTo'));
+    expect(dyn).toContain('writePaceRate(video, nextRate)');
+    const onTranscript = src.slice(src.indexOf("data.type === 'CHAPTERMIND_TRANSCRIPT_RESULT'"));
+    expect(onTranscript.slice(0, 1500)).toContain('writePaceRate(video, pace.recommendedRate)');
+    expect(onTranscript.slice(0, 1500)).not.toContain('setPlaybackRate(pace.recommendedRate)');
   });
 });

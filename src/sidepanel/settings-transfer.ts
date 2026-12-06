@@ -31,7 +31,46 @@ const SECRET_LABELS: Record<string, string> = {
   ragCfAccessClientId: 'Cloudflare Access client ID',
   ragCfAccessClientSecret: 'Cloudflare Access secret',
   'providerKeys.custom': 'Local / Custom AI key',
+  githubToken: 'GitHub token',
 };
+
+/** Human label for a secret key reported in `clearedSecrets`. */
+export function secretLabel(key: string): string {
+  return SECRET_LABELS[key] ?? key;
+}
+
+export interface SecretSaveCheck {
+  /** Stored secrets (labels) this save would clear because their server / repository changes. */
+  wouldClear: string[];
+  /** Ask "Use the existing key(s) for the new server?" before saving. */
+  ask: boolean;
+}
+
+/**
+ * Before a settings-form save: predict, with the same shared policy the service worker applies,
+ * which stored secrets the save would clear (changed RAG URL, custom AI base URL or GitHub repo
+ * while the form re-sends the old key). Anything predicted means the panel must ask first.
+ */
+export function checkSecretsBeforeSave(
+  current: ExtensionSettings,
+  patch: Partial<ExtensionSettings>
+): SecretSaveCheck {
+  const keys = applyOriginSecretPolicy(current, patch).clearedSecrets;
+  return { wouldClear: keys.map(secretLabel), ask: keys.length > 0 };
+}
+
+/** Extra fields for SETTINGS_SAVE once the viewer answered the keep / clear question. */
+export function secretSaveFlags(keepExisting: boolean): { secretsConfirmedForNewOrigin?: true } {
+  return keepExisting ? { secretsConfirmedForNewOrigin: true } : {};
+}
+
+/** Banner text after a save: "<base>" or "<base> Cleared X and Y for the new server; enter them again." */
+export function settingsSavedMessage(base: string, clearedSecrets: readonly string[] | undefined): string {
+  if (!clearedSecrets?.length) return base;
+  const labels = clearedSecrets.map(secretLabel);
+  const list = labels.length === 1 ? labels[0] : `${labels.slice(0, -1).join(', ')} and ${labels[labels.length - 1]}`;
+  return `${base} Cleared ${list} for the new server; enter ${labels.length === 1 ? 'it' : 'them'} again to use it.`;
+}
 
 export interface SettingsImportPreview {
   /** One line per endpoint-type key in the file: "Label: value (was …)" or "(unchanged)". */

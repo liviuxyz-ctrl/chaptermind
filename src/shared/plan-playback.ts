@@ -67,6 +67,14 @@ function validRate(rate: number, fallback: number): number {
   return Number.isFinite(rate) && rate > 0 ? rate : fallback;
 }
 
+/**
+ * The viewer's own speed as read from `video.playbackRate`: kept exactly (no 0.5–3x clamp, no
+ * rounding), so restoring after Focus writes back precisely what the viewer had.
+ */
+export function viewerRateFromVideo(rate: number): number {
+  return validRate(rate, 1);
+}
+
 export function createPlanPlaybackState(initialRate = 1): PlanPlaybackState {
   return {
     userBaseRate: validRate(initialRate, 1),
@@ -93,6 +101,46 @@ export function onPlaybackRateChange(state: PlanPlaybackState, observedRate: num
     // Our own write no longer describes the video; forget it so it cannot mask a later viewer change.
     lastExtensionRate: null,
     viewerOverrideInFocus: state.focusSegId !== null ? true : state.viewerOverrideInFocus,
+  };
+}
+
+/** Silence Boost bookkeeping kept by the content script. */
+export interface SilenceBoostState {
+  /** A boost is currently speeding through silence. */
+  active: boolean;
+  /** The speed a boost returns to. */
+  baseRate: number;
+}
+
+export interface RateChangeResult {
+  state: PlanPlaybackState;
+  boost: SilenceBoostState;
+  /** The change was the viewer's (not a write this extension made). */
+  viewerChange: boolean;
+  /** A running Silence Boost was ended because the viewer picked a speed. */
+  boostEnded: boolean;
+}
+
+/**
+ * Every `ratechange`. A change the extension did not make is the viewer's: it becomes
+ * `userBaseRate` (via onPlaybackRateChange) and the Silence Boost base rate, and a running boost
+ * ends so the boost never writes its old base rate over the viewer's choice.
+ */
+export function handleRateChange(
+  state: PlanPlaybackState,
+  boost: SilenceBoostState,
+  observedRate: number
+): RateChangeResult {
+  const ours =
+    !Number.isFinite(observedRate) ||
+    observedRate <= 0 ||
+    (state.lastExtensionRate !== null && sameRate(observedRate, state.lastExtensionRate));
+  if (ours) return { state, boost, viewerChange: false, boostEnded: false };
+  return {
+    state: onPlaybackRateChange(state, observedRate),
+    boost: { active: false, baseRate: observedRate },
+    viewerChange: true,
+    boostEnded: boost.active,
   };
 }
 

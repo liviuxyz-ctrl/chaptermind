@@ -584,10 +584,10 @@ async function runPanelAndPlaybackChecks({ yt, panel }) {
 
     await seekFromPanel(445);
     await tick();
-    await yt.waitForSelector('#chaptermind-toast-stack #chaptermind-suggest-toast[data-kind="plan"]', { timeout: 5000 });
-    const label = await yt.textContent('#chaptermind-suggest-toast .cm-suggest-label');
+    await yt.waitForSelector('#chaptermind-toast-stack #chaptermind-suggest-toast-plan[data-kind="plan"]', { timeout: 5000 });
+    const label = await yt.textContent('#chaptermind-suggest-toast-plan .cm-suggest-label');
     assert.match(label ?? '', /^Skip\? /);
-    assert.ok(await yt.$('#chaptermind-suggest-toast .cm-suggest-keep'), 'Keep watching is offered');
+    assert.ok(await yt.$('#chaptermind-suggest-toast-plan .cm-suggest-keep'), 'Keep watching is offered');
     await yt.waitForTimeout(700);
     await tick();
     const stayed = await videoTime(yt);
@@ -595,7 +595,7 @@ async function runPanelAndPlaybackChecks({ yt, panel }) {
     assert.equal(await yt.$('#chaptermind-skip-toast'), null, 'nothing was auto-skipped on the way');
     await shot(yt, '10-youtube-plan-suggestion.png');
 
-    await yt.click('#chaptermind-suggest-toast .cm-suggest-skip');
+    await yt.click('#chaptermind-suggest-toast-plan .cm-suggest-skip');
     await yt.waitForFunction(() => (document.querySelector('video')?.currentTime ?? 0) >= 499, null, { timeout: 5000 });
     await yt.keyboard.press('Alt+z');
     await yt.waitForFunction(
@@ -608,7 +608,7 @@ async function runPanelAndPlaybackChecks({ yt, panel }) {
     );
     await tick();
     await yt.waitForTimeout(300);
-    assert.equal(await yt.$('#chaptermind-suggest-toast[data-kind="plan"]'), null, 'an undone suggestion is not asked again');
+    assert.equal(await yt.$('#chaptermind-suggest-toast-plan[data-kind="plan"]'), null, 'an undone suggestion is not asked again');
 
     // The panel shows the new summary; "Clear plan" inside Focus gives the viewer speed back.
     await panel.bringToFront();

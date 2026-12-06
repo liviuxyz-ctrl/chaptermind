@@ -2,12 +2,14 @@ import { describe, expect, it } from 'vitest';
 import {
   TRANSCRIPT_RENDER_LIMIT,
   analyzeButtonState,
+  confirmDialogKeyAction,
   contrastRatio,
   emptyTranscriptStatus,
   friendlyAiError,
   isAiEngineConfigured,
   isGlyphOnlyLabel,
   nextTabIndex,
+  nextTrapIndex,
   originPatternForUrl,
   parseHexColor,
   transcriptWindow,
@@ -209,5 +211,33 @@ describe('glyph-only accessible-name detection (U-6)', () => {
     for (const t of ['Pin', '↩ Restore', '1x', '🗑 Trash (0)', 'Skip', '.md']) {
       expect(isGlyphOnlyLabel(t)).toBe(false);
     }
+  });
+});
+
+describe('confirm dialog focus trap (review fix 8)', () => {
+  it('maps Esc to cancel and Tab / Shift+Tab to the cycle; other keys pass through', () => {
+    expect(confirmDialogKeyAction('Escape', false)).toBe('cancel');
+    expect(confirmDialogKeyAction('Tab', false)).toBe('next');
+    expect(confirmDialogKeyAction('Tab', true)).toBe('prev');
+    expect(confirmDialogKeyAction('Enter', false)).toBe('none');
+  });
+
+  it('cycles inside the dialog, also when focus is on the dialog itself (index -1)', () => {
+    expect(nextTrapIndex(0, 3, 'next')).toBe(1);
+    expect(nextTrapIndex(2, 3, 'next')).toBe(0);
+    expect(nextTrapIndex(0, 3, 'prev')).toBe(2);
+    expect(nextTrapIndex(-1, 3, 'next')).toBe(0);
+    expect(nextTrapIndex(-1, 3, 'prev')).toBe(2);
+  });
+
+  it('the dialog is focusable, listens at document level and makes the panel inert while open', () => {
+    const main = readText('../src/sidepanel/main.ts');
+    const fn = main.slice(main.indexOf('function confirmDialog('), main.indexOf('class PanelWaitTimeout'));
+    expect(fn).toContain('dialog.tabIndex = -1');
+    expect(fn).toContain("document.addEventListener('keydown', onKeydown, true)");
+    expect(fn).toContain("document.removeEventListener('keydown', onKeydown, true)");
+    expect(fn).toContain('restoreBackground = setBackgroundInert(backdrop)');
+    expect(fn).not.toContain("dialog.addEventListener('keydown'");
+    expect(main).toMatch(/function setBackgroundInert[\s\S]*?el\.inert = true[\s\S]*?el\.inert = false/);
   });
 });

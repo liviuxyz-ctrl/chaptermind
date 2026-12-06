@@ -33,15 +33,18 @@ import {
   resolveYouTubeTheme,
   speedButtonLabel,
   stripEmptyText,
+  suggestToastId,
+  SUGGEST_TOAST_CLASS,
   type SpeedItemId,
 } from './strip-ui';
 import { migrateWatchPlan, type WatchPlan, type WatchPlanSegment } from '../shared/watch-plan';
 import {
   createPlanPlaybackState,
+  handleRateChange,
   noteExtensionRate,
-  onPlaybackRateChange,
   resetPlanSuggestions,
   stepPlanPlayback,
+  viewerRateFromVideo,
   type PlanPlaybackState,
 } from '../shared/plan-playback';
 import {
@@ -110,6 +113,8 @@ let silenceLoopTimer: number | null = null;
 let silenceBaseRate = 1.0;
 let silenceStartedAt: number | null = null;
 let inSilenceBoost = false;
+// #3: the viewer picked a speed during a boost; do not boost again until sound returns.
+let silenceHoldUntilSound = false;
 
 function getEffectivePaceMode(): PaceMode {
   if (settings.paceMode && settings.paceMode !== 'off') return settings.paceMode;
@@ -231,8 +236,13 @@ function updateTranscriptVerification() {
   );
 }
 
+/**
+ * The viewer's explicit speed choice (panel / strip speed controls). Not noted as an extension
+ * write, so the `ratechange` listener records it as the viewer's own speed.
+ */
 function setPlaybackRate(rate: number) {
   const clamped = normalizePlaybackRate(rate);
+  planState = { ...planState, lastExtensionRate: null };
   if (!inSilenceBoost) {
     silenceBaseRate = clamped;
   }
@@ -247,14 +257,29 @@ function setPlaybackRate(rate: number) {
 }
 
 /**
- * Automation speed writes (Focus spans, Silence Boost) go through here so the `ratechange`
- * listener does not mistake them for the viewer's own choice (#20 / G-7).
+ * Automation speed writes (Focus spans, Silence Boost, pace modes) go through here so the
+ * `ratechange` listener does not mistake them for the viewer's own choice (#20 / G-7).
  */
 function writeAutomationRate(video: HTMLVideoElement, rate: number) {
   planState = noteExtensionRate(planState, rate);
   video.playbackRate = rate;
   syncCrispVoice(video, Boolean(settings.crispVoiceEnabled), rate);
   state.playbackRate = rate;
+}
+
+/**
+ * Pace writes (speaker auto-pace on load, window / chapter pace). Decision: a pace mode the viewer
+ * turned on is the extension's automation, not a speed the viewer picked, so its writes go through
+ * writeAutomationRate. `userBaseRate` (what Focus restores) therefore stays the viewer's own speed,
+ * and a pace write during a Focus span is never read as a viewer override. The viewer's base rate
+ * changes only on a change the extension did not make: YouTube's own speed menu / keys, or the
+ * panel / strip explicit speed controls (setPlaybackRate), which are viewer choices.
+ */
+function writePaceRate(video: HTMLVideoElement, rate: number) {
+  writeAutomationRate(video, rate);
+  if (!inSilenceBoost) silenceBaseRate = rate;
+  renderInPageStrip();
+  broadcastStateToPanel(true);
 }
 
 function syncSilenceBoostLoop() {
@@ -264,6 +289,7 @@ function syncSilenceBoostLoop() {
       window.clearInterval(silenceLoopTimer);
       silenceLoopTimer = null;
     }
+    silenceHoldUntilSound = false;
     if (inSilenceBoost) {
       inSilenceBoost = false;
       silenceStartedAt = null;
@@ -277,7 +303,7 @@ function syncSilenceBoostLoop() {
   if (silenceLoopTimer !== null) return;
   const initVideo = getVideoElement();
   if (initVideo && !inSilenceBoost) {
-    silenceBaseRate = normalizePlaybackRate(initVideo.playbackRate || 1);
+    silenceBaseRate = viewerRateFromVideo(initVideo.playbackRate);
   }
 
   silenceLoopTimer = window.setInterval(() => {
@@ -299,6 +325,7 @@ function syncSilenceBoostLoop() {
     const boostRate = normalizePlaybackRate(settings.silenceBoostRate ?? 2.5, 1.5, 3.0);
 
     if (db < thresh) {
+      if (silenceHoldUntilSound) return;
       if (silenceStartedAt === null) {
         silenceStartedAt = Date.now();
       } else if (!inSilenceBoost && Date.now() - silenceStartedAt >= 280) {
@@ -308,6 +335,7 @@ function syncSilenceBoostLoop() {
       }
     } else if (db >= thresh + 3) {
       silenceStartedAt = null;
+      silenceHoldUntilSound = false;
       if (inSilenceBoost) {
         inSilenceBoost = false;
         writeAutomationRate(video, silenceBaseRate);
@@ -352,13 +380,7 @@ function maybeApplyDynamicPace(video: HTMLVideoElement | null, force = false) {
     : stepDynamicPlaybackRate(currentRate, targetPace.recommendedRate);
 
   lastDynamicPaceAdjustAt = now;
-  if (Math.abs(nextRate - currentRate) >= 0.025) {
-    video.playbackRate = nextRate;
-    syncCrispVoice(video, Boolean(settings.crispVoiceEnabled), nextRate);
-    state.playbackRate = nextRate;
-    renderInPageStrip();
-    broadcastStateToPanel(true);
-  }
+  if (Math.abs(nextRate - currentRate) >= 0.025) writePaceRate(video, nextRate);
 }
 
 function seekTo(seconds: number) {
@@ -525,10 +547,12 @@ function showSuggestionToast(opts: SuggestionToastOptions) {
   const player = document.getElementById('movie_player');
   if (!player) return;
 
-  let toast = document.getElementById('chaptermind-suggest-toast');
+  // One element per kind (segment / plan), so one suggestion never overwrites the other.
+  let toast = document.getElementById(suggestToastId(opts.kind));
   if (!toast) {
     toast = document.createElement('div');
-    toast.id = 'chaptermind-suggest-toast';
+    toast.id = suggestToastId(opts.kind);
+    toast.className = SUGGEST_TOAST_CLASS;
     Object.assign(toast.style, {
       pointerEvents: 'auto',
       display: 'flex',
@@ -550,13 +574,8 @@ function showSuggestionToast(opts: SuggestionToastOptions) {
   getToastStack(player).appendChild(toast);
 
   toast.dataset.kind = opts.kind;
-  if (opts.kind === 'segment') {
-    toast.dataset.segUuid = opts.key;
-    delete toast.dataset.planSegId;
-  } else {
-    toast.dataset.planSegId = opts.key;
-    delete toast.dataset.segUuid;
-  }
+  if (opts.kind === 'segment') toast.dataset.segUuid = opts.key;
+  else toast.dataset.planSegId = opts.key;
   toast.textContent = '';
 
   const dot = document.createElement('span');
@@ -797,8 +816,7 @@ function runPlanPlayback(video: HTMLVideoElement | null = getVideoElement(), pla
   planState = out.state;
   state.userBaseRate = planState.userBaseRate;
   if (out.hideSuggestion) {
-    const toast = document.getElementById('chaptermind-suggest-toast');
-    if (toast?.dataset.kind === 'plan') toast.remove();
+    document.getElementById(suggestToastId('plan'))?.remove();
   }
   if (out.setRate !== null) {
     writeAutomationRate(video, out.setRate);
@@ -873,8 +891,8 @@ function handlePlaybackTick() {
 
   // Dismiss any active segment Skip? suggestion once playback leaves its segment
   // (plan suggestions are dismissed by the plan state machine below).
-  const activeSuggestToast = document.getElementById('chaptermind-suggest-toast');
-  if (activeSuggestToast?.dataset.kind === 'segment' && activeSuggestToast.dataset.segUuid) {
+  const activeSuggestToast = document.getElementById(suggestToastId('segment'));
+  if (activeSuggestToast?.dataset.segUuid) {
     const sugSeg = getAllSkipSegments().find((s) => s.uuid === activeSuggestToast.dataset.segUuid);
     if (!sugSeg || video.currentTime < sugSeg.startTime - 0.5 || video.currentTime >= sugSeg.endTime) {
       activeSuggestToast.remove();
@@ -1974,6 +1992,8 @@ async function loadVideoContext(videoId: string, forceRefresh = false) {
   // Ask MAIN world for metadata + chapters + trigger transcript fetch
   sendToMainWorld({ type: 'CHAPTERMIND_REQUEST_VIDEO_DATA' });
   sendToMainWorld({ type: 'CHAPTERMIND_FETCH_TRANSCRIPT', videoId, forceRefresh });
+  // Handshake timed out earlier: the requests above are queued; wait for the ACK once more.
+  if (mainBridge.retry()) armBridgeAckTimeout();
   if (mainBridge.state === 'failed') markBridgeUnavailable();
 
   if (IS_HEADLESS_TAB) {
@@ -2027,16 +2047,26 @@ function attachVideoListeners() {
     return;
   }
   // #20 / G-7: the viewer's own speed. Changes the extension did not make are the viewer's.
-  planState = { ...planState, userBaseRate: normalizePlaybackRate(video.playbackRate || 1) };
+  // Stored exactly as the video reports it (no 0.5–3x clamp): restoring after Focus writes it back.
+  planState = { ...planState, userBaseRate: viewerRateFromVideo(video.playbackRate) };
   state.userBaseRate = planState.userBaseRate;
   video.addEventListener('ratechange', () => {
-    const before = planState.userBaseRate;
-    planState = onPlaybackRateChange(planState, video.playbackRate);
-    if (planState.userBaseRate !== before) {
-      state.userBaseRate = planState.userBaseRate;
-      if (!inSilenceBoost) silenceBaseRate = normalizePlaybackRate(planState.userBaseRate);
-      broadcastStateToPanel(true);
+    const res = handleRateChange(
+      planState,
+      { active: inSilenceBoost, baseRate: silenceBaseRate },
+      video.playbackRate
+    );
+    planState = res.state;
+    if (!res.viewerChange) return;
+    // #3: a speed the viewer picks during a Silence Boost wins; the boost ends without restoring.
+    silenceBaseRate = res.boost.baseRate;
+    inSilenceBoost = res.boost.active;
+    if (res.boostEnded) {
+      silenceStartedAt = null;
+      silenceHoldUntilSound = true;
     }
+    state.userBaseRate = planState.userBaseRate;
+    broadcastStateToPanel(true);
   });
   video.addEventListener('timeupdate', handlePlaybackTick);
   video.addEventListener('seeked', () => {
@@ -2089,8 +2119,10 @@ function handleMainWorldMessage(data: MainWorldMessage) {
           state.sponsorSegments,
           settings.targetWpm ?? 185
         );
-        if (pace && pace.recommendedRate > 1) {
-          setPlaybackRate(pace.recommendedRate);
+        const video = getVideoElement();
+        // Pace is automation (see writePaceRate); inside a Focus span the plan holds the speed.
+        if (pace && pace.recommendedRate > 1 && video && planState.focusSegId === null) {
+          writePaceRate(video, pace.recommendedRate);
           return;
         }
       }
@@ -2109,11 +2141,14 @@ bridgeChannel.port1.onmessage = (e: MessageEvent) => {
   mainBridge.handlePortMessage(e.data);
 };
 window.postMessage(buildHandshakeOffer(), window.location.origin, [bridgeChannel.port2]);
-window.setTimeout(() => {
-  if (mainBridge.state !== 'pending') return;
-  mainBridge.fail();
-  markBridgeUnavailable();
-}, BRIDGE_ACK_TIMEOUT_MS);
+armBridgeAckTimeout();
+
+/** No ACK in time: say "unavailable", but keep waiting for a late ACK (see bridge-channel.ts). */
+function armBridgeAckTimeout() {
+  window.setTimeout(() => {
+    if (mainBridge.timeOut()) markBridgeUnavailable();
+  }, BRIDGE_ACK_TIMEOUT_MS);
+}
 
 function sendToMainWorld(msg: IsolatedWorldMessage) {
   mainBridge.send(msg);
@@ -2168,7 +2203,7 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
     state.activeWatchPlan = plan;
     undonePlanSegmentIds.clear();
     planState = resetPlanSuggestions(planState);
-    document.querySelectorAll<HTMLElement>('#chaptermind-suggest-toast[data-kind="plan"]').forEach((t) => t.remove());
+    document.getElementById(suggestToastId('plan'))?.remove();
     // Applies at once (also while paused): entering Focus, or giving the speed back when cleared.
     runPlanPlayback(getVideoElement());
     renderInPageStrip();

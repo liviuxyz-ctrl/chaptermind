@@ -1,5 +1,6 @@
 import type { ExtensionSettings, KnowledgeEntry } from './types';
 import type { OutboxOp, RagOutbox, RagOutboxStatus } from './rag-outbox';
+import { endpointOrigin } from './settings-security';
 
 /**
  * One place where Library writes keep the RAG search index in step (review R-1, R-7, G-13).
@@ -11,6 +12,10 @@ import type { OutboxOp, RagOutbox, RagOutboxStatus } from './rag-outbox';
  * last write wins) and removed only after the Worker acknowledged it. Failed operations are retried
  * with backoff by `drainDue()` (alarm tick, service-worker start, every save). While RAG is turned
  * off or the host permission is missing, records stay queued and are not attempted.
+ *
+ * Review fix 6: every record carries the origin of the RAG server it was queued for and is sent
+ * only there. After the server changes, deletes for the previous server stay queued (reported as
+ * `waitingForPreviousServer` in the status) and are sent if that server is configured again.
  */
 
 export type RagSettings = Pick<ExtensionSettings, 'ragEnabled' | 'ragAutoIndex' | 'ragEndpointUrl'>;
@@ -49,6 +54,11 @@ export function isRagConfigured(settings: RagSettings): boolean {
 /** An endpoint is set (even if RAG is currently off): index work is worth keeping for later. */
 export function hasRagEndpoint(settings: RagSettings): boolean {
   return Boolean((settings.ragEndpointUrl ?? '').trim());
+}
+
+/** The origin outbox records for these settings are bound to ('' when no endpoint is set). */
+export function ragOrigin(settings: RagSettings): string {
+  return endpointOrigin(settings.ragEndpointUrl);
 }
 
 function errMessage(err: unknown): string {
@@ -96,9 +106,14 @@ export function createKbRagSync<S extends RagSettings>(deps: KbRagSyncDeps<S>) {
     if (!hasRagEndpoint(settings)) return null;
     if (op === 'index' && !settings.ragAutoIndex) return null;
     try {
-      const [rec] = await deps.outbox.put([{ videoId, op }]);
+      const [rec] = await deps.outbox.put([{ videoId, op, origin: ragOrigin(settings) }]);
       changed();
-      return { rev: rec?.rev ?? null };
+      if (!rec) {
+        // Refused: the outbox is full of pending deletes, which are never dropped to make room.
+        deps.log('warn', 'Search-index outbox is full of pending deletes; trying this index update once without retry.', videoId);
+        return { rev: null };
+      }
+      return { rev: rec.rev };
     } catch (err) {
       // Storage trouble must not cost the user the index update: still try once, unpersisted.
       deps.log('warn', `Search-index outbox unavailable (${errMessage(err)}); trying once without retry.`, videoId);
@@ -237,7 +252,11 @@ export function createKbRagSync<S extends RagSettings>(deps: KbRagSyncDeps<S>) {
         changed();
         return 0;
       }
-      const due = (await deps.outbox.due()).filter((r) => !immediate.has(r.videoId));
+      // Only this server's records are sent; index work for a server no longer configured is dropped,
+      // deletes for it stay queued.
+      const origin = ragOrigin(settings);
+      await deps.outbox.useOrigin(origin);
+      const due = (await deps.outbox.due(false, origin)).filter((r) => !immediate.has(r.videoId));
       const batch = due.slice(0, DRAIN_BATCH);
       for (const rec of batch) {
         await attempt(settings, rec.videoId, rec.op, rec.rev);
@@ -259,8 +278,9 @@ export function createKbRagSync<S extends RagSettings>(deps: KbRagSyncDeps<S>) {
     return drainDue();
   }
 
-  function outboxStatus(): Promise<RagOutboxStatus> {
-    return deps.outbox.status();
+  async function outboxStatus(): Promise<RagOutboxStatus> {
+    const settings = await deps.loadSettings();
+    return deps.outbox.status(ragOrigin(settings));
   }
 
   return { syncEntry, saveEntry, removeEntry, saveEntries, drainDue, retryNow, outboxStatus };

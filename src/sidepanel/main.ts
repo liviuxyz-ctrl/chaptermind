@@ -68,10 +68,14 @@ import {
 import type { ProtectedSpan } from '../shared/protected-spans';
 import type { NoveltyReport } from '../shared/novelty';
 import { parseImportedSettingsJson } from '../shared/settings-export';
+import { applyOriginSecretPolicy } from '../shared/settings-security';
 import {
   buildSettingsExport,
+  checkSecretsBeforeSave,
   describeSettingsImport,
+  secretSaveFlags,
   settingsImportPatch,
+  settingsSavedMessage,
 } from './settings-transfer';
 import {
   FRIENDLY_ACTION_LABELS,
@@ -96,6 +100,7 @@ import {
   DATA_DISCLOSURE,
   SETUP_CARD_DISMISSED_KEY,
   analyzeButtonState,
+  confirmDialogKeyAction,
   defaultWatchPreset,
   emptyTranscriptStatus,
   formatElapsed,
@@ -103,6 +108,7 @@ import {
   isGlyphOnlyLabel,
   nextRovingIndex,
   nextTabIndex,
+  nextTrapIndex,
   originPatternForUrl,
   setupCardState,
   transcriptWindow,
@@ -306,6 +312,19 @@ function hideBanner() {
   document.getElementById('banner')?.classList.add('hidden');
 }
 
+/** Marks every other child of <body> inert while `keep` is open. Returns the undo. */
+function setBackgroundInert(keep: HTMLElement): () => void {
+  const changed: HTMLElement[] = [];
+  for (const el of Array.from(document.body.children) as HTMLElement[]) {
+    if (el === keep || el.inert) continue;
+    el.inert = true;
+    changed.push(el);
+  }
+  return () => {
+    for (const el of changed) el.inert = false;
+  };
+}
+
 /**
  * In-panel, keyboard-accessible confirmation (U-3). Resolves true only when the
  * confirm button is activated. Esc / Cancel / backdrop click resolve false. Focus
@@ -331,6 +350,7 @@ function confirmDialog(opts: {
   danger?: boolean;
   details?: string[];
   checkbox?: { label: string };
+  cancelLabel?: string;
 }): Promise<{ confirmed: boolean; checked: boolean }> {
   return new Promise((resolve) => {
     const opener = document.activeElement as HTMLElement | null;
@@ -340,6 +360,8 @@ function confirmDialog(opts: {
 
     const dialog = document.createElement('div');
     dialog.className = 'confirm-dialog';
+    // Focusable itself, so a click on the dialog text keeps focus inside instead of on <body>.
+    dialog.tabIndex = -1;
     dialog.setAttribute('role', 'alertdialog');
     dialog.setAttribute('aria-modal', 'true');
     const titleId = `confirm-title-${Date.now()}`;
@@ -363,7 +385,7 @@ function confirmDialog(opts: {
     const cancelBtn = document.createElement('button');
     cancelBtn.type = 'button';
     cancelBtn.className = 'btn btn-ghost btn-sm';
-    cancelBtn.textContent = 'Cancel';
+    cancelBtn.textContent = opts.cancelLabel ?? 'Cancel';
 
     const okBtn = document.createElement('button');
     okBtn.type = 'button';
@@ -400,12 +422,31 @@ function confirmDialog(opts: {
     backdrop.appendChild(dialog);
 
     let settled = false;
+    let restoreBackground: () => void = () => {};
     const close = (result: boolean) => {
       if (settled) return;
       settled = true;
+      document.removeEventListener('keydown', onKeydown, true);
       backdrop.remove();
+      restoreBackground();
       if (opener && document.contains(opener)) opener.focus();
       resolve({ confirmed: result, checked: result && Boolean(checkboxEl?.checked) });
+    };
+
+    // Handled at document level while open, so keys still work when focus is not on a button
+    // (e.g. after clicking the dialog text).
+    const onKeydown = (e: KeyboardEvent) => {
+      const action = confirmDialogKeyAction(e.key, e.shiftKey);
+      if (action === 'none') return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (action === 'cancel') {
+        close(false);
+        return;
+      }
+      // Keep focus cycling inside the dialog (checkbox, Cancel, confirm).
+      const order: HTMLElement[] = [...(checkboxEl ? [checkboxEl] : []), cancelBtn, okBtn];
+      order[nextTrapIndex(order.indexOf(document.activeElement as HTMLElement), order.length, action)]!.focus();
     };
 
     cancelBtn.addEventListener('click', () => close(false));
@@ -413,22 +454,12 @@ function confirmDialog(opts: {
     backdrop.addEventListener('click', (e) => {
       if (e.target === backdrop) close(false);
     });
-    dialog.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        close(false);
-      } else if (e.key === 'Tab') {
-        // Keep focus cycling inside the dialog (checkbox, Cancel, confirm).
-        e.preventDefault();
-        const order: HTMLElement[] = [...(checkboxEl ? [checkboxEl] : []), cancelBtn, okBtn];
-        const idx = order.indexOf(document.activeElement as HTMLElement);
-        const step = e.shiftKey ? -1 : 1;
-        order[(idx + step + order.length) % order.length]!.focus();
-      }
-    });
+    document.addEventListener('keydown', onKeydown, true);
 
     document.body.appendChild(backdrop);
+    // The rest of the panel is inert while the dialog is open (no focus, no clicks, hidden from
+    // assistive tech); restored on close.
+    restoreBackground = setBackgroundInert(backdrop);
     cancelBtn.focus();
   });
 }
@@ -3248,6 +3279,61 @@ async function syncActiveYouTubeTab() {
   void refreshOpenYouTubeTabs();
 }
 
+/**
+ * Before a settings-form save that would clear stored secrets (changed RAG URL, custom AI base URL
+ * or GitHub repo while the form re-sends the old key), ask whether the existing key(s) belong to
+ * the new server. Returns true = keep (save with secretsConfirmedForNewOrigin), false = clear.
+ * Esc / backdrop also mean clear, the safe default.
+ */
+async function askKeepSecretsForNewServer(partial: Partial<ExtensionSettings>): Promise<boolean> {
+  const check = checkSecretsBeforeSave(settings, partial);
+  if (!check.ask) return false;
+  return confirmDialog({
+    title: 'Use the existing key(s) for the new server?',
+    message:
+      'The server or repository changed. Your stored key(s) were entered for the old one. Keep sending them to the new one, or clear them?',
+    confirmLabel: 'Keep keys',
+    cancelLabel: 'Clear keys',
+    danger: false,
+    details: check.wouldClear.map((label) => `${label} (cleared unless you keep it)`),
+  }).then((r) => r.confirmed);
+}
+
+/** SETTINGS_SAVE for the settings forms; refills the secret fields when the save cleared any. */
+async function saveSettingsForm(
+  partial: Partial<ExtensionSettings>,
+  keepSecrets: boolean
+): Promise<{ settings: ExtensionSettings; clearedSecrets: string[] }> {
+  const res = await sendMessage<{ settings: ExtensionSettings; clearedSecrets?: string[] }>({
+    type: 'SETTINGS_SAVE',
+    settings: partial,
+    ...secretSaveFlags(keepSecrets),
+  });
+  settings = res.settings;
+  const clearedSecrets = Array.isArray(res.clearedSecrets) ? res.clearedSecrets : [];
+  if (clearedSecrets.length > 0) refillSecretFields();
+  return { settings: res.settings, clearedSecrets };
+}
+
+/** Put the stored secrets (some now cleared) back into the form fields. */
+function refillSecretFields() {
+  const set = (id: string, value: string | undefined) => {
+    const el = document.getElementById(id) as HTMLInputElement | null;
+    if (el) el.value = value ?? '';
+  };
+  set('set-rag-key', settings.ragApiKey);
+  set('set-rag-cf-id', settings.ragCfAccessClientId);
+  set('set-rag-cf-secret', settings.ragCfAccessClientSecret);
+  set('set-gh-token', settings.githubToken);
+  const provider = (document.getElementById('set-api-provider') as HTMLSelectElement | null)?.value as
+    | AiProviderId
+    | undefined;
+  if (provider) {
+    delete keyDrafts[provider];
+    set('set-api-key', settings.providerKeys?.[provider] ?? (settings.apiProvider === provider ? settings.apiKey : ''));
+  }
+}
+
 function collectSettingsFromForm(): Partial<ExtensionSettings> {
   const categoryRules = { ...settings.categoryRules };
   document.querySelectorAll('#category-rules-grid select').forEach((el) => {
@@ -4927,14 +5013,11 @@ function bindEvents() {
       }
       statusEl?.classList.add('hidden');
     }
-    const res = await sendMessage<{ settings: ExtensionSettings }>({
-      type: 'SETTINGS_SAVE',
-      settings: partial,
-    });
-    settings = res.settings;
+    const keepSecrets = await askKeepSecretsForNewServer(partial);
+    const saved = await saveSettingsForm(partial, keepSecrets);
     renderSettingsTab();
     void refreshPermissionBanner();
-    showBanner('Cloudflare Sync & RAG settings saved!', 'success');
+    showBanner(settingsSavedMessage('Cloudflare Sync & RAG settings saved!', saved.clearedSecrets), 'success');
   });
 
   const runCloudPush = async (btn: HTMLButtonElement) => {
@@ -5343,16 +5426,13 @@ function bindEvents() {
         return;
       }
     }
-    const res = await sendMessage<{ settings: ExtensionSettings }>({
-      type: 'SETTINGS_SAVE',
-      settings: partial,
-    });
-    settings = res.settings;
+    const keepSecrets = await askKeepSecretsForNewServer(partial);
+    const saved = await saveSettingsForm(partial, keepSecrets);
     for (const k of Object.keys(keyDrafts)) delete keyDrafts[k as AiProviderId];
     renderEngineChip();
     if (settings.apiProvider === 'openrouter') void loadOpenRouterStatus(true);
     void refreshPermissionBanner();
-    showBanner('Settings saved!', 'success');
+    showBanner(settingsSavedMessage('Settings saved!', saved.clearedSecrets), 'success');
   });
 
   // S-7: exports leave secrets out unless the user explicitly asks for them.
@@ -5442,10 +5522,7 @@ function bindEvents() {
         saved.applied?.length ?? Object.keys(settingsImportPatch(settings, imported, { applySecrets })).length;
       const secretNote =
         preview.secretKeys.length === 0 ? '' : applySecrets ? ' including secrets' : ', secrets not applied';
-      const clearedNote = saved.clearedSecrets?.length
-        ? ` Cleared ${saved.clearedSecrets.length} stored secret(s) for a changed server.`
-        : '';
-      showBanner(`Imported ${appliedCount} setting(s)${secretNote}.${clearedNote}`, 'success');
+      showBanner(settingsSavedMessage(`Imported ${appliedCount} setting(s)${secretNote}.`, saved.clearedSecrets), 'success');
     } catch (err) {
       showErrorBanner(err, 'Settings JSON import failed');
     } finally {
@@ -5561,12 +5638,9 @@ function bindEvents() {
 
   document.getElementById('save-gh-settings-btn')?.addEventListener('click', async () => {
     const partial = collectSettingsFromForm();
-    const res = await sendMessage<{ settings: ExtensionSettings }>({
-      type: 'SETTINGS_SAVE',
-      settings: partial,
-    });
-    settings = res.settings;
-    showBanner('GitHub Sync settings saved!', 'success');
+    const keepSecrets = await askKeepSecretsForNewServer(partial);
+    const saved = await saveSettingsForm(partial, keepSecrets);
+    showBanner(settingsSavedMessage('GitHub Sync settings saved!', saved.clearedSecrets), 'success');
   });
 
   document.getElementById('toggle-gh-token-btn')?.addEventListener('click', (e) => {
@@ -5579,7 +5653,13 @@ function bindEvents() {
   });
 
   document.getElementById('test-gh-btn')?.addEventListener('click', async () => {
-    const candidate = { ...settings, ...collectSettingsFromForm() };
+    const partial = collectSettingsFromForm();
+    // Ask before the test: a token the viewer clears is not tried against the new repository.
+    const keepSecrets = await askKeepSecretsForNewServer(partial);
+    const candidate = {
+      ...settings,
+      ...applyOriginSecretPolicy(settings, partial, secretSaveFlags(keepSecrets)).patch,
+    };
     showBanner('Testing GitHub repository access...', 'info');
     try {
       const res = await sendMessage<{
@@ -5588,14 +5668,13 @@ function bindEvents() {
         type: 'GITHUB_TEST_CONNECTION',
         settings: candidate,
       });
-      const savedRes = await sendMessage<{ settings: ExtensionSettings }>({
-        type: 'SETTINGS_SAVE',
-        settings: collectSettingsFromForm(),
-      });
-      settings = savedRes.settings;
+      const saved = await saveSettingsForm(partial, keepSecrets);
       const access = res.info.canPush ? 'Read & Write' : 'Read-only';
       showBanner(
-        `Connected & saved! ${res.info.fullName} (${res.info.isPrivate ? 'Private' : 'Public'}, ${access})`,
+        settingsSavedMessage(
+          `Connected & saved! ${res.info.fullName} (${res.info.isPrivate ? 'Private' : 'Public'}, ${access})`,
+          saved.clearedSecrets
+        ),
         'success'
       );
     } catch (err) {

@@ -228,3 +228,19 @@ export function menuTriggerKeyAction(key: string): 'first' | 'last' | null {
 export function isOutsideClick(path: readonly unknown[], menu: unknown, trigger: unknown): boolean {
   return !path.includes(menu) && !path.includes(trigger);
 }
+
+// ---------------------------------------------------------------- toasts
+
+/** The auto-skip toast ("Skipped … Undo"). scripts/e2e-offline.mjs looks for this id. */
+export const SKIP_TOAST_ID = 'chaptermind-skip-toast';
+/** Class shared by every Skip? suggestion toast. */
+export const SUGGEST_TOAST_CLASS = 'chaptermind-suggest-toast';
+export type SuggestToastKind = 'segment' | 'plan';
+
+/**
+ * Each suggestion kind has its own toast element in the shared #chaptermind-toast-stack, so a plan
+ * suggestion never overwrites a segment suggestion (or the reverse) and both stay visible.
+ */
+export function suggestToastId(kind: SuggestToastKind): string {
+  return `${SUGGEST_TOAST_CLASS}-${kind}`;
+}
