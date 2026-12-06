@@ -70,8 +70,10 @@
               <span class="meta-sep">·</span>
               <span id="video-duration" class="mono">0:00</span>
               <span id="video-transcript-badge" class="meta-pill">...</span>
+              <span id="video-trust-badge" class="meta-pill hidden">✓ Verified</span>
               <span id="video-sb-badge" class="meta-pill meta-green hidden">SB</span>
             </div>
+            <div id="transcript-mismatch-alert" class="trust-mismatch-alert hidden"></div>
 
             <div class="scrubber-row">
               <span id="timeline-current" class="mono time-label">0:00</span>
@@ -89,6 +91,32 @@
               <button id="toggle-manual-paste-btn" class="btn btn-ghost btn-sm" title="Paste JSON reply">Paste</button>
             </div>
             <div id="analyze-engine-hint" class="engine-hint"></div>
+
+            <!-- Hero Cut & Novelty Prompt Box -->
+            <div id="hero-cut-box" class="hero-cut-box">
+              <textarea
+                id="cut-goal-input"
+                class="hero-cut-input"
+                rows="2"
+                placeholder="What should we prioritize? e.g. “Show the Odoo debugging and live demos. I know the setup.”"
+              ></textarea>
+              <div class="hero-cut-actions">
+                <div class="hero-cut-budget">
+                  <span class="muted-small">In:</span>
+                  <button type="button" class="pace-opt-btn" data-cut-min="8">8m</button>
+                  <button type="button" class="pace-opt-btn active" data-cut-min="12">12m</button>
+                  <button type="button" class="pace-opt-btn" data-cut-min="18">18m</button>
+                  <input id="cut-budget-input" class="cut-min-input mono" type="number" min="2" max="120" value="12" title="Custom time budget in minutes" />
+                </div>
+                <div class="hero-cut-btns">
+                  <button id="plan-cut-btn" type="button" class="btn btn-primary btn-xs">✂ Plan Cut</button>
+                  <button id="whats-new-btn" type="button" class="btn btn-xs" title="Compare this video against your kept Library clips">🆕 New?</button>
+                  <button id="undo-last-skip-btn" type="button" class="btn btn-xs hidden" title="Undo last automatic skip (Alt+Z)">↩ Undo</button>
+                </div>
+              </div>
+              <div id="watch-plan-preview" class="watch-plan-preview hidden"></div>
+              <div id="novelty-report-box" class="novelty-report-box hidden"></div>
+            </div>
 
             <!-- Smart Pace / 4 Adaptive Modes / Custom Speed Bar -->
             <div id="pace-bar" class="pace-bar">

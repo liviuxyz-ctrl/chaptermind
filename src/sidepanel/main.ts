@@ -53,6 +53,8 @@ import {
   estimateSpeakerPace,
   normalizePlaybackRate,
 } from '../shared/pace';
+import { recalculateWatchPlanTotals, type WatchPlan } from '../shared/watch-plan';
+import type { NoveltyReport } from '../shared/novelty';
 import {
   exportNonSensitiveSettings,
   exportSensitiveSettings,
@@ -163,6 +165,9 @@ let addingCategoryInline = false;
 let kbBulkMode = false;
 const selectedKbIds = new Set<string>();
 let lastVisibleKbIds: string[] = [];
+let draftWatchPlan: WatchPlan | null = null;
+let currentNoveltyReport: NoveltyReport | null = null;
+const protectedSegmentIds = new Set<string>();
 
 const CATEGORY_ICON_CHOICES = ['📁', '🤖', '⚡', '💼', '📚', '🌿', '🔥', '🧪'];
 const CATEGORY_COLOR_CHOICES = ['#10b981', '#38bdf8', '#a78bfa', '#f59e0b', '#f43f5e', '#ec4899'];
@@ -471,6 +476,397 @@ function renderPaceBar() {
   }
 }
 
+function escapeHtmlBasic(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function openWideSideBySideDiff(report: NoveltyReport, videoTitle: string) {
+  const rowsHtml = report.items
+    .map((item) => {
+      const kindLbl =
+        item.kind === 'contradiction'
+          ? '⚡ Contradicts KB'
+          : item.kind === 'new_demo'
+            ? '🔥 New Demo'
+            : item.kind === 'new_benchmark'
+              ? '📊 New Benchmark'
+              : item.kind === 'already_covered'
+                ? '♻ Already Covered'
+                : '✨ New Insight';
+      const kbSide = item.kbTitle
+        ? `<div class="col-title">${escapeHtmlBasic(item.kbTitle)}${item.kbTimestampSec !== undefined ? ` <span class="ts">@ ${formatTimestamp(item.kbTimestampSec)}</span>` : ''}</div><p>${escapeHtmlBasic(item.kbQuote || 'Covered in kept Library entry.')}</p>`
+        : `<div class="col-title muted">Your Library (${report.comparedCount} kept videos)</div><p class="muted">No prior kept clip covers this section.</p>`;
+      return `
+        <div class="diff-card kind-${item.kind}">
+          <div class="diff-head">
+            <span class="badge">${kindLbl}</span>
+            <strong>${escapeHtmlBasic(item.title)}</strong>
+            <span class="verdict">${escapeHtmlBasic(item.verdict)}</span>
+          </div>
+          <div class="split">
+            <div class="col col-this">
+              <div class="col-title">This Video <span class="ts">${formatTimestamp(item.timestampSec)}–${formatTimestamp(item.endSec)}</span></div>
+              <p>${escapeHtmlBasic(item.thisQuote || item.title)}</p>
+            </div>
+            <div class="col col-kb">${kbSide}</div>
+          </div>
+        </div>`;
+    })
+    .join('\n');
+
+  const html = `<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><title>Side-by-Side Diff — ${escapeHtmlBasic(videoTitle)}</title>
+<style>
+  body{margin:0;padding:24px;background:#0b0d12;color:#e5e7eb;font-family:system-ui,-apple-system,sans-serif;line-height:1.45}
+  .wrap{max-width:1080px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+  h1{font-size:18px;margin:0} .sub{font-size:13px;color:#9ca3af;margin:4px 0 0}
+  .diff-card{background:#131720;border:1px solid #262c3a;border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:10px}
+  .kind-contradiction{border-color:rgba(244,63,94,.5)} .kind-new_demo,.kind-new_benchmark{border-color:rgba(16,185,129,.45)}
+  .diff-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px}
+  .badge{padding:2px 8px;border-radius:999px;background:#1f2937;font-weight:600;font-size:11.5px}
+  .verdict{margin-left:auto;color:#9ca3af;font-size:12px}
+  .split{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .col{padding:12px;border-radius:9px;background:#0f131b;border:1px solid #1f2533}
+  .col-this{border-left:3px solid #10b981} .col-kb{border-left:3px solid #64748b}
+  .col-title{font-size:12px;font-weight:700;margin-bottom:6px;display:flex;justify-content:space-between;gap:8px}
+  .ts{font-family:ui-monospace,monospace;color:#7dd3fc} .muted{color:#9ca3af}
+  p{margin:0;font-size:13px}
+</style></head><body><div class="wrap">
+  <div><h1>Side-by-Side Novelty Diff · ${escapeHtmlBasic(videoTitle)}</h1>
+  <div class="sub">${report.noveltyScore}% New to You · Compared against ${report.comparedCount} kept Library videos</div></div>
+  ${rowsHtml || '<p class="muted">No items to compare.</p>'}
+</div></body></html>`;
+
+  const blob = new Blob([html], { type: 'text/html' });
+  const url = URL.createObjectURL(blob);
+  void chrome.tabs.create({ url });
+}
+
+function renderWatchPlanPreview() {
+  const box = document.getElementById('watch-plan-preview');
+  if (!box) return;
+  box.textContent = '';
+
+  if (!draftWatchPlan || !videoState?.meta || draftWatchPlan.videoId !== videoState.meta.videoId) {
+    box.classList.add('hidden');
+    return;
+  }
+  box.classList.remove('hidden');
+
+  const isApplied = Boolean(
+    videoState.activeWatchPlan && videoState.activeWatchPlan.videoId === draftWatchPlan.videoId
+  );
+
+  const head = document.createElement('div');
+  head.className = 'cut-preview-head';
+
+  const summary = document.createElement('span');
+  summary.className = 'muted-small';
+  const watchMin = formatTimestamp(draftWatchPlan.estimatedWatchSec);
+  const budMin = formatTimestamp(draftWatchPlan.budgetSec);
+  const savedMin = Math.round(draftWatchPlan.savedSec / 60);
+  summary.textContent = `✂ ${watchMin} / ${budMin} budget · saves ~${savedMin}m${draftWatchPlan.protectedExceedsBudget ? ' (📌 protected > budget)' : ''}`;
+
+  const headBtns = document.createElement('div');
+  headBtns.className = 'hero-cut-btns';
+
+  const applyBtn = document.createElement('button');
+  applyBtn.type = 'button';
+  applyBtn.className = `btn btn-xs ${isApplied ? 'btn-danger' : 'btn-primary'}`;
+  applyBtn.textContent = isApplied ? '⏹ Stop Cut' : '▶ Apply Cut';
+  applyBtn.addEventListener('click', async () => {
+    const tabId = await resolveTargetYouTubeTabId();
+    if (!tabId) return;
+    const nextPlan = isApplied ? null : draftWatchPlan;
+    await sendTabMessage(tabId, { type: 'SET_WATCH_PLAN', plan: nextPlan });
+    if (videoState) videoState.activeWatchPlan = nextPlan;
+    renderWatchingTab();
+    showBanner(
+      nextPlan
+        ? `Cut active (${formatTimestamp(nextPlan.estimatedWatchSec)}) — Alt+Z reverses any skip!`
+        : 'Stopped Watch Cut and restored 1.0x speed.',
+      'success'
+    );
+  });
+
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'btn btn-ghost btn-xs';
+  closeBtn.textContent = '✕';
+  closeBtn.title = 'Close preview';
+  closeBtn.addEventListener('click', async () => {
+    if (isApplied) {
+      const tabId = await resolveTargetYouTubeTabId();
+      if (tabId) await sendTabMessage(tabId, { type: 'SET_WATCH_PLAN', plan: null });
+      if (videoState) videoState.activeWatchPlan = null;
+    }
+    draftWatchPlan = null;
+    renderWatchingTab();
+  });
+
+  headBtns.append(applyBtn, closeBtn);
+  head.append(summary, headBtns);
+  box.appendChild(head);
+
+  for (const seg of draftWatchPlan.segments) {
+    const card = document.createElement('div');
+    card.className = `cut-seg-card is-${seg.action}`;
+
+    const top = document.createElement('div');
+    top.className = 'item-top';
+
+    const left = document.createElement('div');
+    left.className = 'item-left';
+    const ts = document.createElement('span');
+    ts.className = 'ts-badge';
+    ts.textContent = `${formatTimestamp(seg.startSec)}–${formatTimestamp(seg.endSec)}`;
+    const title = document.createElement('span');
+    title.className = 'item-title';
+    title.textContent = `${seg.protected ? '📌 ' : ''}${seg.title}`;
+    left.append(ts, title);
+    left.style.cursor = 'pointer';
+    left.addEventListener('click', () => void seekVideo(seg.startSec));
+
+    const actions = document.createElement('div');
+    actions.className = 'hero-cut-btns';
+
+    const cycleBtn = document.createElement('button');
+    cycleBtn.type = 'button';
+    cycleBtn.className = 'btn btn-xs';
+    cycleBtn.textContent =
+      seg.action === 'keep'
+        ? `Keep ${seg.keepRate}x`
+        : seg.action === 'fast'
+          ? `Fast ${seg.fastRate}x`
+          : 'Skip';
+    cycleBtn.title = seg.protected
+      ? 'Protected must-watch span (unpin to skip)'
+      : 'Click to cycle Keep → Fast → Skip';
+    cycleBtn.addEventListener('click', () => {
+      if (seg.protected) return;
+      if (seg.action === 'keep') {
+        seg.action = 'fast';
+        seg.playbackRate = seg.fastRate;
+      } else if (seg.action === 'fast') {
+        seg.action = 'skip';
+        seg.playbackRate = 0;
+      } else {
+        seg.action = 'keep';
+        seg.playbackRate = seg.keepRate;
+      }
+      if (draftWatchPlan) {
+        draftWatchPlan = recalculateWatchPlanTotals(draftWatchPlan);
+      }
+      renderWatchingTab();
+    });
+
+    const pinBtn = document.createElement('button');
+    pinBtn.type = 'button';
+    pinBtn.className = 'btn btn-ghost btn-xs';
+    pinBtn.textContent = seg.protected ? '📌' : 'Pin';
+    pinBtn.title = seg.protected ? 'Unpin protected span' : 'Protect must-watch span (never skipped)';
+    pinBtn.addEventListener('click', () => {
+      seg.protected = !seg.protected;
+      if (seg.protected) {
+        protectedSegmentIds.add(seg.id);
+        if (seg.action === 'skip') {
+          seg.action = 'keep';
+          seg.playbackRate = seg.keepRate;
+        }
+      } else {
+        protectedSegmentIds.delete(seg.id);
+      }
+      if (draftWatchPlan) {
+        draftWatchPlan = recalculateWatchPlanTotals(draftWatchPlan);
+      }
+      renderWatchingTab();
+    });
+
+    actions.append(cycleBtn, pinBtn);
+    top.append(left, actions);
+    card.appendChild(top);
+
+    if (seg.reason) {
+      const sub = document.createElement('div');
+      sub.className = 'item-sub';
+      sub.textContent = `${seg.relevanceScore}% · ${seg.reason}`;
+      card.appendChild(sub);
+    }
+    box.appendChild(card);
+  }
+}
+
+function renderNoveltyReport() {
+  const box = document.getElementById('novelty-report-box');
+  if (!box) return;
+  box.textContent = '';
+
+  if (!currentNoveltyReport || !videoState?.meta || currentNoveltyReport.videoId !== videoState.meta.videoId) {
+    box.classList.add('hidden');
+    return;
+  }
+  box.classList.remove('hidden');
+
+  const report = currentNoveltyReport;
+  const meta = videoState.meta;
+
+  const head = document.createElement('div');
+  head.className = 'cut-preview-head';
+
+  const summary = document.createElement('span');
+  summary.className = 'muted-small';
+  summary.textContent = `🆕 ${report.noveltyScore}% New to You (vs ${report.comparedCount} kept videos)`;
+
+  const headBtns = document.createElement('div');
+  headBtns.className = 'hero-cut-btns';
+
+  const repeats = report.items.filter((i) => i.kind === 'already_covered');
+  if (repeats.length > 0) {
+    const skipRepBtn = document.createElement('button');
+    skipRepBtn.type = 'button';
+    skipRepBtn.className = 'btn btn-xs';
+    skipRepBtn.textContent = `⏭ Suggest Skip (${repeats.length})`;
+    skipRepBtn.title = 'Add already-covered sections as Maybe-Skip suggestions on the player';
+    skipRepBtn.addEventListener('click', async () => {
+      const tabId = await resolveTargetYouTubeTabId();
+      if (!tabId || !videoState) return;
+      const repeatSegs: SponsorSegment[] = repeats.map((r, idx) => ({
+        uuid: `nov-rep-${idx}-${r.timestampSec}`,
+        category: 'filler',
+        actionType: 'skip',
+        startTime: r.timestampSec,
+        endTime: r.endSec,
+        source: 'ai',
+        description: `Already covered in "${r.kbTitle || 'Library'}"`,
+      }));
+      const merged = [...(videoState.aiSponsors ?? []), ...repeatSegs];
+      videoState.aiSponsors = merged;
+      await sendTabMessage(tabId, {
+        type: 'APPLY_AI_SPONSORS',
+        videoId: meta.videoId,
+        segments: merged,
+      });
+      renderWatchingTab();
+      showBanner(`Marked ${repeats.length} repeat section(s) as Maybe-Skip suggestions!`, 'success');
+    });
+    headBtns.appendChild(skipRepBtn);
+  }
+
+  const popBtn = document.createElement('button');
+  popBtn.type = 'button';
+  popBtn.className = 'btn btn-xs';
+  popBtn.textContent = '⤢ Side-by-Side';
+  popBtn.title = 'Open full-width Side-by-Side Diff in a new tab';
+  popBtn.addEventListener('click', () => openWideSideBySideDiff(report, meta.title));
+
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'btn btn-ghost btn-xs';
+  closeBtn.textContent = '✕';
+  closeBtn.addEventListener('click', () => {
+    currentNoveltyReport = null;
+    renderNoveltyReport();
+  });
+
+  headBtns.append(popBtn, closeBtn);
+  head.append(summary, headBtns);
+  box.appendChild(head);
+
+  for (const item of report.items) {
+    const card = document.createElement('div');
+    card.className = `novelty-card ${
+      item.kind === 'contradiction'
+        ? 'is-contradiction'
+        : item.kind === 'new_demo' || item.kind === 'new_benchmark'
+          ? 'is-new'
+          : ''
+    }`;
+
+    const top = document.createElement('div');
+    top.className = 'item-top';
+
+    const left = document.createElement('div');
+    left.className = 'item-left';
+    const ts = document.createElement('span');
+    ts.className = 'ts-badge';
+    ts.textContent = formatTimestamp(item.timestampSec);
+    const ico =
+      item.kind === 'contradiction'
+        ? '⚡'
+        : item.kind === 'new_demo'
+          ? '🔥'
+          : item.kind === 'new_benchmark'
+            ? '📊'
+            : item.kind === 'already_covered'
+              ? '♻'
+              : '✨';
+    const title = document.createElement('span');
+    title.className = 'item-title';
+    title.textContent = `${ico} ${item.title}`;
+    left.append(ts, title);
+    left.style.cursor = 'pointer';
+    left.addEventListener('click', () => void seekVideo(item.timestampSec));
+
+    const acts = document.createElement('div');
+    acts.className = 'hero-cut-btns';
+
+    const hlBtn = document.createElement('button');
+    hlBtn.type = 'button';
+    hlBtn.className = 'btn btn-xs';
+    hlBtn.textContent = '☆ Clip';
+    hlBtn.title = 'Save this clip highlight to your Library';
+    hlBtn.addEventListener('click', async () => {
+      await sendMessage({
+        type: 'SAVE_CLIP_HIGHLIGHT',
+        meta,
+        timestampSec: item.timestampSec,
+        text: `${item.title}: ${item.thisQuote || item.verdict}`,
+      });
+      hlBtn.textContent = '★ Saved';
+      hlBtn.disabled = true;
+      await loadKb();
+      showBanner(`Saved clip highlight @ ${formatTimestamp(item.timestampSec)} to Library!`, 'success');
+    });
+
+    acts.appendChild(hlBtn);
+    top.append(left, acts);
+    card.appendChild(top);
+
+    // Stacked vertical diff (readable inside 380px Side Panel!)
+    const stack = document.createElement('div');
+    stack.className = 'novelty-diff-stack';
+
+    const rowThis = document.createElement('div');
+    rowThis.className = 'novelty-diff-row';
+    rowThis.textContent = `This video (${formatTimestamp(item.timestampSec)}): ${item.thisQuote || item.verdict}`;
+    stack.appendChild(rowThis);
+
+    if (item.kbTitle || item.kbQuote) {
+      const rowKb = document.createElement('div');
+      rowKb.className = 'novelty-diff-row is-kb';
+      const kbLabel = item.kbTitle
+        ? `${item.kbTitle}${item.kbTimestampSec !== undefined ? ` @ ${formatTimestamp(item.kbTimestampSec)}` : ''}`
+        : 'Your Library';
+      rowKb.textContent = `${kbLabel}: ${item.kbQuote || item.verdict}`;
+      if (item.kbVideoId) {
+        rowKb.style.cursor = 'pointer';
+        rowKb.title = 'Open kept video at this timestamp';
+        rowKb.addEventListener('click', () => {
+          void openOrSeekVideo(item.kbVideoId!, item.kbTimestampSec ?? 0);
+        });
+      }
+      stack.appendChild(rowKb);
+    }
+
+    card.appendChild(stack);
+    box.appendChild(card);
+  }
+}
+
 async function seekVideo(seconds: number) {
   const tabId = await resolveTargetYouTubeTabId();
   if (!tabId) {
@@ -733,7 +1129,55 @@ function renderWatchingTab() {
   const kbSaved = document.getElementById('kb-saved-badge') as HTMLElement;
   kbSaved.classList.toggle('hidden', !videoState.kbEntry);
 
+  // Transcript trust / ownership badge
+  const trustBadge = document.getElementById('video-trust-badge');
+  const mismatchAlert = document.getElementById('transcript-mismatch-alert');
+  const tv = videoState.transcriptVerification;
+  if (trustBadge) {
+    trustBadge.classList.remove('is-verified', 'is-mismatch');
+    if (!tv) {
+      trustBadge.classList.add('hidden');
+    } else if (tv.ok) {
+      trustBadge.classList.remove('hidden');
+      trustBadge.classList.add('is-verified');
+      trustBadge.textContent = '✓ Verified';
+      trustBadge.title = `Transcript verified for this video (${Math.round(tv.overlapRatio * 100)}% lexical match)`;
+    } else {
+      trustBadge.classList.remove('hidden');
+      trustBadge.classList.add('is-mismatch');
+      trustBadge.textContent = '⚠ Mismatch';
+      trustBadge.title = tv.reason || 'Transcript may belong to a different video';
+    }
+  }
+  if (mismatchAlert) {
+    if (tv && !tv.ok) {
+      mismatchAlert.classList.remove('hidden');
+      mismatchAlert.textContent = `⚠ Transcript guard: ${tv.reason || 'Transcript mismatch detected'} Auto-cuts are paused — click ↻ to refresh captions.`;
+    } else {
+      mismatchAlert.classList.add('hidden');
+    }
+  }
+
+  const undoBtn = document.getElementById('undo-last-skip-btn');
+  if (undoBtn) {
+    undoBtn.classList.toggle('hidden', !videoState.lastSkipInfo);
+    if (videoState.lastSkipInfo) {
+      undoBtn.title = `Undo last skip (Alt+Z): ${videoState.lastSkipInfo.reason}`;
+    }
+  }
+
+  if (draftWatchPlan && draftWatchPlan.videoId !== meta.videoId) {
+    draftWatchPlan = videoState.activeWatchPlan ?? null;
+  } else if (!draftWatchPlan && videoState.activeWatchPlan?.videoId === meta.videoId) {
+    draftWatchPlan = videoState.activeWatchPlan;
+  }
+  if (currentNoveltyReport && currentNoveltyReport.videoId !== meta.videoId) {
+    currentNoveltyReport = null;
+  }
+
   renderPaceBar();
+  renderWatchPlanPreview();
+  renderNoveltyReport();
 
   const tldrWrap = document.getElementById('tldr-wrap');
   const tldrEl = document.getElementById('video-tldr') as HTMLElement;
@@ -770,6 +1214,18 @@ function renderWatchingTab() {
     block.style.width = `${width}%`;
     block.title = `${formatTimestamp(ch.startTime)} ${ch.title}`;
     timeline.appendChild(block);
+  }
+
+  if (draftWatchPlan && draftWatchPlan.videoId === meta.videoId) {
+    for (const seg of draftWatchPlan.segments) {
+      if (seg.action === 'skip') continue;
+      const bar = document.createElement('div');
+      bar.className = seg.action === 'keep' ? 'vt-cut-keep' : 'vt-cut-fast';
+      bar.style.left = `${(seg.startSec / duration) * 100}%`;
+      bar.style.width = `${Math.max(0.6, ((seg.endSec - seg.startSec) / duration) * 100)}%`;
+      bar.title = `${seg.action.toUpperCase()} (${seg.playbackRate}x): ${seg.title}`;
+      timeline.appendChild(bar);
+    }
   }
 
   const peaks = videoState.heatmapPeaks ?? [];
@@ -2775,6 +3231,94 @@ function bindEvents() {
     } finally {
       btn.disabled = false;
       btn.textContent = '✂ Deep Scan';
+    }
+  });
+
+  // Hero Cut & Novelty Prompt Box controls
+  document.querySelectorAll<HTMLButtonElement>('[data-cut-min]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const mins = Number(btn.dataset.cutMin) || 12;
+      const input = document.getElementById('cut-budget-input') as HTMLInputElement | null;
+      if (input) input.value = String(mins);
+      document.querySelectorAll<HTMLButtonElement>('[data-cut-min]').forEach((b) => {
+        b.classList.toggle('active', b === btn);
+      });
+    });
+  });
+
+  document.getElementById('plan-cut-btn')?.addEventListener('click', async (e) => {
+    if (!videoState?.meta) return;
+    if (videoState.transcriptVerification && !videoState.transcriptVerification.ok) {
+      showBanner('Transcript verification failed — click ↻ to refresh captions before cutting.', 'error');
+      return;
+    }
+    const btn = e.currentTarget as HTMLButtonElement;
+    const goalPrompt =
+      (document.getElementById('cut-goal-input') as HTMLTextAreaElement | null)?.value.trim() ||
+      'Focus on live demos, core insights, and skip basic intro/setup.';
+    const budgetMinutes = Math.max(
+      2,
+      Math.min(120, Number((document.getElementById('cut-budget-input') as HTMLInputElement | null)?.value) || 12)
+    );
+    btn.disabled = true;
+    btn.textContent = 'Planning…';
+    try {
+      const res = await sendMessage<{ plan: WatchPlan; usedAi: boolean }>({
+        type: 'PLAN_WATCH_CUT',
+        meta: videoState.meta,
+        chapters: getMergedChapters(),
+        transcript: videoState.transcript,
+        sponsorSegments: [...videoState.sponsorSegments, ...videoState.aiSponsors],
+        goalPrompt,
+        budgetMinutes,
+        protectedIds: [...protectedSegmentIds],
+      });
+      draftWatchPlan = res.plan;
+      renderWatchingTab();
+      showBanner(
+        `Planned ${formatTimestamp(res.plan.estimatedWatchSec)} cut (saves ${Math.round(res.plan.savedSec / 60)}m, ${res.usedAi ? 'AI-ranked' : 'local-ranked'}) — review below and click ▶ Apply Cut!`,
+        'success'
+      );
+    } catch (err) {
+      showBanner(err instanceof Error ? err.message : 'Failed to plan watch cut', 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '✂ Plan Cut';
+    }
+  });
+
+  document.getElementById('whats-new-btn')?.addEventListener('click', async (e) => {
+    if (!videoState?.meta) return;
+    const btn = e.currentTarget as HTMLButtonElement;
+    btn.disabled = true;
+    btn.textContent = 'Comparing…';
+    try {
+      const res = await sendMessage<{ report: NoveltyReport; usedAi: boolean }>({
+        type: 'CHECK_VIDEO_NOVELTY',
+        meta: videoState.meta,
+        chapters: getMergedChapters(),
+        transcript: videoState.transcript,
+      });
+      currentNoveltyReport = res.report;
+      renderNoveltyReport();
+      showBanner(
+        `${res.report.noveltyScore}% New to You (compared against ${res.report.comparedCount} kept Library videos).`,
+        'success'
+      );
+    } catch (err) {
+      showBanner(err instanceof Error ? err.message : 'Novelty comparison failed', 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '🆕 New?';
+    }
+  });
+
+  document.getElementById('undo-last-skip-btn')?.addEventListener('click', async () => {
+    const tabId = await resolveTargetYouTubeTabId();
+    if (!tabId) return;
+    const res = await sendTabMessage<{ ok?: boolean }>(tabId, { type: 'UNDO_LAST_SKIP' });
+    if (res?.ok) {
+      showBanner('Undid last skip and restored playback position.', 'info');
     }
   });
 

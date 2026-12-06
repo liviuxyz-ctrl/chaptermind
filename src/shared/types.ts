@@ -323,6 +323,14 @@ export interface ActiveVideoState {
   transcript: TranscriptCue[];
   transcriptStatus: 'idle' | 'loading' | 'ready' | 'unavailable' | 'error';
   transcriptError?: string;
+  transcriptVerification?: {
+    ok: boolean;
+    confidence: 'verified' | 'low' | 'mismatch';
+    reason?: string;
+    overlapRatio: number;
+  };
+  activeWatchPlan?: import('./watch-plan').WatchPlan | null;
+  lastSkipInfo?: { fromSec: number; toSec: number; reason: string } | null;
   kbEntry: KnowledgeEntry | null;
 }
 
@@ -357,6 +365,30 @@ export type RuntimeMessage =
       meta: VideoMetadata;
       transcript: TranscriptCue[];
       sponsorSegments: SponsorSegment[];
+    }
+  | {
+      type: 'PLAN_WATCH_CUT';
+      meta: VideoMetadata;
+      chapters: Chapter[];
+      transcript: TranscriptCue[];
+      sponsorSegments: SponsorSegment[];
+      goalPrompt: string;
+      budgetMinutes: number;
+      protectedIds?: string[];
+    }
+  | { type: 'SET_WATCH_PLAN'; plan: import('./watch-plan').WatchPlan | null }
+  | { type: 'UNDO_LAST_SKIP' }
+  | {
+      type: 'CHECK_VIDEO_NOVELTY';
+      meta: VideoMetadata;
+      chapters: Chapter[];
+      transcript: TranscriptCue[];
+    }
+  | {
+      type: 'SAVE_CLIP_HIGHLIGHT';
+      meta: VideoMetadata;
+      timestampSec: number;
+      text: string;
     }
   | { type: 'APPLY_AI_SPONSORS'; videoId: string; segments: SponsorSegment[] }
   | {

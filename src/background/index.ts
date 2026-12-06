@@ -15,7 +15,25 @@ import {
   fetchSponsorBlockSegments,
   stripSponsorSegmentsFromTranscript,
 } from '../shared/sponsorblock';
-import { formatTranscriptForPrompt, parseJson3Transcript, parseXmlTranscript } from '../shared/transcript';
+import {
+  formatTranscriptForPrompt,
+  parseJson3Transcript,
+  parseXmlTranscript,
+  verifyTranscriptBelongsToVideo,
+} from '../shared/transcript';
+import {
+  buildCandidateSegments,
+  buildWatchPlanRankingPrompt,
+  enforceTimeBudget,
+  parseWatchPlanRankings,
+  rankSegmentsLocally,
+} from '../shared/watch-plan';
+import {
+  buildLocalNoveltyFallback,
+  buildNoveltyDiffPrompt,
+  findRelatedKeptEntries,
+  parseNoveltyDiffResponse,
+} from '../shared/novelty';
 import { extractYouTubeVideoId } from '../shared/youtube-url';
 import type { ActivityLogEntry, LogLevel, LogScope, QueueJob } from '../shared/types';
 import { appendActivityLog } from '../shared/logs';
@@ -1143,6 +1161,156 @@ async function handleMessage(
         }
       }
       return { ok: true, count: msg.entries.length };
+    }
+
+    case 'PLAN_WATCH_CUT': {
+      const settings = await loadSettings();
+      const verification = verifyTranscriptBelongsToVideo(msg.meta, msg.transcript);
+      if (!verification.ok && verification.confidence === 'mismatch') {
+        throw new Error(`Refused to build cut: ${verification.reason || 'Transcript does not match video.'}`);
+      }
+      const candidates = buildCandidateSegments(
+        msg.chapters,
+        msg.transcript,
+        msg.sponsorSegments,
+        msg.meta.durationSec,
+        new Set(msg.protectedIds ?? []),
+        settings.targetWpm ?? 185
+      );
+      if (candidates.length === 0) {
+        throw new Error('No chapters or transcript available to build a watch cut.');
+      }
+
+      let rankings = rankSegmentsLocally(candidates, msg.goalPrompt, msg.transcript);
+      let usedAi = false;
+      const hasApiKey = Boolean(settings.apiKey?.trim() || settings.providerKeys?.[settings.apiProvider]?.trim());
+      if (hasApiKey) {
+        try {
+          const prompt = buildWatchPlanRankingPrompt(
+            msg.meta.title,
+            msg.goalPrompt,
+            msg.budgetMinutes,
+            candidates,
+            msg.transcript
+          );
+          const { text: raw } = await runAi(settings, prompt, true, 'any');
+          const aiRanks = parseWatchPlanRankings(raw);
+          if (aiRanks.length > 0) {
+            rankings = aiRanks;
+            usedAi = true;
+          }
+        } catch (err) {
+          addActivityLog(
+            'ai',
+            'warn',
+            `Watch cut AI rank failed — using local ranker: ${err instanceof Error ? err.message : String(err)}`,
+            msg.meta.videoId
+          );
+        }
+      }
+
+      const plan = enforceTimeBudget(
+        msg.meta.videoId,
+        msg.goalPrompt,
+        Math.max(1, msg.budgetMinutes) * 60,
+        candidates,
+        rankings
+      );
+      addActivityLog(
+        'ai',
+        'success',
+        `Planned ${msg.budgetMinutes}m cut (${usedAi ? 'AI-ranked' : 'local-ranked'}): ${Math.round(plan.estimatedWatchSec / 60)}m watch, saves ${Math.round(plan.savedSec / 60)}m`,
+        msg.meta.videoId
+      );
+      return { ok: true, plan, usedAi };
+    }
+
+    case 'CHECK_VIDEO_NOVELTY': {
+      const settings = await loadSettings();
+      const allActive = getActiveEntries(await getAllEntries());
+      const related = findRelatedKeptEntries(msg.meta, msg.transcript, allActive, 5);
+      const hasApiKey = Boolean(settings.apiKey?.trim() || settings.providerKeys?.[settings.apiProvider]?.trim());
+
+      if (hasApiKey && related.length > 0) {
+        try {
+          const prompt = buildNoveltyDiffPrompt(msg.meta, msg.chapters, msg.transcript, related);
+          const { text: raw } = await runAi(settings, prompt, true, 'any');
+          const report = parseNoveltyDiffResponse(
+            raw,
+            msg.meta.videoId,
+            msg.meta.durationSec,
+            related,
+            allActive.length
+          );
+          addActivityLog(
+            'ai',
+            'success',
+            `Novelty check: ${report.noveltyScore}% new vs ${related.length} kept video(s)`,
+            msg.meta.videoId
+          );
+          return { ok: true, report, usedAi: true };
+        } catch (err) {
+          addActivityLog(
+            'ai',
+            'warn',
+            `Novelty AI diff failed — using local fallback: ${err instanceof Error ? err.message : String(err)}`,
+            msg.meta.videoId
+          );
+        }
+      }
+
+      const report = buildLocalNoveltyFallback(
+        msg.meta,
+        msg.chapters,
+        msg.transcript,
+        related,
+        allActive.length
+      );
+      return { ok: true, report, usedAi: false };
+    }
+
+    case 'SAVE_CLIP_HIGHLIGHT': {
+      const existing = await getEntry(msg.meta.videoId);
+      const now = Date.now();
+      const takeaway = {
+        text: msg.text.trim(),
+        timestampSec: Math.max(0, Math.round(msg.timestampSec)),
+      };
+      if (existing) {
+        const already = existing.keyTakeaways.some(
+          (t) => Math.abs(t.timestampSec - takeaway.timestampSec) <= 3 && t.text === takeaway.text
+        );
+        if (!already) {
+          await putEntry({
+            ...existing,
+            keyTakeaways: [...existing.keyTakeaways, takeaway],
+            updatedAt: now,
+          });
+        }
+      } else {
+        await putEntry({
+          videoId: msg.meta.videoId,
+          url: msg.meta.url,
+          title: msg.meta.title,
+          channelName: msg.meta.channelName,
+          channelUrl: msg.meta.channelUrl,
+          durationSec: msg.meta.durationSec,
+          savedAt: now,
+          updatedAt: now,
+          aiProviderUsed: 'clip-highlight',
+          tldr: takeaway.text,
+          chapters: [],
+          aiSponsors: [],
+          sponsorBlockCount: 0,
+          sponsorTimeStrippedSec: 0,
+          keyTakeaways: [takeaway],
+          entities: [],
+          tags: ['clip-highlight'],
+          cleanedTranscript: [],
+        });
+      }
+      addActivityLog('system', 'success', `Saved clip highlight @ ${Math.round(msg.timestampSec)}s`, msg.meta.videoId);
+      return { ok: true };
     }
 
     case 'DEEP_SKIP_SCAN': {

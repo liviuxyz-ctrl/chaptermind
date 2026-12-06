@@ -6,6 +6,7 @@ import {
   mergeTranscriptCues,
   parseJson3Transcript,
   parseXmlTranscript,
+  verifyTranscriptBelongsToVideo,
 } from '../src/shared/transcript';
 
 describe('Transcript parsing and formatting', () => {
@@ -88,5 +89,59 @@ describe('Transcript parsing and formatting', () => {
     expect(isTranscriptFingerprintFromOtherVideo(fpB, 'video-b', seen, fpA)).toBe(false);
     // Empty fingerprint is always rejected
     expect(isTranscriptFingerprintFromOtherVideo('', 'video-b', seen, fpA)).toBe(true);
+  });
+
+  it('catches the Yegge/Dex transcript mix-up via ownership, duration, and lexical checks', () => {
+    const yeggeMeta = {
+      videoId: 'yegge-vid',
+      title: 'Steve Yegge on AI Coding Agents and Gas Town',
+      channelName: 'Sourcegraph',
+      durationSec: 3600,
+    };
+    const dexMeta = {
+      videoId: 'dex-vid',
+      title: 'Dex Horthy on Context Engineering and 12-Factor Agents',
+      channelName: 'HumanLayer',
+      durationSec: 900,
+    };
+
+    const yeggeCues = Array.from({ length: 15 }, (_, i) => ({
+      startSec: i * 200, // extends to 2800s (> Dex's 900s duration!)
+      durationSec: 12,
+      text: `Steve Yegge explaining Gas Town orchestration and Sourcegraph coding agents part ${i}`,
+    }));
+    const dexCues = Array.from({ length: 12 }, (_, i) => ({
+      startSec: i * 60,
+      durationSec: 10,
+      text: `Dex Horthy from HumanLayer walking through context engineering and 12-factor agents step ${i}`,
+    }));
+
+    const seen = new Map<string, string>([
+      [computeTranscriptFingerprint(yeggeCues), yeggeMeta.videoId],
+    ]);
+
+    // 1. Yegge transcript on Yegge video -> verified!
+    expect(verifyTranscriptBelongsToVideo(yeggeMeta, yeggeCues, seen).ok).toBe(true);
+
+    // 2. Yegge transcript leaked onto Dex video -> rejected by fingerprint ownership!
+    const leakByFp = verifyTranscriptBelongsToVideo(dexMeta, yeggeCues, seen);
+    expect(leakByFp.ok).toBe(false);
+    expect(leakByFp.confidence).toBe('mismatch');
+
+    // 3. Even without prior fingerprint map, Yegge transcript on Dex video -> rejected by duration overflow!
+    const leakByDur = verifyTranscriptBelongsToVideo(dexMeta, yeggeCues);
+    expect(leakByDur.ok).toBe(false);
+    expect(leakByDur.reason).toContain('exceeding video duration');
+
+    // 4. Even if truncated to fit duration, unrelated Yegge cues on Dex video -> rejected by zero lexical overlap!
+    const shortYegge = yeggeCues.map((c, i) => ({ ...c, startSec: i * 30 }));
+    const leakByLex = verifyTranscriptBelongsToVideo(dexMeta, shortYegge);
+    expect(leakByLex.ok).toBe(false);
+    expect(leakByLex.confidence).toBe('low');
+
+    // 5. Real Dex transcript on Dex video -> verified!
+    const goodDex = verifyTranscriptBelongsToVideo(dexMeta, dexCues, seen);
+    expect(goodDex.ok).toBe(true);
+    expect(goodDex.confidence).toBe('verified');
   });
 });

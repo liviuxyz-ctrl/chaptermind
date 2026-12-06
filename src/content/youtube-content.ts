@@ -21,6 +21,8 @@ import {
   stepDynamicPlaybackRate,
 } from '../shared/pace';
 import { extractMostReplayedPeaksFromSvgPath } from '../shared/heatmap';
+import { verifyTranscriptBelongsToVideo } from '../shared/transcript';
+import type { WatchPlan } from '../shared/watch-plan';
 import { measureAudioRmsDb, syncCrispVoice } from './voice-enhancer';
 import {
   CATEGORY_COLORS,
@@ -59,6 +61,18 @@ const suggestedUuids = new Set<string>();
 const undoneUuids = new Set<string>();
 const skippedChapterIds = new Set<string>();
 const undoneChapterIds = new Set<string>();
+const skippedPlanSegmentIds = new Set<string>();
+const undonePlanSegmentIds = new Set<string>();
+interface SkipHistoryRecord {
+  fromSec: number;
+  toSec: number;
+  reason: string;
+  undoType: 'segment' | 'chapter' | 'plan';
+  undoId: string;
+}
+const skipHistory: SkipHistoryRecord[] = [];
+let activeWatchPlan: WatchPlan | null = null;
+let lastAppliedPlanSegId: string | null = null;
 let activeMutedUuid: string | null = null;
 let hudHost: HTMLElement | null = null;
 let hudShadow: ShadowRoot | null = null;
@@ -129,6 +143,41 @@ function getAllSkipSegments(): SponsorSegment[] {
   return [...state.sponsorSegments, ...state.aiSponsors].sort(
     (a, b) => a.startTime - b.startTime
   );
+}
+
+function recordReversibleSkip(rec: SkipHistoryRecord) {
+  skipHistory.push(rec);
+  if (skipHistory.length > 25) skipHistory.shift();
+  state.lastSkipInfo = { fromSec: rec.fromSec, toSec: rec.toSec, reason: rec.reason };
+}
+
+function undoLastSkip(): boolean {
+  const last = skipHistory.pop();
+  if (!last) return false;
+  if (last.undoType === 'segment') {
+    undoneUuids.add(last.undoId);
+    skippedOrHandledUuids.delete(last.undoId);
+  } else if (last.undoType === 'chapter') {
+    undoneChapterIds.add(last.undoId);
+    skippedChapterIds.delete(last.undoId);
+  } else if (last.undoType === 'plan') {
+    undonePlanSegmentIds.add(last.undoId);
+    skippedPlanSegmentIds.delete(last.undoId);
+  }
+  const prev = skipHistory[skipHistory.length - 1];
+  state.lastSkipInfo = prev ? { fromSec: prev.fromSec, toSec: prev.toSec, reason: prev.reason } : null;
+  seekTo(last.fromSec);
+  renderInPageStrip();
+  broadcastStateToPanel(true);
+  return true;
+}
+
+function updateTranscriptVerification() {
+  if (!state.meta || state.transcript.length === 0) {
+    state.transcriptVerification = undefined;
+    return;
+  }
+  state.transcriptVerification = verifyTranscriptBelongsToVideo(state.meta, state.transcript);
 }
 
 function setPlaybackRate(rate: number) {
@@ -634,6 +683,13 @@ function handlePlaybackTick() {
                 ? Math.max(seg.endTime, state.meta.durationSec - 0.5)
                 : seg.endTime;
             seekTo(targetTime);
+            recordReversibleSkip({
+              fromSec: t,
+              toSec: targetTime,
+              reason: `Skipped ${CATEGORY_LABELS[seg.category] || seg.category}`,
+              undoType: 'segment',
+              undoId: seg.uuid,
+            });
             showSkipToast(seg, 'skipped');
             break;
           }
@@ -668,7 +724,50 @@ function handlePlaybackTick() {
         skippedChapterIds.add(active.id);
         const jumpTarget = getNextNonSkippedTime(chapters, active);
         seekTo(jumpTarget);
+        recordReversibleSkip({
+          fromSec: video.currentTime,
+          toSec: jumpTarget,
+          reason: `Skipped "${active.title}"`,
+          undoType: 'chapter',
+          undoId: active.id,
+        });
         showChapterSkipToast(active, evalRes.reason || "Don't care");
+      }
+    }
+  }
+
+  // Active "Watch in X minutes" Cut Plan enforcement (deterministic playback controller)
+  if (
+    activeWatchPlan &&
+    activeWatchPlan.videoId === currentVideoId &&
+    state.transcriptVerification?.ok !== false
+  ) {
+    const t = video.currentTime;
+    const seg = activeWatchPlan.segments.find((s) => t >= s.startSec && t < s.endSec - 0.35);
+    if (seg) {
+      if (
+        seg.action === 'skip' &&
+        !seg.protected &&
+        !undonePlanSegmentIds.has(seg.id) &&
+        !skippedPlanSegmentIds.has(seg.id)
+      ) {
+        skippedPlanSegmentIds.add(seg.id);
+        const jumpTo = seg.endSec;
+        recordReversibleSkip({
+          fromSec: t,
+          toSec: jumpTo,
+          reason: `Watch Cut skipped "${seg.title}"`,
+          undoType: 'plan',
+          undoId: seg.id,
+        });
+        seekTo(jumpTo);
+        showChapterSkipToast(
+          { id: seg.id, title: seg.title, startTime: seg.startSec, endTime: seg.endSec, source: 'ai' },
+          seg.reason || 'Watch Cut'
+        );
+      } else if (seg.action !== 'skip' && seg.playbackRate > 0 && lastAppliedPlanSegId !== seg.id) {
+        lastAppliedPlanSegId = seg.id;
+        setPlaybackRate(seg.playbackRate);
       }
     }
   }
@@ -1272,6 +1371,18 @@ function renderInPageStrip() {
     void savePartialSettings({ crispVoiceEnabled: nextEnabled });
   });
 
+  if (skipHistory.length > 0) {
+    const undoSkipBtn = document.createElement('button');
+    undoSkipBtn.type = 'button';
+    undoSkipBtn.className = 'cm-btn cm-btn-on';
+    undoSkipBtn.textContent = '↩ Undo Skip';
+    undoSkipBtn.title = `Undo last skip (Alt+Z): ${skipHistory[skipHistory.length - 1]!.reason}`;
+    undoSkipBtn.addEventListener('click', () => {
+      undoLastSkip();
+    });
+    actions.appendChild(undoSkipBtn);
+  }
+
   actions.append(prevBtn, nextBtn, paceBtn, dynBtn, chPaceBtn, silBtn, crispBtn, autoSkipBtn, filtersBtn, panelBtn, collapseBtn);
   top.append(left, actions);
   bar.appendChild(top);
@@ -1460,6 +1571,14 @@ async function loadVideoContext(videoId: string, forceRefresh = false) {
   undoneUuids.clear();
   skippedChapterIds.clear();
   undoneChapterIds.clear();
+  skippedPlanSegmentIds.clear();
+  undonePlanSegmentIds.clear();
+  skipHistory.length = 0;
+  activeWatchPlan = null;
+  lastAppliedPlanSegId = null;
+  state.activeWatchPlan = null;
+  state.lastSkipInfo = null;
+  state.transcriptVerification = undefined;
   activeMutedUuid = null;
   ensureTheaterMode(0);
 
@@ -1565,6 +1684,7 @@ window.addEventListener('message', (event) => {
       state.meta = payload.meta;
       state.youtubeChapters = payload.youtubeChapters ?? [];
       state.heatmapPeaks = payload.heatmapPeaks ?? [];
+      updateTranscriptVerification();
       if (IS_HEADLESS_TAB) {
         maybeReportHeadlessCapture();
         return;
@@ -1584,6 +1704,7 @@ window.addEventListener('message', (event) => {
       state.transcriptStatus =
         state.transcript.length > 0 ? 'ready' : payload.error ? 'unavailable' : 'unavailable';
       state.transcriptError = payload.error;
+      updateTranscriptVerification();
       if (IS_HEADLESS_TAB) {
         maybeReportHeadlessCapture();
         return;
@@ -1631,6 +1752,27 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
       state.playbackRate = normalizePlaybackRate(video.playbackRate || 1);
     }
     sendResponse({ state });
+    return false;
+  }
+
+  if (msg.type === 'SET_WATCH_PLAN') {
+    activeWatchPlan = msg.plan;
+    state.activeWatchPlan = msg.plan;
+    skippedPlanSegmentIds.clear();
+    undonePlanSegmentIds.clear();
+    lastAppliedPlanSegId = null;
+    if (!msg.plan) {
+      setPlaybackRate(1.0);
+    }
+    renderInPageStrip();
+    broadcastStateToPanel(true);
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (msg.type === 'UNDO_LAST_SKIP') {
+    const undone = undoLastSkip();
+    sendResponse({ ok: undone });
     return false;
   }
 
@@ -1767,6 +1909,10 @@ document.addEventListener('keydown', (e) => {
     } else {
       const highlight = getAllSkipSegments().find((s) => s.category === 'poi_highlight');
       if (highlight) seekTo(highlight.startTime);
+    }
+  } else if (e.altKey && e.key.toLowerCase() === 'z') {
+    if (undoLastSkip()) {
+      e.preventDefault();
     }
   } else if (e.altKey && e.key.toLowerCase() === 'c') {
     e.preventDefault();

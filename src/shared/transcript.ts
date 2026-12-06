@@ -209,3 +209,100 @@ export function isTranscriptFingerprintFromOtherVideo(
   const owner = seenFingerprints.get(fingerprint);
   return Boolean(owner && owner !== targetVideoId);
 }
+
+export interface TranscriptVerificationResult {
+  ok: boolean;
+  confidence: 'verified' | 'low' | 'mismatch';
+  reason?: string;
+  overlapRatio: number;
+}
+
+const VERIFY_STOPWORDS = new Set([
+  'with', 'from', 'that', 'this', 'what', 'when', 'where', 'your', 'about', 'into',
+  'more', 'than', 'have', 'been', 'will', 'just', 'like', 'very', 'how', 'why',
+  'the', 'and', 'for', 'you', 'are', 'not', 'but', 'all', 'can', 'her', 'was',
+  'one', 'our', 'out', 'video', 'youtube', 'episode', 'part', 'full', 'live',
+]);
+
+function extractDistinctTokens(text: string): string[] {
+  return Array.from(
+    new Set(
+      text
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length >= 4 && !VERIFY_STOPWORDS.has(w))
+    )
+  );
+}
+
+/**
+ * Verifies that a transcript actually belongs to `meta` before trusting it for cuts,
+ * summaries, or Knowledge Base storage. Catches SPA DOM mix-ups (e.g. Yegge/Dex),
+ * duration overflows, and completely unrelated transcripts.
+ */
+export function verifyTranscriptBelongsToVideo(
+  meta: { videoId: string; title: string; channelName: string; durationSec: number },
+  cues: TranscriptCue[],
+  seenFingerprints?: ReadonlyMap<string, string>,
+  staleDomFingerprint?: string
+): TranscriptVerificationResult {
+  if (!cues || cues.length === 0) {
+    return { ok: false, confidence: 'mismatch', reason: 'Transcript is empty.', overlapRatio: 0 };
+  }
+
+  const fp = computeTranscriptFingerprint(cues);
+  if (seenFingerprints && isTranscriptFingerprintFromOtherVideo(fp, meta.videoId, seenFingerprints, staleDomFingerprint)) {
+    const owner = seenFingerprints.get(fp);
+    return {
+      ok: false,
+      confidence: 'mismatch',
+      reason: owner
+        ? `Transcript fingerprint belongs to a different video (${owner}), not ${meta.videoId}.`
+        : 'Transcript matches a stale DOM snapshot from a previous video.',
+      overlapRatio: 0,
+    };
+  }
+
+  const lastStart = cues[cues.length - 1]?.startSec ?? 0;
+  if (meta.durationSec > 30 && lastStart > meta.durationSec * 1.15 + 30) {
+    return {
+      ok: false,
+      confidence: 'mismatch',
+      reason: `Transcript extends to ${formatTimestamp(lastStart)}, exceeding video duration ${formatTimestamp(meta.durationSec)}.`,
+      overlapRatio: 0,
+    };
+  }
+
+  const metaTokens = extractDistinctTokens(`${meta.title} ${meta.channelName}`);
+  if (metaTokens.length === 0) {
+    return { ok: true, confidence: 'verified', overlapRatio: 1 };
+  }
+
+  const transcriptText = cues
+    .map((c) => c.text)
+    .join(' ')
+    .toLowerCase();
+  let matched = 0;
+  for (const tok of metaTokens) {
+    if (transcriptText.includes(tok)) matched += 1;
+  }
+  const overlapRatio = Number((matched / metaTokens.length).toFixed(2));
+
+  // If title+channel have >= 4 distinct terms and almost none (< 20%) appear anywhere in a long
+  // transcript (e.g. two AI talks sharing only "agents"), flag as low-confidence mismatch.
+  if (
+    cues.length >= 10 &&
+    ((metaTokens.length >= 4 && matched === 0) ||
+      (metaTokens.length >= 5 && overlapRatio < 0.2))
+  ) {
+    return {
+      ok: false,
+      confidence: 'low',
+      reason: `Transcript has very low overlap (${Math.round(overlapRatio * 100)}%) with video title/channel (${metaTokens.slice(0, 4).join(', ')}).`,
+      overlapRatio,
+    };
+  }
+
+  return { ok: true, confidence: 'verified', overlapRatio };
+}
