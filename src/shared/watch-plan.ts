@@ -1,8 +1,23 @@
 import type { Chapter, SponsorSegment, TranscriptCue } from './types';
 import { estimateSpeakerPace, normalizePlaybackRate } from './pace';
 import { formatTimestamp } from './chapters';
+import { isSpanProtected, type ProtectedSpan } from './protected-spans';
 
-export type CutAction = 'keep' | 'fast' | 'skip';
+/**
+ * v0.4 "viewer in control" plan model (spec Phase 2, review G-1 / K1-K3):
+ * - `focus`        plays at the focus speed (1.0x by default) — important, dense or pinned spans.
+ * - `normal`       plays at the viewer's own speed; the plan never changes it.
+ * - `suggest_skip` shows a "Skip?" suggestion; nothing is skipped unless the viewer clicks Skip.
+ * The model only ranks relevance (0..100 + reason); the code below enforces the time budget.
+ */
+export type CutAction = 'focus' | 'normal' | 'suggest_skip';
+
+/** Score at or above which a span is played at focus speed (spec line 71). */
+export const FOCUS_SCORE_THRESHOLD = 85;
+/** Below this score a span is always suggested for skipping (unless pinned). */
+export const SUGGEST_SKIP_SCORE_THRESHOLD = 30;
+/** Default focus speed; overridable through `settings.focusPlaybackRate` (no UI yet). */
+export const DEFAULT_FOCUS_RATE = 1.0;
 
 export interface WatchPlanSegment {
   id: string;
@@ -13,9 +28,6 @@ export interface WatchPlanSegment {
   reason: string;
   protected: boolean;
   action: CutAction;
-  playbackRate: number;
-  keepRate: number;
-  fastRate: number;
   wpm?: number;
 }
 
@@ -24,9 +36,15 @@ export interface WatchPlan {
   goalPrompt: string;
   budgetSec: number;
   originalDurationSec: number;
+  /** Viewer's speed when the plan was built; used for the budget and the stored totals. */
+  baseRate: number;
+  /** Speed used inside focus spans (never faster than the viewer's own speed at playback). */
+  focusRate: number;
+  /** Watch time at `baseRate` if every Skip? suggestion is accepted. */
   estimatedWatchSec: number;
   savedSec: number;
-  protectedExceedsBudget: boolean;
+  /** Focus spans alone (pinned + score >= 85) already exceed the target. */
+  focusExceedsBudget: boolean;
   segments: WatchPlanSegment[];
 }
 
@@ -36,19 +54,46 @@ export interface SegmentRankInput {
   reason?: string;
 }
 
+export interface WatchPlanSummary {
+  focusSec: number;
+  normalSec: number;
+  suggestSkipSec: number;
+  focusCount: number;
+  normalCount: number;
+  suggestSkipCount: number;
+  /** Watch time at the given base rate if every suggestion is accepted. */
+  estimatedWatchSec: number;
+  /** Watch time at the given base rate if no suggestion is accepted. */
+  fullWatchSec: number;
+}
+
+function safeRate(rate: unknown, fallback: number): number {
+  const n = Number(rate);
+  return Number.isFinite(n) && n > 0 ? normalizePlaybackRate(n) : fallback;
+}
+
+/** Focus never speeds a viewer up: a viewer below the focus speed keeps their own speed. */
+export function effectiveFocusRate(focusRate: number, baseRate: number): number {
+  return Math.min(safeRate(focusRate, DEFAULT_FOCUS_RATE), safeRate(baseRate, 1));
+}
+
 export function buildCandidateSegments(
   chapters: Chapter[],
   transcript: TranscriptCue[],
   sponsorSegments: SponsorSegment[],
   durationSec: number,
   protectedIds: ReadonlySet<string> = new Set(),
-  targetWpm = 185
+  targetWpm = 185,
+  protectedSpans: readonly ProtectedSpan[] = []
 ): WatchPlanSegment[] {
   const safeDuration = Math.max(
     durationSec,
     transcript[transcript.length - 1]?.startSec ?? 0
   );
   if (safeDuration <= 0) return [];
+
+  const isPinned = (id: string, startSec: number, endSec: number) =>
+    protectedIds.has(id) || isSpanProtected(protectedSpans, id, startSec, endSec);
 
   let baseRanges: Array<{
     id: string;
@@ -62,14 +107,18 @@ export function buildCandidateSegments(
   if (chapters.length >= 2) {
     baseRanges = [...chapters]
       .sort((a, b) => a.startTime - b.startTime)
-      .map((ch) => ({
-        id: ch.id,
-        title: ch.title,
-        startSec: Math.max(0, Math.round(ch.startTime)),
-        endSec: Math.max(Math.round(ch.startTime) + 1, Math.round(ch.endTime)),
-        protected: ch.relevance === 'must_watch' || protectedIds.has(ch.id),
-        summary: ch.summary,
-      }));
+      .map((ch) => {
+        const startSec = Math.max(0, Math.round(ch.startTime));
+        const endSec = Math.max(Math.round(ch.startTime) + 1, Math.round(ch.endTime));
+        return {
+          id: ch.id,
+          title: ch.title,
+          startSec,
+          endSec,
+          protected: ch.relevance === 'must_watch' || isPinned(ch.id, startSec, endSec),
+          summary: ch.summary,
+        };
+      });
   } else {
     // Partition into ~120s segments when video has no chapters
     const chunkSec = safeDuration > 1800 ? 180 : 120;
@@ -85,7 +134,7 @@ export function buildCandidateSegments(
         title: `${formatTimestamp(startSec)} · ${snippet}`,
         startSec,
         endSec,
-        protected: protectedIds.has(id),
+        protected: isPinned(id, startSec, endSec),
       });
     }
   }
@@ -94,21 +143,15 @@ export function buildCandidateSegments(
     const segCues = transcript.filter((c) => c.startSec >= r.startSec - 1 && c.startSec < r.endSec);
     const segDur = Math.max(5, r.endSec - r.startSec);
     const pace = estimateSpeakerPace(segCues, sponsorSegments, targetWpm, 2.0, segDur);
-    const keepRate = pace ? normalizePlaybackRate(Math.min(1.25, Math.max(1.0, pace.recommendedRate * 0.85)), 1.0, 1.35) : 1.0;
-    const fastRate = pace ? normalizePlaybackRate(Math.max(1.5, Math.min(2.15, pace.recommendedRate * 1.25)), 1.5, 2.25) : 1.75;
-
     return {
       id: r.id,
       title: r.title,
       startSec: r.startSec,
       endSec: r.endSec,
       relevanceScore: r.protected ? 95 : 50,
-      reason: r.protected ? 'Protected must-watch span' : r.summary || '',
+      reason: r.protected ? 'Pinned must-watch span' : r.summary || '',
       protected: r.protected,
-      action: 'keep',
-      playbackRate: keepRate,
-      keepRate,
-      fastRate,
+      action: 'normal' as CutAction,
       wpm: pace?.wpm,
     };
   });
@@ -174,7 +217,7 @@ export function rankSegmentsLocally(
 
     score = Math.max(5, Math.min(100, score));
     const reason = seg.protected
-      ? 'Protected must-watch span'
+      ? 'Pinned must-watch span'
       : matchedPos.length > 0
         ? `Matches goal: ${matchedPos.slice(0, 3).join(', ')}`
         : matchedNeg.length > 0
@@ -238,34 +281,104 @@ export function parseWatchPlanRankings(rawText: string): SegmentRankInput[] {
   }
 }
 
-export function recalculateWatchPlanTotals(plan: WatchPlan): WatchPlan {
-  let estimatedWatchSec = 0;
+/** Seconds of content per action plus watch-time estimates at `baseRate` (the viewer's speed). */
+export function summarizeWatchPlan(plan: WatchPlan, baseRate = plan.baseRate): WatchPlanSummary {
+  const base = safeRate(baseRate, 1);
+  const focus = effectiveFocusRate(plan.focusRate, base);
+  const out: WatchPlanSummary = {
+    focusSec: 0,
+    normalSec: 0,
+    suggestSkipSec: 0,
+    focusCount: 0,
+    normalCount: 0,
+    suggestSkipCount: 0,
+    estimatedWatchSec: 0,
+    fullWatchSec: 0,
+  };
+  let watch = 0;
+  let full = 0;
   for (const seg of plan.segments) {
     const dur = Math.max(0, seg.endSec - seg.startSec);
-    if (seg.action === 'skip') continue;
-    const rate = seg.playbackRate > 0 ? seg.playbackRate : 1;
-    estimatedWatchSec += dur / rate;
+    if (seg.action === 'focus') {
+      out.focusSec += dur;
+      out.focusCount += 1;
+      watch += dur / focus;
+      full += dur / focus;
+    } else if (seg.action === 'normal') {
+      out.normalSec += dur;
+      out.normalCount += 1;
+      watch += dur / base;
+      full += dur / base;
+    } else {
+      out.suggestSkipSec += dur;
+      out.suggestSkipCount += 1;
+      full += dur / base;
+    }
   }
-  const roundedWatch = Math.round(estimatedWatchSec);
-  const savedSec = Math.max(0, Math.round(plan.originalDurationSec - roundedWatch));
+  out.estimatedWatchSec = Math.round(watch);
+  out.fullWatchSec = Math.round(full);
+  return out;
+}
+
+/** Minutes for plan summaries: "6m", "<1m" for a few seconds, "0m" for nothing. */
+export function formatPlanMinutes(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return '0m';
+  const m = Math.round(sec / 60);
+  return m === 0 ? '<1m' : `${m}m`;
+}
+
+/** "Focus 6m · Normal 3m · Skip? 3m — about 9m at your speed" (rate shown when it is not 1x). */
+export function formatWatchPlanSummary(summary: WatchPlanSummary, baseRate = 1): string {
+  const rate = safeRate(baseRate, 1);
+  const rateNote = Math.abs(rate - 1) < 0.01 ? '' : ` (${rate}x)`;
+  return (
+    `Focus ${formatPlanMinutes(summary.focusSec)} · Normal ${formatPlanMinutes(summary.normalSec)} · ` +
+    `Skip? ${formatPlanMinutes(summary.suggestSkipSec)} — about ${formatPlanMinutes(summary.estimatedWatchSec)} at your speed${rateNote}`
+  );
+}
+
+/** Row label for a plan action. */
+export function cutActionLabel(action: CutAction, focusRate = DEFAULT_FOCUS_RATE): string {
+  if (action === 'focus') return `🎯 Focus ${safeRate(focusRate, DEFAULT_FOCUS_RATE).toFixed(1)}x`;
+  if (action === 'normal') return 'Normal';
+  return 'Skip?';
+}
+
+/** Recomputes the stored totals after a manual change (or for a different base rate). */
+export function recalculateWatchPlanTotals(plan: WatchPlan, baseRate = plan.baseRate): WatchPlan {
+  const summary = summarizeWatchPlan(plan, baseRate);
   return {
     ...plan,
-    estimatedWatchSec: roundedWatch,
-    savedSec,
+    baseRate: safeRate(baseRate, 1),
+    estimatedWatchSec: summary.estimatedWatchSec,
+    savedSec: Math.max(0, Math.round(plan.originalDurationSec - summary.estimatedWatchSec)),
   };
 }
 
+export interface BudgetOptions {
+  /** The viewer's own speed (default 1.0). Normal spans are costed at this speed. */
+  baseRate?: number;
+  /** Focus speed (default 1.0); never faster than `baseRate`. */
+  focusRate?: number;
+}
+
 /**
- * Pure deterministic solver: enforces `budgetSec` while strictly protecting all `protected`
- * must-watch spans. Never skips a protected span; uses Keep -> Fast -> Skip to fit the budget.
+ * Pure deterministic solver (the model only ranks). Pinned spans and spans scoring >= 85 are
+ * `focus` regardless of budget; spans scoring < 30 are `suggest_skip`; the rest are taken as
+ * `normal` by score (ties: earlier first) while they fit the remaining budget at the viewer's
+ * speed, and become `suggest_skip` otherwise. Pinned spans are never `suggest_skip`.
  */
 export function enforceTimeBudget(
   videoId: string,
   goalPrompt: string,
   budgetSec: number,
   candidates: WatchPlanSegment[],
-  rankings: SegmentRankInput[]
+  rankings: SegmentRankInput[],
+  options: BudgetOptions = {}
 ): WatchPlan {
+  const baseRate = safeRate(options.baseRate, 1);
+  const focusRate = safeRate(options.focusRate, DEFAULT_FOCUS_RATE);
+  const focusCostRate = effectiveFocusRate(focusRate, baseRate);
   const rankById = new Map(rankings.map((r) => [r.id, r]));
   const originalDurationSec = candidates.reduce(
     (sum, s) => sum + Math.max(0, s.endSec - s.startSec),
@@ -275,76 +388,142 @@ export function enforceTimeBudget(
 
   const working: WatchPlanSegment[] = candidates.map((c) => {
     const r = rankById.get(c.id);
-    return {
-      ...c,
-      relevanceScore: c.protected ? Math.max(85, r?.score ?? c.relevanceScore) : (r?.score ?? c.relevanceScore),
-      reason: r?.reason || c.reason,
-      action: c.protected ? 'keep' : 'skip',
-      playbackRate: c.protected ? c.keepRate : 0,
-    };
+    const score = c.protected
+      ? Math.max(FOCUS_SCORE_THRESHOLD, r?.score ?? c.relevanceScore)
+      : (r?.score ?? c.relevanceScore);
+    const action: CutAction = c.protected || score >= FOCUS_SCORE_THRESHOLD ? 'focus' : 'suggest_skip';
+    return { ...c, relevanceScore: score, reason: r?.reason || c.reason, action };
   });
 
-  // 1. Account for protected must-watch spans first (NEVER skipped!)
+  // 1. Focus spans are always kept (pinned ones can never become suggestions).
   let usedSec = 0;
   for (const seg of working) {
-    if (!seg.protected) continue;
-    usedSec += (seg.endSec - seg.startSec) / seg.keepRate;
+    if (seg.action !== 'focus') continue;
+    usedSec += Math.max(0, seg.endSec - seg.startSec) / focusCostRate;
   }
-  const protectedExceedsBudget = usedSec > safeBudget;
+  const focusExceedsBudget = usedSec > safeBudget;
 
-  // 2. Greedily allocate remaining budget to non-protected segments by relevanceScore desc
-  const nonProtected = working
-    .filter((s) => !s.protected)
+  // 2. Fill the remaining budget with the best-ranked spans at the viewer's own speed.
+  const rest = working
+    .filter((s) => s.action !== 'focus' && s.relevanceScore >= SUGGEST_SKIP_SCORE_THRESHOLD)
     .sort((a, b) => b.relevanceScore - a.relevanceScore || a.startSec - b.startSec);
+  for (const seg of rest) {
+    const cost = Math.max(1, seg.endSec - seg.startSec) / baseRate;
+    if (usedSec + cost <= safeBudget) {
+      seg.action = 'normal';
+      usedSec += cost;
+    }
+  }
 
-  for (const seg of nonProtected) {
-    // Low-relevance segments (< 30) are explicitly skipped unless plenty of budget remains
-    if (seg.relevanceScore < 30) {
-      seg.action = 'skip';
-      seg.playbackRate = 0;
+  return recalculateWatchPlanTotals(
+    {
+      videoId,
+      goalPrompt,
+      budgetSec: safeBudget,
+      originalDurationSec: Math.round(originalDurationSec),
+      baseRate,
+      focusRate,
+      estimatedWatchSec: 0,
+      savedSec: 0,
+      focusExceedsBudget,
+      segments: working.sort((a, b) => a.startSec - b.startSec),
+    },
+    baseRate
+  );
+}
+
+/**
+ * Marks every plan segment covered by a pinned span as protected (and therefore Focus).
+ * Add-only: segments protected for other reasons (e.g. a must-watch chapter) are left alone.
+ * Returns the same object when nothing changed.
+ */
+export function applyProtectedSpansToPlan(plan: WatchPlan, spans: readonly ProtectedSpan[]): WatchPlan {
+  let changed = false;
+  const segments = plan.segments.map((seg) => {
+    if (seg.protected && seg.action === 'focus') return seg;
+    if (!isSpanProtected(spans, seg.id, seg.startSec, seg.endSec)) return seg;
+    changed = true;
+    return { ...seg, protected: true, action: 'focus' as CutAction };
+  });
+  return changed ? recalculateWatchPlanTotals({ ...plan, segments }) : plan;
+}
+
+/** Un-protects the plan segments an unpinned span stood for (same id, or the same time range). Action is kept. */
+export function unpinPlanSegments(plan: WatchPlan, span: ProtectedSpan): WatchPlan {
+  let changed = false;
+  const segments = plan.segments.map((seg) => {
+    const same =
+      seg.id === span.id ||
+      (Math.abs(seg.startSec - span.startSec) < 0.5 && Math.abs(seg.endSec - span.endSec) < 0.5);
+    if (!same || !seg.protected) return seg;
+    changed = true;
+    return { ...seg, protected: false };
+  });
+  return changed ? recalculateWatchPlanTotals({ ...plan, segments }) : plan;
+}
+
+/** Next action when the viewer cycles a plan row: Focus -> Normal -> Skip? -> Focus. Pinned rows stay Focus. */
+export function nextCutAction(seg: Pick<WatchPlanSegment, 'action' | 'protected'>): CutAction {
+  if (seg.protected) return 'focus';
+  return seg.action === 'focus' ? 'normal' : seg.action === 'normal' ? 'suggest_skip' : 'focus';
+}
+
+const LEGACY_ACTIONS: Record<string, CutAction> = {
+  keep: 'focus',
+  fast: 'normal',
+  skip: 'suggest_skip',
+  focus: 'focus',
+  normal: 'normal',
+  suggest_skip: 'suggest_skip',
+};
+
+/**
+ * Reads a plan of any version (v0.3 used keep / fast / skip with per-segment rates) into the
+ * current shape: keep -> focus, fast -> normal, skip -> suggest_skip. Returns null when the value
+ * is not a plan at all; never throws.
+ */
+export function migrateWatchPlan(raw: unknown): WatchPlan | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.videoId !== 'string' || !r.videoId || !Array.isArray(r.segments)) return null;
+  const segments: WatchPlanSegment[] = [];
+  for (const s of r.segments as unknown[]) {
+    if (!s || typeof s !== 'object') continue;
+    const seg = s as Record<string, unknown>;
+    const startSec = Number(seg.startSec);
+    const endSec = Number(seg.endSec);
+    if (typeof seg.id !== 'string' || !Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec) {
       continue;
     }
-
-    const dur = Math.max(1, seg.endSec - seg.startSec);
-    const keepCost = dur / seg.keepRate;
-    const fastCost = dur / seg.fastRate;
-
-    if (seg.relevanceScore >= 68 && usedSec + keepCost <= safeBudget) {
-      seg.action = 'keep';
-      seg.playbackRate = seg.keepRate;
-      usedSec += keepCost;
-    } else if (usedSec + fastCost <= safeBudget) {
-      seg.action = 'fast';
-      seg.playbackRate = seg.fastRate;
-      usedSec += fastCost;
-    } else {
-      seg.action = 'skip';
-      seg.playbackRate = 0;
-    }
+    const isProtected = seg.protected === true;
+    const action: CutAction = isProtected ? 'focus' : (LEGACY_ACTIONS[String(seg.action)] ?? 'normal');
+    const wpm = Number(seg.wpm);
+    segments.push({
+      id: seg.id,
+      title: typeof seg.title === 'string' ? seg.title : '',
+      startSec,
+      endSec,
+      relevanceScore: Number.isFinite(Number(seg.relevanceScore)) ? Number(seg.relevanceScore) : 50,
+      reason: typeof seg.reason === 'string' ? seg.reason : '',
+      protected: isProtected,
+      action,
+      ...(seg.wpm !== undefined && Number.isFinite(wpm) ? { wpm } : {}),
+    });
   }
-
-  // 3. Second pass: if we have leftover budget, upgrade top 'fast' segments to 'keep'
-  const fastByScore = working
-    .filter((s) => !s.protected && s.action === 'fast')
-    .sort((a, b) => b.relevanceScore - a.relevanceScore);
-  for (const seg of fastByScore) {
-    const dur = Math.max(1, seg.endSec - seg.startSec);
-    const extraCost = dur / seg.keepRate - dur / seg.fastRate;
-    if (usedSec + extraCost <= safeBudget) {
-      seg.action = 'keep';
-      seg.playbackRate = seg.keepRate;
-      usedSec += extraCost;
-    }
-  }
-
+  segments.sort((a, b) => a.startSec - b.startSec);
+  const originalDurationSec = Number.isFinite(Number(r.originalDurationSec))
+    ? Math.round(Number(r.originalDurationSec))
+    : Math.round(segments.reduce((sum, s) => sum + (s.endSec - s.startSec), 0));
   return recalculateWatchPlanTotals({
-    videoId,
-    goalPrompt,
-    budgetSec: safeBudget,
-    originalDurationSec: Math.round(originalDurationSec),
-    estimatedWatchSec: Math.round(usedSec),
-    savedSec: Math.max(0, Math.round(originalDurationSec - usedSec)),
-    protectedExceedsBudget,
-    segments: working.sort((a, b) => a.startSec - b.startSec),
+    videoId: r.videoId,
+    goalPrompt: typeof r.goalPrompt === 'string' ? r.goalPrompt : '',
+    budgetSec: Number.isFinite(Number(r.budgetSec)) ? Math.round(Number(r.budgetSec)) : originalDurationSec,
+    originalDurationSec,
+    baseRate: safeRate(r.baseRate, 1),
+    focusRate: safeRate(r.focusRate, DEFAULT_FOCUS_RATE),
+    estimatedWatchSec: 0,
+    savedSec: 0,
+    focusExceedsBudget: r.focusExceedsBudget === true || r.protectedExceedsBudget === true,
+    segments,
   });
 }

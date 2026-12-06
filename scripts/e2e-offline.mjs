@@ -532,6 +532,137 @@ async function runPanelAndPlaybackChecks({ yt, panel }) {
     );
   });
 
+  await step('plan: Focus slows 1.5x to 1.0x and restores it; Skip? only suggests; Skip is undone by Alt+Z (#20)', async () => {
+    const rate = () => yt.evaluate(() => document.querySelector('video')?.playbackRate ?? -1);
+    const waitRate = (r) =>
+      yt.waitForFunction((want) => Math.abs((document.querySelector('video')?.playbackRate ?? 0) - want) < 0.01, r, {
+        timeout: 5000,
+      });
+    const seg = (id, startSec, endSec, action, title) => ({
+      id, title, startSec, endSec, relevanceScore: action === 'focus' ? 90 : 50, reason: '', protected: false, action,
+    });
+    // Built without an AI key: the panel normally gets this from PLAN_WATCH_CUT, applied the same way.
+    const plan = {
+      videoId: VIDEO_ID,
+      goalPrompt: 'e2e',
+      budgetSec: 360,
+      originalDurationSec: DURATION_SEC,
+      baseRate: 1.5,
+      focusRate: 1,
+      estimatedWatchSec: 0,
+      savedSec: 0,
+      focusExceedsBudget: false,
+      segments: [
+        seg('p-n1', 0, 360, 'normal', 'Opening'),
+        seg('p-f1', 360, 440, 'focus', 'Reasoning deep dive'),
+        seg('p-s1', 440, 500, 'suggest_skip', 'Tooling recap'),
+        seg('p-n2', 500, 600, 'normal', 'Wrap-up'),
+      ],
+    };
+    await yt.bringToFront();
+    // Let the earlier chapter-skip toast time out so only plan toasts are on screen.
+    await yt.waitForSelector('#chaptermind-skip-toast', { state: 'detached', timeout: 8000 });
+    await seekFromPanel(130);
+    // The viewer picks 1.5x themselves (as YouTube's speed menu does).
+    await yt.evaluate(() => {
+      document.querySelector('video').playbackRate = 1.5;
+    });
+    await yt.waitForTimeout(200);
+    await panel.evaluate(async (p) => {
+      const [tab] = await chrome.tabs.query({ url: 'https://www.youtube.com/*' });
+      await chrome.tabs.sendMessage(tab.id, { type: 'SET_WATCH_PLAN', plan: p });
+    }, plan);
+    await tick();
+    assert.equal(await rate(), 1.5, 'Normal leaves the viewer speed alone');
+
+    await seekFromPanel(370);
+    await tick();
+    await waitRate(1);
+    await seekFromPanel(130);
+    await tick();
+    await waitRate(1.5);
+
+    await seekFromPanel(445);
+    await tick();
+    await yt.waitForSelector('#chaptermind-toast-stack #chaptermind-suggest-toast[data-kind="plan"]', { timeout: 5000 });
+    const label = await yt.textContent('#chaptermind-suggest-toast .cm-suggest-label');
+    assert.match(label ?? '', /^Skip\? /);
+    assert.ok(await yt.$('#chaptermind-suggest-toast .cm-suggest-keep'), 'Keep watching is offered');
+    await yt.waitForTimeout(700);
+    await tick();
+    const stayed = await videoTime(yt);
+    assert.ok(stayed >= 444 && stayed < 450, `a Skip? span must not move the playhead (at ${stayed})`);
+    assert.equal(await yt.$('#chaptermind-skip-toast'), null, 'nothing was auto-skipped on the way');
+    await shot(yt, '10-youtube-plan-suggestion.png');
+
+    await yt.click('#chaptermind-suggest-toast .cm-suggest-skip');
+    await yt.waitForFunction(() => (document.querySelector('video')?.currentTime ?? 0) >= 499, null, { timeout: 5000 });
+    await yt.keyboard.press('Alt+z');
+    await yt.waitForFunction(
+      () => {
+        const t = document.querySelector('video')?.currentTime ?? 0;
+        return t >= 444 && t < 450;
+      },
+      null,
+      { timeout: 5000 }
+    );
+    await tick();
+    await yt.waitForTimeout(300);
+    assert.equal(await yt.$('#chaptermind-suggest-toast[data-kind="plan"]'), null, 'an undone suggestion is not asked again');
+
+    // The panel shows the new summary; "Clear plan" inside Focus gives the viewer speed back.
+    await panel.bringToFront();
+    await panel.click('.tab[data-tab="watching"]');
+    await panel.waitForSelector('#plan-summary-text', { timeout: 5000 });
+    const summary = (await panel.textContent('#plan-summary-text')) ?? '';
+    assert.match(summary, /^Focus 1m · Normal 8m · Skip\? 1m — about \d+m at your speed/);
+    await shot(panel, '11-panel-plan.png');
+    await seekFromPanel(380);
+    await tick();
+    await waitRate(1);
+    await panel.click('#plan-clear-btn');
+    await waitRate(1.5);
+    await panel.waitForSelector('#plan-summary-text', { state: 'detached', timeout: 5000 });
+  });
+
+  await step('a chapter row can be pinned and the pin is stored and reaches the page (#21)', async () => {
+    await panel.bringToFront();
+    await panel.click('.tab[data-tab="watching"]');
+    const pinSel = '#chapters-list .item-card[data-chapter-id] .ch-pin-btn';
+    await panel.waitForSelector(pinSel, { timeout: 5000 });
+    const lastPin = panel.locator(pinSel).last();
+    assert.equal(await lastPin.getAttribute('aria-pressed'), 'false');
+    await lastPin.click();
+    await panel.waitForFunction(
+      (sel) => {
+        const all = document.querySelectorAll(sel);
+        return all[all.length - 1]?.getAttribute('aria-pressed') === 'true';
+      },
+      pinSel,
+      { timeout: 5000 }
+    );
+    const stored = await panel.evaluate((vid) => chrome.runtime.sendMessage({ type: 'PROTECTED_SPANS_GET', videoId: vid }), VIDEO_ID);
+    assert.equal(stored?.spans?.length, 1, 'one pinned span stored');
+    assert.equal(stored.spans[0].startSec, 480);
+    const pageSpans = await panel.evaluate(async () => {
+      const [tab] = await chrome.tabs.query({ url: 'https://www.youtube.com/*' });
+      const { state } = await chrome.tabs.sendMessage(tab.id, { type: 'GET_ACTIVE_VIDEO_STATE' });
+      return state.protectedSpans ?? [];
+    });
+    assert.equal(pageSpans.length, 1, 'the YouTube page knows the pin');
+    await shot(panel, '12-panel-chapter-pinned.png');
+    // Unpin again so later steps see the original state.
+    await panel.locator(pinSel).last().click();
+    await panel.waitForFunction(
+      (sel) => {
+        const all = document.querySelectorAll(sel);
+        return all[all.length - 1]?.getAttribute('aria-pressed') === 'false';
+      },
+      pinSel,
+      { timeout: 5000 }
+    );
+  });
+
   await step('Library: trash shows Undo, permanent delete asks first (U-3, R-1)', async () => {
     await panel.bringToFront();
     await panel.click('.tab[data-tab="kb"]');

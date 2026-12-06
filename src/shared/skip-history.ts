@@ -1,6 +1,6 @@
 /**
  * Undo stack for every programmatic forward skip (auto-skip, toast "Skip", Alt+S, panel
- * "Jump past", Watch Cut plan). One instance per tab; Alt+Z, the panel's UNDO_LAST_SKIP and
+ * "Jump past", plan Skip? suggestion). One instance per tab; Alt+Z, the panel's UNDO_LAST_SKIP and
  * the toasts' Undo / Watch Anyway buttons all pop from the same stack.
  */
 

@@ -35,6 +35,15 @@ import {
   parseNoveltyDiffResponse,
 } from '../shared/novelty';
 import { extractYouTubeVideoId } from '../shared/youtube-url';
+import {
+  PROTECTED_SPANS_STORAGE_KEY,
+  getVideoProtectedSpans,
+  normalizeProtectedSpan,
+  sanitizeProtectedStore,
+  setSpanProtected,
+  type ProtectedSpan,
+  type ProtectedSpanStore,
+} from '../shared/protected-spans';
 import type { ActivityLogEntry, LogLevel, LogScope, QueueJob } from '../shared/types';
 import { appendActivityLog } from '../shared/logs';
 import {
@@ -171,6 +180,31 @@ function clearActivityLogs(): Promise<void> {
 }
 
 chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() => {});
+
+// #21: pinned spans per video. Writes are serialised so concurrent pins never lose each other.
+let protectedSpansWrite: Promise<unknown> = Promise.resolve();
+
+async function loadProtectedStore(): Promise<ProtectedSpanStore> {
+  const stored = await chrome.storage.local.get(PROTECTED_SPANS_STORAGE_KEY);
+  return sanitizeProtectedStore(stored[PROTECTED_SPANS_STORAGE_KEY]);
+}
+
+function updateProtectedSpan(videoId: string, span: ProtectedSpan, on: boolean): Promise<ProtectedSpan[]> {
+  const run = protectedSpansWrite.then(async () => {
+    const store = setSpanProtected(await loadProtectedStore(), videoId, span, on);
+    await chrome.storage.local.set({ [PROTECTED_SPANS_STORAGE_KEY]: store });
+    const spans = getVideoProtectedSpans(store, videoId);
+    const update = { type: 'PROTECTED_SPANS_UPDATED' as const, videoId, spans };
+    chrome.runtime.sendMessage(update).catch(() => {});
+    const tabs = await chrome.tabs.query({ url: 'https://www.youtube.com/*' });
+    for (const tab of tabs) {
+      if (tab.id) chrome.tabs.sendMessage(tab.id, update).catch(() => {});
+    }
+    return spans;
+  });
+  protectedSpansWrite = run.catch(() => {});
+  return run;
+}
 
 async function loadSettings(): Promise<ExtensionSettings> {
   const stored = await chrome.storage.local.get(SETTINGS_STORAGE_KEY);
@@ -1353,13 +1387,19 @@ async function handleMessage(
       if (!verification.ok && verification.confidence === 'mismatch') {
         throw new Error(`Refused to build cut: ${verification.reason || 'Transcript does not match video.'}`);
       }
+      // Pinned spans come from storage (authoritative) plus whatever the panel sent.
+      const storedSpans = getVideoProtectedSpans(await loadProtectedStore(), msg.meta.videoId);
+      const sentSpans = (Array.isArray(msg.protectedSpans) ? msg.protectedSpans : [])
+        .map(normalizeProtectedSpan)
+        .filter((s): s is ProtectedSpan => s !== null);
       const candidates = buildCandidateSegments(
         msg.chapters,
         msg.transcript,
         msg.sponsorSegments,
         msg.meta.durationSec,
         new Set(msg.protectedIds ?? []),
-        settings.targetWpm ?? 185
+        settings.targetWpm ?? 185,
+        [...storedSpans, ...sentSpans]
       );
       if (candidates.length === 0) {
         throw new Error('No chapters or transcript available to build a watch cut.');
@@ -1393,20 +1433,38 @@ async function handleMessage(
         }
       }
 
+      // K3: the model only ranked; the budget is enforced here, deterministically.
       const plan = enforceTimeBudget(
         msg.meta.videoId,
         msg.goalPrompt,
         Math.max(1, msg.budgetMinutes) * 60,
         candidates,
-        rankings
+        rankings,
+        { baseRate: msg.baseRate, focusRate: settings.focusPlaybackRate }
       );
+      const counts = { focus: 0, normal: 0, suggest_skip: 0 };
+      for (const seg of plan.segments) counts[seg.action] += 1;
       addActivityLog(
         'ai',
         'success',
-        `Planned ${msg.budgetMinutes}m cut (${usedAi ? 'AI-ranked' : 'local-ranked'}): ${Math.round(plan.estimatedWatchSec / 60)}m watch, saves ${Math.round(plan.savedSec / 60)}m`,
+        `Planned ${msg.budgetMinutes}m target (${usedAi ? 'AI-ranked' : 'local-ranked'}): ${counts.focus} focus, ${counts.normal} normal, ${counts.suggest_skip} Skip? suggestions, about ${Math.round(plan.estimatedWatchSec / 60)}m`,
         msg.meta.videoId
       );
       return { ok: true, plan, usedAi };
+    }
+
+    case 'PROTECTED_SPANS_GET': {
+      if (typeof msg.videoId !== 'string' || !msg.videoId) return { spans: [] };
+      return { spans: getVideoProtectedSpans(await loadProtectedStore(), msg.videoId) };
+    }
+
+    case 'PROTECTED_SPAN_SET': {
+      const span = normalizeProtectedSpan(msg.span);
+      if (typeof msg.videoId !== 'string' || !msg.videoId || msg.videoId.length > 32 || !span) {
+        throw new Error('Invalid pinned span.');
+      }
+      const spans = await updateProtectedSpan(msg.videoId, span, msg.protected === true);
+      return { ok: true, spans };
     }
 
     case 'CHECK_VIDEO_NOVELTY': {

@@ -707,6 +707,16 @@ textarea:focus,
   color: #34d399;
   background: rgba(16, 185, 129, 0.14);
 }
+.fb-btn.ch-pin-btn {
+  filter: grayscale(1);
+}
+.fb-btn.is-active-pin {
+  filter: none;
+  background: rgba(16, 185, 129, 0.14);
+}
+.item-card.is-pinned {
+  border-left: 3px solid rgba(16, 185, 129, 0.7);
+}
 
 .fb-btn.is-active-skip {
   color: #fdba74;
@@ -2212,14 +2222,54 @@ textarea:focus,
   flex-direction: column;
   gap: 4px;
 }
-.cut-seg-card.is-skip {
-  opacity: 0.55;
+.cut-seg-card.is-suggest_skip {
+  border-style: dashed;
+  border-color: rgba(251, 191, 36, 0.45);
 }
-.cut-seg-card.is-fast {
-  border-color: rgba(251, 191, 36, 0.35);
+.cut-seg-card.is-suggest_skip .item-title {
+  opacity: 0.75;
 }
-.cut-seg-card.is-keep {
-  border-color: rgba(16, 185, 129, 0.35);
+.cut-seg-card.is-normal {
+  border-color: var(--border);
+}
+.cut-seg-card.is-focus {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.05);
+}
+.plan-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.plan-summary-main {
+  font-size: 12px;
+  font-weight: 600;
+}
+.plan-action-pill.is-focus {
+  color: #34d399;
+  border-color: rgba(16, 185, 129, 0.5);
+}
+.plan-action-pill.is-suggest_skip {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.5);
+}
+.plan-action-pill:disabled {
+  opacity: 1;
+  cursor: default;
+}
+.plan-pin-btn.is-pinned {
+  color: #34d399;
+}
+.plan-footer {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+  background: var(--surface);
 }
 .novelty-card {
   padding: 7px 8px;
@@ -2256,21 +2306,27 @@ textarea:focus,
   border-left-color: #94a3b8;
   color: var(--muted);
 }
-.vt-cut-keep {
+.vt-plan-focus,
+.vt-plan-normal,
+.vt-plan-skip {
   position: absolute;
   top: 0;
   bottom: 0;
-  background: rgba(16, 185, 129, 0.55);
   pointer-events: none;
   z-index: 2;
 }
-.vt-cut-fast {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  background: rgba(251, 191, 36, 0.55);
-  pointer-events: none;
-  z-index: 2;
+.vt-plan-focus {
+  background: rgba(16, 185, 129, 0.55);
+}
+.vt-plan-normal {
+  background: rgba(148, 163, 184, 0.3);
+}
+.vt-plan-skip {
+  background: repeating-linear-gradient(
+    45deg,
+    rgba(251, 191, 36, 0.45) 0 3px,
+    transparent 3px 6px
+  );
 }
 
 /* Full-app calm UI polish */

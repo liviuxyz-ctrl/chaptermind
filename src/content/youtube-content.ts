@@ -35,7 +35,20 @@ import {
   stripEmptyText,
   type SpeedItemId,
 } from './strip-ui';
-import type { WatchPlan } from '../shared/watch-plan';
+import { migrateWatchPlan, type WatchPlan, type WatchPlanSegment } from '../shared/watch-plan';
+import {
+  createPlanPlaybackState,
+  noteExtensionRate,
+  onPlaybackRateChange,
+  resetPlanSuggestions,
+  stepPlanPlayback,
+  type PlanPlaybackState,
+} from '../shared/plan-playback';
+import {
+  clipSkipTargetToProtected,
+  rangeOverlapsProtected,
+  type ProtectedSpan,
+} from '../shared/protected-spans';
 import { measureAudioRmsDb, syncCrispVoice } from './voice-enhancer';
 import {
   CATEGORY_COLORS,
@@ -74,13 +87,16 @@ const suggestedUuids = new Set<string>();
 const undoneUuids = new Set<string>();
 const skippedChapterIds = new Set<string>();
 const undoneChapterIds = new Set<string>();
-const skippedPlanSegmentIds = new Set<string>();
+// Plan segments whose suggested skip the viewer undid (or kept) this session: never suggested again.
 const undonePlanSegmentIds = new Set<string>();
 const skipHistory = new SkipHistory();
 // Fingerprint -> videoId of transcripts this tab has already accepted (G-4 ownership check).
 const seenTranscriptFingerprints = new Map<string, string>();
 let activeWatchPlan: WatchPlan | null = null;
-let lastAppliedPlanSegId: string | null = null;
+// #20: focus / normal / Skip? playback state machine (src/shared/plan-playback.ts).
+let planState: PlanPlaybackState = createPlanPlaybackState(1);
+// #21: spans the viewer pinned for the current video (from the service worker's store).
+let protectedSpans: ProtectedSpan[] = [];
 let activeMutedUuid: string | null = null;
 let hudHost: HTMLElement | null = null;
 let hudShadow: ShadowRoot | null = null;
@@ -180,7 +196,6 @@ function applySkipUndo(last: SkipHistoryRecord) {
     skippedChapterIds.delete(last.undoId);
   } else if (last.undoType === 'plan') {
     undonePlanSegmentIds.add(last.undoId);
-    skippedPlanSegmentIds.delete(last.undoId);
   }
   const prev = skipHistory.peek();
   state.lastSkipInfo = prev ? { fromSec: prev.fromSec, toSec: prev.toSec, reason: prev.reason } : null;
@@ -231,6 +246,17 @@ function setPlaybackRate(rate: number) {
   broadcastStateToPanel(true);
 }
 
+/**
+ * Automation speed writes (Focus spans, Silence Boost) go through here so the `ratechange`
+ * listener does not mistake them for the viewer's own choice (#20 / G-7).
+ */
+function writeAutomationRate(video: HTMLVideoElement, rate: number) {
+  planState = noteExtensionRate(planState, rate);
+  video.playbackRate = rate;
+  syncCrispVoice(video, Boolean(settings.crispVoiceEnabled), rate);
+  state.playbackRate = rate;
+}
+
 function syncSilenceBoostLoop() {
   const active = getEffectivePaceMode() === 'silence';
   if (!active) {
@@ -242,11 +268,7 @@ function syncSilenceBoostLoop() {
       inSilenceBoost = false;
       silenceStartedAt = null;
       const video = getVideoElement();
-      if (video) {
-        video.playbackRate = silenceBaseRate;
-        syncCrispVoice(video, Boolean(settings.crispVoiceEnabled), silenceBaseRate);
-      }
-      state.playbackRate = silenceBaseRate;
+      if (video && planState.focusSegId === null) writeAutomationRate(video, silenceBaseRate);
       broadcastStateToPanel(true);
     }
     return;
@@ -264,6 +286,12 @@ function syncSilenceBoostLoop() {
       silenceStartedAt = null;
       return;
     }
+    // A Focus span owns the speed; the boost waits until it ends (and never restores over it).
+    if (planState.focusSegId !== null) {
+      inSilenceBoost = false;
+      silenceStartedAt = null;
+      return;
+    }
     const db = measureAudioRmsDb(video);
     if (db === null) return;
 
@@ -275,18 +303,14 @@ function syncSilenceBoostLoop() {
         silenceStartedAt = Date.now();
       } else if (!inSilenceBoost && Date.now() - silenceStartedAt >= 280) {
         inSilenceBoost = true;
-        video.playbackRate = boostRate;
-        syncCrispVoice(video, Boolean(settings.crispVoiceEnabled), boostRate);
-        state.playbackRate = boostRate;
+        writeAutomationRate(video, boostRate);
         broadcastStateToPanel(false);
       }
     } else if (db >= thresh + 3) {
       silenceStartedAt = null;
       if (inSilenceBoost) {
         inSilenceBoost = false;
-        video.playbackRate = silenceBaseRate;
-        syncCrispVoice(video, Boolean(settings.crispVoiceEnabled), silenceBaseRate);
-        state.playbackRate = silenceBaseRate;
+        writeAutomationRate(video, silenceBaseRate);
         broadcastStateToPanel(false);
       }
     }
@@ -296,6 +320,8 @@ function syncSilenceBoostLoop() {
 function maybeApplyDynamicPace(video: HTMLVideoElement | null, force = false) {
   const mode = getEffectivePaceMode();
   if (!video || (mode !== 'window' && mode !== 'chapter') || state.transcript.length === 0) return;
+  // Inside a Focus span the plan holds the speed; pace resumes at the viewer's speed afterwards.
+  if (planState.focusSegId !== null) return;
   const now = Date.now();
   if (!force && now - lastDynamicPaceAdjustAt < 2000) return;
 
@@ -457,7 +483,45 @@ function showSkipToast(segment: SponsorSegment, action: 'skipped' | 'muted') {
   }, 4500);
 }
 
-function showSkipSuggestionToast(segment: SponsorSegment) {
+/** #21: pin a span for this video (optimistically here, persisted by the service worker). */
+function pinSpan(span: ProtectedSpan) {
+  const videoId = currentVideoId;
+  if (!videoId) return;
+  protectedSpans = [...protectedSpans.filter((s) => s.id !== span.id), span];
+  state.protectedSpans = protectedSpans;
+  void sendRuntimeMessage<{ spans?: ProtectedSpan[] }>({
+    type: 'PROTECTED_SPAN_SET',
+    videoId,
+    span,
+    protected: true,
+  })
+    .then((res) => {
+      if (currentVideoId !== videoId || !Array.isArray(res?.spans)) return;
+      protectedSpans = res.spans;
+      state.protectedSpans = protectedSpans;
+      broadcastStateToPanel(true);
+    })
+    .catch(() => {});
+  broadcastStateToPanel(true);
+}
+
+interface SuggestionToastOptions {
+  kind: 'segment' | 'plan';
+  /** SponsorBlock / AI segment uuid, or plan segment id. */
+  key: string;
+  dotColor: string;
+  label: string;
+  endSec: number;
+  onSkip: () => void;
+  onKeep: () => void;
+}
+
+/**
+ * The one "Skip?" suggestion toast (SponsorBlock "show" segments, AI-detected segments and plan
+ * Skip? spans). It never seeks by itself: Skip goes through performSkip (so Alt+Z undoes it),
+ * Keep watching keeps the span, and ignoring it does nothing — it goes away when playback leaves.
+ */
+function showSuggestionToast(opts: SuggestionToastOptions) {
   const player = document.getElementById('movie_player');
   if (!player) return;
 
@@ -470,7 +534,7 @@ function showSkipSuggestionToast(segment: SponsorSegment) {
       display: 'flex',
       alignItems: 'center',
       gap: '8px',
-      maxWidth: '420px',
+      maxWidth: '440px',
       padding: '8px 12px',
       borderRadius: '10px',
       background: 'rgba(15, 17, 23, 0.94)',
@@ -485,7 +549,14 @@ function showSkipSuggestionToast(segment: SponsorSegment) {
   }
   getToastStack(player).appendChild(toast);
 
-  toast.dataset.segUuid = segment.uuid;
+  toast.dataset.kind = opts.kind;
+  if (opts.kind === 'segment') {
+    toast.dataset.segUuid = opts.key;
+    delete toast.dataset.planSegId;
+  } else {
+    toast.dataset.planSegId = opts.key;
+    delete toast.dataset.segUuid;
+  }
   toast.textContent = '';
 
   const dot = document.createElement('span');
@@ -493,12 +564,68 @@ function showSkipSuggestionToast(segment: SponsorSegment) {
     width: '8px',
     height: '8px',
     borderRadius: '999px',
-    background: CATEGORY_COLORS[segment.category] || '#fbbf24',
+    background: opts.dotColor,
     flexShrink: '0',
   });
 
-  const dur = Math.max(1, Math.round(segment.endTime - segment.startTime));
   const label = document.createElement('span');
+  label.className = 'cm-suggest-label';
+  label.textContent = opts.label;
+  label.title = opts.label;
+  Object.assign(label.style, {
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  });
+
+  const skipBtn = document.createElement('button');
+  skipBtn.type = 'button';
+  skipBtn.className = 'cm-suggest-skip';
+  skipBtn.textContent = 'Skip ⏭';
+  Object.assign(skipBtn.style, {
+    background: 'rgba(251, 191, 36, 0.22)',
+    color: '#fde68a',
+    border: '1px solid rgba(251, 191, 36, 0.5)',
+    borderRadius: '6px',
+    padding: '3px 8px',
+    cursor: 'pointer',
+    fontSize: '11px',
+    fontWeight: '700',
+    flexShrink: '0',
+  });
+  skipBtn.setAttribute('aria-label', `Skip to ${formatTimestamp(opts.endSec)} (Alt+Z undoes)`);
+  skipBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toast?.remove();
+    opts.onSkip();
+  });
+
+  const keepBtn = document.createElement('button');
+  keepBtn.type = 'button';
+  keepBtn.className = 'cm-suggest-keep';
+  keepBtn.textContent = 'Keep watching';
+  Object.assign(keepBtn.style, {
+    background: 'rgba(255,255,255,0.12)',
+    color: '#ffffff',
+    border: 'none',
+    borderRadius: '6px',
+    padding: '3px 8px',
+    cursor: 'pointer',
+    fontSize: '11px',
+    fontWeight: '600',
+    flexShrink: '0',
+  });
+  keepBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toast?.remove();
+    opts.onKeep();
+  });
+
+  toast.append(dot, label, skipBtn, keepBtn);
+}
+
+function showSkipSuggestionToast(segment: SponsorSegment) {
+  const dur = Math.max(1, Math.round(segment.endTime - segment.startTime));
   const transcriptPreview =
     !segment.description && state.transcript.length > 0
       ? state.transcript
@@ -519,72 +646,60 @@ function showSkipSuggestionToast(segment: SponsorSegment) {
           .replace(/\s+/g, ' ')
           .slice(0, 85)
       : '';
+  const categoryLabel = CATEGORY_LABELS[segment.category] || segment.category;
   const reason =
     segment.description?.trim() ||
-    (transcriptPreview
-      ? `${CATEGORY_LABELS[segment.category] || segment.category}: “${transcriptPreview}…”`
-      : CATEGORY_LABELS[segment.category] || segment.category);
-  label.textContent = `Maybe skip: ${reason} (${dur}s)`;
-  Object.assign(label.style, {
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    whiteSpace: 'nowrap',
+    (transcriptPreview ? `${categoryLabel}: “${transcriptPreview}…”` : categoryLabel);
+  showSuggestionToast({
+    kind: 'segment',
+    key: segment.uuid,
+    dotColor: CATEGORY_COLORS[segment.category] || '#fbbf24',
+    label: `Skip? ${segment.source === 'ai' ? 'AI: ' : ''}${reason} (${dur}s)`,
+    endSec: segment.endTime,
+    onSkip: () =>
+      performSkip(
+        getVideoElement()?.currentTime ?? state.currentTimeSec,
+        segment.endTime,
+        `Skipped ${categoryLabel}`,
+        'segment',
+        segment.uuid
+      ),
+    onKeep: () => {
+      undoneUuids.add(segment.uuid);
+      // AI guesses the viewer chose to keep are pinned; community SponsorBlock data is not.
+      if (segment.source === 'ai') {
+        pinSpan({ id: segment.uuid, startSec: segment.startTime, endSec: segment.endTime, title: categoryLabel });
+      }
+    },
   });
-
-  const skipBtn = document.createElement('button');
-  skipBtn.type = 'button';
-  skipBtn.textContent = 'Skip ⏭';
-  Object.assign(skipBtn.style, {
-    background: 'rgba(251, 191, 36, 0.22)',
-    color: '#fde68a',
-    border: '1px solid rgba(251, 191, 36, 0.5)',
-    borderRadius: '6px',
-    padding: '3px 8px',
-    cursor: 'pointer',
-    fontSize: '11px',
-    fontWeight: '700',
-    flexShrink: '0',
-  });
-  skipBtn.setAttribute('aria-label', `Skip to ${formatTimestamp(segment.endTime)}`);
-  skipBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    performSkip(
-      getVideoElement()?.currentTime ?? state.currentTimeSec,
-      segment.endTime,
-      `Skipped ${CATEGORY_LABELS[segment.category] || segment.category}`,
-      'segment',
-      segment.uuid
-    );
-    toast?.remove();
-  });
-
-  const dismissBtn = document.createElement('button');
-  dismissBtn.type = 'button';
-  dismissBtn.textContent = '✕';
-  dismissBtn.title = 'Dismiss suggestion';
-  dismissBtn.setAttribute('aria-label', 'Dismiss skip suggestion');
-  Object.assign(dismissBtn.style, {
-    background: 'transparent',
-    color: '#9ca3af',
-    border: 'none',
-    cursor: 'pointer',
-    fontSize: '12px',
-    padding: '2px 4px',
-    flexShrink: '0',
-  });
-  dismissBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    toast?.remove();
-  });
-
-  toast.append(dot, label, skipBtn, dismissBtn);
 }
 
-function showChapterSkipToast(
-  chapter: Chapter,
-  reason: string,
-  undoType: 'chapter' | 'plan' = 'chapter'
-) {
+/** #20: a plan "Skip?" span. Suggest only; the viewer decides. */
+function showPlanSuggestionToast(seg: WatchPlanSegment) {
+  const dur = Math.max(1, Math.round(seg.endSec - seg.startSec));
+  const why = seg.reason && seg.reason !== seg.title ? ` — ${seg.reason}` : '';
+  showSuggestionToast({
+    kind: 'plan',
+    key: seg.id,
+    dotColor: '#fbbf24',
+    label: `Skip? “${seg.title}”${why} (${dur}s)`,
+    endSec: seg.endSec,
+    onSkip: () =>
+      performSkip(
+        getVideoElement()?.currentTime ?? state.currentTimeSec,
+        seg.endSec,
+        `Skipped "${seg.title}" (plan suggestion)`,
+        'plan',
+        seg.id
+      ),
+    onKeep: () => {
+      undonePlanSegmentIds.add(seg.id);
+      pinSpan({ id: seg.id, startSec: seg.startSec, endSec: seg.endSec, title: seg.title });
+    },
+  });
+}
+
+function showChapterSkipToast(chapter: Chapter, reason: string) {
   const player = document.getElementById('movie_player');
   if (!player) return;
 
@@ -641,10 +756,9 @@ function showChapterSkipToast(
   watchBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     // Pop this skip from the shared stack (same one Alt+Z uses) so no stale entry remains.
-    if (!undoSpecificSkip(undoType, chapter.id)) {
-      if (undoType === 'plan') undonePlanSegmentIds.add(chapter.id);
-      else undoneChapterIds.add(chapter.id);
-    }
+    if (!undoSpecificSkip('chapter', chapter.id)) undoneChapterIds.add(chapter.id);
+    // #21: "Watch Anyway" pins the chapter for this video, so no skip loop touches it again.
+    pinSpan({ id: chapter.id, startSec: chapter.startTime, endSec: chapter.endTime, title: chapter.title });
     toast?.remove();
   });
 
@@ -654,6 +768,44 @@ function showChapterSkipToast(
   toastTimer = window.setTimeout(() => {
     document.getElementById('chaptermind-skip-toast')?.remove();
   }, 4500);
+}
+
+/** Auto-Fluff toggle (categoryRules.filler = skip) is the explicit opt-in for auto-skipping AI-detected segments. */
+function aiAutoSkipOptIn(): boolean {
+  return settings.categoryRules?.filler === 'skip';
+}
+
+function planDrivesPlayback(): WatchPlan | null {
+  return activeWatchPlan &&
+    activeWatchPlan.videoId === currentVideoId &&
+    state.transcriptVerification?.ok !== false
+    ? activeWatchPlan
+    : null;
+}
+
+/** One step of the plan state machine: applies its speed change and shows / hides its suggestion. */
+function runPlanPlayback(video: HTMLVideoElement | null = getVideoElement(), planOverride?: WatchPlan | null) {
+  if (!video) return;
+  const out = stepPlanPlayback(planState, {
+    timeSec: video.currentTime,
+    currentRate: video.playbackRate,
+    plan: planOverride === undefined ? planDrivesPlayback() : planOverride,
+    focusRate: settings.focusPlaybackRate ?? 1,
+    protectedSpans,
+    suppressedIds: undonePlanSegmentIds,
+  });
+  planState = out.state;
+  state.userBaseRate = planState.userBaseRate;
+  if (out.hideSuggestion) {
+    const toast = document.getElementById('chaptermind-suggest-toast');
+    if (toast?.dataset.kind === 'plan') toast.remove();
+  }
+  if (out.setRate !== null) {
+    writeAutomationRate(video, out.setRate);
+    renderInPageStrip();
+    broadcastStateToPanel(true);
+  }
+  if (out.showSuggestion) showPlanSuggestionToast(out.showSuggestion);
 }
 
 function getNextNonSkippedTime(chapters: Chapter[], currentChapter: Chapter): number {
@@ -719,9 +871,10 @@ function handlePlaybackTick() {
     }
   }
 
-  // Dismiss any active Maybe Skip suggestion toast once playback leaves its segment
+  // Dismiss any active segment Skip? suggestion once playback leaves its segment
+  // (plan suggestions are dismissed by the plan state machine below).
   const activeSuggestToast = document.getElementById('chaptermind-suggest-toast');
-  if (activeSuggestToast?.dataset.segUuid) {
+  if (activeSuggestToast?.dataset.kind === 'segment' && activeSuggestToast.dataset.segUuid) {
     const sugSeg = getAllSkipSegments().find((s) => s.uuid === activeSuggestToast.dataset.segUuid);
     if (!sugSeg || video.currentTime < sugSeg.startTime - 0.5 || video.currentTime >= sugSeg.endTime) {
       activeSuggestToast.remove();
@@ -734,8 +887,14 @@ function handlePlaybackTick() {
       if (seg.disabled || undoneUuids.has(seg.uuid)) continue;
       if (seg.actionType === 'chapter' || seg.actionType === 'poi') continue;
 
-      const rule = settings.categoryRules[seg.category] ?? 'show';
+      let rule = settings.categoryRules[seg.category] ?? 'show';
       if (rule === 'ignore') continue;
+      if (seg.source === 'ai') {
+        // D11 / #21: AI-detected segments (Deep Scan, fluff, repeats) never touch a pinned span,
+        // and are only suggestions unless the viewer opted in with the Auto-Fluff toggle.
+        if (rangeOverlapsProtected(protectedSpans, seg.startTime, seg.endTime)) continue;
+        if (rule === 'skip' && !aiAutoSkipOptIn()) rule = 'show';
+      }
 
       if (t >= seg.startTime && t < seg.endTime - 0.35) {
         if (rule === 'show') {
@@ -745,7 +904,7 @@ function handlePlaybackTick() {
           }
           continue;
         }
-        if (rule === 'skip' || seg.actionType === 'full') {
+        if (rule === 'skip' || (seg.actionType === 'full' && seg.source !== 'ai')) {
           if (!skippedOrHandledUuids.has(seg.uuid)) {
             skippedOrHandledUuids.add(seg.uuid);
             const targetTime =
@@ -790,43 +949,24 @@ function handlePlaybackTick() {
     ) {
       const evalRes = evaluateChapterRelevance(active, settings);
       if (evalRes.relevance === 'skip') {
-        skippedChapterIds.add(active.id);
-        const jumpTarget = getNextNonSkippedTime(chapters, active);
-        // fromSec is captured before the seek (previously read after it, so undo went nowhere).
-        performSkip(video.currentTime, jumpTarget, `Skipped "${active.title}"`, 'chapter', active.id);
-        showChapterSkipToast(active, evalRes.reason || "Don't care");
+        // #21: never jump into or over a pinned span; stop at its start instead.
+        const jumpTarget = clipSkipTargetToProtected(
+          protectedSpans,
+          video.currentTime,
+          getNextNonSkippedTime(chapters, active)
+        );
+        if (jumpTarget - video.currentTime >= 1) {
+          skippedChapterIds.add(active.id);
+          // fromSec is captured before the seek (previously read after it, so undo went nowhere).
+          performSkip(video.currentTime, jumpTarget, `Skipped "${active.title}"`, 'chapter', active.id);
+          showChapterSkipToast(active, evalRes.reason || "Don't care");
+        }
       }
     }
   }
 
-  // Active "Watch in X minutes" Cut Plan enforcement (deterministic playback controller)
-  if (
-    activeWatchPlan &&
-    activeWatchPlan.videoId === currentVideoId &&
-    state.transcriptVerification?.ok !== false
-  ) {
-    const t = video.currentTime;
-    const seg = activeWatchPlan.segments.find((s) => t >= s.startSec && t < s.endSec - 0.35);
-    if (seg) {
-      if (
-        seg.action === 'skip' &&
-        !seg.protected &&
-        !undonePlanSegmentIds.has(seg.id) &&
-        !skippedPlanSegmentIds.has(seg.id)
-      ) {
-        skippedPlanSegmentIds.add(seg.id);
-        performSkip(t, seg.endSec, `Watch Cut skipped "${seg.title}"`, 'plan', seg.id);
-        showChapterSkipToast(
-          { id: seg.id, title: seg.title, startTime: seg.startSec, endTime: seg.endSec, source: 'ai' },
-          seg.reason || 'Watch Cut',
-          'plan'
-        );
-      } else if (seg.action !== 'skip' && seg.playbackRate > 0 && lastAppliedPlanSegId !== seg.id) {
-        lastAppliedPlanSegId = seg.id;
-        setPlaybackRate(seg.playbackRate);
-      }
-    }
-  }
+  // #20: plan playback — Focus lowers the speed, Normal leaves it, Skip? only suggests.
+  runPlanPlayback(video);
 
   renderInPageStripActiveOnly();
 
@@ -1800,6 +1940,11 @@ function ensureTheaterMode(attempt = 0) {
 }
 
 async function loadVideoContext(videoId: string, forceRefresh = false) {
+  // Leaving a Focus span by navigating away: give the viewer their own speed back first.
+  if (!IS_HEADLESS_TAB) runPlanPlayback(getVideoElement(), null);
+  planState = resetPlanSuggestions(planState);
+  protectedSpans = [];
+  state.protectedSpans = [];
   currentVideoId = videoId;
   headlessReportedVideoId = null;
   skippedOrHandledUuids.clear();
@@ -1807,11 +1952,9 @@ async function loadVideoContext(videoId: string, forceRefresh = false) {
   undoneUuids.clear();
   skippedChapterIds.clear();
   undoneChapterIds.clear();
-  skippedPlanSegmentIds.clear();
   undonePlanSegmentIds.clear();
   skipHistory.clear();
   activeWatchPlan = null;
-  lastAppliedPlanSegId = null;
   state.activeWatchPlan = null;
   state.lastSkipInfo = null;
   state.transcriptVerification = undefined;
@@ -1837,8 +1980,8 @@ async function loadVideoContext(videoId: string, forceRefresh = false) {
     return;
   }
 
-  // Fetch SponsorBlock + saved Knowledge Base entry in parallel from background
-  const [sbRes, kbRes] = await Promise.all([
+  // Fetch SponsorBlock + saved Knowledge Base entry + pinned spans in parallel from background
+  const [sbRes, kbRes, pinRes] = await Promise.all([
     sendRuntimeMessage<{ segments?: SponsorSegment[] }>({
       type: 'FETCH_SPONSORBLOCK',
       videoId,
@@ -1847,9 +1990,16 @@ async function loadVideoContext(videoId: string, forceRefresh = false) {
       type: 'KB_GET',
       videoId,
     }).catch(() => ({ entry: null })),
+    sendRuntimeMessage<{ spans?: ProtectedSpan[] }>({
+      type: 'PROTECTED_SPANS_GET',
+      videoId,
+    }).catch(() => ({ spans: [] as ProtectedSpan[] })),
   ]);
 
   if (currentVideoId !== videoId) return;
+
+  protectedSpans = Array.isArray(pinRes?.spans) ? pinRes.spans : [];
+  state.protectedSpans = protectedSpans;
 
   state.sponsorSegments = sbRes.segments ?? [];
   state.kbEntry = kbRes.entry ?? null;
@@ -1876,6 +2026,18 @@ function attachVideoListeners() {
     });
     return;
   }
+  // #20 / G-7: the viewer's own speed. Changes the extension did not make are the viewer's.
+  planState = { ...planState, userBaseRate: normalizePlaybackRate(video.playbackRate || 1) };
+  state.userBaseRate = planState.userBaseRate;
+  video.addEventListener('ratechange', () => {
+    const before = planState.userBaseRate;
+    planState = onPlaybackRateChange(planState, video.playbackRate);
+    if (planState.userBaseRate !== before) {
+      state.userBaseRate = planState.userBaseRate;
+      if (!inSilenceBoost) silenceBaseRate = normalizePlaybackRate(planState.userBaseRate);
+      broadcastStateToPanel(true);
+    }
+  });
   video.addEventListener('timeupdate', handlePlaybackTick);
   video.addEventListener('seeked', () => {
     handlePlaybackTick();
@@ -2000,16 +2162,28 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, _sender, sendResponse
   }
 
   if (msg.type === 'SET_WATCH_PLAN') {
-    activeWatchPlan = msg.plan;
-    state.activeWatchPlan = msg.plan;
-    skippedPlanSegmentIds.clear();
+    // Older panels may still send keep / fast / skip plans: read them into the current model.
+    const plan = msg.plan ? migrateWatchPlan(msg.plan) : null;
+    activeWatchPlan = plan;
+    state.activeWatchPlan = plan;
     undonePlanSegmentIds.clear();
-    lastAppliedPlanSegId = null;
-    if (!msg.plan) {
-      setPlaybackRate(1.0);
-    }
+    planState = resetPlanSuggestions(planState);
+    document.querySelectorAll<HTMLElement>('#chaptermind-suggest-toast[data-kind="plan"]').forEach((t) => t.remove());
+    // Applies at once (also while paused): entering Focus, or giving the speed back when cleared.
+    runPlanPlayback(getVideoElement());
     renderInPageStrip();
     broadcastStateToPanel(true);
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (msg.type === 'PROTECTED_SPANS_UPDATED') {
+    if (msg.videoId === currentVideoId && Array.isArray(msg.spans)) {
+      protectedSpans = msg.spans;
+      state.protectedSpans = protectedSpans;
+      runPlanPlayback(getVideoElement());
+      broadcastStateToPanel(true);
+    }
     sendResponse({ ok: true });
     return false;
   }

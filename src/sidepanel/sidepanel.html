@@ -170,9 +170,9 @@
                   <input id="cut-budget-input" class="cut-min-input mono" type="number" min="1" max="600" value="12" title="Custom target in minutes" aria-label="Target watch time in minutes" />
                 </div>
                 <div class="hero-cut-btns">
-                  <button id="plan-cut-btn" type="button" class="btn btn-primary btn-xs">✂ Plan Cut</button>
+                  <button id="plan-cut-btn" type="button" class="btn btn-primary btn-xs" title="Rank the video against your goal: Focus (1.0x), Normal (your speed) and Skip? suggestions">🎯 Plan</button>
                   <button id="whats-new-btn" type="button" class="btn btn-xs" title="Compare this video against your kept Library clips">🆕 New?</button>
-                  <button id="undo-last-skip-btn" type="button" class="btn btn-xs hidden" title="Undo last automatic skip (Alt+Z)" aria-keyshortcuts="Alt+Z">↩ Undo</button>
+                  <button id="undo-last-skip-btn" type="button" class="btn btn-xs hidden" title="Undo last skip (Alt+Z)" aria-keyshortcuts="Alt+Z">↩ Undo</button>
                 </div>
               </div>
               <div id="watch-plan-preview" class="watch-plan-preview hidden"></div>
@@ -325,7 +325,7 @@
               </span>
               <span class="drawer-controls">
                 <span id="sb-summary-text" class="muted-small">0 segments</span>
-                <label class="switch-inline" title="Auto-skip AI-detected filler / over-explaining / rambling">
+                <label class="switch-inline" title="Opt in: automatically skip AI-detected segments (fluff, promo, repeats). Off = they are shown as Skip? suggestions only.">
                   <input type="checkbox" id="quick-autoskip-fluff-toggle" />
                   <span>Auto-Fluff</span>
                 </label>

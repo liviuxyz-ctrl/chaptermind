@@ -593,3 +593,84 @@ describe('#16 settings import / export / origin change (S-3, S-7)', () => {
     expect((await send({ type: 'SETTINGS_IMPORT', settings: {} }, chatgptTab)).ok).toBe(false);
   });
 });
+
+describe('#20 / #21 watch plans and pinned spans in the service worker', () => {
+  const meta = {
+    videoId: 'planVid01',
+    url: 'https://www.youtube.com/watch?v=planVid01',
+    title: 'Odoo debugging live demos walkthrough',
+    channelName: 'Demo Channel',
+    channelUrl: '',
+    durationSec: 600,
+  };
+  const chapters = [
+    { id: 'c1', title: 'Intro and setup', startTime: 0, endTime: 200, source: 'ai' },
+    { id: 'c2', title: 'Odoo debugging live demo', startTime: 200, endTime: 400, source: 'ai' },
+    { id: 'c3', title: 'Questions', startTime: 400, endTime: 600, source: 'ai' },
+  ];
+  const transcript = Array.from({ length: 60 }, (_, i) => ({
+    startSec: i * 10,
+    durationSec: 10,
+    text: `Odoo debugging live demos walkthrough part ${i}`,
+  }));
+
+  it('PLAN_WATCH_CUT (no AI key) returns focus / normal / suggest_skip and honours stored pins', async () => {
+    h.local.chaptermind_settings = {};
+    const pin = await send({
+      type: 'PROTECTED_SPAN_SET',
+      videoId: meta.videoId,
+      span: { id: 'c3', startSec: 400, endSec: 600, title: 'Questions' },
+      protected: true,
+    });
+    expect(pin.ok).toBe(true);
+    const res = (await send({
+      type: 'PLAN_WATCH_CUT',
+      meta,
+      chapters,
+      transcript,
+      sponsorSegments: [],
+      goalPrompt: 'Show the Odoo debugging. I know the setup.',
+      budgetMinutes: 8,
+      baseRate: 1.5,
+    })) as { ok: boolean; usedAi: boolean; plan: { baseRate: number; segments: Array<{ id: string; action: string; protected: boolean }> } };
+    expect(res.ok).toBe(true);
+    expect(res.usedAi).toBe(false);
+    expect(h.aiReply).not.toHaveBeenCalled();
+    expect(res.plan.baseRate).toBe(1.5);
+    for (const s of res.plan.segments) expect(['focus', 'normal', 'suggest_skip']).toContain(s.action);
+    const c3 = res.plan.segments.find((s) => s.id === 'c3')!;
+    expect(c3).toMatchObject({ protected: true, action: 'focus' });
+  });
+
+  it('PLAN_WATCH_CUT still refuses a transcript that does not belong to the video', async () => {
+    h.local.chaptermind_settings = {};
+    const res = await send({
+      type: 'PLAN_WATCH_CUT',
+      meta: { ...meta, durationSec: 100 },
+      chapters,
+      transcript, // runs to 590 s on a 100 s video
+      sponsorSegments: [],
+      goalPrompt: 'x',
+      budgetMinutes: 5,
+    });
+    expect(res.ok).toBe(false);
+    expect(String(res.error)).toMatch(/Refused to build/);
+  });
+
+  it('pins persist per video, can be removed, and the YouTube page may read and set them', async () => {
+    const span = { id: 'ch-a', startSec: 10, endSec: 70, title: 'A' };
+    const set = (await send({ type: 'PROTECTED_SPAN_SET', videoId: 'vidPins01', span, protected: true }, youtubeTab)) as {
+      spans: unknown[];
+    };
+    expect(set.spans).toEqual([span]);
+    expect(await send({ type: 'PROTECTED_SPANS_GET', videoId: 'vidPins01' }, youtubeTab)).toEqual({ spans: [span] });
+    expect(await send({ type: 'PROTECTED_SPANS_GET', videoId: 'otherVid' })).toEqual({ spans: [] });
+    await send({ type: 'PROTECTED_SPAN_SET', videoId: 'vidPins01', span, protected: false });
+    expect(await send({ type: 'PROTECTED_SPANS_GET', videoId: 'vidPins01' })).toEqual({ spans: [] });
+  });
+
+  it('rejects malformed pins', async () => {
+    const res = await send({ type: 'PROTECTED_SPAN_SET', videoId: 'v', span: { id: 'x', startSec: 5, endSec: 1 }, protected: true });
+    expect(res.ok).toBe(false);
+  });
+});

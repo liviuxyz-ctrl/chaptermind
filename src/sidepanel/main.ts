@@ -53,7 +53,19 @@ import {
   estimateSpeakerPace,
   normalizePlaybackRate,
 } from '../shared/pace';
-import { recalculateWatchPlanTotals, type WatchPlan } from '../shared/watch-plan';
+import {
+  applyProtectedSpansToPlan,
+  cutActionLabel,
+  formatPlanMinutes,
+  formatWatchPlanSummary,
+  migrateWatchPlan,
+  nextCutAction,
+  recalculateWatchPlanTotals,
+  summarizeWatchPlan,
+  unpinPlanSegments,
+  type WatchPlan,
+} from '../shared/watch-plan';
+import type { ProtectedSpan } from '../shared/protected-spans';
 import type { NoveltyReport } from '../shared/novelty';
 import { parseImportedSettingsJson } from '../shared/settings-export';
 import {
@@ -190,7 +202,6 @@ const selectedKbIds = new Set<string>();
 let lastVisibleKbIds: string[] = [];
 let draftWatchPlan: WatchPlan | null = null;
 let currentNoveltyReport: NoveltyReport | null = null;
-const protectedSegmentIds = new Set<string>();
 
 const CATEGORY_ICON_CHOICES = ['📁', '🤖', '⚡', '💼', '📚', '🌿', '🔥', '🧪'];
 const CATEGORY_COLOR_CHOICES = ['#10b981', '#38bdf8', '#a78bfa', '#f59e0b', '#f43f5e', '#ec4899'];
@@ -937,6 +948,86 @@ function openWideSideBySideDiff(report: NoveltyReport, videoTitle: string) {
   void chrome.tabs.create({ url });
 }
 
+/** The viewer's own speed as the page reports it (Normal spans play at it). */
+function viewerBaseRate(): number {
+  const r = Number(videoState?.userBaseRate ?? videoState?.playbackRate ?? 1);
+  return Number.isFinite(r) && r > 0 ? r : 1;
+}
+
+function currentPinnedSpans(): ProtectedSpan[] {
+  return videoState?.protectedSpans ?? [];
+}
+
+function isPlanApplied(): boolean {
+  return Boolean(
+    draftWatchPlan && videoState?.activeWatchPlan && videoState.activeWatchPlan.videoId === draftWatchPlan.videoId
+  );
+}
+
+/** Sends the edited draft to the page when the plan is running, so playback follows edits at once. */
+async function pushDraftPlanIfApplied() {
+  if (!draftWatchPlan || !isPlanApplied()) return;
+  const tabId = await resolveTargetYouTubeTabId();
+  if (!tabId) return;
+  await sendTabMessage(tabId, { type: 'SET_WATCH_PLAN', plan: draftWatchPlan }).catch(() => {});
+  if (videoState) videoState.activeWatchPlan = draftWatchPlan;
+}
+
+/** Brings the draft plan in line with newly pinned spans (pinned => Focus). */
+function syncPlanWithPins() {
+  if (!draftWatchPlan) return;
+  const updated = applyProtectedSpansToPlan(draftWatchPlan, currentPinnedSpans());
+  if (updated === draftWatchPlan) return;
+  draftWatchPlan = updated;
+  void pushDraftPlanIfApplied();
+}
+
+/** #21: pin / unpin a span for the current video (chapter rows and plan rows). */
+async function setSpanPinned(span: ProtectedSpan, on: boolean) {
+  const videoId = videoState?.meta?.videoId;
+  if (!videoState || !videoId) return;
+  const sameRange = (s: ProtectedSpan) =>
+    Math.abs(s.startSec - span.startSec) < 0.5 && Math.abs(s.endSec - span.endSec) < 0.5;
+  const before = currentPinnedSpans();
+  const others = before.filter((s) => s.id !== span.id && !sameRange(s));
+  videoState.protectedSpans = on ? [...others, span] : others;
+  if (draftWatchPlan) {
+    draftWatchPlan = on
+      ? applyProtectedSpansToPlan(draftWatchPlan, videoState.protectedSpans)
+      : unpinPlanSegments(draftWatchPlan, span);
+    void pushDraftPlanIfApplied();
+  }
+  renderWatchingTab();
+  try {
+    const res = await sendMessage<{ spans?: ProtectedSpan[] }>({
+      type: 'PROTECTED_SPAN_SET',
+      videoId,
+      span,
+      protected: on,
+    });
+    if (videoState?.meta?.videoId === videoId && Array.isArray(res?.spans)) {
+      videoState.protectedSpans = res.spans;
+      renderWatchingTab();
+    }
+    showBanner(
+      on
+        ? `Pinned "${span.title || formatTimestamp(span.startSec)}": it is never skipped or suggested for skipping.`
+        : `Unpinned "${span.title || formatTimestamp(span.startSec)}".`,
+      'success'
+    );
+  } catch (err) {
+    if (videoState?.meta?.videoId === videoId) videoState.protectedSpans = before;
+    renderWatchingTab();
+    showErrorBanner(err, 'Could not save the pin');
+  }
+}
+
+async function stopActivePlan() {
+  const tabId = await resolveTargetYouTubeTabId();
+  if (tabId) await sendTabMessage(tabId, { type: 'SET_WATCH_PLAN', plan: null }).catch(() => {});
+  if (videoState) videoState.activeWatchPlan = null;
+}
+
 function renderWatchPlanPreview() {
   const box = document.getElementById('watch-plan-preview');
   if (!box) return;
@@ -948,27 +1039,39 @@ function renderWatchPlanPreview() {
   }
   box.classList.remove('hidden');
 
-  const isApplied = Boolean(
-    videoState.activeWatchPlan && videoState.activeWatchPlan.videoId === draftWatchPlan.videoId
-  );
+  const plan = draftWatchPlan;
+  const isApplied = isPlanApplied();
+  const baseRate = viewerBaseRate();
+  const focusRate = settings.focusPlaybackRate ?? 1;
+  const summaryNums = summarizeWatchPlan(plan, baseRate);
 
   const head = document.createElement('div');
   head.className = 'cut-preview-head';
 
+  const summaryWrap = document.createElement('div');
+  summaryWrap.className = 'plan-summary';
   const summary = document.createElement('span');
-  summary.className = 'muted-small';
-  const watchMin = formatTimestamp(draftWatchPlan.estimatedWatchSec);
-  const budMin = formatTimestamp(draftWatchPlan.budgetSec);
-  const savedMin = Math.round(draftWatchPlan.savedSec / 60);
-  summary.textContent = `✂ ${watchMin} / ${budMin} budget · saves ~${savedMin}m${draftWatchPlan.protectedExceedsBudget ? ' (📌 protected > budget)' : ''}`;
+  summary.className = 'plan-summary-main';
+  summary.id = 'plan-summary-text';
+  summary.textContent = formatWatchPlanSummary(summaryNums, baseRate);
+  const sub = document.createElement('span');
+  sub.className = 'muted-small';
+  sub.textContent =
+    `Target ${formatPlanMinutes(plan.budgetSec)} · Skip? spans are only suggested — nothing is skipped unless you click Skip` +
+    (plan.focusExceedsBudget ? ' · Focus spans alone exceed the target' : '');
+  summaryWrap.append(summary, sub);
 
   const headBtns = document.createElement('div');
   headBtns.className = 'hero-cut-btns';
 
   const applyBtn = document.createElement('button');
   applyBtn.type = 'button';
+  applyBtn.id = 'plan-start-btn';
   applyBtn.className = `btn btn-xs ${isApplied ? 'btn-danger' : 'btn-primary'}`;
-  applyBtn.textContent = isApplied ? '⏹ Stop Cut' : '▶ Apply Cut';
+  applyBtn.textContent = isApplied ? '⏹ Stop' : '▶ Start';
+  applyBtn.title = isApplied
+    ? 'Stop following the plan and return to your own speed'
+    : 'Follow the plan: Focus spans slow to 1.0x, Normal spans keep your speed, Skip? spans ask first';
   applyBtn.addEventListener('click', async () => {
     const tabId = await resolveTargetYouTubeTabId();
     if (!tabId) return;
@@ -978,35 +1081,22 @@ function renderWatchPlanPreview() {
     renderWatchingTab();
     showBanner(
       nextPlan
-        ? `Cut active (${formatTimestamp(nextPlan.estimatedWatchSec)}) — Alt+Z reverses any skip!`
-        : 'Stopped Watch Cut and restored 1.0x speed.',
+        ? 'Plan started: Focus spans play at 1.0x, everything else at your speed. Skip? spans only ask.'
+        : 'Plan stopped. Playback stays at your own speed.',
       'success'
     );
   });
 
-  const closeBtn = document.createElement('button');
-  closeBtn.type = 'button';
-  closeBtn.className = 'btn btn-ghost btn-xs';
-  closeBtn.textContent = '✕';
-  closeBtn.title = 'Close preview';
-  closeBtn.setAttribute('aria-label', 'Close cut preview');
-  closeBtn.addEventListener('click', async () => {
-    if (isApplied) {
-      const tabId = await resolveTargetYouTubeTabId();
-      if (tabId) await sendTabMessage(tabId, { type: 'SET_WATCH_PLAN', plan: null });
-      if (videoState) videoState.activeWatchPlan = null;
-    }
-    draftWatchPlan = null;
-    renderWatchingTab();
-  });
-
-  headBtns.append(applyBtn, closeBtn);
-  head.append(summary, headBtns);
+  headBtns.append(applyBtn);
+  head.append(summaryWrap, headBtns);
   box.appendChild(head);
 
-  for (const seg of draftWatchPlan.segments) {
+  const pinned = currentPinnedSpans();
+  for (const seg of plan.segments) {
     const card = document.createElement('div');
     card.className = `cut-seg-card is-${seg.action}`;
+    card.dataset.segId = seg.id;
+    card.dataset.action = seg.action;
 
     const top = document.createElement('div');
     top.className = 'item-top';
@@ -1020,79 +1110,96 @@ function renderWatchPlanPreview() {
     title.className = 'item-title';
     title.textContent = `${seg.protected ? '📌 ' : ''}${seg.title}`;
     left.append(ts, title);
-    left.style.cursor = 'pointer';
-    left.addEventListener('click', () => void seekVideo(seg.startSec));
-    makeActivatable(left, `Seek to ${formatTimestamp(seg.startSec)}: ${seg.title}`);
 
     const actions = document.createElement('div');
     actions.className = 'hero-cut-btns';
 
     const cycleBtn = document.createElement('button');
     cycleBtn.type = 'button';
-    cycleBtn.className = 'btn btn-xs';
-    cycleBtn.textContent =
-      seg.action === 'keep'
-        ? `Keep ${seg.keepRate}x`
-        : seg.action === 'fast'
-          ? `Fast ${seg.fastRate}x`
-          : 'Skip';
+    cycleBtn.className = `btn btn-xs plan-action-pill is-${seg.action}`;
+    cycleBtn.textContent = cutActionLabel(seg.action, focusRate);
     cycleBtn.title = seg.protected
-      ? 'Protected must-watch span (unpin to skip)'
-      : 'Click to cycle Keep → Fast → Skip';
+      ? 'Pinned spans always play in Focus (unpin to change)'
+      : 'Click to change: Focus → Normal → Skip?';
+    cycleBtn.setAttribute('aria-label', `${cycleBtn.textContent}: ${cycleBtn.title}`);
+    cycleBtn.disabled = seg.protected;
     cycleBtn.addEventListener('click', () => {
-      if (seg.protected) return;
-      if (seg.action === 'keep') {
-        seg.action = 'fast';
-        seg.playbackRate = seg.fastRate;
-      } else if (seg.action === 'fast') {
-        seg.action = 'skip';
-        seg.playbackRate = 0;
-      } else {
-        seg.action = 'keep';
-        seg.playbackRate = seg.keepRate;
-      }
-      if (draftWatchPlan) {
-        draftWatchPlan = recalculateWatchPlanTotals(draftWatchPlan);
-      }
+      if (!draftWatchPlan || seg.protected) return;
+      const nextAction = nextCutAction(seg);
+      draftWatchPlan = recalculateWatchPlanTotals({
+        ...draftWatchPlan,
+        segments: draftWatchPlan.segments.map((s) => (s.id === seg.id ? { ...s, action: nextAction } : s)),
+      });
+      void pushDraftPlanIfApplied();
       renderWatchingTab();
     });
 
+    const jumpBtn = document.createElement('button');
+    jumpBtn.type = 'button';
+    jumpBtn.className = 'btn btn-ghost btn-xs';
+    if (seg.action === 'suggest_skip') {
+      jumpBtn.textContent = 'Jump past ⏭';
+      jumpBtn.title = `Skip to ${formatTimestamp(seg.endSec)} (Alt+Z undoes)`;
+      jumpBtn.addEventListener('click', () =>
+        void seekVideo(seg.endSec, { reason: `Jumped past "${seg.title}"` })
+      );
+    } else {
+      jumpBtn.textContent = 'Jump';
+      jumpBtn.title = `Play from ${formatTimestamp(seg.startSec)}`;
+      jumpBtn.addEventListener('click', () => void seekVideo(seg.startSec));
+    }
+
+    const isPinned = pinned.some((s) => s.id === seg.id) || seg.protected;
     const pinBtn = document.createElement('button');
     pinBtn.type = 'button';
-    pinBtn.className = 'btn btn-ghost btn-xs';
-    pinBtn.textContent = seg.protected ? '📌' : 'Pin';
-    pinBtn.title = seg.protected ? 'Unpin protected span' : 'Protect must-watch span (never skipped)';
-    pinBtn.setAttribute('aria-pressed', String(Boolean(seg.protected)));
-    if (seg.protected) pinBtn.setAttribute('aria-label', 'Unpin protected span');
-    pinBtn.addEventListener('click', () => {
-      seg.protected = !seg.protected;
-      if (seg.protected) {
-        protectedSegmentIds.add(seg.id);
-        if (seg.action === 'skip') {
-          seg.action = 'keep';
-          seg.playbackRate = seg.keepRate;
-        }
-      } else {
-        protectedSegmentIds.delete(seg.id);
-      }
-      if (draftWatchPlan) {
-        draftWatchPlan = recalculateWatchPlanTotals(draftWatchPlan);
-      }
-      renderWatchingTab();
-    });
+    pinBtn.className = `btn btn-ghost btn-xs plan-pin-btn${isPinned ? ' is-pinned' : ''}`;
+    pinBtn.textContent = isPinned ? '📌 Pinned' : 'Pin';
+    pinBtn.title = isPinned ? 'Unpin this span' : 'Pin: always Focus, never skipped or suggested for skipping';
+    pinBtn.setAttribute('aria-pressed', String(isPinned));
+    pinBtn.addEventListener('click', () =>
+      void setSpanPinned({ id: seg.id, startSec: seg.startSec, endSec: seg.endSec, title: seg.title }, !isPinned)
+    );
 
-    actions.append(cycleBtn, pinBtn);
+    actions.append(cycleBtn, jumpBtn, pinBtn);
     top.append(left, actions);
     card.appendChild(top);
 
     if (seg.reason) {
-      const sub = document.createElement('div');
-      sub.className = 'item-sub';
-      sub.textContent = `${seg.relevanceScore}% · ${seg.reason}`;
-      card.appendChild(sub);
+      const reason = document.createElement('div');
+      reason.className = 'item-sub';
+      reason.textContent = `${seg.relevanceScore}% · ${seg.reason}`;
+      card.appendChild(reason);
     }
     box.appendChild(card);
   }
+
+  // Footer: Undo and Clear plan stay reachable below a long list.
+  const foot = document.createElement('div');
+  foot.className = 'plan-footer';
+  const undoBtn = document.createElement('button');
+  undoBtn.type = 'button';
+  undoBtn.className = 'btn btn-xs';
+  undoBtn.textContent = '↩ Undo skip';
+  undoBtn.title = videoState.lastSkipInfo
+    ? `Undo last skip (Alt+Z): ${videoState.lastSkipInfo.reason}`
+    : 'Undo last skip (Alt+Z) — nothing to undo yet';
+  undoBtn.setAttribute('aria-keyshortcuts', 'Alt+Z');
+  undoBtn.disabled = !videoState.lastSkipInfo;
+  undoBtn.addEventListener('click', () => void undoLastSkipFromPanel());
+
+  const clearBtn = document.createElement('button');
+  clearBtn.type = 'button';
+  clearBtn.id = 'plan-clear-btn';
+  clearBtn.className = 'btn btn-ghost btn-xs';
+  clearBtn.textContent = 'Clear plan';
+  clearBtn.title = 'Stop and discard this plan (your speed is restored)';
+  clearBtn.addEventListener('click', async () => {
+    if (isPlanApplied()) await stopActivePlan();
+    draftWatchPlan = null;
+    renderWatchingTab();
+  });
+  foot.append(undoBtn, clearBtn);
+  box.appendChild(foot);
 }
 
 function renderNoveltyReport() {
@@ -1125,7 +1232,7 @@ function renderNoveltyReport() {
     skipRepBtn.type = 'button';
     skipRepBtn.className = 'btn btn-xs';
     skipRepBtn.textContent = `⏭ Suggest Skip (${repeats.length})`;
-    skipRepBtn.title = 'Add already-covered sections as Maybe-Skip suggestions on the player';
+    skipRepBtn.title = 'Add already-covered sections as Skip? suggestions on the player (never skipped automatically)';
     skipRepBtn.addEventListener('click', async () => {
       const tabId = await resolveTargetYouTubeTabId();
       if (!tabId || !videoState) return;
@@ -1146,7 +1253,7 @@ function renderNoveltyReport() {
         segments: merged,
       });
       renderWatchingTab();
-      showBanner(`Marked ${repeats.length} repeat section(s) as Maybe-Skip suggestions!`, 'success');
+      showBanner(`Marked ${repeats.length} repeat section(s) as Skip? suggestions.`, 'success');
     });
     headBtns.appendChild(skipRepBtn);
   }
@@ -1311,6 +1418,10 @@ function getWatchingRenderSignature(): string {
     settings.silenceThresholdDb ?? -38,
     settings.crispVoiceEnabled ? 1 : 0,
     chapterSearch,
+    (videoState.protectedSpans ?? []).map((sp) => sp.id).join(','),
+    videoState.activeWatchPlan ? 1 : 0,
+    videoState.userBaseRate ?? 1,
+    videoState.lastSkipInfo ? `${videoState.lastSkipInfo.fromSec}>${videoState.lastSkipInfo.toSec}` : '',
   ].join('|');
 }
 
@@ -1572,11 +1683,13 @@ function renderWatchingTab() {
     }
   }
 
+  // Plans from the page are read through migrateWatchPlan (old keep / fast / skip plans included).
   if (draftWatchPlan && draftWatchPlan.videoId !== meta.videoId) {
-    draftWatchPlan = videoState.activeWatchPlan ?? null;
+    draftWatchPlan = migrateWatchPlan(videoState.activeWatchPlan);
   } else if (!draftWatchPlan && videoState.activeWatchPlan?.videoId === meta.videoId) {
-    draftWatchPlan = videoState.activeWatchPlan;
+    draftWatchPlan = migrateWatchPlan(videoState.activeWatchPlan);
   }
+  syncPlanWithPins();
   if (currentNoveltyReport && currentNoveltyReport.videoId !== meta.videoId) {
     currentNoveltyReport = null;
   }
@@ -1625,12 +1738,12 @@ function renderWatchingTab() {
 
   if (draftWatchPlan && draftWatchPlan.videoId === meta.videoId) {
     for (const seg of draftWatchPlan.segments) {
-      if (seg.action === 'skip') continue;
       const bar = document.createElement('div');
-      bar.className = seg.action === 'keep' ? 'vt-cut-keep' : 'vt-cut-fast';
+      bar.className =
+        seg.action === 'focus' ? 'vt-plan-focus' : seg.action === 'normal' ? 'vt-plan-normal' : 'vt-plan-skip';
       bar.style.left = `${(seg.startSec / duration) * 100}%`;
       bar.style.width = `${Math.max(0.6, ((seg.endSec - seg.startSec) / duration) * 100)}%`;
-      bar.title = `${seg.action.toUpperCase()} (${seg.playbackRate}x): ${seg.title}`;
+      bar.title = `${cutActionLabel(seg.action, settings.focusPlaybackRate ?? 1)}: ${seg.title}`;
       timeline.appendChild(bar);
     }
   }
@@ -1817,7 +1930,29 @@ function renderWatchingTab() {
         });
       });
 
-      fb.append(careBtn, skipBtn);
+      // #21: pin the chapter for this video — never skipped or suggested for skipping.
+      const chPinned = currentPinnedSpans().some(
+        (sp) =>
+          sp.id === ch.id ||
+          (Math.abs(sp.startSec - ch.startTime) < 0.5 && Math.abs(sp.endSec - ch.endTime) < 0.5)
+      );
+      if (chPinned) card.classList.add('is-pinned');
+      const pinBtn = document.createElement('button');
+      pinBtn.type = 'button';
+      pinBtn.className = `fb-btn ch-pin-btn${chPinned ? ' is-active-pin' : ''}`;
+      pinBtn.textContent = '📌';
+      pinBtn.title = chPinned
+        ? 'Unpin this chapter'
+        : 'Pin this chapter: never skipped or suggested for skipping in this video';
+      pinBtn.setAttribute('aria-label', chPinned ? `Unpin chapter ${ch.title}` : `Pin chapter ${ch.title}`);
+      pinBtn.setAttribute('aria-pressed', String(chPinned));
+      pinBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        void setSpanPinned({ id: ch.id, startSec: ch.startTime, endSec: ch.endTime, title: ch.title }, !chPinned);
+      });
+
+      fb.append(pinBtn, careBtn, skipBtn);
+      if (chPinned) fb.classList.add('has-active');
       right.appendChild(fb);
 
       top.append(left, right);
@@ -4062,8 +4197,8 @@ function bindEvents() {
     renderWatchingTab();
     showBanner(
       on
-        ? 'Auto-Skip Fluff ON — AI-detected over-explaining & rambling will auto-skip!'
-        : 'Auto-Skip Fluff OFF — shown as optional skip suggestions only.',
+        ? 'Auto-Fluff ON: AI-detected segments (fluff, promo, repeats) now skip automatically. Alt+Z undoes any skip.'
+        : 'Auto-Fluff OFF: AI-detected segments are shown as Skip? suggestions only.',
       'info'
     );
   });
@@ -4126,7 +4261,7 @@ function bindEvents() {
     if (!videoState?.meta) return;
     if (videoState.transcriptVerification && !videoState.transcriptVerification.ok) {
       showErrorBanner(
-        new Error('Transcript verification failed — refresh captions before cutting.'),
+        new Error('Transcript verification failed — refresh captions before planning.'),
         'Transcript mismatch'
       );
       return;
@@ -4146,7 +4281,7 @@ function bindEvents() {
     const sponsorSegments = [...videoState.sponsorSegments, ...videoState.aiSponsors];
     try {
       const res = await runLongJob(
-        { label: `Planning a ${budgetMinutes}m cut`, trigger: btn, timeoutMs: JOB_WAIT_MS.ai },
+        { label: `Planning a ${budgetMinutes}m target`, trigger: btn, timeoutMs: JOB_WAIT_MS.ai },
         () =>
           sendMessage<{ plan: WatchPlan; usedAi: boolean }>({
             type: 'PLAN_WATCH_CUT',
@@ -4156,19 +4291,23 @@ function bindEvents() {
             sponsorSegments,
             goalPrompt,
             budgetMinutes,
-            protectedIds: [...protectedSegmentIds],
+            protectedIds: currentPinnedSpans().map((sp) => sp.id),
+            protectedSpans: currentPinnedSpans(),
+            baseRate: viewerBaseRate(),
           })
       );
-      draftWatchPlan = res.plan;
+      draftWatchPlan = migrateWatchPlan(res.plan);
       renderWatchingTab();
-      showBanner(
-        `Planned ${formatTimestamp(res.plan.estimatedWatchSec)} cut (saves ${Math.round(res.plan.savedSec / 60)}m, ${res.usedAi ? 'AI-ranked' : 'local-ranked'}) — review below and click ▶ Apply Cut!`,
-        'success'
-      );
+      if (draftWatchPlan) {
+        showBanner(
+          `Plan ready (${res.usedAi ? 'AI-ranked' : 'local-ranked'}): ${formatWatchPlanSummary(summarizeWatchPlan(draftWatchPlan, viewerBaseRate()), viewerBaseRate())}. Review below and click ▶ Start.`,
+          'success'
+        );
+      }
     } catch (err) {
-      showErrorBanner(err, 'Failed to plan watch cut', { retry: () => btn.click() });
+      showErrorBanner(err, 'Failed to build the plan', { retry: () => btn.click() });
     } finally {
-      btn.textContent = '✂ Plan Cut';
+      btn.textContent = '🎯 Plan';
     }
   });
 
@@ -5524,6 +5663,12 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, sender) => {
   } else if (sender.tab) {
     // Everything below is a broadcast from the service worker; content scripts may not send it (S-11).
     return;
+  } else if (msg.type === 'PROTECTED_SPANS_UPDATED') {
+    if (videoState?.meta?.videoId === msg.videoId && Array.isArray(msg.spans)) {
+      videoState.protectedSpans = msg.spans;
+      syncPlanWithPins();
+      renderWatchingTab();
+    }
   } else if (msg.type === 'SETTINGS_UPDATED') {
     settings = msg.settings;
     renderWatchingTab();

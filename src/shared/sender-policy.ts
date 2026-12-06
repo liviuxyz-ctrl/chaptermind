@@ -32,6 +32,9 @@ export const YOUTUBE_ALLOWED: ReadonlySet<MessageType> = new Set<MessageType>([
   'QUEUE_LIST',
   'HEADLESS_TRANSCRIPT_CAPTURED',
   'OPEN_SIDEPANEL',
+  // #21: pinned spans ("Keep watching" / "Watch Anyway" in the player pin the span).
+  'PROTECTED_SPANS_GET',
+  'PROTECTED_SPAN_SET',
 ]);
 
 /** Messages the AI-site bridge script (chatgpt.com / claude.ai / gemini.google.com) may send. */
@@ -50,6 +53,7 @@ export const BROADCAST_ONLY: ReadonlySet<MessageType> = new Set<MessageType>([
   'QUEUE_UPDATED',
   'LOGS_UPDATED',
   'OPENROUTER_USAGE_UPDATED',
+  'PROTECTED_SPANS_UPDATED',
 ]);
 
 const YOUTUBE_ORIGINS = new Set(['https://www.youtube.com']);
