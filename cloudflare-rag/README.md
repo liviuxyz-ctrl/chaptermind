@@ -60,7 +60,19 @@ Behaviour:
 - `chunks_fts` is a contentless FTS5 table maintained by triggers on `chunks`, so deleting or replacing chunks (including by hand in the D1 console) always updates keyword search.
 - `GET /sync/pull` without parameters (or with `?since=`) returns every entry newest-first, as before. With `?limit=N` (1..500) it pages in ascending `(updated_at, video_id)` order and returns `nextCursor`; pass it back as `?cursor=` until it is `null`.
 - A failed server-side GitHub backup step is logged (`GitHub backup failed: ...`) instead of being dropped silently.
-- `GET /limits` (same Bearer auth) feeds the extension's Limits tab with what the Worker can measure: the D1 database size (`meta.size_after`), video / chunk / Library entry counts, today's number of Workers AI calls made by this Worker (table `ai_usage_daily`, migration `0003`; one upsert per request that called the model, never failing the request), and the GitHub `core` rate limit of `GITHUB_TOKEN` when it is set (the token is never returned). Workers AI does not report neurons to the binding, and daily request / row quotas are account-wide, so those are not reported. A Worker deployed before this route answers 404 and the extension asks for a redeploy.
+- `GET /limits` (same Bearer auth) feeds the extension's Limits tab with what the Worker can measure: the D1 database size (`meta.size_after`), video / chunk / Library entry counts, today's number of Workers AI calls made by this Worker (table `ai_usage_daily`, migration `0003`; one upsert per request that called the model, never failing the request), and the GitHub `core` rate limit of `GITHUB_TOKEN` when it is set (the token is never returned). Workers AI does not report neurons to the binding, and daily request / row quotas are account-wide, so none of these are reported unless Cloudflare analytics is turned on (below). A Worker deployed before this route answers 404 and the extension asks for a redeploy.
+
+### Cloudflare usage in the Limits tab (optional)
+
+With two extra settings, `GET /limits` also reports today's (UTC) **Workers AI neurons**, **Worker requests** and **D1 rows read / written** for the whole account, read from the [GraphQL Analytics API](https://developers.cloudflare.com/analytics/graphql-api/), and the Limits tab shows them as meters against the Free allowance.
+
+1. In the dashboard, open **Account API tokens** → **Create Token** → **Custom token**, and give it one permission: **Account** · **Account Analytics** · **Read** ([how](https://developers.cloudflare.com/analytics/graphql-api/getting-started/authentication/api-token-auth/)).
+2. `npx wrangler secret put CF_ANALYTICS_TOKEN` and paste the token.
+3. Set `CF_ACCOUNT_ID` to your account ID ([where to find it](https://developers.cloudflare.com/fundamentals/account/find-account-and-zone-ids/)), as a var in `wrangler.jsonc` or in the dashboard, and deploy.
+
+Answers are cached in the Worker for 60 s (the API allows 300 queries per 5 minutes per token), and each call times out after 5 s. If a call fails, `/limits` still answers and the affected rows read "Cloudflare analytics unavailable" with the HTTP status only. The token is never returned or logged. Without both settings the reply is unchanged.
+
+**Workers AI neurons** come from the `aiInferenceAdaptiveGroups` dataset (`sum { totalNeurons }`). That dataset is not documented on developers.cloudflare.com; its names are taken from Cloudflare's [notebook-examples](https://github.com/cloudflare/notebook-examples/blob/ba52f8f689ef75dc215146c6c4b23e90878f518c/notebooks/compute_ai.py#L301-L317) repository. It is sent as a separate request, so if Cloudflare changes or removes it, only the neurons row falls back to "unavailable"; requests and D1 rows are unaffected.
 
 ## Vectorize (optional)
 
@@ -178,6 +190,8 @@ Environment (unchanged by this release):
 | `GITHUB_REPO`, `GITHUB_BRANCH`, `GITHUB_FOLDER` | vars | only for server-side GitHub backup (defaults `main`, `knowledge-base`) |
 | `VECTORIZE` | Vectorize binding (768 d, cosine) | no; see "Vectorize (optional)" |
 | `VECTORIZE_SETTLE_SECONDS` | var | no (default `600`; `0` disables the settling window) |
+| `CF_ANALYTICS_TOKEN` | secret (`npx wrangler secret put CF_ANALYTICS_TOKEN`), permission Account Analytics Read | only for Cloudflare usage in the Limits tab |
+| `CF_ACCOUNT_ID` | var | only for Cloudflare usage in the Limits tab (with `CF_ANALYTICS_TOKEN`) |
 
 After the upgrade, chunks indexed before `0002` have no `embed_key`; each video is embedded once more the next time it is re-indexed, and vectors are reused from then on.
 

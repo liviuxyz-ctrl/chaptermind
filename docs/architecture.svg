@@ -1,192 +1,147 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 540" width="1200" height="540">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 660" width="1200" height="660" role="img" aria-labelledby="archTitle archDesc">
+  <title id="archTitle">ChapterMind system architecture</title>
+  <desc id="archDesc">Three columns. YouTube tab: a MAIN-world script reads the player response, chapters and caption tracks and talks to the isolated content script over a private MessageChannel; the isolated script draws the chapter strip, runs skips and playback speed, adds the + CM thumbnail buttons and captures Snap frames. Extension core: the service worker routes messages, makes every network call, runs the persisted job runner and queue, drains the search-index outbox and syncs to GitHub; the side panel has five tabs (Now, Transcript, Library, Settings, Limits) and a playback port to the YouTube tab; IndexedDB holds the Library and chrome.storage holds settings, keys, jobs and the outbox. External services: SponsorBlock, AI provider APIs, AI web tabs through the Bridge content script, the user's own Cloudflare Worker and the user's own GitHub repository.</desc>
   <defs>
     <linearGradient id="archBg" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#0b0f17" />
       <stop offset="100%" stop-color="#111827" />
     </linearGradient>
-    <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />
-    </marker>
-    <marker id="arrowGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#10b981" />
-    </marker>
-    <marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b" />
-    </marker>
-    <marker id="arrowViolet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#a78bfa" />
-    </marker>
+    <marker id="aGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#10b981" /></marker>
+    <marker id="aCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" /></marker>
+    <marker id="aAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b" /></marker>
+    <marker id="aViolet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#a78bfa" /></marker>
+    <marker id="aOrange" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#fb923c" /></marker>
+    <marker id="aSlate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8" /></marker>
+    <style>
+      text { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 12px; fill: #cbd5e1; }
+      .h { font-size: 22px; font-weight: 800; fill: #f8fafc; }
+      .sub { font-size: 13px; fill: #94a3b8; }
+      .zl { font-size: 13px; font-weight: 700; letter-spacing: 0.04em; }
+      .t { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; font-weight: 700; }
+      .tt { font-size: 13px; font-weight: 700; }
+      .m { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; }
+      .dim { fill: #94a3b8; }
+      .box { fill: #182032; stroke: #334155; }
+      .opt { stroke-dasharray: 6 4; }
+      .ln { fill: none; stroke-width: 2; }
+    </style>
   </defs>
 
-  <rect width="1200" height="540" rx="16" fill="url(#archBg)" stroke="#243044" stroke-width="1.5" />
+  <rect width="1200" height="660" rx="16" fill="url(#archBg)" stroke="#243044" stroke-width="1.5" />
 
-  <!-- Header -->
-  <text x="36" y="42" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="22" font-weight="800" fill="#f8fafc">
-    System Architecture (Manifest V3)
-  </text>
-  <text x="36" y="64" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="13" fill="#94a3b8">
-    Zero audio downloads · Local-first IndexedDB + GitHub Sync · Privacy-preserving SponsorBlock SHA-256 queries
-  </text>
+  <text x="36" y="42" class="h">System architecture (Manifest V3)</text>
+  <text x="36" y="66" class="sub">Every network call starts in the service worker · content scripts never see keys · no ChapterMind server</text>
 
-  <!-- COLUMN 1: YOUTUBE TAB -->
-  <g transform="translate(36, 90)">
-    <rect width="330" height="416" rx="14" fill="#111622" stroke="#dc2626" stroke-opacity="0.45" stroke-width="1.5" />
-    <rect x="0" y="0" width="330" height="38" rx="14" fill="#dc2626" fill-opacity="0.14" />
-    <text x="18" y="24" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="13" font-weight="700" fill="#fca5a5">
-      YOUTUBE TAB (youtube.com)
-    </text>
+  <!-- ============ COLUMN 1: YOUTUBE TAB ============ -->
+  <rect x="36" y="90" width="340" height="520" rx="14" fill="#111622" stroke="#dc2626" stroke-opacity="0.45" stroke-width="1.5" />
+  <rect x="36" y="90" width="340" height="38" rx="14" fill="#dc2626" fill-opacity="0.14" />
+  <text x="54" y="114" class="zl" fill="#fca5a5">YOUTUBE TAB (youtube.com)</text>
 
-    <!-- MAIN World Box -->
-    <rect x="18" y="56" width="294" height="148" rx="10" fill="#182032" stroke="#334155" />
-    <text x="32" y="80" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700" fill="#7dd3fc">
-      content-main.ts (MAIN World)
-    </text>
-    <text x="32" y="104" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="12" fill="#cbd5e1">
-      • Reads ytInitialPlayerResponse &amp; chapters
-    </text>
-    <text x="32" y="126" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="12" fill="#cbd5e1">
-      • Fetches captionTracks (JSON3 / XML)
-    </text>
-    <text x="32" y="148" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="12" fill="#cbd5e1">
-      • Transcript-drawer fallback (PoToken)
-    </text>
-    <text x="32" y="170" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="12" fill="#cbd5e1">
-      • Seeks via movie_player.seekTo()
-    </text>
+  <rect x="54" y="146" width="304" height="140" rx="10" class="box" />
+  <text x="68" y="170" class="t" fill="#7dd3fc">content-main (MAIN world)</text>
+  <text x="68" y="194">• Player response, chapters, caption tracks</text>
+  <text x="68" y="215">• Transcript panel fallback</text>
+  <text x="68" y="236">• Most replayed peaks · seeks the player</text>
+  <text x="68" y="257" class="dim">• Starts at document_start, before page scripts</text>
 
-    <!-- postMessage connector -->
-    <line x1="165" y1="204" x2="165" y2="244" stroke="#38bdf8" stroke-width="2" marker-start="url(#arrowCyan)" marker-end="url(#arrowCyan)" />
-    <rect x="92" y="213" width="146" height="20" rx="6" fill="#0f172a" stroke="#38bdf8" stroke-opacity="0.5" />
-    <text x="165" y="227" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#7dd3fc">
-      window.postMessage
-    </text>
+  <line x1="206" y1="290" x2="206" y2="342" stroke="#38bdf8" class="ln" marker-start="url(#aCyan)" marker-end="url(#aCyan)" />
+  <rect x="122" y="305" width="168" height="22" rx="6" fill="#0f172a" stroke="#38bdf8" stroke-opacity="0.5" />
+  <text x="206" y="320" text-anchor="middle" class="m" fill="#7dd3fc">private MessageChannel</text>
 
-    <!-- ISOLATED World Box -->
-    <rect x="18" y="246" width="294" height="150" rx="10" fill="#182032" stroke="#334155" />
-    <text x="32" y="270" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700" fill="#6ee7b7">
-      youtube-content.ts (ISOLATED)
-    </text>
-    <text x="32" y="294" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="12" fill="#cbd5e1">
-      • Shadow DOM chapter pill bar below player
-    </text>
-    <text x="32" y="316" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="12" fill="#cbd5e1">
-      • Color bars on .ytp-progress-bar
-    </text>
-    <text x="32" y="338" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="12" fill="#cbd5e1">
-      • SponsorBlock + Don't Care auto-skipper
-    </text>
-    <text x="32" y="360" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="12" fill="#cbd5e1">
-      • Undo / Watch Anyway toast &amp; hotkeys
-    </text>
+  <rect x="54" y="346" width="304" height="246" rx="10" class="box" />
+  <text x="68" y="370" class="t" fill="#6ee7b7">content-youtube (isolated)</text>
+  <text x="68" y="394">• Chapter strip below the player (Shadow DOM)</text>
+  <text x="68" y="416">• Sponsor and chapter marks on the progress bar</text>
+  <text x="68" y="438">• Sponsor and topic skips, Watch Anyway, undo</text>
+  <text x="68" y="460">• Plan speeds, Smart Pace, Silence boost, Crisp voice</text>
+  <text x="68" y="482">• + CM thumbnail buttons and topic badges</text>
+  <text x="68" y="504">• Snap frame: player frame to WebP (preview)</text>
+  <text x="68" y="526">• Shortcuts  [  ]  Alt+S  Alt+Z  Alt+C</text>
+  <text x="68" y="556" class="dim">Gets settings with keys and tokens removed</text>
+
+  <!-- ============ COLUMN 2: EXTENSION CORE ============ -->
+  <rect x="430" y="90" width="340" height="520" rx="14" fill="#0f1a1a" stroke="#10b981" stroke-opacity="0.45" stroke-width="1.5" />
+  <rect x="430" y="90" width="340" height="38" rx="14" fill="#10b981" fill-opacity="0.12" />
+  <text x="448" y="114" class="zl" fill="#6ee7b7">EXTENSION CORE</text>
+
+  <rect x="448" y="146" width="304" height="196" rx="10" class="box" />
+  <text x="462" y="170" class="t" fill="#6ee7b7">Service worker</text>
+  <text x="462" y="194">• Router and sender policy</text>
+  <text x="462" y="215">• runAi(): the one entry point for AI calls</text>
+  <text x="462" y="236">• Persisted job runner and queue (alarms)</text>
+  <text x="462" y="257">• Index outbox to the Worker, retried with backoff</text>
+  <text x="462" y="278">• GitHub delta sync · Limits · Snap frame</text>
+  <text x="462" y="299">• Headless queue: no tab, or a muted one if needed</text>
+  <text x="462" y="326" class="dim">All network calls start here</text>
+
+  <rect x="448" y="356" width="304" height="112" rx="10" class="box" />
+  <text x="462" y="380" class="t" fill="#7dd3fc">Side panel</text>
+  <text x="462" y="404">• Now · Transcript · Library · Settings · Limits</text>
+  <text x="462" y="425">• Live position over the cm-playback port</text>
+  <text x="462" y="446" class="dim">• No network calls of its own</text>
+
+  <rect x="448" y="482" width="304" height="110" rx="10" class="box" />
+  <text x="462" y="506" class="t" fill="#c4b5fd">Browser storage</text>
+  <text x="462" y="530"><tspan class="m" fill="#c4b5fd">IndexedDB</tspan>  the Library</text>
+  <text x="462" y="551"><tspan class="m" fill="#c4b5fd">storage.local</tspan>  settings, keys, jobs, outbox</text>
+  <text x="462" y="572"><tspan class="m" fill="#c4b5fd">storage.session</tspan>  unsaved analyses</text>
+
+  <!-- ============ COLUMN 3: EXTERNAL ============ -->
+  <rect x="824" y="90" width="340" height="520" rx="14" fill="#0f172a" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="1.5" />
+  <rect x="824" y="90" width="340" height="38" rx="14" fill="#38bdf8" fill-opacity="0.12" />
+  <text x="842" y="114" class="zl" fill="#7dd3fc">EXTERNAL SERVICES</text>
+
+  <rect x="842" y="146" width="304" height="82" rx="10" class="box" stroke="#10b981" stroke-opacity="0.5" />
+  <text x="856" y="170" class="tt" fill="#6ee7b7">SponsorBlock</text>
+  <text x="856" y="192">Segments and chapters</text>
+  <text x="856" y="212" class="dim">Asked with a hash prefix, not the video ID</text>
+
+  <rect x="842" y="238" width="304" height="82" rx="10" class="box" stroke="#f59e0b" stroke-opacity="0.5" />
+  <text x="856" y="262" class="tt" fill="#fcd34d">AI provider APIs</text>
+  <text x="856" y="284">OpenRouter · DeepSeek · Gemini · OpenAI · Claude</text>
+  <text x="856" y="304" class="dim">Local / custom: Ollama, LM Studio</text>
+
+  <rect x="842" y="330" width="304" height="82" rx="10" class="box" stroke="#a78bfa" stroke-opacity="0.5" />
+  <text x="856" y="354" class="tt" fill="#c4b5fd">AI web tabs (no key)</text>
+  <text x="856" y="376">chatgpt.com · claude.ai · gemini.google.com</text>
+  <text x="856" y="396" class="dim">Bridge content script pastes and captures</text>
+
+  <rect x="842" y="422" width="304" height="82" rx="10" class="box opt" stroke="#fb923c" stroke-opacity="0.7" />
+  <text x="856" y="446" class="tt" fill="#fdba74">Your Cloudflare Worker (optional)</text>
+  <text x="856" y="468" class="m" style="font-size:10.5px">/index /search /sync /limits /frame-artifact</text>
+  <text x="856" y="488" class="dim">D1 + Workers AI on your account</text>
+
+  <rect x="842" y="514" width="304" height="78" rx="10" class="box opt" stroke="#94a3b8" stroke-opacity="0.7" />
+  <text x="856" y="538" class="tt" fill="#e2e8f0">Your GitHub repo (optional)</text>
+  <text x="856" y="560">Library backup as JSON and Markdown</text>
+  <text x="856" y="580" class="dim">Delta push, fetch in another browser</text>
+
+  <!-- ============ ARROWS ============ -->
+  <!-- content-youtube <-> service worker -->
+  <path d="M360 400 C 400 400, 405 250, 446 250" stroke="#10b981" class="ln" marker-start="url(#aGreen)" marker-end="url(#aGreen)" />
+  <!-- side panel <-> content-youtube (playback port) -->
+  <path d="M446 425 C 405 425, 400 470, 360 470" stroke="#38bdf8" class="ln" marker-start="url(#aCyan)" marker-end="url(#aCyan)" />
+  <!-- side panel <-> service worker -->
+  <path d="M600 343 V355" stroke="#10b981" class="ln" marker-start="url(#aGreen)" marker-end="url(#aGreen)" />
+  <!-- service worker <-> storage (lane on the right edge of the column) -->
+  <path d="M754 330 H762 V540 H754" stroke="#c4b5fd" class="ln" marker-start="url(#aViolet)" marker-end="url(#aViolet)" />
+
+  <!-- service worker -> external -->
+  <path d="M754 175 C 800 175, 800 187, 840 187" stroke="#10b981" class="ln" marker-end="url(#aGreen)" />
+  <path d="M754 205 C 800 205, 800 279, 840 279" stroke="#f59e0b" class="ln" marker-end="url(#aAmber)" />
+  <path d="M754 235 C 800 235, 800 371, 840 371" stroke="#a78bfa" class="ln" marker-start="url(#aViolet)" marker-end="url(#aViolet)" />
+  <path d="M754 265 C 800 265, 800 463, 840 463" stroke="#fb923c" class="ln opt" marker-end="url(#aOrange)" />
+  <path d="M754 295 C 800 295, 800 553, 840 553" stroke="#94a3b8" class="ln opt" marker-end="url(#aSlate)" />
+
+  <!-- legend -->
+  <g transform="translate(36, 632)">
+    <line x1="0" y1="-4" x2="22" y2="-4" stroke="#10b981" stroke-width="2" />
+    <text x="30" y="0" class="dim">chrome.runtime messages</text>
+    <line x1="200" y1="-4" x2="222" y2="-4" stroke="#38bdf8" stroke-width="2" />
+    <text x="230" y="0" class="dim">port or private channel</text>
+    <line x1="400" y1="-4" x2="422" y2="-4" stroke="#f59e0b" stroke-width="2" />
+    <text x="430" y="0" class="dim">HTTPS from the service worker</text>
+    <line x1="640" y1="-4" x2="662" y2="-4" stroke="#94a3b8" stroke-width="2" stroke-dasharray="6 4" />
+    <text x="670" y="0" class="dim">optional, only if you set it up</text>
   </g>
-
-  <!-- COLUMN 2: EXTENSION CORE -->
-  <g transform="translate(432, 90)">
-    <rect width="336" height="416" rx="14" fill="#111622" stroke="#10b981" stroke-opacity="0.55" stroke-width="1.5" />
-    <rect x="0" y="0" width="336" height="38" rx="14" fill="#10b981" fill-opacity="0.14" />
-    <text x="18" y="24" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="13" font-weight="700" fill="#6ee7b7">
-      EXTENSION CORE (MV3)
-    </text>
-
-    <!-- Service Worker -->
-    <rect x="18" y="56" width="300" height="124" rx="10" fill="#182032" stroke="#10b981" stroke-opacity="0.45" />
-    <text x="32" y="80" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700" fill="#34d399">
-      background/index.ts
-    </text>
-    <text x="32" y="102" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="12" fill="#cbd5e1">
-      • SponsorBlock segment cache (10 min)
-    </text>
-    <text x="32" y="123" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="12" fill="#cbd5e1">
-      • Strips sponsors + injects Interest Profile
-    </text>
-    <text x="32" y="144" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="12" fill="#cbd5e1">
-      • Manages API calls, Bridge &amp; GitHub sync
-    </text>
-
-    <!-- Side Panel -->
-    <rect x="18" y="196" width="300" height="104" rx="10" fill="#182032" stroke="#38bdf8" stroke-opacity="0.45" />
-    <text x="32" y="220" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700" fill="#38bdf8">
-      sidepanel/main.ts (4 Tabs)
-    </text>
-    <text x="32" y="242" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="12" fill="#cbd5e1">
-      • Now Watching · Transcript · KB · Settings
-    </text>
-    <text x="32" y="263" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="12" fill="#cbd5e1">
-      • 1-click ★ / 👎 feedback &amp; Ask Your KB
-    </text>
-    <text x="32" y="284" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="12" fill="#cbd5e1">
-      • Push / Fetch / Open GitHub + Obsidian .md
-    </text>
-
-    <!-- IndexedDB -->
-    <rect x="18" y="316" width="300" height="80" rx="10" fill="#182032" stroke="#818cf8" stroke-opacity="0.45" />
-    <text x="32" y="340" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700" fill="#a5b4fc">
-      IndexedDB (chaptermind_kb)
-    </text>
-    <text x="32" y="362" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="12" fill="#cbd5e1">
-      • Videos, AI chapters, entities &amp; takeaways
-    </text>
-    <text x="32" y="382" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="12" fill="#cbd5e1">
-      • Cleaned transcripts + settings storage
-    </text>
-  </g>
-
-  <!-- COLUMN 3: EXTERNAL SERVICES -->
-  <g transform="translate(834, 90)">
-    <rect width="330" height="416" rx="14" fill="#111622" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="1.5" />
-    <rect x="0" y="0" width="330" height="38" rx="14" fill="#38bdf8" fill-opacity="0.14" />
-    <text x="18" y="24" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="13" font-weight="700" fill="#7dd3fc">
-      EXTERNAL APIS &amp; SUBSCRIPTIONS
-    </text>
-
-    <rect x="18" y="56" width="294" height="78" rx="10" fill="#182032" stroke="#22c55e" stroke-opacity="0.5" />
-    <text x="32" y="80" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="13" font-weight="700" fill="#4ade80">
-      SponsorBlock Public API
-    </text>
-    <text x="32" y="102" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#cbd5e1">
-      GET /api/skipSegments/{sha256_4}
-    </text>
-    <text x="32" y="120" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="11.5" fill="#94a3b8">
-      k-anonymity privacy · Sponsors &amp; Chapters
-    </text>
-
-    <rect x="18" y="148" width="294" height="78" rx="10" fill="#182032" stroke="#38bdf8" stroke-opacity="0.5" />
-    <text x="32" y="172" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="13" font-weight="700" fill="#7dd3fc">
-      Direct AI APIs (BYO Key / Local)
-    </text>
-    <text x="32" y="193" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="12" fill="#cbd5e1">
-      Gemini · OpenAI (GPT-5/o-series) · Claude
-    </text>
-    <text x="32" y="212" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="11.5" fill="#94a3b8">
-      Plus local Ollama &amp; OpenAI-compatible URLs
-    </text>
-
-    <rect x="18" y="240" width="294" height="78" rx="10" fill="#182032" stroke="#f59e0b" stroke-opacity="0.55" />
-    <text x="32" y="264" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="13" font-weight="700" fill="#fcd34d">
-      AI Subscription Bridge ($0 API)
-    </text>
-    <text x="32" y="285" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#cbd5e1">
-      content-ai-bridge.ts
-    </text>
-    <text x="32" y="304" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="11.5" fill="#94a3b8">
-      claude.ai · chatgpt.com · gemini.google.com
-    </text>
-
-    <rect x="18" y="332" width="294" height="68" rx="10" fill="#182032" stroke="#a78bfa" stroke-opacity="0.55" />
-    <text x="32" y="356" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="13" font-weight="700" fill="#c4b5fd">
-      GitHub Knowledge Base Sync
-    </text>
-    <text x="32" y="378" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="11.5" fill="#cbd5e1">
-      Push &amp; Fetch JSON + Obsidian .md via PAT
-    </text>
-  </g>
-
-  <!-- Cross-column Arrows -->
-  <line x1="366" y1="350" x2="430" y2="215" stroke="#10b981" stroke-width="2" marker-start="url(#arrowGreen)" marker-end="url(#arrowGreen)" />
-  <line x1="366" y1="395" x2="430" y2="335" stroke="#38bdf8" stroke-width="2" marker-start="url(#arrowCyan)" marker-end="url(#arrowCyan)" />
-
-  <line x1="768" y1="185" x2="832" y2="185" stroke="#10b981" stroke-width="2" marker-end="url(#arrowGreen)" />
-  <line x1="768" y1="220" x2="832" y2="275" stroke="#38bdf8" stroke-width="2" marker-start="url(#arrowCyan)" marker-end="url(#arrowCyan)" />
-  <line x1="768" y1="245" x2="832" y2="365" stroke="#f59e0b" stroke-width="2" marker-start="url(#arrowAmber)" marker-end="url(#arrowAmber)" />
-  <line x1="768" y1="262" x2="832" y2="452" stroke="#a78bfa" stroke-width="2" marker-start="url(#arrowViolet)" marker-end="url(#arrowViolet)" />
 </svg>

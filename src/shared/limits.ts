@@ -340,9 +340,124 @@ export interface WorkerLimitsReply {
   d1?: { sizeBytes: number | null; videoCount: number; chunkCount: number; kbEntryCount: number };
   workersAi?: { day: string; calls: number | null; counterAvailable: boolean; neuronsReported: boolean };
   github?: { configured: boolean; core?: GithubCoreRateLimit; error?: string };
+  /**
+   * Today's account-wide usage from Cloudflare's GraphQL Analytics API. Only present when the Worker has
+   * CF_ANALYTICS_TOKEN and CF_ACCOUNT_ID (cloudflare-rag/src/cf-analytics.ts); older Workers never send it.
+   */
+  cloudflareUsage?: WorkerCloudflareUsage;
+}
+
+export interface WorkerCloudflareUsage {
+  configured: boolean;
+  available: boolean;
+  day?: string;
+  measuredAt?: number;
+  /** 'unknown': the plan is not read, so rows compare with the Free allowance. */
+  plan?: string;
+  workerRequests?: number | null;
+  d1RowsRead?: number | null;
+  d1RowsWritten?: number | null;
+  /** Sanitized by the Worker (an HTTP status or a fixed phrase); set when the requests / D1 query failed. */
+  error?: string;
+  /** Neurons come from a separate request, so they can fail (or succeed) on their own. */
+  neuronsAvailable?: boolean;
+  neurons?: number | null;
+  neuronsError?: string;
 }
 
 export const WORKER_NOT_REPORTED = 'Cloudflare does not report this to the Worker.';
+/** How to turn on the measured Cloudflare rows (shown while the Worker has no analytics token). */
+export const CF_ANALYTICS_HOWTO =
+  'To show it here, give the Worker a Cloudflare analytics token: set CF_ANALYTICS_TOKEN and CF_ACCOUNT_ID (see "Cloudflare usage in the Limits tab" in cloudflare-rag/README.md).';
+export const CF_ANALYTICS_UNAVAILABLE = 'Cloudflare analytics unavailable';
+
+const usageNumber = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
+
+/** The Worker's error phrase, kept short and plain (it is already sanitized there). */
+function usageError(error: unknown): string {
+  const raw = typeof error === 'string' ? error.replace(/\s+/g, ' ').trim().slice(0, 160) : '';
+  return raw ? `${CF_ANALYTICS_UNAVAILABLE} (${raw.replace(/\.$/, '')}).` : `${CF_ANALYTICS_UNAVAILABLE}.`;
+}
+
+/** The Worker does not read the plan, so the note says which allowance the meter uses. */
+function allowanceNote(u: WorkerCloudflareUsage, allowance: string): string {
+  return u.plan === 'free'
+    ? `Workers Free allows ${allowance}.`
+    : `The plan cannot be detected, so this is compared with the Free allowance of ${allowance}.`;
+}
+
+/**
+ * The daily Cloudflare quotas (neurons, Worker requests, D1 rows). Measured when the Worker reports
+ * `cloudflareUsage`; otherwise "Not reported" rows that say how to turn the measurement on.
+ */
+function cloudflareUsageRows(reply: WorkerLimitsReply, now: number): LimitRow[] {
+  const daily = { resetsAt: nextUtcMidnightMs(now), resetText: 'Daily at 00:00 UTC' };
+  const u = reply.cloudflareUsage;
+  const usage = u && typeof u === 'object' && u.configured ? u : null;
+  const neuronsBase = { id: 'cf-ai-neurons', group: 'cloudflare' as const, name: 'Workers AI neurons today', ...daily, docUrl: WORKERS_AI_PRICING_DOC };
+  const requestsBase = { id: 'cf-requests', group: 'cloudflare' as const, name: 'Worker requests today', ...daily, docUrl: WORKERS_LIMITS_DOC };
+  const d1Base = { group: 'cloudflare' as const, ...daily, docUrl: D1_PRICING_DOC };
+  const d1Both = { ...d1Base, id: 'cf-d1-rows', name: 'D1 rows read and written per day' };
+  const freeNeurons = `${WORKERS_AI_FREE_NEURONS_PER_DAY.toLocaleString('en-US')} neurons per day`;
+  const freeRequests = `${WORKERS_FREE_REQUESTS_PER_DAY.toLocaleString('en-US')} requests per day`;
+  const freeRead = `${(D1_FREE_ROWS_READ_PER_DAY / 1e6).toLocaleString('en-US')} million rows read per day`;
+  const freeWritten = `${D1_FREE_ROWS_WRITTEN_PER_DAY.toLocaleString('en-US')} rows written per day`;
+  const freeRows = `${(D1_FREE_ROWS_READ_PER_DAY / 1e6).toLocaleString('en-US')} million rows read and ${freeWritten}`;
+
+  if (!usage) {
+    return [
+      notMeasuredRow({ ...neuronsBase, why: `Workers AI does not report neurons to the Worker. The free allowance is ${freeNeurons}; see the Cloudflare dashboard.` }),
+      notMeasuredRow({ ...requestsBase, why: `${WORKER_NOT_REPORTED} Workers Free allows ${freeRequests}. ${CF_ANALYTICS_HOWTO}` }),
+      notMeasuredRow({ ...d1Both, why: `${WORKER_NOT_REPORTED} Workers Free allows ${freeRows}. ${CF_ANALYTICS_HOWTO}` }),
+    ];
+  }
+
+  const measuredAt = usageNumber(usage.measuredAt) ?? now;
+  const down = (base: typeof neuronsBase | typeof requestsBase | typeof d1Both, error: unknown): LimitRow =>
+    makeRow({
+      ...base,
+      state: 'error',
+      label: 'Analytics unavailable',
+      measuredAt,
+      note: `${usageError(error)} The other rows are not affected; open the tab again in a minute to retry.`,
+    });
+
+  const rows: LimitRow[] = [];
+  const neurons = usageNumber(usage.neurons);
+  rows.push(
+    neurons !== null
+      ? makeRow({ ...neuronsBase, used: neurons, limit: WORKERS_AI_FREE_NEURONS_PER_DAY, measuredAt, note: `Whole account, today (UTC). ${allowanceNote(usage, freeNeurons)}` })
+      : down(neuronsBase, usage.neuronsError ?? (usage.available ? undefined : usage.error))
+  );
+  if (!usage.available) {
+    rows.push(down(requestsBase, usage.error), down(d1Both, usage.error));
+    return rows;
+  }
+  const requests = usageNumber(usage.workerRequests);
+  rows.push(
+    requests !== null
+      ? makeRow({ ...requestsBase, used: requests, limit: WORKERS_FREE_REQUESTS_PER_DAY, measuredAt, note: `All Workers in the account, today (UTC). ${allowanceNote(usage, freeRequests)}` })
+      : notMeasuredRow({ ...requestsBase, measuredAt, why: 'Cloudflare analytics returned no request count for today.' })
+  );
+  const read = usageNumber(usage.d1RowsRead);
+  const written = usageNumber(usage.d1RowsWritten);
+  if (read === null && written === null) {
+    rows.push(notMeasuredRow({ ...d1Both, measuredAt, why: 'Cloudflare analytics returned no D1 row counts for today.' }));
+    return rows;
+  }
+  const allDbs = 'All D1 databases in the account, today (UTC).';
+  const readBase = { ...d1Base, id: 'cf-d1-rows-read', name: 'D1 rows read today', measuredAt };
+  const writtenBase = { ...d1Base, id: 'cf-d1-rows-written', name: 'D1 rows written today', measuredAt };
+  rows.push(
+    read !== null
+      ? makeRow({ ...readBase, used: read, limit: D1_FREE_ROWS_READ_PER_DAY, note: `${allDbs} ${allowanceNote(usage, freeRead)}` })
+      : notMeasuredRow({ ...readBase, why: 'Cloudflare analytics returned no rows-read count for today.' }),
+    written !== null
+      ? makeRow({ ...writtenBase, used: written, limit: D1_FREE_ROWS_WRITTEN_PER_DAY, note: `${allDbs} ${allowanceNote(usage, freeWritten)}` })
+      : notMeasuredRow({ ...writtenBase, why: 'Cloudflare analytics returned no rows-written count for today.' })
+  );
+  return rows;
+}
 
 /** Rows for a Worker that answered GET /limits. */
 export function workerLimitRows(reply: WorkerLimitsReply, now = Date.now()): LimitRow[] {
@@ -391,7 +506,10 @@ export function workerLimitRows(reply: WorkerLimitsReply, now = Date.now()): Lim
         limit: null,
         measuredAt,
         ...daily,
-        note: `Embedding calls made by this Worker today (UTC). The free allowance is ${WORKERS_AI_FREE_NEURONS_PER_DAY.toLocaleString('en-US')} neurons per day, but Workers AI does not report neurons used to the Worker, so how close you are cannot be shown here. See the Cloudflare dashboard.`,
+        note:
+          reply.cloudflareUsage?.configured
+            ? 'Embedding calls made by this Worker today (UTC). Neurons used by the whole account are in "Workers AI neurons today".'
+            : `Embedding calls made by this Worker today (UTC). The free allowance is ${WORKERS_AI_FREE_NEURONS_PER_DAY.toLocaleString('en-US')} neurons per day, but Workers AI does not report neurons used to the Worker, so how close you are cannot be shown here. See the Cloudflare dashboard.`,
         docUrl: WORKERS_AI_PRICING_DOC,
       })
     );
@@ -409,24 +527,7 @@ export function workerLimitRows(reply: WorkerLimitsReply, now = Date.now()): Lim
     );
   }
 
-  rows.push(
-    notMeasuredRow({
-      id: 'cf-requests',
-      group: 'cloudflare',
-      name: 'Worker requests per day',
-      ...daily,
-      why: `${WORKER_NOT_REPORTED} Workers Free allows ${WORKERS_FREE_REQUESTS_PER_DAY.toLocaleString('en-US')} requests per day; see the Cloudflare dashboard.`,
-      docUrl: WORKERS_LIMITS_DOC,
-    }),
-    notMeasuredRow({
-      id: 'cf-d1-rows',
-      group: 'cloudflare',
-      name: 'D1 rows read and written per day',
-      ...daily,
-      why: `${WORKER_NOT_REPORTED} Workers Free allows ${(D1_FREE_ROWS_READ_PER_DAY / 1e6).toLocaleString('en-US')} million rows read and ${D1_FREE_ROWS_WRITTEN_PER_DAY.toLocaleString('en-US')} rows written per day.`,
-      docUrl: D1_PRICING_DOC,
-    })
-  );
+  rows.push(...cloudflareUsageRows(reply, now));
 
   const gh = reply.github;
   if (gh?.configured) {

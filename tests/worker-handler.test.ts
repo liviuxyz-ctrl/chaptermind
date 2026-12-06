@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleRequest, type AiLike, type D1Like, type D1StatementLike, type Env } from '../cloudflare-rag/src/index';
 import { BGE_QUERY_PREFIX, LIMITS, quantizeInt8 as quantizeVec } from '../cloudflare-rag/src/lib';
+import { resetCloudflareUsageCache } from '../cloudflare-rag/src/cf-analytics';
 import { deleteVideoFromRag, indexEntryToRag, pullCloudSync, pushCloudSync, searchRag } from '../src/shared/rag-client';
 import type { KnowledgeEntry } from '../src/shared/types';
 
@@ -1174,6 +1175,240 @@ describe.skipIf(!DatabaseSync)('worker fetch handler (in-memory D1 + AI fakes)',
       const bad = await callLimits(ghEnv);
       expect(bad.res.status).toBe(200);
       expect(bad.json.github).toEqual({ configured: true, error: 'GitHub answered HTTP 401' });
+    });
+
+    describe('Cloudflare analytics (CF_ANALYTICS_TOKEN + CF_ACCOUNT_ID)', () => {
+      const TOKEN = 'cf-analytics-secret-token-value';
+      const ACCOUNT = '0123456789abcdef0123456789abcdef';
+      let cfEnv: Env;
+      let seen: Array<{ url: string; auth: string | null; body: any; kind: 'core' | 'neurons' }>;
+      let logSpy: ReturnType<typeof vi.spyOn>;
+      let infoSpy: ReturnType<typeof vi.spyOn>;
+
+      type Reply = (init?: RequestInit) => Response | Promise<Response>;
+      const graphqlReply = (account: Record<string, unknown>) => ({ data: { viewer: { accounts: [account] } }, errors: null });
+      const json200 = (body: unknown) => () => new Response(JSON.stringify(body), { status: 200 });
+      const coreAccount = {
+        workersInvocationsAdaptive: [
+          { sum: { requests: 1200 }, dimensions: { scriptName: 'chaptermind-rag' } },
+          { sum: { requests: 34 }, dimensions: { scriptName: 'other-worker' } },
+        ],
+        d1AnalyticsAdaptiveGroups: [{ sum: { rowsRead: 812_345, rowsWritten: 4_321 } }],
+      };
+      const neuronsAccount = {
+        aiInferenceAdaptiveGroups: [
+          { sum: { totalNeurons: 8_000.5 }, dimensions: { date: '2026-12-06', modelId: '@cf/baai/bge-base-en-v1.5' } },
+          { sum: { totalNeurons: 339.5 }, dimensions: { date: '2026-12-06', modelId: '@cf/meta/llama' } },
+        ],
+      };
+      const goodCore = json200(graphqlReply(coreAccount));
+      const goodNeurons = json200(graphqlReply(neuronsAccount));
+
+      /** Routes the two GraphQL requests by the dataset they ask for. */
+      function stubFetch(core: Reply, neurons: Reply = goodNeurons) {
+        vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+          const url = String(input instanceof Request ? input.url : input);
+          const body = JSON.parse(String(init?.body ?? 'null'));
+          const kind = String(body?.query ?? '').includes('aiInferenceAdaptiveGroups') ? 'neurons' : 'core';
+          seen.push({ url, auth: new Headers(init?.headers).get('Authorization'), body, kind });
+          return kind === 'neurons' ? neurons(init) : core(init);
+        });
+      }
+      function everythingLogged(): string {
+        return [errorSpy, warnSpy, logSpy, infoSpy].flatMap((s) => s.mock.calls.map((c: unknown[]) => c.map(String).join(' '))).join('\n');
+      }
+
+      beforeEach(() => {
+        resetCloudflareUsageCache();
+        seen = [];
+        cfEnv = { ...env, CF_ANALYTICS_TOKEN: TOKEN, CF_ACCOUNT_ID: ACCOUNT };
+        logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+        infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
+      });
+      afterEach(() => {
+        logSpy.mockRestore();
+        infoSpy.mockRestore();
+        vi.useRealTimers();
+      });
+
+      it('leaves the reply unchanged and calls nothing when not configured', async () => {
+        stubFetch(() => new Response('{}', { status: 200 }));
+        for (const e of [env, { ...env, CF_ANALYTICS_TOKEN: TOKEN }, { ...env, CF_ACCOUNT_ID: ACCOUNT }]) {
+          const { res, json } = await callLimits(e);
+          expect(res.status).toBe(200);
+          expect(Object.keys(json).sort()).toEqual(['d1', 'github', 'ok', 'serverTime', 'version', 'workersAi']);
+          expect(json.version).toBe(1);
+        }
+        expect(seen).toEqual([]);
+      });
+
+      it('measures neurons, Worker requests and D1 rows for the current UTC day, in two requests', async () => {
+        stubFetch(goodCore, goodNeurons);
+        const { res, json } = await callLimits(cfEnv);
+        expect(res.status).toBe(200);
+        expect(seen.map((s) => s.kind).sort()).toEqual(['core', 'neurons']);
+        const today = new Date().toISOString().slice(0, 10);
+        for (const s of seen) {
+          expect(s.url).toBe('https://api.cloudflare.com/client/v4/graphql');
+          expect(s.auth).toBe(`Bearer ${TOKEN}`);
+          expect(s.body.variables).toMatchObject({ accountTag: ACCOUNT, datetimeStart: `${today}T00:00:00Z` });
+        }
+        const core = seen.find((s) => s.kind === 'core')!;
+        expect(core.body.query).toContain('workersInvocationsAdaptive');
+        expect(core.body.query).toContain('d1AnalyticsAdaptiveGroups');
+        expect(core.body.query).not.toContain('aiInferenceAdaptiveGroups');
+        expect(core.body.variables.date).toBe(today);
+        expect(seen.find((s) => s.kind === 'neurons')!.body.query).toContain('sum { totalNeurons }');
+        expect(json.cloudflareUsage).toMatchObject({
+          configured: true,
+          day: today,
+          scope: 'account',
+          plan: 'unknown',
+          available: true,
+          workerRequests: 1234,
+          d1RowsRead: 812_345,
+          d1RowsWritten: 4_321,
+          neuronsAvailable: true,
+          neurons: 8_340,
+        });
+        expect(json.cloudflareUsage.error).toBeUndefined();
+        expect(json.cloudflareUsage.neuronsError).toBeUndefined();
+        // The existing fields are still there for an older extension.
+        expect(json.workersAi).toMatchObject({ counterAvailable: true, neuronsReported: false });
+        expect(json.github).toEqual({ configured: false });
+        expect(JSON.stringify(json)).not.toContain(TOKEN);
+        expect(everythingLogged()).not.toContain(TOKEN);
+      });
+
+      it('counts no Workers AI use today as 0 neurons, but only from a well-formed reply', async () => {
+        stubFetch(goodCore, json200(graphqlReply({ aiInferenceAdaptiveGroups: [] })));
+        expect((await callLimits(cfEnv)).json.cloudflareUsage).toMatchObject({ neuronsAvailable: true, neurons: 0 });
+        resetCloudflareUsageCache();
+        stubFetch(goodCore, json200({ data: { viewer: { accounts: [] } } }));
+        expect((await callLimits(cfEnv)).json.cloudflareUsage).toMatchObject({
+          neuronsAvailable: false,
+          neurons: null,
+          neuronsError: 'Cloudflare analytics reply was not understood',
+          available: true,
+        });
+        resetCloudflareUsageCache();
+        stubFetch(goodCore, json200(graphqlReply({ aiInferenceAdaptiveGroups: [{ sum: { totalNeurons: 'many' } }] })));
+        expect((await callLimits(cfEnv)).json.cloudflareUsage).toMatchObject({ neuronsAvailable: false, neurons: null });
+      });
+
+      it('keeps requests and D1 rows when Cloudflare rejects the neurons query', async () => {
+        stubFetch(goodCore, json200({ data: null, errors: [{ message: `unknown field "aiInferenceAdaptiveGroups" ${TOKEN}` }] }));
+        const { res, json } = await callLimits(cfEnv);
+        expect(res.status).toBe(200);
+        expect(json.cloudflareUsage).toMatchObject({
+          available: true,
+          workerRequests: 1234,
+          d1RowsRead: 812_345,
+          neuronsAvailable: false,
+          neurons: null,
+          neuronsError: 'Cloudflare analytics returned a GraphQL error (check the token permission and CF_ACCOUNT_ID)',
+        });
+        expect(JSON.stringify(json)).not.toContain('unknown field');
+        expect(JSON.stringify(json)).not.toContain(TOKEN);
+        expect(everythingLogged()).not.toContain(TOKEN);
+        expect(everythingLogged()).toContain('Workers AI neurons');
+
+        resetCloudflareUsageCache();
+        stubFetch(goodCore, () => new Response(`{"errors":[{"message":"${TOKEN}"}]}`, { status: 400 }));
+        expect((await callLimits(cfEnv)).json.cloudflareUsage).toMatchObject({
+          available: true,
+          workerRequests: 1234,
+          neuronsAvailable: false,
+          neuronsError: 'Cloudflare analytics answered HTTP 400',
+        });
+      });
+
+      it('keeps neurons when the requests / D1 query fails', async () => {
+        stubFetch(() => new Response(`{"errors":[{"message":"bad token ${TOKEN}"}]}`, { status: 403 }), goodNeurons);
+        const { res, json } = await callLimits(cfEnv);
+        expect(res.status).toBe(200);
+        expect(json.cloudflareUsage).toMatchObject({
+          available: false,
+          error: 'Cloudflare analytics answered HTTP 403',
+          workerRequests: null,
+          d1RowsRead: null,
+          d1RowsWritten: null,
+          neuronsAvailable: true,
+          neurons: 8_340,
+        });
+        expect(JSON.stringify(json)).not.toContain(TOKEN);
+        expect(everythingLogged()).not.toContain(TOKEN);
+      });
+
+      it('reuses both answers within the cache window, and asks again after it', async () => {
+        stubFetch(goodCore, goodNeurons);
+        await callLimits(cfEnv);
+        await callLimits(cfEnv);
+        await Promise.all([callLimits(cfEnv), callLimits(cfEnv)]);
+        expect(seen.map((s) => s.kind).sort()).toEqual(['core', 'neurons']);
+        const realNow = Date.now();
+        const spy = vi.spyOn(Date, 'now').mockReturnValue(realNow + 61_000);
+        try {
+          await callLimits(cfEnv);
+        } finally {
+          spy.mockRestore();
+        }
+        expect(seen.map((s) => s.kind).sort()).toEqual(['core', 'core', 'neurons', 'neurons']);
+      });
+
+      it.each([
+        ['401', () => new Response(`{"errors":[{"message":"bad token ${TOKEN}"}]}`, { status: 401 }), 'Cloudflare analytics answered HTTP 401'],
+        ['429', () => new Response('{"errors":[{"message":"rate limiter budget depleted"}]}', { status: 429 }), 'Cloudflare analytics answered HTTP 429'],
+        ['malformed JSON', () => new Response('<html>not json', { status: 200 }), 'Cloudflare analytics reply was not JSON'],
+        ['unexpected shape', () => new Response('{"data":{"viewer":{"accounts":[]}}}', { status: 200 }), 'Cloudflare analytics reply was not understood'],
+        [
+          'GraphQL errors',
+          () => new Response(JSON.stringify({ data: null, errors: [{ message: `not authorized for ${TOKEN}` }] }), { status: 200 }),
+          'Cloudflare analytics returned a GraphQL error (check the token permission and CF_ACCOUNT_ID)',
+        ],
+        ['network failure', () => Promise.reject(new TypeError(`connect failed ${TOKEN}`)), 'Cloudflare analytics request failed'],
+      ] as Array<[string, Reply, string]>)('answers 200 with unavailable notes on %s, without the token or the body', async (_name, reply, error) => {
+        stubFetch(reply, reply);
+        const { res, json } = await callLimits(cfEnv);
+        expect(res.status).toBe(200);
+        expect(json.ok).toBe(true);
+        expect(json.d1).toMatchObject({ videoCount: 0 });
+        expect(json.cloudflareUsage).toMatchObject({ configured: true, available: false, error, neuronsAvailable: false, neuronsError: error });
+        const text = JSON.stringify(json);
+        expect(text).not.toContain(TOKEN);
+        expect(text).not.toContain('rate limiter budget');
+        expect(everythingLogged()).not.toContain(TOKEN);
+        expect(everythingLogged()).toContain(error);
+      });
+
+      it('gives up on each request after 5 s and still answers /limits', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const hang: Reply = (init) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+          });
+        stubFetch(hang, goodNeurons);
+        const pendingCall = callLimits(cfEnv);
+        // The upstream calls start after the (really async) bearer check; only then are the timers set.
+        while (seen.length < 2) await new Promise<void>((r) => (globalThis as unknown as { setImmediate: (f: () => void) => void }).setImmediate(r));
+        await vi.advanceTimersByTimeAsync(5_000);
+        const { res, json } = await pendingCall;
+        expect(res.status).toBe(200);
+        expect(json.cloudflareUsage).toMatchObject({
+          available: false,
+          error: 'Cloudflare analytics did not answer in time',
+          neuronsAvailable: true,
+          neurons: 8_340,
+        });
+        expect(everythingLogged()).not.toContain(TOKEN);
+      });
+
+      it('caches a failure too, so a 429 is not retried on every open', async () => {
+        stubFetch(() => new Response('{}', { status: 429 }), () => new Response('{}', { status: 429 }));
+        await callLimits(cfEnv);
+        await callLimits(cfEnv);
+        expect(seen).toHaveLength(2);
+      });
     });
   });
 });
