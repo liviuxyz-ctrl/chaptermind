@@ -43,6 +43,7 @@ Optional `vars` in `wrangler.jsonc`:
 | `EMBEDDING_MODEL` | `@cf/baai/bge-base-en-v1.5` (768 d) | Must be one of `@cf/baai/bge-small-en-v1.5` (384), `bge-base-en-v1.5` (768), `bge-large-en-v1.5` (1024). Anything else returns 500. Changing it requires a re-index: search only reads rows whose `dims` match the model (see `staleDimChunkCount` in `/health`). |
 | `ALLOWED_ORIGINS` | empty | Comma-separated exact origins that get CORS headers in addition to `chrome-extension://<id>`. `*` is ignored. Requests from any other `Origin` get 403. Requests without an `Origin` (curl, GitHub Actions) are unaffected. |
 | `MIN_DENSE_SIMILARITY` | `0.4` | Dense candidates below this cosine are dropped, so off-topic questions return no hits and the extension falls back to local search. Calibrate against your library. |
+| `VISION_MODEL` | `@cf/meta/llama-4-scout-17b-16e-instruct` | Workers AI vision model for `POST /frame-artifact` (preview). Must look like `@cf/<org>/<model>`; anything else returns 500. The call is written for chat models that take `messages` with an `image_url` data-URL part (the shape `@cloudflare/workers-types` gives Llama 4 Scout and Llama 3.2 11B Vision). |
 
 Behaviour:
 - Queries are embedded with the bge retrieval prefix (`Represent this sentence for searching relevant passages: `); indexed passages are not.
@@ -59,6 +60,12 @@ Behaviour:
 - `chunks_fts` is a contentless FTS5 table maintained by triggers on `chunks`, so deleting or replacing chunks (including by hand in the D1 console) always updates keyword search.
 - `GET /sync/pull` without parameters (or with `?since=`) returns every entry newest-first, as before. With `?limit=N` (1..500) it pages in ascending `(updated_at, video_id)` order and returns `nextCursor`; pass it back as `?cursor=` until it is `null`.
 - A failed server-side GitHub backup step is logged (`GitHub backup failed: ...`) instead of being dropped silently.
+
+### `POST /frame-artifact` (preview)
+
+Used by the extension's Snap frame preview, which is off by default (Settings, Search index). Body: `{ videoId, timeSec, dataUrl, title? }`, where `dataUrl` is a base64 `image/webp`, `image/png` or `image/jpeg` data URL whose bytes must match that type. Limits: 2 MB body, 1.5 MB decoded image (413 above that, 415 for anything that is not one of those images). The Worker sends the image and a fenced copy of the title to `VISION_MODEL` through the `AI` binding, asks for one JSON object and reads it strictly (code fences stripped, unknown `kind` becomes `other`, text capped at 6000 and summary at 400 characters). Reply: `{ ok: true, kind: 'code' | 'table' | 'diagram' | 'slide' | 'other', text, summary, model }`. No `AI` binding: 503. Model error or an unreadable reply: 502. The image is not written to D1, logs or anywhere else; the extension keeps only the returned text on the video's Library entry, where it is indexed as a `frame` chunk at the frame's second.
+
+The request shape has only been checked against the type definitions and with a fake binding in `tests/worker-frame-artifact.test.ts`, not against the live Workers AI service.
 
 Tests for the Worker live in the repo root (`tests/worker-*.test.ts`) and run with `npx vitest run`. The handler tests apply every file in `migrations/` in order to an in-memory SQLite (`node:sqlite`).
 
