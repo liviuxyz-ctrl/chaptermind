@@ -4,6 +4,7 @@
  * this module still validates every message on both ends. It rejects malformed / oversized
  * payloads and strips unexpected fields before they reach state, AI prompts, or the Library.
  */
+import { TRANSCRIPT_SOURCES, type TranscriptSource } from './transcript';
 import type { Chapter, ChapterSource, HeatmapPeak, TranscriptCue, VideoMetadata } from './types';
 
 export const BRIDGE_LIMITS = {
@@ -28,7 +29,7 @@ export type MainWorldMessage =
     }
   | {
       type: 'CHAPTERMIND_TRANSCRIPT_RESULT';
-      payload: { videoId: string; cues: TranscriptCue[]; error?: string };
+      payload: { videoId: string; cues: TranscriptCue[]; error?: string; source?: TranscriptSource };
     };
 
 export type IsolatedWorldMessage =
@@ -122,9 +123,18 @@ export function validateMainWorldMessage(data: unknown): MainWorldMessage | null
     const cues = sanitizeList(payload.cues, BRIDGE_LIMITS.maxCues, sanitizeCue);
     if (!cues) return null;
     const error = str(payload.error, BRIDGE_LIMITS.maxErrorChars) ?? undefined;
+    // Optional (older MAIN scripts omit it); anything unknown is dropped and counts as weak.
+    const source = TRANSCRIPT_SOURCES.has(payload.source as TranscriptSource)
+      ? (payload.source as TranscriptSource)
+      : undefined;
     return {
       type: 'CHAPTERMIND_TRANSCRIPT_RESULT',
-      payload: error ? { videoId: payload.videoId, cues, error } : { videoId: payload.videoId, cues },
+      payload: {
+        videoId: payload.videoId,
+        cues,
+        ...(error ? { error } : {}),
+        ...(source ? { source } : {}),
+      },
     };
   }
 

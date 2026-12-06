@@ -219,11 +219,72 @@ export function transcriptExceedsDuration(lastCueStartSec: number, videoDuration
   return videoDurationSec > 30 && lastCueStartSec > videoDurationSec * 1.15 + 30;
 }
 
+/**
+ * Where a transcript came from, as reported by the MAIN-world capture:
+ * - 'caption-track': fetched from a caption track of a player response whose videoId equals the
+ *   requested video (and whose timedtext URL, when it names a `v=`, names that video). STRONG:
+ *   the cues are bound to the video id itself.
+ * - 'dom-panel': scraped from YouTube's transcript panel. WEAK: the DOM can outlive an SPA
+ *   navigation, which is why the fingerprint checks exist.
+ * - 'dom-panel-replaced': as 'dom-panel', but the panel was holding cues not owned by this video
+ *   when the capture started (right after an SPA navigation). The weakest source.
+ * Missing (old callers, the service worker) counts as weak.
+ */
+export type TranscriptSource = 'caption-track' | 'dom-panel' | 'dom-panel-replaced';
+
+export const TRANSCRIPT_SOURCES: ReadonlySet<TranscriptSource> = new Set([
+  'caption-track',
+  'dom-panel',
+  'dom-panel-replaced',
+]);
+
+export function isStrongTranscriptSource(source: TranscriptSource | undefined): boolean {
+  return source === 'caption-track';
+}
+
+/**
+ * True when a caption track URL may be treated as bound to `videoId`: the player response it came
+ * from was for `videoId` and the URL does not name a different video in its `v=` parameter.
+ */
+export function captionTrackBoundToVideo(
+  baseUrl: string,
+  videoId: string,
+  responseMatchesVideo: boolean
+): boolean {
+  if (!responseMatchesVideo || !baseUrl) return false;
+  try {
+    const v = new URL(baseUrl, 'https://www.youtube.com').searchParams.get('v');
+    return v === null || v === videoId;
+  } catch {
+    return false;
+  }
+}
+
 export interface TranscriptVerificationResult {
   ok: boolean;
+  /**
+   * 'verified': matched by video id (strong source) or by title/channel words.
+   * 'low': ok:true = could not be double-checked against the title (skips keep working, no banner);
+   *        ok:false = several weak signals together point at another video's transcript.
+   * 'mismatch': hard evidence (empty, fingerprint owned elsewhere, stale DOM, duration overflow).
+   */
   confidence: 'verified' | 'low' | 'mismatch';
   reason?: string;
   overlapRatio: number;
+  /** What a 'verified' result rests on: the source's video-id binding, or title/channel words. */
+  basis?: 'video-id' | 'title';
+}
+
+/**
+ * Weak-source corroborating signal: the cues stop well before the video ends (a stale panel left
+ * over from a shorter previous video). Over-long transcripts are already a hard failure
+ * (transcriptExceedsDuration). Unknown or short durations never count.
+ */
+export function transcriptCoverageMisfit(cues: TranscriptCue[], videoDurationSec: number): boolean {
+  if (!(videoDurationSec > 120) || cues.length === 0) return false;
+  const last = cues[cues.length - 1];
+  const end = (last?.startSec ?? 0) + (last?.durationSec ?? 0);
+  return end < videoDurationSec * 0.35;
 }
 
 const VERIFY_STOPWORDS = new Set([
@@ -247,14 +308,21 @@ function extractDistinctTokens(text: string): string[] {
 
 /**
  * Verifies that a transcript actually belongs to `meta` before trusting it for cuts,
- * summaries, or Knowledge Base storage. Catches SPA DOM mix-ups (e.g. Yegge/Dex),
- * duration overflows, and completely unrelated transcripts.
+ * summaries, or Knowledge Base storage. Catches SPA DOM mix-ups (e.g. Yegge/Dex) and
+ * duration overflows.
+ *
+ * Hard evidence (empty, fingerprint owned by another video, stale DOM fingerprint, last cue past
+ * the video's end) fails the transcript. Title/channel word overlap is only a soft signal: titles,
+ * channel names and caption languages often share no words with what is said. On its own it
+ * never fails a transcript; it fails a weak source only together with another weak signal
+ * (captured from a panel that held other cues, and the cues cover far less than the video).
  */
 export function verifyTranscriptBelongsToVideo(
   meta: { videoId: string; title: string; channelName: string; durationSec: number },
   cues: TranscriptCue[],
   seenFingerprints?: ReadonlyMap<string, string>,
-  staleDomFingerprint?: string
+  staleDomFingerprint?: string,
+  source?: TranscriptSource
 ): TranscriptVerificationResult {
   if (!cues || cues.length === 0) {
     return { ok: false, confidence: 'mismatch', reason: 'Transcript is empty.', overlapRatio: 0 };
@@ -283,9 +351,10 @@ export function verifyTranscriptBelongsToVideo(
     };
   }
 
+  const strong = isStrongTranscriptSource(source);
   const metaTokens = extractDistinctTokens(`${meta.title} ${meta.channelName}`);
   if (metaTokens.length === 0) {
-    return { ok: true, confidence: 'verified', overlapRatio: 1 };
+    return { ok: true, confidence: 'verified', overlapRatio: 1, basis: strong ? 'video-id' : 'title' };
   }
 
   const transcriptText = cues
@@ -298,22 +367,42 @@ export function verifyTranscriptBelongsToVideo(
   }
   const overlapRatio = Number((matched / metaTokens.length).toFixed(2));
 
-  // If title+channel have >= 4 distinct terms and almost none (< 20%) appear anywhere in a long
-  // transcript (e.g. two AI talks sharing only "agents"), flag as low-confidence mismatch.
-  if (
+  // Title+channel have >= 4 distinct terms and almost none (< 20%) appear anywhere in a long
+  // transcript. Soft signal only (see the doc comment above).
+  const lowOverlap =
     cues.length >= 10 &&
-    ((metaTokens.length >= 4 && matched === 0) ||
-      (metaTokens.length >= 5 && overlapRatio < 0.2))
-  ) {
+    ((metaTokens.length >= 4 && matched === 0) || (metaTokens.length >= 5 && overlapRatio < 0.2));
+  if (!lowOverlap) {
+    return { ok: true, confidence: 'verified', overlapRatio, basis: 'title' };
+  }
+
+  const overlapText = `very low overlap (${Math.round(overlapRatio * 100)}%) with video title/channel (${metaTokens.slice(0, 4).join(', ')})`;
+
+  // The captions were fetched for this very video id: the title words simply are not spoken.
+  if (strong) {
+    return { ok: true, confidence: 'verified', overlapRatio, basis: 'video-id' };
+  }
+
+  // A panel that was showing other cues when the capture started, low overlap, and cues that stop
+  // long before the video ends: the shape of a stale transcript from a shorter previous video.
+  if (source === 'dom-panel-replaced' && transcriptCoverageMisfit(cues, meta.durationSec)) {
+    const last = cues[cues.length - 1];
+    const end = (last?.startSec ?? 0) + (last?.durationSec ?? 0);
     return {
       ok: false,
       confidence: 'low',
-      reason: `Transcript has very low overlap (${Math.round(overlapRatio * 100)}%) with video title/channel (${metaTokens.slice(0, 4).join(', ')}).`,
+      reason: `Transcript has ${overlapText} and ends at ${formatTimestamp(end)} of a ${formatTimestamp(meta.durationSec)} video.`,
       overlapRatio,
     };
   }
 
-  return { ok: true, confidence: 'verified', overlapRatio };
+  // Weak source, nothing else wrong: accept without claiming a check (skips keep working).
+  return {
+    ok: true,
+    confidence: 'low',
+    reason: `Transcript could not be double-checked: ${overlapText}.`,
+    overlapRatio,
+  };
 }
 
 const MAX_REMEMBERED_FINGERPRINTS = 200;
@@ -326,14 +415,17 @@ const MAX_REMEMBERED_FINGERPRINTS = 200;
 export function verifyTranscriptOwnership(
   meta: { videoId: string; title: string; channelName: string; durationSec: number },
   cues: TranscriptCue[],
-  seenFingerprints: Map<string, string>
+  seenFingerprints: Map<string, string>,
+  source?: TranscriptSource
 ): TranscriptVerificationResult {
-  const result = verifyTranscriptBelongsToVideo(meta, cues, seenFingerprints);
-  // Record the owner only on a real title/channel match. A pass that could not be checked
-  // (too few title tokens) must not claim the fingerprint, or a stale transcript accepted
-  // for video B would later block video A's own transcript.
+  const result = verifyTranscriptBelongsToVideo(meta, cues, seenFingerprints, undefined, source);
+  // Record the owner only on a real title/channel match or a strong video-id binding. A pass that
+  // could not be checked (too few title tokens, or a weak source accepted with low confidence)
+  // must not claim the fingerprint, or a stale transcript accepted for video B would later block
+  // video A's own transcript. A strong source was fetched for this video id, so it is safe.
   const checkable = extractDistinctTokens(`${meta.title} ${meta.channelName}`).length >= 4;
-  if (result.ok && result.confidence === 'verified' && checkable) {
+  const titleMatch = result.confidence === 'verified' && result.basis === 'title' && checkable;
+  if (result.ok && (titleMatch || (isStrongTranscriptSource(source) && result.confidence === 'verified'))) {
     const fp = computeTranscriptFingerprint(cues);
     if (fp && !seenFingerprints.has(fp)) {
       seenFingerprints.set(fp, meta.videoId);

@@ -1,10 +1,12 @@
 import type { TranscriptCue } from '../../shared/types';
 import {
+  captionTrackBoundToVideo,
   computeTranscriptFingerprint,
   isTranscriptFingerprintFromOtherVideo,
   parseJson3Transcript,
   parseXmlTranscript,
   transcriptExceedsDuration,
+  type TranscriptSource,
 } from '../../shared/transcript';
 import {
   collectVideoPayload,
@@ -90,7 +92,10 @@ export function waitMs(ms: number): Promise<void> {
 export async function fetchTranscriptViaYouTubePanel(
   requestedVideoId: string,
   forceRefresh = false,
-  expectedDurationSec = 0
+  expectedDurationSec = 0,
+  // Filled in: whether the panel held cues not owned by the requested video when the capture
+  // started (the post-SPA-navigation case; see TranscriptSource).
+  capture: { replacedDom: boolean } = { replacedDom: false }
 ): Promise<TranscriptCue[]> {
   if (getVideoIdFromLocation() !== requestedVideoId) return [];
 
@@ -114,6 +119,7 @@ export async function fetchTranscriptViaYouTubePanel(
   }
 
   const staleDomFp = domTranscriptOwnerVideoId !== requestedVideoId ? existingFp : undefined;
+  capture.replacedDom = Boolean(staleDomFp);
 
   const panel = document.querySelector(
     'ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-searchable-transcript"]'
@@ -196,6 +202,7 @@ export async function fetchTranscriptForVideo(
   videoId: string;
   cues: TranscriptCue[];
   error?: string;
+  source?: TranscriptSource;
 }> {
   markCurrentDomTranscriptStaleIfOwnerChanged(requestedVideoId);
   if (getVideoIdFromLocation() !== requestedVideoId) {
@@ -208,7 +215,7 @@ export async function fetchTranscriptForVideo(
     if (
       !isTranscriptFingerprintFromOtherVideo(ownedFp, requestedVideoId, seenTranscriptFingerprints)
     ) {
-      return { videoId: requestedVideoId, cues: ownedDom };
+      return { videoId: requestedVideoId, cues: ownedDom, source: 'dom-panel' };
     }
   }
 
@@ -220,6 +227,10 @@ export async function fetchTranscriptForVideo(
     }
     payload = collectVideoPayload();
   }
+  // collectVideoPayload only returns caption tracks from a player response whose videoId equals
+  // the URL's (still the requested video here); the watch-HTML fallback below must name the
+  // video explicitly to count as bound.
+  let tracksMatchVideo = payload.captionTracks.length > 0 && payload.meta?.videoId === requestedVideoId;
 
   // If SPA just navigated and playerResponse hasn't updated yet, fetch watch HTML as fallback
   if (payload.captionTracks.length === 0 && requestedVideoId) {
@@ -234,6 +245,7 @@ export async function fetchTranscriptForVideo(
         const tracks = extractCaptionTracks(parsed);
         if (tracks.length > 0) {
           payload = { ...payload, captionTracks: tracks };
+          tracksMatchVideo = vd?.videoId === requestedVideoId;
         }
       }
     } catch {
@@ -246,6 +258,10 @@ export async function fetchTranscriptForVideo(
   }
 
   const track = pickBestTrack(payload.captionTracks);
+  const trackSource: TranscriptSource | undefined =
+    track && captionTrackBoundToVideo(track.baseUrl, requestedVideoId, tracksMatchVideo)
+      ? 'caption-track'
+      : undefined;
   if (track) {
     // Try JSON3 first
     try {
@@ -268,7 +284,7 @@ export async function fetchTranscriptForVideo(
             !isTranscriptFingerprintFromOtherVideo(fp, requestedVideoId, seenTranscriptFingerprints)
           ) {
             seenTranscriptFingerprints.set(fp, requestedVideoId);
-            return { videoId: requestedVideoId, cues: parsed };
+            return { videoId: requestedVideoId, cues: parsed, source: trackSource };
           }
         }
       }
@@ -291,7 +307,7 @@ export async function fetchTranscriptForVideo(
           !isTranscriptFingerprintFromOtherVideo(fp, requestedVideoId, seenTranscriptFingerprints)
         ) {
           seenTranscriptFingerprints.set(fp, requestedVideoId);
-          return { videoId: requestedVideoId, cues: parsed };
+          return { videoId: requestedVideoId, cues: parsed, source: trackSource };
         }
       }
     } catch {
@@ -300,16 +316,22 @@ export async function fetchTranscriptForVideo(
   }
 
   // Fallback to YouTube's native transcript drawer (handles PoToken / exp=xpe tracks)
+  const panelCapture = { replacedDom: false };
   const panelCues = await fetchTranscriptViaYouTubePanel(
     requestedVideoId,
     forceRefresh,
-    payload.meta?.durationSec ?? 0
+    payload.meta?.durationSec ?? 0,
+    panelCapture
   );
   if (getVideoIdFromLocation() !== requestedVideoId) {
     return { videoId: requestedVideoId, cues: [] };
   }
   if (panelCues.length > 0) {
-    return { videoId: requestedVideoId, cues: panelCues };
+    return {
+      videoId: requestedVideoId,
+      cues: panelCues,
+      source: panelCapture.replacedDom ? 'dom-panel-replaced' : 'dom-panel',
+    };
   }
 
   // No caption track at all is not a failure: no `error`, so the isolated world reports
