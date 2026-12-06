@@ -7,6 +7,14 @@
 import type { ExtensionSettings, KnowledgeEntry, RuntimeMessage, WatchStatus } from '../shared/types';
 import { DEFAULT_SETTINGS } from '../shared/types';
 import { formatTimestamp } from '../shared/chapters';
+import {
+  AI_TASK_SLOTS,
+  isVisionCapableModel,
+  type AiRoutingConfig,
+  type AiTaskSlot,
+  type CustomAiNode,
+  type TaskRouteOverride,
+} from '../shared/ai-routing';
 import { getFrameThumb } from '../shared/frame-thumbs';
 import { sanitizeFrameArtifacts, type FrameArtifact } from '../shared/frame-artifact';
 import { isMermaidSource, renderMermaidMiniSvg } from '../shared/mermaid-mini';
@@ -1014,17 +1022,177 @@ function renderFocusView() {
 function renderRoutesView() {
   const root = document.getElementById('routes-root');
   if (!root) return;
+  const routing: AiRoutingConfig = settings.aiRouting ?? {};
+  const nodes: CustomAiNode[] = routing.customNodes ?? [];
+  const routes = routing.routes ?? {};
+
+  const buildRouteSelectOptions = (slot: AiTaskSlot, requiresVision: boolean, cur?: TaskRouteOverride) => {
+    const curVal = cur?.nodeId
+      ? `node::${cur.nodeId}`
+      : cur?.provider
+        ? `prov::${cur.provider}::${cur.model ?? ''}::${cur.allowPaidOpenRouter ? 'paid' : 'std'}`
+        : 'default';
+
+    const presets: Array<{ value: string; label: string; provider?: string; model?: string; node?: CustomAiNode }> = [
+      { value: 'default', label: `Default (${settings.apiProvider}: ${settings.apiModel || 'auto'})` },
+      { value: 'prov::openrouter::openrouter/free::std', label: 'OpenRouter :free Auto-Chain', provider: 'openrouter', model: 'openrouter/free' },
+      { value: 'prov::deepseek::deepseek-chat::std', label: 'DeepSeek V3 (deepseek-chat)', provider: 'deepseek', model: 'deepseek-chat' },
+      { value: 'prov::deepseek::deepseek-reasoner::std', label: 'DeepSeek R1 (deepseek-reasoner)', provider: 'deepseek', model: 'deepseek-reasoner' },
+      { value: 'prov::gemini::gemini-2.5-flash::std', label: 'Gemini 2.5 Flash (Vision + Text)', provider: 'gemini', model: 'gemini-2.5-flash' },
+      { value: 'prov::gemini::gemini-2.5-pro::std', label: 'Gemini 2.5 Pro (Dense Diagrams / RAG)', provider: 'gemini', model: 'gemini-2.5-pro' },
+      { value: 'prov::openrouter::anthropic/claude-sonnet-4::paid', label: 'OpenRouter · Claude Sonnet 4 (SVG Specialist · Paid)', provider: 'openrouter', model: 'anthropic/claude-sonnet-4' },
+      { value: 'prov::openrouter::google/gemini-2.5-pro::paid', label: 'OpenRouter · Gemini 2.5 Pro (Paid)', provider: 'openrouter', model: 'google/gemini-2.5-pro' },
+      ...nodes
+        .filter((n) => n.enabled !== false)
+        .map((n) => ({
+          value: `node::${n.id}`,
+          label: `Local Node · ${n.name} (${n.model})`,
+          node: n,
+        })),
+    ];
+
+    return presets
+      .filter((p) => {
+        if (!requiresVision || p.value === 'default') return true;
+        if (p.node) return isVisionCapableModel('custom', p.node.model, p.node);
+        return isVisionCapableModel(p.provider as ExtensionSettings['apiProvider'], p.model);
+      })
+      .map((p) => `<option value="${esc(p.value)}" ${curVal === p.value ? 'selected' : ''}>${esc(p.label)}</option>`)
+      .join('');
+  };
+
   root.innerHTML = `
     <div class="box-card">
       <div class="reader-head-row">
-        <strong>AI Engine &amp; Routing Overview</strong>
-        <span class="mono subtle-note">Current provider: ${esc(settings.apiProvider)} (${esc(settings.apiModel || 'auto')})</span>
+        <strong>Per-Task Multi-AI Routing Matrix</strong>
+        <span class="mono subtle-note">Default engine: ${esc(settings.apiProvider)} (${esc(settings.apiModel || 'auto')})</span>
       </div>
-      <div class="brief-box">
-        Configure per-task overrides (Chapters, Deep Scan, Vision OCR, Vector Diagram / SVG, and Local Ollama / Tailscale nodes) from here or Settings.
+      <div class="subtle-note">Assign a separate model per task (for example: OpenRouter :free or local Ollama for bulk chapters, and Claude Sonnet or Gemini Pro only when generating Vector Diagrams).</div>
+      <div style="display:flex;flex-direction:column;gap:9px">
+        ${AI_TASK_SLOTS.map((s) => {
+          const cur = routes[s.slot];
+          return `
+          <div class="rule-chip" style="align-items:center">
+            <div style="flex:1;min-width:0">
+              <div style="display:flex;align-items:center;gap:6px">
+                <strong>${esc(s.label)}</strong>
+                ${s.requiresVision ? '<span class="pill blue">Vision Only</span>' : ''}
+              </div>
+              <div style="font-size:11.5px;color:var(--muted)">${esc(s.hint)}</div>
+            </div>
+            <div style="width:310px;max-width:100%">
+              <select class="select-sm" data-route-slot="${s.slot}" aria-label="${esc(s.label)} route">
+                ${buildRouteSelectOptions(s.slot, s.requiresVision, cur)}
+              </select>
+            </div>
+          </div>`;
+        }).join('')}
+      </div>
+    </div>
+
+    <div class="box-card">
+      <div class="reader-head-row">
+        <strong>Local / Tailscale Custom AI Nodes (Ollama, LM Studio, vLLM)</strong>
+        <span class="mono subtle-note">800ms /models ping · auto-fallback to cloud if asleep</span>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1.3fr 1fr auto auto;gap:8px;align-items:center">
+        <input id="node-name-inp" type="text" class="select-sm" placeholder="Local Ollama" />
+        <input id="node-url-inp" type="text" class="select-sm mono" placeholder="http://localhost:11434/v1" />
+        <input id="node-model-inp" type="text" class="select-sm mono" placeholder="qwen2.5:14b" />
+        <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:4px;white-space:nowrap">
+          <input id="node-vision-chk" type="checkbox" /> Vision
+        </label>
+        <button id="add-node-btn" type="button" class="btn btn-primary btn-sm">Add Node</button>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:7px">
+        ${
+          nodes.length > 0
+            ? nodes
+                .map(
+                  (n) => `
+              <div class="rule-chip" style="align-items:center">
+                <div style="flex:1;min-width:0">
+                  <strong>${esc(n.name)}</strong>
+                  <span class="mono" style="font-size:11px;color:var(--subtle);margin-left:8px">${esc(n.baseUrl)}</span>
+                  <div class="mono" style="font-size:11px;color:var(--muted)">${esc(n.model)}${n.supportsVision ? ' · Vision' : ''}</div>
+                </div>
+                <button type="button" class="btn btn-sm" data-toggle-node="${esc(n.id)}">${n.enabled === false ? 'Enable' : 'Disable'}</button>
+                <button type="button" class="btn btn-ghost btn-sm" data-del-node="${esc(n.id)}">Remove</button>
+              </div>`
+                )
+                .join('')
+            : `<div class="subtle-note">No custom nodes added yet. Add Local Ollama (http://localhost:11434/v1) or a Tailscale GPU box above.</div>`
+        }
       </div>
     </div>
   `;
+
+  const saveRouting = async (nextRouting: AiRoutingConfig, message: string) => {
+    settings = { ...settings, aiRouting: nextRouting };
+    await sendMsg({ type: 'SETTINGS_SAVE', settings: { aiRouting: nextRouting } }).catch(() => {});
+    renderRoutesView();
+    showToast(message);
+  };
+
+  root.querySelectorAll<HTMLSelectElement>('[data-route-slot]').forEach((sel) => {
+    sel.onchange = () => {
+      const slot = sel.dataset.routeSlot as AiTaskSlot;
+      const val = sel.value;
+      const nextRoutes = { ...(settings.aiRouting?.routes ?? {}) };
+      if (val === 'default') {
+        delete nextRoutes[slot];
+      } else if (val.startsWith('node::')) {
+        nextRoutes[slot] = { nodeId: val.slice(6) };
+      } else if (val.startsWith('prov::')) {
+        const [, provider, model, paidFlag] = val.split('::');
+        nextRoutes[slot] = {
+          provider: provider as ExtensionSettings['apiProvider'],
+          model: model || undefined,
+          allowPaidOpenRouter: paidFlag === 'paid',
+        };
+      }
+      void saveRouting({ ...(settings.aiRouting ?? {}), routes: nextRoutes }, `Updated ${slot} route`);
+    };
+  });
+
+  root.querySelector('#add-node-btn')?.addEventListener('click', () => {
+    const name = (root.querySelector('#node-name-inp') as HTMLInputElement).value.trim() || 'Local Ollama';
+    const baseUrl = (root.querySelector('#node-url-inp') as HTMLInputElement).value.trim() || 'http://localhost:11434/v1';
+    const model = (root.querySelector('#node-model-inp') as HTMLInputElement).value.trim() || 'qwen2.5:14b';
+    const supportsVision = (root.querySelector('#node-vision-chk') as HTMLInputElement).checked;
+    const nextNode: CustomAiNode = {
+      id: `node_${Date.now()}`,
+      name,
+      baseUrl,
+      model,
+      supportsVision,
+      enabled: true,
+    };
+    const nextNodes = [...(settings.aiRouting?.customNodes ?? []), nextNode];
+    void saveRouting({ ...(settings.aiRouting ?? {}), customNodes: nextNodes }, `Added node: ${name}`);
+  });
+
+  root.querySelectorAll<HTMLButtonElement>('[data-toggle-node]').forEach((btn) => {
+    btn.onclick = () => {
+      const id = btn.dataset.toggleNode;
+      const nextNodes = (settings.aiRouting?.customNodes ?? []).map((n) =>
+        n.id === id ? { ...n, enabled: n.enabled === false ? true : false } : n
+      );
+      void saveRouting({ ...(settings.aiRouting ?? {}), customNodes: nextNodes }, 'Updated node state');
+    };
+  });
+
+  root.querySelectorAll<HTMLButtonElement>('[data-del-node]').forEach((btn) => {
+    btn.onclick = () => {
+      const id = btn.dataset.delNode;
+      const nextNodes = (settings.aiRouting?.customNodes ?? []).filter((n) => n.id !== id);
+      const nextRoutes = { ...(settings.aiRouting?.routes ?? {}) };
+      for (const k of Object.keys(nextRoutes) as AiTaskSlot[]) {
+        if (nextRoutes[k]?.nodeId === id) delete nextRoutes[k];
+      }
+      void saveRouting({ customNodes: nextNodes, routes: nextRoutes }, 'Removed custom node');
+    };
+  });
 }
 
 function openExportModal(video: KnowledgeEntry | null) {

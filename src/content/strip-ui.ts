@@ -19,7 +19,7 @@ export function resolveYouTubeTheme(
 
 // ---------------------------------------------------------------- top row
 
-export type StripControlId = 'prev' | 'title' | 'next' | 'peak' | 'undo' | 'speed' | 'autoskip' | 'more';
+export type StripControlId = 'prev' | 'title' | 'next' | 'peak' | 'snap' | 'undo' | 'speed' | 'autoskip' | 'more';
 export type OverflowItemId = 'highlight' | 'filters' | 'panel' | 'collapse';
 
 export interface StripModelInput {
@@ -36,6 +36,8 @@ export interface StripModelInput {
   sponsorSegmentCount: number;
   sponsorTotalSec: number;
   collapsed: boolean;
+  /** When true (Snap frame preview is enabled), show a 1-click Snap button right on the strip. */
+  snapEnabled?: boolean;
 }
 
 export interface OverflowItem {
@@ -73,6 +75,7 @@ export function buildStripModel(input: StripModelInput): StripModel {
   controls.push('title');
   if (hasChapters) controls.push('next');
   if (input.peakSec !== null) controls.push('peak');
+  if (input.snapEnabled) controls.push('snap');
   if (input.canUndo) controls.push('undo');
   controls.push('speed', 'autoskip', 'more');
 

@@ -1,6 +1,6 @@
 {
   "name": "chaptermind-yt-extension",
-  "version": "1.7.0-alpha",
+  "version": "1.8.0-alpha",
   "private": true,
   "type": "module",
   "description": "YouTube SponsorBlock, AI visual chapter navigation, transcript-only extraction, and local AI video knowledge base.",

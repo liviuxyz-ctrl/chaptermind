@@ -247,6 +247,8 @@ export interface ExtensionSettings {
   libraryShowTldrPreview: boolean;
   /** Silently record watch progress on saved videos and auto-mark Watched at >= 80%. */
   autoTrackWatchProgress: boolean;
+  /** Optional per-task AI route overrides and local/Tailscale custom OpenAI-compatible nodes. */
+  aiRouting?: import('./ai-routing').AiRoutingConfig;
 }
 
 export const DEFAULT_CATEGORY_RULES: Record<SponsorCategory, CategoryRule> = {
@@ -340,6 +342,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   libraryShowThumbnails: true,
   libraryShowTldrPreview: true,
   autoTrackWatchProgress: true,
+  aiRouting: {},
 };
 
 export interface BridgeTask {
@@ -672,7 +675,22 @@ export type RuntimeMessage =
       timeSec: number;
       dataUrl: string;
       title?: string;
+      /** Capture mode: 'note' (0 AI local photo), 'ocr' (default Vision OCR), or 'diagram' (OCR + Diagram route). */
+      mode?: 'note' | 'ocr' | 'diagram';
+      /** Optional user caption for local photo note or diagram title. */
+      caption?: string;
       /** Used to create a minimal Library entry when the video is not saved yet. */
+      meta?: VideoMetadata;
+    }
+  | {
+      /** YouTube content script -> Service Worker: 1-click on-player Snap button / Alt+V. */
+      type: 'FRAME_QUICK_SNAP';
+      videoId: string;
+      timeSec: number;
+      dataUrl: string;
+      title?: string;
+      mode?: 'note' | 'ocr' | 'diagram';
+      caption?: string;
       meta?: VideoMetadata;
     }
   | { type: 'FRAME_ARTIFACT_DELETE'; videoId: string; artifactId: string }
@@ -699,6 +717,7 @@ export type RuntimeMessage =
 
 /** Returns a copy of settings with every secret blanked — safe to hand to content scripts. */
 export function redactSecrets(settings: ExtensionSettings): ExtensionSettings {
+  const safeNodes = settings.aiRouting?.customNodes?.map(({ apiKey: _k, ...rest }) => rest);
   return {
     ...settings,
     apiKey: '',
@@ -707,6 +726,14 @@ export function redactSecrets(settings: ExtensionSettings): ExtensionSettings {
     ragApiKey: '',
     ragCfAccessClientId: '',
     ragCfAccessClientSecret: '',
+    ...(settings.aiRouting
+      ? {
+          aiRouting: {
+            ...settings.aiRouting,
+            ...(safeNodes ? { customNodes: safeNodes } : {}),
+          },
+        }
+      : {}),
   };
 }
 

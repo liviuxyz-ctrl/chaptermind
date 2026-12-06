@@ -36,6 +36,39 @@ export function getToastStack(player: HTMLElement): HTMLElement {
   return stack;
 }
 
+let noticeTimer: number | null = null;
+
+/** Lightweight ephemeral status toast on the YouTube player (Quick-Snap, Work Mode, Focus). */
+export function showQuickNoticeToast(text: string) {
+  const player = document.getElementById('movie_player');
+  if (!player) return;
+  const stack = getToastStack(player);
+  let el = document.getElementById('chaptermind-quick-notice');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'chaptermind-quick-notice';
+    Object.assign(el.style, {
+      background: 'rgba(15, 23, 42, 0.92)',
+      color: '#f8fafc',
+      border: '1px solid rgba(16, 185, 129, 0.55)',
+      borderRadius: '999px',
+      padding: '6px 13px',
+      fontSize: '12px',
+      fontWeight: '600',
+      fontFamily: 'system-ui, -apple-system, sans-serif',
+      boxShadow: '0 8px 24px rgba(0,0,0,0.4)',
+      pointerEvents: 'none',
+    });
+    stack.appendChild(el);
+  }
+  el.textContent = text;
+  el.style.display = 'block';
+  if (noticeTimer !== null) window.clearTimeout(noticeTimer);
+  noticeTimer = window.setTimeout(() => {
+    if (el) el.style.display = 'none';
+  }, 2400);
+}
+
 export function showSkipToast(segment: SponsorSegment, action: 'skipped' | 'muted') {
   const player = document.getElementById('movie_player');
   if (!player) return;

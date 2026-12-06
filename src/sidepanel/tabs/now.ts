@@ -208,7 +208,7 @@ function prepareForVideo(videoId: string | null) {
 
 /** The More menu items exist only while the `frameArtifactsEnabled` preview setting is on. */
 function syncSnapFrameMenuItem() {
-  for (const id of ['snap-frame-menu-item', 'paste-frame-menu-item']) {
+  for (const id of ['snap-frame-menu-item', 'paste-frame-menu-item', 'now-quick-snap-btn']) {
     const item = document.getElementById(id);
     if (item) item.hidden = settings.frameArtifactsEnabled !== true;
   }
@@ -531,6 +531,7 @@ function mountNowFeatures() {
   }
   document.getElementById('ask-video-menu-item')?.addEventListener('click', () => openAskBox());
   document.getElementById('snap-frame-menu-item')?.addEventListener('click', () => void snapFrame());
+  document.getElementById('now-quick-snap-btn')?.addEventListener('click', () => void snapFrame());
   document.getElementById('paste-frame-menu-item')?.addEventListener('click', () => openPasteZone());
   document.getElementById('frame-artifact-box')?.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;

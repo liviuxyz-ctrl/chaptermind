@@ -2,7 +2,7 @@ import { CATEGORY_LABELS } from '../shared/sponsorblock';
 import { getAdjacentChapter } from '../shared/chapters';
 import { getAllSkipSegments, getEffectiveChapters, settings, state } from './state';
 import { performSkip, seekTo, undoLastSkip } from './playback/skip';
-import { renderInPageStrip, setStripCollapsed, stripCollapsed } from './hud/strip';
+import { renderInPageStrip, setStripCollapsed, stripCollapsed, triggerQuickSnapFromPage } from './hud/strip';
 
 /** Document keydown listener for ChapterMind's shortcuts (registered by youtube-content.ts). */
 
@@ -58,5 +58,8 @@ export function handleShortcutKeydown(e: KeyboardEvent) {
     e.preventDefault();
     setStripCollapsed(!stripCollapsed);
     renderInPageStrip();
+  } else if (e.altKey && e.key.toLowerCase() === 'v') {
+    e.preventDefault();
+    void triggerQuickSnapFromPage();
   }
 }

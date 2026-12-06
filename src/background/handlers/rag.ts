@@ -124,7 +124,7 @@ export const ragHandlers = {
       prompt = buildKbQuestionPrompt(msg.question, entries);
     }
 
-    const { text: answer } = await runAi(settings, prompt, false);
+    const { text: answer } = await runAi(settings, prompt, false, 'any', undefined, 'ragSynthesis');
     return { ok: true, answer, entries, ragUsed };
   },
 } satisfies PartialHandlerRegistry;
