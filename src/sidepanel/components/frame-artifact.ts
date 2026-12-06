@@ -9,6 +9,8 @@ import { button, iconButton } from './button';
 import { pill } from './chip';
 import { icon } from '../icons';
 import { PASTE_IMAGE_TYPES, firstImageItem } from '../../shared/frame-recovery';
+import { getFrameThumb } from '../../shared/frame-thumbs';
+import { openPhotoLightbox } from './frame-preview';
 
 export interface FrameCardActions {
   onSeek: (sec: number) => void;
@@ -85,6 +87,31 @@ function textBlock(art: FrameArtifact): HTMLPreElement {
   return pre;
 }
 
+/** Lazily loads the locally stored photo for an artifact (if present) with click-to-zoom. */
+function mountLocalThumb(container: HTMLElement, art: FrameArtifact): void {
+  const slot = document.createElement('div');
+  slot.className = 'frame-thumb-slot hidden';
+  container.appendChild(slot);
+  void getFrameThumb(art.id).then((dataUrl) => {
+    if (!dataUrl || !slot.isConnected) return;
+    slot.textContent = '';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'frame-thumb-btn';
+    const caption = `${S.frameHeading(formatTimestamp(art.timeSec))}${art.summary ? ` — ${art.summary}` : ''}`;
+    btn.title = 'Click to enlarge captured frame';
+    btn.setAttribute('aria-label', `Enlarge ${caption}`);
+    const img = document.createElement('img');
+    img.src = dataUrl;
+    img.alt = caption;
+    img.className = 'frame-thumb-img';
+    btn.appendChild(img);
+    btn.addEventListener('click', () => openPhotoLightbox(dataUrl, caption));
+    slot.appendChild(btn);
+    slot.classList.remove('hidden');
+  });
+}
+
 /** Fills `box` with the card for a freshly read frame. */
 export function renderFrameResult(box: HTMLElement, art: FrameArtifact, actions: FrameCardActions): void {
   box.textContent = '';
@@ -121,6 +148,7 @@ export function renderFrameResult(box: HTMLElement, art: FrameArtifact, actions:
     p.textContent = art.summary;
     box.appendChild(p);
   }
+  mountLocalThumb(box, art);
   box.appendChild(textBlock(art));
   box.classList.remove('hidden');
   scrollBoxIntoView(box);
@@ -158,6 +186,7 @@ export function renderFrameList(
     });
     top.append(seekLink(art.timeSec, actions.onSeek), kindPill(art.kind), summary, remove);
     row.append(top);
+    mountLocalThumb(row, art);
     if (art.text) row.appendChild(textBlock(art));
     wrap.appendChild(row);
   });

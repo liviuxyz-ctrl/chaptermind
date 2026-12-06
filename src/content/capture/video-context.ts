@@ -82,6 +82,7 @@ export async function loadVideoContext(videoId: string, forceRefresh = false) {
 
   state.meta = null;
   state.youtubeChapters = [];
+  state.storyboardSpec = undefined;
   state.heatmapPeaks = [];
   state.sponsorSegments = [];
   state.aiSponsors = [];

@@ -5,6 +5,7 @@
  * payloads and strips unexpected fields before they reach state, AI prompts, or the Library.
  */
 import { TRANSCRIPT_SOURCES, type TranscriptSource } from './transcript';
+import { isAllowedStoryboardSpec } from './storyboard';
 import type { Chapter, ChapterSource, HeatmapPeak, TranscriptCue, VideoMetadata } from './types';
 
 export const BRIDGE_LIMITS = {
@@ -25,7 +26,12 @@ const CHAPTER_SOURCES: ReadonlySet<ChapterSource> = new Set(['youtube', 'sponsor
 export type MainWorldMessage =
   | {
       type: 'CHAPTERMIND_VIDEO_DATA';
-      payload: { meta: VideoMetadata | null; youtubeChapters: Chapter[]; heatmapPeaks: HeatmapPeak[] };
+      payload: {
+        meta: VideoMetadata | null;
+        youtubeChapters: Chapter[];
+        heatmapPeaks: HeatmapPeak[];
+        storyboardSpec?: string;
+      };
     }
   | {
       type: 'CHAPTERMIND_TRANSCRIPT_RESULT';
@@ -115,7 +121,16 @@ export function validateMainWorldMessage(data: unknown): MainWorldMessage | null
     const youtubeChapters = sanitizeList(payload.youtubeChapters, BRIDGE_LIMITS.maxChapters, sanitizeChapter);
     const heatmapPeaks = sanitizeList(payload.heatmapPeaks, BRIDGE_LIMITS.maxHeatmapPeaks, sanitizePeak);
     if (!youtubeChapters || !heatmapPeaks) return null;
-    return { type: 'CHAPTERMIND_VIDEO_DATA', payload: { meta, youtubeChapters, heatmapPeaks } };
+    const storyboardSpec = isAllowedStoryboardSpec(payload.storyboardSpec) ? payload.storyboardSpec : undefined;
+    return {
+      type: 'CHAPTERMIND_VIDEO_DATA',
+      payload: {
+        meta,
+        youtubeChapters,
+        heatmapPeaks,
+        ...(storyboardSpec ? { storyboardSpec } : {}),
+      },
+    };
   }
 
   if (data.type === 'CHAPTERMIND_TRANSCRIPT_RESULT') {

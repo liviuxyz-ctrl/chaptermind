@@ -346,6 +346,8 @@ export interface ActiveVideoState {
   paused: boolean;
   playbackRate?: number;
   youtubeChapters: Chapter[];
+  /** YouTube storyboard sprite spec for hover frame previews without seeking. */
+  storyboardSpec?: string;
   heatmapPeaks?: HeatmapPeak[];
   /** Suggestion-only sponsor hints detected before sharp Most Replayed peaks (never auto-skipped). */
   heatmapSponsorHints?: SponsorSegment[];

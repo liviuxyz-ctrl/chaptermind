@@ -98,6 +98,11 @@ import {
   renderPasteZone,
 } from '../components/frame-artifact';
 import {
+  bindHoverFramePreview,
+  hideFramePreview,
+  showFramePreview,
+} from '../components/frame-preview';
+import {
   frameCaptureMessage,
   isFrameCaptureErrorCode,
   sanitizeFrameArtifacts,
@@ -1605,11 +1610,18 @@ function renderPeaks(
     mainBtn.className = 'peak-card-main';
     mainBtn.title = S.peakJump(formatTimestamp(peak.startSec), formatTimestamp(peak.endSec), pct);
     mainBtn.addEventListener('click', () => {
+      hideFramePreview();
       const target = Math.max(0, peak.startSec - 2);
       rememberReturnSpot(target);
       void seekVideo(target);
       renderPeaks(peaks, chapters);
     });
+    bindHoverFramePreview(mainBtn, () => ({
+      spec: videoState?.storyboardSpec,
+      durationSec: videoState?.meta?.durationSec ?? 0,
+      timeSec: peak.startSec + Math.min(2, Math.floor(durationSec / 2)),
+      caption: chapterTitle ? `${pct}% peak · ${chapterTitle}` : `${pct}% Most replayed`,
+    }));
 
     const metaRow = document.createElement('div');
     metaRow.className = 'peak-card-meta';
@@ -1733,7 +1745,16 @@ function renderChapterRow(ch: Chapter, activeId: string | undefined): HTMLElemen
     text.appendChild(sub);
   }
   seek.append(ts, text);
-  seek.addEventListener('click', () => void seekVideo(ch.startTime));
+  seek.addEventListener('click', () => {
+    hideFramePreview();
+    void seekVideo(ch.startTime);
+  });
+  bindHoverFramePreview(seek, () => ({
+    spec: videoState?.storyboardSpec,
+    durationSec: videoState?.meta?.durationSec ?? 0,
+    timeSec: ch.startTime + Math.min(4, Math.max(0, Math.floor((ch.endTime - ch.startTime) / 4))),
+    caption: ch.title,
+  }));
 
   const status = document.createElement('div');
   status.className = 'ch-status';
@@ -2206,7 +2227,16 @@ function renderSegmentRow(seg: SponsorSegment): HTMLElement {
   }
   seek.append(dot, ts, text);
   seek.setAttribute('aria-label', `Play from ${formatTimestamp(seg.startTime)}: ${label}`);
-  seek.addEventListener('click', () => void seekVideo(seg.startTime));
+  seek.addEventListener('click', () => {
+    hideFramePreview();
+    void seekVideo(seg.startTime);
+  });
+  bindHoverFramePreview(seek, () => ({
+    spec: videoState?.storyboardSpec,
+    durationSec: videoState?.meta?.durationSec ?? 0,
+    timeSec: seg.startTime + Math.min(3, Math.max(0, Math.floor((seg.endTime - seg.startTime) / 3))),
+    caption: label,
+  }));
 
   const actions = document.createElement('div');
   actions.className = 'ch-actions';
@@ -2216,12 +2246,37 @@ function renderSegmentRow(seg: SponsorSegment): HTMLElement {
     focusKey: `seg:${seg.uuid}:jump`,
     onClick: () => void seekVideo(seg.endTime, { reason: 'Jumped past segment' }),
   });
-  const rule = settings.categoryRules?.[seg.category] ?? 'show';
+  // Match playback/tick.ts exactly: Filler/Tangent & other 'show' categories are suggestions ("Skip?"),
+  // AI segments stay suggestions unless Auto-Fluff is on, and heatmap hints are always suggestions.
+  const rawRule = settings.categoryRules?.[seg.category] ?? 'show';
+  const effectiveRule =
+    seg.source === 'heatmap'
+      ? 'show'
+      : seg.source === 'ai' && rawRule === 'skip' && settings.categoryRules?.filler !== 'skip'
+        ? 'show'
+        : rawRule;
+  const segModeLabel = seg.disabled
+    ? S.segEnable
+    : seg.source === 'heatmap'
+      ? S.segPeakSuggest
+      : seg.source === 'ai'
+        ? effectiveRule === 'skip'
+          ? S.segAiSkip
+          : S.segAiSuggest
+        : effectiveRule === 'skip'
+          ? S.segSkip
+          : effectiveRule === 'mute'
+            ? S.segMute
+            : S.segSuggest;
   const toggleBtn = button({
-    label: seg.disabled ? S.segEnable : seg.source === 'ai' ? (rule === 'skip' ? S.segAiSkip : S.segAiSuggest) : S.segSkip,
+    label: segModeLabel,
     variant: 'ghost',
     focusKey: `seg:${seg.uuid}:toggle`,
-    title: seg.disabled ? 'Turn this segment back on' : 'Turn this segment off for this video',
+    title: seg.disabled
+      ? 'Turn this segment back on'
+      : effectiveRule === 'show'
+        ? 'Shows a "Skip?" suggestion (does not auto-skip). Click to turn off for this video.'
+        : 'Auto-skips this segment. Click to turn off for this video.',
     onClick: () => {
       if (!activeTabId) return;
       const nextDisabled = !seg.disabled;
@@ -2464,12 +2519,30 @@ export function bindNowEvents() {
 
   const timelineEl = document.getElementById('visual-timeline');
   timelineEl?.addEventListener('click', (e) => {
+    hideFramePreview();
     if (!videoState?.meta) return;
     const el = e.currentTarget as HTMLElement;
     const rect = el.getBoundingClientRect();
     const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     void seekVideo(ratio * videoState.meta.durationSec);
   });
+  timelineEl?.addEventListener('mousemove', (e) => {
+    if (!videoState?.meta || !videoState.storyboardSpec) return;
+    const el = e.currentTarget as HTMLElement;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const sec = ratio * videoState.meta.durationSec;
+    const ch = getActiveChapter(getMergedChapters(), sec);
+    showFramePreview({
+      spec: videoState.storyboardSpec,
+      durationSec: videoState.meta.durationSec,
+      timeSec: sec,
+      caption: ch?.title,
+      anchorRect: new DOMRect(e.clientX, rect.top, 0, rect.height),
+    });
+  });
+  timelineEl?.addEventListener('mouseleave', hideFramePreview);
   // U-5: the timeline is a slider for keyboard users too.
   timelineEl?.addEventListener('keydown', (e) => {
     if (!videoState?.meta) return;

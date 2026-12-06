@@ -183,8 +183,11 @@ export const S = {
   segmentsNone: 'No sponsor or AI-found segments for this video.',
   segEnable: 'Enable',
   segSkip: 'Skip',
+  segSuggest: 'Suggest',
+  segMute: 'Mute',
   segAiSkip: 'AI · Skip',
   segAiSuggest: 'AI · Suggest',
+  segPeakSuggest: 'Peak · Suggest',
   segJumpPast: (ts: string) => `Jump past this segment to ${ts}`,
 
   // ---- New to me? -------------------------------------------------------------

@@ -21,6 +21,7 @@ import {
   type FrameCaptureErrorCode,
 } from '../../shared/frame-artifact';
 import { captureScreenshotFrame } from '../services/frame-screenshot';
+import { deleteFrameThumb, saveFrameThumb } from '../../shared/frame-thumbs';
 import { addActivityLog } from '../services/logs';
 import { loadSettings } from '../services/settings-store';
 import { ragAuthFrom, saveEntry } from '../services/kb-sync';
@@ -166,6 +167,8 @@ export async function createFrameArtifact(msg: CreateInput): Promise<CreateReply
   };
   // saveEntry queues the re-index: the artifact becomes a 'frame' chunk (src/shared/chunker.ts).
   await saveEntry(entry, settings);
+  // Save the captured photo locally in IndexedDB only (never stored on KnowledgeEntry / D1 / GitHub).
+  await saveFrameThumb(artifact.id, msg.dataUrl).catch(() => {});
   addActivityLog('system', 'success', `Snapped frame @ ${Math.floor(timeSec)}s (${artifact.kind})`, msg.videoId);
   return { ok: true, artifact, entry };
 }
@@ -194,6 +197,7 @@ export const frameArtifactHandlers = {
       updatedAt: Date.now(),
     };
     await saveEntry(updated);
+    await deleteFrameThumb(msg.artifactId).catch(() => {});
     return { ok: true, entry: updated };
   },
 } satisfies PartialHandlerRegistry;

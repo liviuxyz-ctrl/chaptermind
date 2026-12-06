@@ -4,6 +4,7 @@ import {
   extractMostReplayedPeaks,
   extractMostReplayedPeaksFromSvgPath,
 } from '../../shared/heatmap';
+import { extractStoryboardSpecFromPlayerResponse } from '../../shared/storyboard';
 
 export interface MoviePlayerElement extends HTMLElement {
   getPlayerResponse?: () => Record<string, unknown> | undefined;
@@ -222,6 +223,7 @@ export function collectVideoPayload(): {
   youtubeChapters: Chapter[];
   heatmapPeaks: HeatmapPeak[];
   captionTracks: CaptionTrackInfo[];
+  storyboardSpec?: string;
 } {
   const videoId = getVideoIdFromLocation();
   if (!videoId) {
@@ -286,6 +288,7 @@ export function collectVideoPayload(): {
         ? extractChaptersFromYtInitialData(durationSec, videoId)
         : [];
   const captionTracks = matchesCurrent ? extractCaptionTracks(playerResponse) : [];
+  const storyboardSpec = matchesCurrent ? extractStoryboardSpecFromPlayerResponse(playerResponse) : undefined;
   let heatmapPeaks: HeatmapPeak[] = [];
   if (matchesCurrent || flexyMatches) {
     const ytdApp = document.querySelector('ytd-app') as {
@@ -324,6 +327,7 @@ export function collectVideoPayload(): {
     youtubeChapters: nativeChapters,
     heatmapPeaks,
     captionTracks,
+    ...(storyboardSpec ? { storyboardSpec } : {}),
   };
 }
 

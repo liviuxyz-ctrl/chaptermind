@@ -145,6 +145,7 @@ export function nonTickStateSignature(s: ActiveVideoState): string {
     s.transcriptError ?? '',
     s.transcript?.length ?? 0,
     s.heatmapPeaks?.length ?? 0,
+    s.storyboardSpec ? 1 : 0,
     s.heatmapSponsorHints?.length ?? 0,
     s.peakReel?.active ? `reel:${s.peakReel.index}/${s.peakReel.total}` : '',
     s.lastSkipInfo ? `${s.lastSkipInfo.fromSec}>${s.lastSkipInfo.toSec}` : '',
