@@ -24,6 +24,7 @@ import {
 import { getVideoElement } from '../page';
 import { broadcastStateToPanel, sendRuntimeMessage } from '../runtime';
 import { runPlanPlayback } from '../playback/plan';
+import { resetPeakPlayback } from '../playback/peaks';
 import { renderInPageStrip } from '../hud/strip';
 import { renderTimelineOverlay } from '../hud/timeline';
 import { armBridgeAckTimeout, mainBridge, markBridgeUnavailable, sendToMainWorld } from './bridge';
@@ -56,7 +57,10 @@ export function ensureTheaterMode(attempt = 0) {
 
 export async function loadVideoContext(videoId: string, forceRefresh = false) {
   // Leaving a Focus span by navigating away: give the viewer their own speed back first.
-  if (!IS_HEADLESS_TAB) runPlanPlayback(getVideoElement(), null);
+  if (!IS_HEADLESS_TAB) {
+    runPlanPlayback(getVideoElement(), null);
+    resetPeakPlayback(getVideoElement());
+  }
   setPlanState(resetPlanSuggestions(planState));
   setProtectedSpans([]);
   state.protectedSpans = [];

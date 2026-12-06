@@ -25,6 +25,7 @@ import { setPlaybackRate } from './playback/rates';
 import { syncSilenceBoostLoop } from './playback/silence-boost';
 import { maybeApplyDynamicPace } from './playback/pace';
 import { runPlanPlayback } from './playback/plan';
+import { nextPeakReel, refreshHeatmapSponsorHints, runPeakFocus, startPeakReel, stopPeakReel } from './playback/peaks';
 import { renderInPageStrip } from './hud/strip';
 import { renderTimelineOverlay } from './hud/timeline';
 import { queueJobsById, reattachWatchlistBadges, refreshAllThumbnailQueueButtons, setKbVideoIds } from './hud/thumbnails';
@@ -106,6 +107,24 @@ export function handleRuntimeMessage(
   if (msg.type === 'UNDO_LAST_SKIP') {
     const undone = undoLastSkip();
     sendResponse({ ok: undone });
+    return false;
+  }
+
+  if (msg.type === 'START_PEAK_REEL') {
+    const ok = startPeakReel(msg.startIndex ?? 0);
+    sendResponse({ ok, peakReel: state.peakReel ?? null });
+    return false;
+  }
+
+  if (msg.type === 'NEXT_PEAK_REEL') {
+    const ok = nextPeakReel();
+    sendResponse({ ok, peakReel: state.peakReel ?? null });
+    return false;
+  }
+
+  if (msg.type === 'STOP_PEAK_REEL') {
+    stopPeakReel();
+    sendResponse({ ok: true });
     return false;
   }
 
@@ -213,6 +232,8 @@ export function handleRuntimeMessage(
       if (settings.defaultTheaterMode) {
         ensureTheaterMode(0);
       }
+      refreshHeatmapSponsorHints();
+      runPeakFocus(video);
       renderTimelineOverlay();
       renderInPageStrip();
     }

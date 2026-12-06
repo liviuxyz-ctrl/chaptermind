@@ -35,7 +35,8 @@ export function buildVideoAnalysisPrompt(
   cleanedTranscriptText: string,
   existingChapters: Chapter[],
   sponsorBlockCount: number,
-  interests?: InterestProfileInput
+  interests?: InterestProfileInput,
+  heatmapSummary?: string
 ): string {
   const existingChapStr =
     existingChapters.length > 0
@@ -72,7 +73,7 @@ VIEWER INTEREST PROFILE (VERY IMPORTANT):
 
 EXISTING YOUTUBE CHAPTERS (for reference only — improve/split vague ones into crisp topic chapters):
 ${fenceUntrusted('YOUTUBE CHAPTERS', existingChapStr)}
-
+${heatmapSummary ? `\nMOST REPLAYED MOMENTS (YouTube crowd heatmap — highlight why viewers replayed these in chapters/takeaways, and check just before sharp spikes for missed sponsor reads):\n${fenceUntrusted('HEATMAP PEAKS', heatmapSummary)}\n` : ''}
 TRANSCRIPT (timestamped [MM:SS] or [H:MM:SS]):
 ${fenceUntrusted('TRANSCRIPT', cleanedTranscriptText)}
 

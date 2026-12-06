@@ -3,6 +3,7 @@
 import type {
   Chapter,
   ExtensionSettings,
+  HeatmapPeak,
   KnowledgeEntry,
   SponsorSegment,
   TranscriptCue,
@@ -12,6 +13,7 @@ import type {
 import { stripSponsorSegmentsFromTranscript } from '../../shared/sponsorblock';
 import { formatTranscriptForPrompt } from '../../shared/transcript';
 import { buildVideoAnalysisPrompt, parseAiAnalysisResponse } from '../../shared/prompts';
+import { formatHeatmapForPrompt } from '../../shared/heatmap';
 import { getEntry, normalizeCategoryPath } from '../../shared/kb-storage';
 import { addActivityLog } from './logs';
 import { isStrictValidAnalysisJson, runAi } from './ai';
@@ -81,6 +83,7 @@ export interface AnalyzeInput {
   transcript: TranscriptCue[];
   youtubeChapters: Chapter[];
   sponsorSegments: SponsorSegment[];
+  heatmapPeaks?: HeatmapPeak[];
 }
 
 export interface AnalysisReplyInput {
@@ -227,11 +230,19 @@ async function requestAnalysisReply(
   }
 
   const sbCount = input.sponsorSegments.filter((s) => s.category !== 'chapter').length;
-  const prompt = buildVideoAnalysisPrompt(input.meta, formatted.text, input.youtubeChapters, sbCount, {
-    topicsCare: settings.topicsCare,
-    topicsIgnore: settings.topicsIgnore,
-    categories: settings.kbCategories,
-  });
+  const heatmapSummary = formatHeatmapForPrompt(input.heatmapPeaks, stripped.cleanedCues);
+  const prompt = buildVideoAnalysisPrompt(
+    input.meta,
+    formatted.text,
+    input.youtubeChapters,
+    sbCount,
+    {
+      topicsCare: settings.topicsCare,
+      topicsIgnore: settings.topicsIgnore,
+      categories: settings.kbCategories,
+    },
+    heatmapSummary || undefined
+  );
   const providerLabel =
     settings.apiProvider === 'openrouter' && settings.openrouterAutoFree
       ? 'openrouter:auto-free'

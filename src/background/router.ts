@@ -69,6 +69,9 @@ const notForWorkerHandlers = {
   CAPTURE_FRAME: notForWorker,
   FRAME_VIDEO_GEOMETRY: notForWorker,
   FRAME_SNAP_RESULT: notForWorker,
+  START_PEAK_REEL: notForWorker,
+  NEXT_PEAK_REEL: notForWorker,
+  STOP_PEAK_REEL: notForWorker,
 } satisfies PartialHandlerRegistry;
 
 /** Compile-time check that no message type is claimed by two handler modules. */

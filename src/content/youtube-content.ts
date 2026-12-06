@@ -41,6 +41,7 @@ import { handleRuntimeMessage } from './runtime-messages';
 import { handleShortcutKeydown } from './shortcuts';
 import { contentLifecycle } from './lifecycle';
 import { stopSilenceBoostLoop } from './playback/silence-boost';
+import { markViewerOverrideInPeakFocus } from './playback/peaks';
 
 /** Removes the listeners attachVideoListeners added (one entry per bound <video>). */
 const videoUnbinders: Array<() => void> = [];
@@ -81,6 +82,7 @@ function attachVideoListeners() {
     );
     setPlanState(res.state);
     if (!res.viewerChange) return;
+    markViewerOverrideInPeakFocus();
     // #3: a speed the viewer picks during a Silence Boost wins; the boost ends without restoring.
     setSilenceBaseRate(res.boost.baseRate);
     setInSilenceBoost(res.boost.active);

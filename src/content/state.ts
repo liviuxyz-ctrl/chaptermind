@@ -115,7 +115,8 @@ export function getEffectiveChapters(): Chapter[] {
 }
 
 export function getAllSkipSegments(): SponsorSegment[] {
-  return [...state.sponsorSegments, ...state.aiSponsors].sort(
+  const hints = settings.heatmapSponsorHintsEnabled !== false ? (state.heatmapSponsorHints ?? []) : [];
+  return [...state.sponsorSegments, ...state.aiSponsors, ...hints].sort(
     (a, b) => a.startTime - b.startTime
   );
 }

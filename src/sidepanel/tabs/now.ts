@@ -19,6 +19,7 @@ import {
   getAdjacentChapter,
   mergeChapters,
 } from '../../shared/chapters';
+import { annotateHeatmapPeaks, peakReelDurationSec } from '../../shared/heatmap';
 import type { QueueJob } from '../../shared/types';
 import {
   addUniqueTopic,
@@ -1123,6 +1124,10 @@ export function getWatchingRenderSignature(): string {
     videoState.transcript.length,
     videoState.youtubeChapters.length,
     (videoState.heatmapPeaks ?? []).length,
+    (videoState.heatmapSponsorHints ?? []).length,
+    videoState.peakReel?.active ? videoState.peakReel.index : -1,
+    settings.focusSlowOnPeaks ? 1 : 0,
+    settings.frameArtifactsEnabled ? 1 : 0,
     videoState.sponsorSegments.map((s) => `${s.uuid}:${s.disabled ? 1 : 0}`).join(','),
     videoState.aiSponsors.map((s) => `${s.uuid}:${s.disabled ? 1 : 0}`).join(','),
     videoState.kbEntry?.updatedAt ?? 0,
@@ -1327,7 +1332,34 @@ function legendItem(cls: string, label: string): HTMLSpanElement {
   return item;
 }
 
-function renderPeaks(peaks: NonNullable<NonNullable<typeof videoState>['heatmapPeaks']>) {
+async function togglePeakReel() {
+  const tabId = await resolveTargetYouTubeTabId();
+  if (!tabId) return;
+  const active = Boolean(videoState?.peakReel?.active);
+  if (active) {
+    await sendTabMessage(tabId, { type: 'STOP_PEAK_REEL' }).catch(() => {});
+    if (videoState) videoState.peakReel = null;
+  } else {
+    const res = await sendTabMessage<{ ok?: boolean; peakReel?: ActiveVideoState['peakReel'] }>(tabId, {
+      type: 'START_PEAK_REEL',
+      startIndex: 0,
+    }).catch(() => undefined);
+    if (videoState && res?.peakReel) videoState.peakReel = res.peakReel;
+  }
+  renderWatchingTab();
+}
+
+async function snapFrameAtPeak(startSec: number, endSec: number) {
+  const targetSec = Math.round(startSec + Math.min(3, Math.max(1, (endSec - startSec) / 2)));
+  await seekVideo(targetSec);
+  await new Promise((r) => window.setTimeout(r, 450));
+  await snapFrame();
+}
+
+function renderPeaks(
+  peaks: NonNullable<NonNullable<typeof videoState>['heatmapPeaks']>,
+  chapters: Chapter[] = []
+) {
   const heatBar = document.getElementById('heatmap-peaks-bar');
   if (!heatBar) return;
   heatBar.textContent = '';
@@ -1336,6 +1368,10 @@ function renderPeaks(peaks: NonNullable<NonNullable<typeof videoState>['heatmapP
     return;
   }
   heatBar.classList.remove('hidden');
+
+  const head = document.createElement('div');
+  head.className = 'peaks-head';
+
   const trigger = document.createElement('button');
   trigger.type = 'button';
   trigger.className = 'link-btn peaks-toggle';
@@ -1344,27 +1380,131 @@ function renderPeaks(peaks: NonNullable<NonNullable<typeof videoState>['heatmapP
   trigger.appendChild(icon(peaksOpen ? 'chevron-down' : 'chevron-right', 12));
   trigger.setAttribute('aria-expanded', String(peaksOpen));
   trigger.dataset.focusKey = 'peaks:toggle';
+
+  const controls = document.createElement('div');
+  controls.className = 'peaks-head-actions';
+
+  const reel = videoState?.peakReel;
+  const reelActive = Boolean(reel?.active);
+  const reelBtn = document.createElement('button');
+  reelBtn.type = 'button';
+  reelBtn.className = `chip chip-sm peaks-action-chip${reelActive ? ' is-active' : ''}`;
+  reelBtn.dataset.focusKey = 'peaks:reel';
+  reelBtn.appendChild(icon(reelActive ? 'stop' : 'play', 11));
+  reelBtn.appendChild(
+    document.createTextNode(
+      reelActive && reel
+        ? S.peakStopReel(reel.index + 1, reel.total)
+        : S.peakPlayReel(formatTimestamp(peakReelDurationSec(peaks)))
+    )
+  );
+  reelBtn.title = reelActive ? 'Stop Play Peaks highlight reel' : 'Play all Most Replayed peaks back-to-back';
+  reelBtn.addEventListener('click', () => void togglePeakReel());
+
+  const focusOn = Boolean(settings.focusSlowOnPeaks);
+  const focusBtn = document.createElement('button');
+  focusBtn.type = 'button';
+  focusBtn.className = `chip chip-sm peaks-action-chip${focusOn ? ' is-active' : ''}`;
+  focusBtn.dataset.focusKey = 'peaks:focus-slow';
+  focusBtn.setAttribute('aria-pressed', String(focusOn));
+  focusBtn.appendChild(icon('target', 11));
+  focusBtn.appendChild(document.createTextNode(S.peakFocusSlowLabel));
+  focusBtn.title = S.peakFocusSlowTitle;
+  focusBtn.addEventListener('click', async () => {
+    await saveSetting({ focusSlowOnPeaks: !settings.focusSlowOnPeaks });
+    renderPeaks(peaks, chapters);
+  });
+
+  controls.append(reelBtn, focusBtn);
+  head.append(trigger, controls);
+
   const body = document.createElement('div');
   body.id = 'heatmap-peaks-list';
-  body.className = `chip-row${peaksOpen ? '' : ' hidden'}`;
+  body.className = `peaks-list${peaksOpen ? '' : ' hidden'}`;
   trigger.setAttribute('aria-controls', body.id);
-  for (const peak of peaks) {
-    const durSec = Math.max(2, peak.endSec - peak.startSec);
-    const pct = Math.round(peak.intensity * 100);
-    body.appendChild(
-      chip({
-        label: `${formatTimestamp(peak.startSec)} (${durSec}s) · ${pct}%`,
-        className: 'chip-sm mono',
-        title: S.peakJump(formatTimestamp(peak.startSec), formatTimestamp(peak.endSec), pct),
-        onClick: () => void seekVideo(peak.startSec),
-      })
-    );
+
+  const annotated = annotateHeatmapPeaks(peaks, videoState?.transcript ?? [], chapters, 110);
+  annotated.forEach((item, idx) => {
+    const { peak, durationSec, pct, chapterTitle, quote } = item;
+    const isReelCurrent = Boolean(reelActive && reel && reel.index === idx);
+    const row = document.createElement('div');
+    row.className = `peak-card${pct >= 75 ? ' is-hot' : ''}${isReelCurrent ? ' is-reel-active' : ''}`;
+
+    const mainBtn = document.createElement('button');
+    mainBtn.type = 'button';
+    mainBtn.className = 'peak-card-main';
+    mainBtn.title = S.peakJump(formatTimestamp(peak.startSec), formatTimestamp(peak.endSec), pct);
+    mainBtn.addEventListener('click', () => void seekVideo(Math.max(0, peak.startSec - 2)));
+
+    const metaRow = document.createElement('div');
+    metaRow.className = 'peak-card-meta';
+    const tsEl = document.createElement('span');
+    tsEl.className = 'mono peak-ts';
+    tsEl.textContent = `${formatTimestamp(peak.startSec)} (${durationSec}s)`;
+    const pctEl = document.createElement('span');
+    pctEl.className = `peak-pct mono${pct >= 75 ? ' is-hot' : ''}`;
+    pctEl.textContent = `${pct}%`;
+    metaRow.append(tsEl, pctEl);
+    if (chapterTitle) {
+      const chEl = document.createElement('span');
+      chEl.className = 'peak-chapter';
+      chEl.textContent = chapterTitle;
+      metaRow.appendChild(chEl);
+    }
+    mainBtn.appendChild(metaRow);
+
+    if (quote) {
+      const qEl = document.createElement('div');
+      qEl.className = 'peak-quote';
+      qEl.textContent = `“${quote}”`;
+      mainBtn.appendChild(qEl);
+    }
+
+    row.appendChild(mainBtn);
+
+    if (settings.frameArtifactsEnabled === true) {
+      const snapBtn = document.createElement('button');
+      snapBtn.type = 'button';
+      snapBtn.className = 'icon-btn peak-snap-btn';
+      const ts = formatTimestamp(peak.startSec);
+      snapBtn.title = S.peakSnapTitle(ts);
+      snapBtn.setAttribute('aria-label', S.peakSnapTitle(ts));
+      snapBtn.appendChild(icon('camera', 13));
+      snapBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        void snapFrameAtPeak(peak.startSec, peak.endSec);
+      });
+      row.appendChild(snapBtn);
+    }
+
+    body.appendChild(row);
+  });
+
+  const hints = videoState?.heatmapSponsorHints ?? [];
+  if (hints.length > 0 && settings.heatmapSponsorHintsEnabled !== false) {
+    for (const hint of hints) {
+      const dur = Math.max(1, Math.round(hint.endTime - hint.startTime));
+      const hintRow = document.createElement('div');
+      hintRow.className = 'peak-sponsor-hint';
+      const txt = document.createElement('span');
+      txt.textContent = S.peakSponsorHint(formatTimestamp(hint.startTime), formatTimestamp(hint.endTime), dur);
+      const jumpBtn = document.createElement('button');
+      jumpBtn.type = 'button';
+      jumpBtn.className = 'link-btn mono';
+      jumpBtn.textContent = `Skip to ${formatTimestamp(hint.endTime)} ⏭`;
+      jumpBtn.addEventListener('click', () =>
+        void seekVideo(hint.endTime, { reason: `Skipped suggested promo (${dur}s)`, segmentUuid: hint.uuid })
+      );
+      hintRow.append(txt, jumpBtn);
+      body.appendChild(hintRow);
+    }
   }
+
   trigger.addEventListener('click', () => {
     peaksOpen = !peaksOpen;
-    preserveFocus(heatBar, () => renderPeaks(peaks));
+    preserveFocus(heatBar, () => renderPeaks(peaks, chapters));
   });
-  heatBar.append(trigger, body);
+  heatBar.append(head, body);
 }
 
 function planSegmentForChapter(ch: Chapter): WatchPlanSegment | undefined {
@@ -1694,7 +1834,7 @@ export function renderWatchingTab() {
     }
     if (peaks.length > 0) legend.append(legendItem('is-peak', S.legendPeak));
   }
-  renderPeaks(peaks);
+  renderPeaks(peaks, chapters);
 
   // Chapter view menu state
   document.querySelectorAll<HTMLElement>('#chapters-view-menu [data-mode]').forEach((item) => {
@@ -2204,6 +2344,7 @@ export function bindNowEvents() {
             protectedIds: currentPinnedSpans().map((sp) => sp.id),
             protectedSpans: currentPinnedSpans(),
             baseRate: viewerBaseRate(),
+            heatmapPeaks: videoState?.heatmapPeaks ?? [],
             jobId,
           })
       );
@@ -2389,6 +2530,7 @@ export function bindNowEvents() {
       transcript: targetTranscript,
       youtubeChapters: targetChapters,
       sponsorSegments: targetSponsors,
+      heatmapPeaks: videoState?.heatmapPeaks ?? [],
     };
 
     analyzingVideoIds.add(targetVideoId);
@@ -2447,6 +2589,7 @@ export function bindNowEvents() {
           transcript: videoState.transcript,
           youtubeChapters: videoState.youtubeChapters,
           sponsorSegments: videoState.sponsorSegments,
+          heatmapPeaks: videoState.heatmapPeaks ?? [],
           tabId: activeTabId ?? undefined,
         });
         await navigator.clipboard.writeText(res.prompt).catch(() => {});

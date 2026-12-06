@@ -1,7 +1,8 @@
-import type { Chapter, SponsorSegment, TranscriptCue } from './types';
+import type { Chapter, HeatmapPeak, SponsorSegment, TranscriptCue } from './types';
 import { estimateSpeakerPace, normalizePlaybackRate } from './pace';
 import { formatTimestamp } from './chapters';
 import { isSpanProtected, type ProtectedSpan } from './protected-spans';
+import { formatHeatmapForPrompt } from './heatmap';
 
 /**
  * v0.4 "viewer in control" plan model (spec Phase 2, review G-1 / K1-K3):
@@ -182,7 +183,8 @@ function tokenizeGoal(text: string): string[] {
 export function rankSegmentsLocally(
   segments: WatchPlanSegment[],
   goalPrompt: string,
-  transcript: TranscriptCue[]
+  transcript: TranscriptCue[],
+  heatmapPeaks?: readonly HeatmapPeak[]
 ): SegmentRankInput[] {
   const lower = goalPrompt.toLowerCase();
   const negMatch = lower.match(/(?:i know|already know|skip|don'?t need|ignore|no)\s+([^.;]+)/g) ?? [];
@@ -221,6 +223,13 @@ export function rankSegmentsLocally(
       }
     }
 
+    const topPeak = (heatmapPeaks ?? [])
+      .filter((p) => p.intensity >= 0.75 && p.startSec < seg.endSec && p.endSec > seg.startSec)
+      .sort((a, b) => b.intensity - a.intensity)[0];
+    if (topPeak && matchedNeg.length === 0) {
+      score += 12;
+    }
+
     score = Math.max(5, Math.min(100, score));
     const reason = seg.protected
       ? 'Pinned must-watch span'
@@ -228,7 +237,9 @@ export function rankSegmentsLocally(
         ? `Matches goal: ${matchedPos.slice(0, 3).join(', ')}`
         : matchedNeg.length > 0
           ? `Already known / deprioritized: ${matchedNeg.slice(0, 3).join(', ')}`
-          : 'General context';
+          : topPeak
+            ? `Most replayed peak (${Math.round(topPeak.intensity * 100)}%)`
+            : 'General context';
     return { id: seg.id, score, reason };
   });
 }
@@ -238,7 +249,8 @@ export function buildWatchPlanRankingPrompt(
   goalPrompt: string,
   budgetMinutes: number,
   segments: WatchPlanSegment[],
-  transcript: TranscriptCue[]
+  transcript: TranscriptCue[],
+  heatmapPeaks?: readonly HeatmapPeak[]
 ): string {
   const segLines = segments
     .map((s) => {
@@ -248,9 +260,15 @@ export function buildWatchPlanRankingPrompt(
         .map((c) => c.text.trim())
         .join(' ')
         .slice(0, 180);
-      return `- id: "${s.id}" | ${formatTimestamp(s.startSec)}–${formatTimestamp(s.endSec)} (${Math.round(s.endSec - s.startSec)}s) | title: ${s.title}${s.protected ? ' [PROTECTED MUST-WATCH]' : ''}\n  snippet: ${snippet}`;
+      const peakHit = (heatmapPeaks ?? [])
+        .filter((p) => p.startSec < s.endSec && p.endSec > s.startSec)
+        .sort((a, b) => b.intensity - a.intensity)[0];
+      const peakTag = peakHit ? ` [MOST REPLAYED ${Math.round(peakHit.intensity * 100)}%]` : '';
+      return `- id: "${s.id}" | ${formatTimestamp(s.startSec)}–${formatTimestamp(s.endSec)} (${Math.round(s.endSec - s.startSec)}s) | title: ${s.title}${s.protected ? ' [PROTECTED MUST-WATCH]' : ''}${peakTag}\n  snippet: ${snippet}`;
     })
     .join('\n');
+
+  const heatmapBlock = formatHeatmapForPrompt(heatmapPeaks, transcript);
 
   return [
     `You are ranking sections of a YouTube video ("${videoTitle}") for a viewer who wants to watch it in ${budgetMinutes} minutes.`,
@@ -259,6 +277,7 @@ export function buildWatchPlanRankingPrompt(
     'Score EVERY segment from 0 to 100 based on how well it matches the viewer goal (0 = irrelevant or already known by viewer, 50 = useful background, 85-100 = core match / live demo / essential insight).',
     'Ordinary code will enforce the exact time budget — your ONLY job is accurate relevance scoring and a crisp 4-10 word reason.',
     'Return STRICT JSON ONLY: {"rankings":[{"id":"...","score":85,"reason":"..."}]}',
+    ...(heatmapBlock ? ['', 'Most Replayed crowd peaks (signal of dense/important moments unless off-topic for viewer goal):', heatmapBlock] : []),
     '',
     'Segments:',
     segLines,

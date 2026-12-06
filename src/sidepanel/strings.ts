@@ -99,6 +99,13 @@ export const S = {
   legendPeak: 'Most replayed',
   mostReplayed: 'Most replayed',
   peakJump: (ts: string, end: string, pct: number) => `Jump to the replayed part ${ts}–${end} (${pct}%)`,
+  peakPlayReel: (dur: string) => `Play peaks (${dur})`,
+  peakStopReel: (cur: number, total: number) => `Stop (${cur}/${total})`,
+  peakFocusSlowLabel: '1.0x peaks',
+  peakFocusSlowTitle: 'Slow playback to 1.0x on strong Most Replayed peaks (≥ 75%), then restore your speed',
+  peakSnapTitle: (ts: string) => `Seek to ${ts} and Snap frame into Library`,
+  peakSponsorHint: (start: string, end: string, dur: number) =>
+    `Possible promo before peak: ${start}–${end} (${dur}s)`,
   timelineValue: (cur: string, total: string) => `${cur} of ${total}`,
   tldrMore: 'More',
   tldrLess: 'Less',

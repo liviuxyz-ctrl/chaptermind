@@ -154,6 +154,7 @@ export const analysisHandlers = {
           transcript: msg.transcript,
           youtubeChapters: msg.youtubeChapters,
           sponsorSegments: msg.sponsorSegments,
+          heatmapPeaks: msg.heatmapPeaks,
         },
         { logScope: 'ai', startedAt, signal }
       );
