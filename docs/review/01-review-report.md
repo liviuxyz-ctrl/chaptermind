@@ -12,7 +12,7 @@ Reviewed at commit `b21496f` (manifest 0.3.0) on 2026-12-06. Read-only pass: no 
 
 | # | Finding | ID |
 | --- | --- | --- |
-| 1 | Live Cloudflare credentials sit in plaintext in the repo root and in the Antigravity logs; rotate them | S-1 |
+| 1 | Live Cloudflare credentials sit in plaintext in the repo root and in local development-tool logs; rotate them | S-1 |
 | 2 | Permanently deleting a video leaves its chunks searchable in the RAG index | R-1 |
 | 3 | Trashed videos are re-indexed by the GitHub Action | R-2 |
 | 4 | Every search reads the whole `chunks` table into the Worker | R-3 |
@@ -74,7 +74,7 @@ The full map and both diagrams are in [02-architecture.md](02-architecture.md). 
 
 | ID | Sev | Where | Problem | Fix |
 | --- | --- | --- | --- | --- |
-| S-1 | **high** | `.local-cf-rag-import.json` (repo root); Antigravity logs under `~/.gemini/antigravity/brain/53f4bb91-…/.system_generated/logs/` and the `.db` | The file holds the live Worker URL, RAG bearer key, and a Cloudflare Access service-token id and secret in plaintext. It is gitignored (`.gitignore:5`) and has no git history, so the repo is clean. The same values appear in the Antigravity transcript (steps 448, 450, 478, 524), with the account id and email | Rotate the RAG key and the Access service token now. Delete the file after import. Values were not printed during this review |
+| S-1 | **high** | `.local-cf-rag-import.json` (repo root); local development-tool logs outside the repo (a transcript log and its `.db` mirror) | The file holds the live Worker URL, RAG bearer key, and a Cloudflare Access service-token id and secret in plaintext. It is gitignored (`.gitignore:5`) and has no git history, so the repo is clean. The same values appear in those local logs, with the account id and email | Rotate the RAG key and the Access service token now. Delete the file after import. Values were not printed during this review |
 | S-2 | med | `YC:1668-1727`, `:1596-1608`; `MW:672-704` | The MAIN ↔ isolated channel is `window.postMessage(..., '*')` identified by a `source` string. Any page script can post a fake transcript or metadata. It flows into AI prompts, saved Library entries (`BG:2017-2025`), GitHub and the RAG index | Per-load random nonce created by the isolated script at `document_start` and required on both sides; or `chrome.scripting.executeScript({world:'MAIN'})` return values. Schema-check transcripts |
 | S-3 | med | `src/shared/settings-export.ts:42-58`; `SP:4302-4305` | Settings import accepts `ragEndpointUrl`, `githubRepo`, `customBaseUrl`, `apiProvider` and saves them directly. Stored secrets are then sent to the imported endpoint (`src/shared/rag-client.ts:69-84`, `src/shared/ai-client.ts:233-234`), and auto-index / auto-push ship the Library there (`BG:723-733`) | Exclude endpoint and repo keys from import, or show the new hosts and require confirmation; clear stored secrets when an endpoint's origin changes |
 | S-4 | med | `WK:68-76`; `src/shared/rag-client.ts:104` | The Worker reflects any `Origin` with `Access-Control-Allow-Credentials: true`, and the client sends `credentials: 'include'`. The bearer check still applies, but any website can make credentialed requests to the Worker | Allow-list `chrome-extension://<id>` from a var; no CORS headers otherwise. The service worker does not need CORS when it has the host permission |
@@ -88,7 +88,7 @@ The full map and both diagrams are in [02-architecture.md](02-architecture.md). 
 | S-12 | low | `src/content/ai-bridge.ts:102-131` | Reply capture falls back to the latest `article` or any code block containing `"tldr"`, so it can import page content that is not the model's reply | Scope to the assistant turn that follows the pasted prompt |
 | S-13 | low | `src/shared/rag-client.ts:310-333` | Retrieved transcript passages are pasted into the prompt with no delimiters or "treat as data" instruction | Fence each passage and instruct the model to ignore instructions inside passages |
 | S-14 | low | `WK:839-844` | 500 responses return raw `err.message`, which can include D1 SQL text | Log details; return a generic message with a request id |
-| S-15 | low | Cloudflare dashboard (not in repo); Antigravity transcript step 502 | The earlier agent changed the Access application covering all Workers: preflight bypass on, `SameSite=None` cookies, and an added service-auth policy. This affects every Worker on the subdomain | Review that Access application's settings by hand. Assumption: the change is still in place; it cannot be verified from the repo |
+| S-15 | low | Cloudflare dashboard (not in repo); earlier setup notes | An earlier setup change modified the Access application covering all Workers: preflight bypass on, `SameSite=None` cookies, and an added service-auth policy. This affects every Worker on the subdomain | Review that Access application's settings by hand. Assumption: the change is still in place; it cannot be verified from the repo |
 
 **Data that leaves the browser** (for a privacy note in the UI):
 
@@ -168,7 +168,7 @@ Side-by-side screens are in [ui-before-after.html](ui-before-after.html). The cu
 | U-27 | low | `CSS:304-308`, `:1281`, `:650` | At ~320 px the AI bar has no wrap and can overflow; fixed 140 px select; 44 px sub-line indent | `flex-wrap` or the "More ▾" collapse |
 | U-28 | low | 12 rules at 9–10 px (e.g. `CSS:217`, `:1506`, `:1680`), ~22 at 10.5 px | Text below 11 px | Floor at 11 px |
 | U-29 | low | no `_locales/`, no `chrome.i18n` use | All strings are hard-coded English with manual plurals (`SP:1966`, `:3234`) | Move to `_locales/en/messages.json` when v0.4 relabels everything |
-| U-30 | low | `docs/specs/v0.4-ui-mocks.html:7`, `:15`, `:839` | The existing mock depends on an Antigravity-hosted Tailwind script and undefined CSS variables, so it does not render properly outside that IDE. Its transcript dimming checks `'skip'` while actions are `'suggest_skip'` | Use the new self-contained mock as the reference |
+| U-30 | low | `docs/specs/v0.4-ui-mocks.html:7`, `:15`, `:839` | The existing mock loads Tailwind from a tool-specific `gstatic.com` URL and uses undefined CSS variables, so it does not render properly in a normal browser. Its transcript dimming checks `'skip'` while actions are `'suggest_skip'` | Use the new self-contained mock as the reference |
 
 **What the v0.4 mock would silently remove.** Its NEW panel has no TL;DR (`SP:1191-1202`), no ★ / ⊘ Don't Care controls or topic drawer (`SP:1368-1416`, `HTML:211-241`), no chapter source toggle or chapter search (`HTML:246-262`), no Paste import, no open-tabs bar or headless queue, no Ask via Claude / ChatGPT / Gemini, no entity / tag filters, no trash restore, and none of the Settings inputs (keys, model list, GitHub, interests, category rules). The proposal in the new mock keeps the first two in the Now tab and puts the rest behind "More ▾", "Organize ▾" and Settings.
 
@@ -215,7 +215,7 @@ Older features the spec does not restate (assumed pre-v0.4 legacy): the Don't Ca
 4. **Line 124** routes the localhost PaddleOCR sidecar through the Worker. A Worker cannot reach the user's localhost; the diagram at `:45` is the correct one. **Line 123** needs provider keys on the Worker, but keys live only in the extension (`src/shared/types.ts:149-151`).
 5. **Phase 5 data model.** `/index` deletes every chunk of a video before reinserting (`WK:277-278`), so a separately indexed `frame_artifact` chunk would be wiped on the next re-index unless the chunker regenerates it from `entry.artifacts`.
 6. **Worker name.** The spec says `chaptermind-rag-best` (`:21`, `:34`); `cloudflare-rag/wrangler.jsonc:3` says `chaptermind-rag`.
-7. **"Approved AFTER design"** (`:81`): the Antigravity transcript contains no explicit approval of the mock.
+7. **"Approved AFTER design"** (`:81`): the design notes contain no explicit approval of the mock.
 8. **README drift.** `README.md:11`, `:251` say 61 tests in 13 files (actual: 85 in 17); the shortcut table (`:200-205`) omits Alt+Z; `:258` claims `credentials: 'omit'` everywhere; the layout section omits `watch-plan.ts`, `novelty.ts`, `heatmap.ts`, `pace.ts`, `voice-enhancer.ts`. `docs/architecture.svg` predates Cloudflare and OpenRouter and names a file that is now `main-world.ts`.
 9. **Unspecified:** precedence between Focus 1.0x and the four pace modes; where `userBaseRate` lives; behaviour when `/search` fails during a novelty check; whether a "low confidence" verification blocks (the worker rejects only `mismatch`, `BG:1169`; the panel and content script block any failure, `SP:3260`, `YC:743`).
 10. **The two open questions** (`:153-154`) are still unanswered. The code has no Focus concept, so a configurable focus speed is one setting; nothing from Milestone A exists, so the proposed order is not constrained by the code.

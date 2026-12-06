@@ -8,10 +8,10 @@
 [![OpenRouter Auto-Free](https://img.shields.io/badge/OpenRouter-Auto--Free%20%2B%20OAuth-34d399?style=for-the-badge)](src/shared/openrouter.ts)
 [![Cloudflare Hybrid RAG](https://img.shields.io/badge/Cloudflare%20RAG-D1%20FTS5%20%2B%20int8-f38020?style=for-the-badge)](cloudflare-rag/README.md)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178c6?style=for-the-badge&logo=typescript&logoColor=white)](tsconfig.json)
-[![Vitest](https://img.shields.io/badge/Tests-475%20Passing-22c55e?style=for-the-badge)](tests)
+[![Vitest](https://img.shields.io/badge/Tests-680%20Passing-22c55e?style=for-the-badge)](tests)
 [![License: MIT](https://img.shields.io/badge/License-MIT-f59e0b?style=for-the-badge)](LICENSE)
 
-[Screenshots](#-live-screenshots) • [Architecture](#-system-architecture) • [Auto-Skip Pipeline](#-smart-auto-skip-and-ai-pipeline) • [Headless Queue](#-headless-background-queue) • [OpenRouter Free](#-openrouter-auto-free--rate-limit-guard) • [GitHub KB Sync](#-github-knowledge-base-sync) • [Cloudflare RAG](#-1-click-cloudflare-hybrid-rag-0-free-tier) • [Security](#-privacy-security--credits) • [Install](#-installation-chrome--brave--edge)
+[What's New](#-whats-new) • [Screenshots](#-live-screenshots) • [Architecture](#-system-architecture) • [Auto-Skip Pipeline](#-smart-auto-skip-and-ai-pipeline) • [Headless Queue](#-headless-background-queue) • [OpenRouter Free](#-openrouter-auto-free--rate-limit-guard) • [GitHub KB Sync](#-github-knowledge-base-sync) • [Cloudflare RAG](#-1-click-cloudflare-hybrid-rag-0-free-tier) • [Security](#-privacy-security--credits) • [Install](#-installation-chrome--brave--edge)
 
 </div>
 
@@ -23,6 +23,20 @@ ChapterMind is built for people who watch **high-density AI & tech videos** on Y
 3. **Auto-skip topics you don't care about** — tell ChapterMind once (`image models`, `video generation`, `useless small models`, `crypto`, or click **`⊘`** / **`↩`** on any chapter pill or card) to ignore or 1-click un-ignore topics with live sync between the **`Auto-Skip ON/OFF`** + **`Filters (N)`** strip controls and the Side Panel, plus a **`Watch Anyway`** undo toast.
 4. **Build a personal, searchable AI Knowledge Base** — transcript-only (zero audio processing), works for **$0 with OpenRouter auto-free models (1-click OAuth PKCE)**, DeepSeek, Gemini, OpenAI, Claude, Ollama, *or* your existing **Claude / ChatGPT / Gemini subscriptions** — with hierarchical categories, inline tag editing, 30-day Recycle Bin, **delta GitHub sync**, and optional **1-click Cloudflare Hybrid RAG**.
 5. **Queue videos headlessly without opening them** — right-click any YouTube video (`ChapterMind: Queue & Analyze (Headless)`) or click **`+ CM`** on YouTube feed/sidebar thumbnails to extract transcripts, strip sponsors, analyze, and save to your Knowledge Base and GitHub in the background.
+
+---
+
+## 🆕 What's New
+
+The service worker, storage and logic for these features are in place and unit-tested. The YouTube thumbnail watchlist badges are already live; the Side Panel wiring for the rest (question box, unsaved-analysis bar, digest and collections views, Cancel buttons) is landing in the same release, so the screenshots below do not show them yet.
+
+- **Ask this video** ([ask-video.ts](src/shared/ask-video.ts)): ask a question about the video you are watching and get an answer from its transcript with clickable `[m:ss]` timestamps. Only timestamps that fall inside the transcript passages the model was given are kept; any other cited time is dropped. *Leaves the browser:* your question, the video title and channel, and the transcript windows that best match it (about 45 s each, up to ~8,000 characters) go to your configured AI provider. Needs an API key or a Custom / local endpoint.
+- **Try without saving** ([ephemeral-analysis.ts](src/shared/ephemeral-analysis.ts)): turn off `analyzeSavesByDefault` and Analyze shows chapters for this browser session only (kept in `chrome.storage.session`, last 20 videos). Nothing is written to the Library, indexed or synced until you click **Keep in Library**. The transcript still goes to your AI provider, exactly as with a normal Analyze.
+- **Topic watchlist** ([watchlist.ts](src/shared/watchlist.ts)): badges YouTube thumbnails that match a topic you starred, touch something already in your Library, or may update a video you saved; muted topics win over starred ones. Scoring is local (title, channel and your Library; no AI call, no network). Toggle with `watchlistBadges`.
+- **Weekly digest** ([digest.ts](src/shared/digest.ts)): a Markdown summary of what you saved this week, last week or in the last 30 days, grouped by category, with top takeaways as timestamped links, new entities, and "possible updates" (an entity from an earlier save that comes up again). Built locally from the Library; trashed videos are excluded.
+- **Clip collections** ([clip-collections.ts](src/shared/clip-collections.ts)): group saved clips into named lists (with notes and ordering) and export each list as a Markdown file of timestamped YouTube links. Stored in `chrome.storage.local`; nothing is uploaded.
+- **"What's New to Me?" through your search index** ([novelty-rag.ts](src/shared/novelty-rag.ts)): when Cloudflare RAG is enabled, the novelty check splits the transcript into ~60 s windows (at most 24), searches your Worker for each, and marks spans you already have with exact cue times and the source video. If RAG is off, unreachable or slower than 12 s, it falls back to the local check. *Leaves the browser:* short transcript windows go to your own Worker's `/search`.
+- **Cancellable jobs**: Analyze, Deep Skip Scan and Plan Cut can be stopped mid-run (`CANCEL_JOB`), which aborts the AI request instead of letting it finish in the background.
 
 ---
 
@@ -79,7 +93,7 @@ Analyze YouTube videos from Home, Subscriptions, Search, or Watch sidebars witho
 
 ---
 
-## 🤖 Dual AI Engine (APIs **or** Your Subscriptions)
+## 🔌 Dual AI Engine (APIs **or** Your Subscriptions)
 
 | Capability | Direct API Mode | AI Subscription Bridge Mode |
 | :--- | :--- | :--- |
@@ -251,10 +265,16 @@ chaptermind/
 │   │   ├── kb-storage.ts         # IndexedDB storage, hierarchical categories, tag counts, 30d Trash & Markdown exporter
 │   │   ├── github-sync.ts        # Incremental delta push/fetch sync, full v2 profile & token validator
 │   │   ├── settings-export.ts    # Separate non-sensitive & sensitive settings JSON export/import
+│   │   ├── ask-video.ts          # "Ask this video": transcript windows, prompt & citation check
+│   │   ├── ephemeral-analysis.ts # "Try without saving" session-only analyses
+│   │   ├── watchlist.ts          # Local topic watchlist scoring for thumbnail badges
+│   │   ├── digest.ts             # Weekly digest builder & Markdown renderer
+│   │   ├── clip-collections.ts   # Named clip lists & Markdown export
+│   │   ├── novelty-rag.ts        # Novelty check through the search index (local fallback in novelty.ts)
 │   │   ├── logs.ts               # Live Activity Logs ring buffer
 │   │   └── types.ts              # Shared TypeScript interfaces, defaults & secret redaction
 │   └── sidepanel/                # 4-tab Side Panel UI (Now, Transcript, Library, Settings)
-└── tests/                        # Vitest unit tests (475 tests across 36 files)
+└── tests/                        # Vitest unit tests (680 tests across 51 files)
 ```
 
 ---
