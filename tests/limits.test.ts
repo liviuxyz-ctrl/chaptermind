@@ -18,6 +18,8 @@ import {
   workerNeedsRedeployRow,
   worstState,
   WORKER_NOT_REPORTED,
+  CF_ANALYTICS_HOWTO,
+  CF_ANALYTICS_UNAVAILABLE,
 } from '../src/shared/limits';
 import { D1_MAX_DATABASE_BYTES_FREE } from '../src/shared/service-limits';
 import { fetchRagLimits } from '../src/shared/rag-client';
@@ -204,6 +206,107 @@ describe('Cloudflare Worker GET /limits', () => {
     expect(rows.find((r) => r.id === 'cf-d1-size')).toMatchObject({ state: 'not-measured', used: null });
     expect(rows.find((r) => r.id === 'cf-ai-calls')).toMatchObject({ state: 'not-measured' });
     expect(rows.find((r) => r.id === 'cf-ai-calls')!.note).toContain('0003_ai_usage_daily.sql');
+  });
+
+  it('reads an old Worker reply (no cloudflareUsage) as not reported, saying how to turn it on', () => {
+    const byId = Object.fromEntries(workerLimitRows(reply, now).map((r) => [r.id, r]));
+    expect(byId['cf-ai-neurons']).toMatchObject({ state: 'not-measured', used: null, resetText: 'Daily at 00:00 UTC' });
+    for (const id of ['cf-requests', 'cf-d1-rows']) expect(byId[id]!.note).toContain(CF_ANALYTICS_HOWTO);
+    expect(byId['cf-d1-rows-read']).toBeUndefined();
+    // A reply where the Worker says analytics is not configured reads the same.
+    const off = workerLimitRows({ ...reply, cloudflareUsage: { configured: false, available: false } }, now);
+    expect(off.find((r) => r.id === 'cf-requests')).toMatchObject({ state: 'not-measured' });
+  });
+
+  describe('measured Cloudflare usage (Worker with an analytics token)', () => {
+    const usage = (extra: Record<string, unknown>) => ({
+      ...reply,
+      cloudflareUsage: { configured: true, available: true, day: '2026-12-06', plan: 'unknown', measuredAt: now - 5_000, workerRequests: 1_234, d1RowsRead: 812_345, d1RowsWritten: 4_321, neuronsAvailable: true, neurons: 8_340, ...extra },
+    });
+    const rowsOf = (extra: Record<string, unknown> = {}) => Object.fromEntries(workerLimitRows(usage(extra), now).map((r) => [r.id, r]));
+
+    it('turns requests and D1 rows into meters against the Free allowance, reset 00:00 UTC', () => {
+      const byId = rowsOf();
+      expect(byId['cf-requests']).toMatchObject({ used: 1_234, limit: 100_000, state: 'ok', percent: 1, resetsAt: Date.UTC(2026, 11, 7), measuredAt: now - 5_000 });
+      expect(byId['cf-requests']!.note).toContain('compared with the Free allowance');
+      expect(byId['cf-d1-rows-read']).toMatchObject({ used: 812_345, limit: 5_000_000, state: 'ok' });
+      expect(byId['cf-d1-rows-written']).toMatchObject({ used: 4_321, limit: 100_000, state: 'ok' });
+      expect(byId['cf-d1-rows']).toBeUndefined();
+      expect(formatUsage(byId['cf-requests']!)).toBe('1,234 / 100,000');
+      expect(byId['cf-ai-neurons']).toMatchObject({ used: 8_340, limit: 10_000, state: 'close', resetText: 'Daily at 00:00 UTC' });
+      expect(byId['cf-ai-neurons']!.note).toContain('compared with the Free allowance of 10,000 neurons per day');
+      expect(byId['cf-ai-calls']).toMatchObject({ used: 37, state: 'info' });
+    });
+
+    it('applies the ok / getting close / nearly out thresholds to each row', () => {
+      expect(rowsOf({ neurons: 7_499 })['cf-ai-neurons']).toMatchObject({ state: 'ok', percent: 75 });
+      expect(rowsOf({ neurons: 8_340 })['cf-ai-neurons']).toMatchObject({ used: 8_340, limit: 10_000, state: 'close', percent: 83 });
+      expect(formatUsage(rowsOf({ neurons: 8_340 })['cf-ai-neurons']!)).toBe('8,340 / 10,000');
+      expect(rowsOf({ neurons: 9_000 })['cf-ai-neurons']).toMatchObject({ state: 'nearly-out' });
+      expect(rowsOf({ neurons: 8_340 })['cf-ai-calls']!.note).toMatch(/Workers AI neurons today/);
+      expect(rowsOf({ workerRequests: 75_000 })['cf-requests']).toMatchObject({ state: 'close' });
+      expect(rowsOf({ workerRequests: 90_000 })['cf-requests']).toMatchObject({ state: 'nearly-out' });
+      expect(rowsOf({ d1RowsRead: 3_749_999 })['cf-d1-rows-read']).toMatchObject({ state: 'ok' });
+      expect(rowsOf({ d1RowsRead: 3_750_000 })['cf-d1-rows-read']).toMatchObject({ state: 'close' });
+      expect(rowsOf({ d1RowsWritten: 95_000 })['cf-d1-rows-written']).toMatchObject({ state: 'nearly-out' });
+    });
+
+    it('keeps a single not-reported D1 row when no row counts came back, and ignores bad numbers', () => {
+      const byId = rowsOf({ d1RowsRead: null, d1RowsWritten: 'lots', workerRequests: -1 });
+      expect(byId['cf-d1-rows']).toMatchObject({ state: 'not-measured' });
+      expect(byId['cf-requests']).toMatchObject({ state: 'not-measured', used: null });
+    });
+
+    it('marks only the neurons row unavailable when the neurons request failed', () => {
+      const rows = workerLimitRows(usage({ neuronsAvailable: false, neurons: null, neuronsError: 'Cloudflare analytics answered HTTP 400' }), now);
+      const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
+      expect(byId['cf-ai-neurons']).toMatchObject({ state: 'error', label: 'Analytics unavailable', used: null });
+      expect(byId['cf-ai-neurons']!.note).toContain(`${CF_ANALYTICS_UNAVAILABLE} (Cloudflare analytics answered HTTP 400).`);
+      expect(byId['cf-requests']).toMatchObject({ state: 'ok', used: 1_234 });
+      expect(byId['cf-d1-rows-read']).toMatchObject({ state: 'ok', used: 812_345 });
+      expect(byId['cf-d1-rows-written']).toMatchObject({ state: 'ok', used: 4_321 });
+    });
+
+    it('keeps the neurons meter when the requests / D1 request failed', () => {
+      const rows = workerLimitRows(
+        usage({ available: false, error: 'Cloudflare analytics answered HTTP 403', workerRequests: null, d1RowsRead: null, d1RowsWritten: null }),
+        now
+      );
+      const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
+      expect(byId['cf-ai-neurons']).toMatchObject({ state: 'close', used: 8_340 });
+      for (const id of ['cf-requests', 'cf-d1-rows']) {
+        expect(byId[id]).toMatchObject({ state: 'error', label: 'Analytics unavailable' });
+        expect(byId[id]!.note).toContain('(Cloudflare analytics answered HTTP 403).');
+      }
+      expect(byId['cf-d1-rows-read']).toBeUndefined();
+    });
+
+    it('marks the three rows unavailable, with the sanitized reason, when analytics failed', () => {
+      const rows = workerLimitRows(
+        {
+          ...reply,
+          cloudflareUsage: {
+            configured: true,
+            available: false,
+            day: '2026-12-06',
+            measuredAt: now,
+            error: 'Cloudflare analytics answered HTTP 429',
+            neuronsAvailable: false,
+            neurons: null,
+            neuronsError: 'Cloudflare analytics answered HTTP 429',
+          },
+        },
+        now
+      );
+      const down = rows.filter((r) => r.label === 'Analytics unavailable');
+      expect(down.map((r) => r.id)).toEqual(['cf-ai-neurons', 'cf-requests', 'cf-d1-rows']);
+      for (const r of down) {
+        expect(r.state).toBe('error');
+        expect(r.note).toContain(`${CF_ANALYTICS_UNAVAILABLE} (Cloudflare analytics answered HTTP 429).`);
+      }
+      // The rest of the Worker rows are still there.
+      expect(rows.find((r) => r.id === 'cf-d1-size')).toMatchObject({ state: 'nearly-out' });
+    });
   });
 
   it('adds the Worker GitHub token row, or its error', () => {
