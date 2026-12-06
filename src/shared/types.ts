@@ -343,7 +343,22 @@ export interface KbSearchResult {
 
 export type RuntimeMessage =
   | { type: 'SETTINGS_GET' }
-  | { type: 'SETTINGS_SAVE'; settings: Partial<ExtensionSettings> }
+  | {
+      type: 'SETTINGS_SAVE';
+      settings: Partial<ExtensionSettings>;
+      /** S-3: the secrets in this save are for the new endpoint origin even if unchanged. Default false. */
+      secretsConfirmedForNewOrigin?: boolean;
+    }
+  | {
+      /** S-3: settings-file import. Secrets kept only with allowSecrets and unchanged endpoints. */
+      type: 'SETTINGS_IMPORT';
+      settings: Partial<ExtensionSettings>;
+      allowSecrets?: boolean;
+      confirmEndpointChanges?: boolean;
+    }
+  | { type: 'SETTINGS_EXPORT'; includeSecrets?: boolean }
+  | { type: 'RAG_OUTBOX_STATUS' }
+  | { type: 'RAG_OUTBOX_RETRY' }
   | { type: 'FETCH_SPONSORBLOCK'; videoId: string; forceRefresh?: boolean }
   | { type: 'KB_GET'; videoId: string }
   | { type: 'KB_LIST' }

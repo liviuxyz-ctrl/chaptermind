@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { FetchTimeoutError, fetchWithTimeout } from '../src/shared/fetch-timeout';
+import {
+  FetchTimeoutError,
+  fetchJsonWithTimeout,
+  fetchTextWithTimeout,
+  fetchWithTimeout,
+} from '../src/shared/fetch-timeout';
 import { fetchSponsorBlockSegments } from '../src/shared/sponsorblock';
 import { fetchOpenRouterModels } from '../src/shared/openrouter';
 import { testGithubConnection } from '../src/shared/github-sync';
@@ -7,6 +12,7 @@ import {
   assertRagOriginPermission,
   deleteVideoFromRag,
   RagPermissionError,
+  testRagConnection,
 } from '../src/shared/rag-client';
 
 /** A fetch that never resolves on its own but rejects like the real one when aborted. */
@@ -63,6 +69,49 @@ describe('fetchWithTimeout', () => {
       throw new TypeError('Failed to fetch');
     }) as typeof fetch;
     await expect(fetchWithTimeout('https://x.test/', {}, 1000, boom)).rejects.toThrow('Failed to fetch');
+  });
+});
+
+/** Headers arrive at once, then the body never finishes (and ignores abort, like some streams). */
+function stalledBodyFetch() {
+  return (async () =>
+    new Response(new ReadableStream({ start() {} }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })) as typeof fetch;
+}
+
+describe('fetchTextWithTimeout / fetchJsonWithTimeout: one deadline for fetch + body', () => {
+  it('returns response and text', async () => {
+    const ok = (async () => new Response('{"a":1}', { status: 200 })) as typeof fetch;
+    const { response, text } = await fetchTextWithTimeout('https://x.test/', {}, 1000, ok);
+    expect(response.status).toBe(200);
+    expect(text).toBe('{"a":1}');
+    const { data } = await fetchJsonWithTimeout<{ a: number }>('https://x.test/', {}, 1000, ok);
+    expect(data.a).toBe(1);
+  });
+
+  it('times out when the body stalls after the headers (fetchWithTimeout alone would hang)', async () => {
+    vi.useFakeTimers();
+    const p = fetchTextWithTimeout('https://x.test/', {}, 5000, stalledBodyFetch(), 'Body').catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(5001);
+    const err = await p;
+    expect(err).toBeInstanceOf(FetchTimeoutError);
+    expect((err as Error).message).toBe('Body timed out after 5s.');
+  });
+
+  it('still times out when the request itself hangs', async () => {
+    vi.useFakeTimers();
+    const p = fetchTextWithTimeout('https://x.test/', {}, 3000, hangingFetch()).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(3001);
+    expect(await p).toBeInstanceOf(FetchTimeoutError);
+  });
+
+  it('RAG calls time out on a stalled body', async () => {
+    vi.useFakeTimers();
+    const p = testRagConnection('https://rag.example.workers.dev', 'k', stalledBodyFetch()).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(8_001);
+    expect(await p).toBeInstanceOf(FetchTimeoutError);
   });
 });
 

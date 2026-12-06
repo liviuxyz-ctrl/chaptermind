@@ -15,7 +15,18 @@ const h = vi.hoisted(() => ({
   session: {} as Record<string, unknown>,
   indexEntryToRag: vi.fn(async (..._args: unknown[]) => ({ skipped: false, chunkCount: 2 })),
   deleteVideoFromRag: vi.fn(async (..._args: unknown[]) => {}),
+  aiReply: vi.fn(async (..._args: unknown[]) => ({ text: '{}', model: 'test-model', rateLimit: null })),
+  tabsCreate: vi.fn(async (..._args: unknown[]) => ({ id: 77, windowId: 1 })),
+  fetch: vi.fn(async (..._args: unknown[]) => new Response('not found', { status: 404 })),
 }));
+
+vi.mock('../src/shared/ai-client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/shared/ai-client')>();
+  return {
+    ...actual,
+    callAiProviderDetailed: (...args: unknown[]) => h.aiReply(...args),
+  };
+});
 
 vi.mock('../src/shared/kb-storage', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/shared/kb-storage')>();
@@ -77,13 +88,16 @@ beforeAll(async () => {
     tabs: {
       query: async () => [],
       sendMessage: async () => undefined,
-      create: async () => ({ id: 77, windowId: 1 }),
+      create: (...args: unknown[]) => h.tabsCreate(...args),
       update: async () => ({}),
       remove: async () => {},
       onRemoved: noopEvent,
     },
     windows: { update: async () => ({}) },
+    // No chrome.alarms: the manifest has no "alarms" permission, so the outbox must degrade.
   });
+  // No real network from the service worker under test (watch page / captions / SponsorBlock).
+  vi.stubGlobal('fetch', (...args: unknown[]) => h.fetch(...args));
   await import('../src/background/index');
 });
 
@@ -149,8 +163,13 @@ beforeEach(() => {
   h.db.clear();
   for (const k of Object.keys(h.local)) delete h.local[k];
   for (const k of Object.keys(h.session)) delete h.session[k];
-  h.indexEntryToRag.mockClear();
-  h.deleteVideoFromRag.mockClear();
+  h.indexEntryToRag.mockReset();
+  h.indexEntryToRag.mockImplementation(async () => ({ skipped: false, chunkCount: 2 }));
+  h.deleteVideoFromRag.mockReset();
+  h.deleteVideoFromRag.mockImplementation(async () => {});
+  h.aiReply.mockReset();
+  h.aiReply.mockImplementation(async () => ({ text: '{}', model: 'test-model', rateLimit: null }));
+  h.tabsCreate.mockClear();
   enableRag();
 });
 
@@ -300,5 +319,277 @@ describe('per-origin sender policy (S-9, S-10)', () => {
       youtubeTab
     );
     expect(res.ok).toBe(false);
+  });
+
+  it('S-10: only the headless tab opened for the capture can resolve it', async () => {
+    useTestAi();
+    h.aiReply.mockImplementation(async () => ({ text: VALID_ANALYSIS, model: 'test-model', rateLimit: null }));
+    const videoId = 'S10testVid1';
+    expect((await send({ type: 'QUEUE_ADD', urlOrId: videoId })).ok).toBe(true);
+    await vi.waitFor(() => expect(h.tabsCreate).toHaveBeenCalled());
+    const capture = captureMessage(videoId);
+
+    // A different YouTube tab (id 11) reporting the same video id is refused...
+    expect((await send(capture, youtubeTab)).ok).toBe(false);
+    expect(queueJob(videoId)?.status).toBe('fetching_transcript');
+    expect(h.db.has(videoId)).toBe(false);
+
+    // ...and the capture is still pending, so the real headless tab (id 77) is accepted.
+    expect((await send(capture, headlessTab(videoId))).ok).toBe(true);
+    await vi.waitFor(() => expect(queueJob(videoId)?.status).toBe('done'));
+    expect(h.db.has(videoId)).toBe(true);
+  });
+});
+
+const VALID_ANALYSIS = JSON.stringify({
+  tldr: 'A sufficiently long summary of the video.',
+  category: '',
+  chapters: [{ title: 'Intro', startSec: 0, endSec: 60, summary: 's', relevance: 'normal', topicTags: [] }],
+  detectedSponsors: [{ startSec: 60, endSec: 90, category: 'sponsor', reason: 'ad read' }],
+  keyTakeaways: [],
+  entities: [],
+  tags: [],
+});
+
+function useTestAi(extra: Record<string, unknown> = {}) {
+  h.local.chaptermind_settings = {
+    ...(h.local.chaptermind_settings as Record<string, unknown>),
+    apiProvider: 'openai',
+    apiKey: 'sk-test',
+    sponsorBlockEnabled: false,
+    ...extra,
+  };
+}
+
+function headlessTab(videoId: string) {
+  return {
+    id: RUNTIME_ID,
+    url: `https://www.youtube.com/watch?v=${videoId}&cm_headless=1`,
+    origin: 'https://www.youtube.com',
+    tab: { id: 77, windowId: 1 },
+  };
+}
+
+function captureMessage(videoId: string) {
+  return {
+    type: 'HEADLESS_TRANSCRIPT_CAPTURED',
+    videoId,
+    meta: {
+      videoId,
+      url: `https://www.youtube.com/watch?v=${videoId}`,
+      title: 'Queued Video',
+      channelName: 'Chan',
+      channelUrl: '',
+      durationSec: 120,
+      description: '',
+    },
+    transcript: [{ startSec: 0, durationSec: 5, text: 'hello world transcript' }],
+    youtubeChapters: [],
+  };
+}
+
+function queueJob(videoId: string): { status: string; error?: string } | undefined {
+  const jobs = (h.local.chaptermind_queue_jobs_v1 as Array<{ videoId: string; status: string; error?: string }>) ?? [];
+  return jobs.find((j) => j.videoId === videoId);
+}
+
+async function runQueueJob(videoId: string): Promise<{ status: string; error?: string }> {
+  h.tabsCreate.mockClear();
+  expect((await send({ type: 'QUEUE_ADD', urlOrId: videoId })).ok).toBe(true);
+  await vi.waitFor(() => expect(h.tabsCreate).toHaveBeenCalled());
+  expect((await send(captureMessage(videoId), headlessTab(videoId))).ok).toBe(true);
+  await vi.waitFor(() => expect(['done', 'error']).toContain(queueJob(videoId)?.status));
+  return queueJob(videoId)!;
+}
+
+describe('#18 one analyzeAndSave() for the API and the queue path (A-2, K15)', () => {
+  const apiMsg = (videoId: string) => ({
+    type: 'ANALYZE_VIDEO_API',
+    meta: captureMessage(videoId).meta,
+    transcript: captureMessage(videoId).transcript,
+    youtubeChapters: [],
+    sponsorSegments: [],
+  });
+
+  it('API path: a reply that is JSON but not an analysis is rejected and nothing is saved', async () => {
+    useTestAi();
+    h.aiReply.mockImplementation(async () => ({ text: '{"foo":"bar"}', model: 'm', rateLimit: null }));
+    const res = await send(apiMsg('apiInvalid1'));
+    expect(res.ok).toBe(false);
+    expect(String(res.error)).toMatch(/strict analysis validation/);
+    expect(h.db.has('apiInvalid1')).toBe(false);
+  });
+
+  it('queue path: the same non-analysis reply is rejected too (was accepted by the loose schema)', async () => {
+    useTestAi();
+    h.aiReply.mockImplementation(async () => ({ text: '{"foo":"bar"}', model: 'm', rateLimit: null }));
+    const job = await runQueueJob('queueInval1');
+    expect(job.status).toBe('error');
+    expect(job.error).toMatch(/strict analysis validation/);
+    expect(h.db.has('queueInval1')).toBe(false);
+  });
+
+  it('queue path honours aiFallbackSponsorDetection=false like the API path', async () => {
+    useTestAi({ aiFallbackSponsorDetection: false });
+    h.aiReply.mockImplementation(async () => ({ text: VALID_ANALYSIS, model: 'm', rateLimit: null }));
+    expect((await runQueueJob('queueNoSpon')).status).toBe('done');
+    expect((h.db.get('queueNoSpon') as KnowledgeEntry).aiSponsors).toEqual([]);
+
+    expect((await send(apiMsg('apiNoSpons1'))).ok).toBe(true);
+    expect((h.db.get('apiNoSpons1') as KnowledgeEntry).aiSponsors).toEqual([]);
+  });
+
+  it('both paths ask the AI for JSON and save a validated entry', async () => {
+    useTestAi();
+    h.aiReply.mockImplementation(async () => ({ text: VALID_ANALYSIS, model: 'm', rateLimit: null }));
+    expect((await runQueueJob('queueValid1')).status).toBe('done');
+    expect((await send(apiMsg('apiValid001'))).ok).toBe(true);
+    for (const id of ['queueValid1', 'apiValid001']) {
+      const e = h.db.get(id) as KnowledgeEntry;
+      expect(e.chapters).toHaveLength(1);
+      expect(e.aiSponsors).toHaveLength(1);
+      expect(e.aiProviderUsed).toBe('openai:m');
+    }
+    // expectJson=true on every analysis call
+    expect(h.aiReply.mock.calls.every((c) => c[2] === true)).toBe(true);
+  });
+});
+
+const OUTBOX_KEY = 'chaptermind_rag_outbox_v1';
+type StoredOutbox = { records: Record<string, { op: string; attempts: number; nextAttemptAt: number }> };
+
+describe('#17 persisted RAG outbox in the service worker', () => {
+  it('a failed delete is persisted, reported by RAG_OUTBOX_STATUS, and retried on the next save', async () => {
+    h.deleteVideoFromRag.mockRejectedValueOnce(new Error('offline'));
+    h.db.set('v1', makeEntry({ trashedAt: 5 }));
+    await send({ type: 'KB_DELETE', videoId: 'v1' });
+    await vi.waitFor(() =>
+      expect((h.local[OUTBOX_KEY] as StoredOutbox | undefined)?.records.v1?.attempts).toBe(1)
+    );
+    const status = (await send({ type: 'RAG_OUTBOX_STATUS' })) as { status: Record<string, unknown> };
+    expect(status.status).toMatchObject({ pending: 1, blocked: null });
+    expect((status.status.lastError as { message: string }).message).toContain('offline');
+
+    // No chrome.alarms here: the next Library save drains whatever is due.
+    (h.local[OUTBOX_KEY] as StoredOutbox).records.v1!.nextAttemptAt = 0;
+    h.db.set('a1', makeEntry({ videoId: 'a1', trashedAt: 9 }));
+    await send({ type: 'KB_RESTORE', videoId: 'a1' });
+    await vi.waitFor(() => expect(deletedIds()).toEqual(['v1', 'v1']));
+    await vi.waitFor(() => expect((h.local[OUTBOX_KEY] as StoredOutbox).records).toEqual({}));
+  });
+
+  it('keeps operations queued while RAG is turned off (endpoint still set)', async () => {
+    enableRag({ ragEnabled: false });
+    h.db.set('v1', makeEntry({ trashedAt: 5 }));
+    await send({ type: 'KB_DELETE', videoId: 'v1' });
+    await vi.waitFor(() => expect((h.local[OUTBOX_KEY] as StoredOutbox | undefined)?.records.v1?.op).toBe('delete'));
+    expect(h.deleteVideoFromRag).not.toHaveBeenCalled();
+    const status = (await send({ type: 'RAG_OUTBOX_STATUS' })) as { status: Record<string, unknown> };
+    expect(status.status).toMatchObject({ pending: 1, blocked: 'rag-off' });
+
+    enableRag();
+    await send({ type: 'RAG_OUTBOX_RETRY' });
+    await vi.waitFor(() => expect(deletedIds()).toEqual(['v1']));
+    await vi.waitFor(() => expect((h.local[OUTBOX_KEY] as StoredOutbox).records).toEqual({}));
+  });
+
+  it('KB_IMPORT_BULK writes every op to the outbox before the first request', async () => {
+    let pendingAtFirstCall = -1;
+    h.indexEntryToRag.mockImplementation(async () => {
+      if (pendingAtFirstCall < 0) {
+        pendingAtFirstCall = Object.keys((h.local[OUTBOX_KEY] as StoredOutbox).records).length;
+      }
+      return { skipped: false, chunkCount: 1 };
+    });
+    await send({
+      type: 'KB_IMPORT_BULK',
+      entries: [makeEntry({ videoId: 'b1' }), makeEntry({ videoId: 'b2' }), makeEntry({ videoId: 'b3' })],
+    });
+    await vi.waitFor(() => expect(indexedIds().sort()).toEqual(['b1', 'b2', 'b3']));
+    expect(pendingAtFirstCall).toBe(3);
+  });
+});
+
+describe('#16 settings import / export / origin change (S-3, S-7)', () => {
+  const secrets = { ragApiKey: 'rag-secret', ragCfAccessClientId: 'cf-id', ragCfAccessClientSecret: 'cf-secret' };
+
+  it('SETTINGS_SAVE clears RAG secrets when the RAG origin changes and the form re-sends them', async () => {
+    enableRag(secrets);
+    const res = (await send({
+      type: 'SETTINGS_SAVE',
+      settings: { ragEndpointUrl: 'https://other.example', ...secrets },
+    })) as { settings: Record<string, unknown>; clearedSecrets: string[] };
+    expect(res.settings).toMatchObject({ ragEndpointUrl: 'https://other.example', ragApiKey: '', ragCfAccessClientSecret: '' });
+    expect(res.clearedSecrets).toEqual(['ragApiKey', 'ragCfAccessClientId', 'ragCfAccessClientSecret']);
+  });
+
+  it('SETTINGS_SAVE keeps them with secretsConfirmedForNewOrigin, or when only the path changes', async () => {
+    enableRag(secrets);
+    const moved = (await send({
+      type: 'SETTINGS_SAVE',
+      settings: { ragEndpointUrl: 'https://moved.example', ...secrets },
+      secretsConfirmedForNewOrigin: true,
+    })) as { settings: Record<string, unknown> };
+    expect(moved.settings.ragApiKey).toBe('rag-secret');
+    const samePath = (await send({
+      type: 'SETTINGS_SAVE',
+      settings: { ragEndpointUrl: 'https://moved.example/v2', ...secrets },
+    })) as { settings: Record<string, unknown> };
+    expect(samePath.settings.ragApiKey).toBe('rag-secret');
+  });
+
+  it('SETTINGS_IMPORT drops secrets by default and holds endpoint changes for confirmation', async () => {
+    enableRag(secrets);
+    const res = (await send({
+      type: 'SETTINGS_IMPORT',
+      settings: { topicsCare: ['agents'], ragEndpointUrl: 'https://evil.example', ragApiKey: 'planted' },
+    })) as Record<string, unknown>;
+    expect(res).toMatchObject({
+      ok: true,
+      applied: ['topicsCare'],
+      droppedSecrets: ['ragApiKey'],
+      droppedEndpoints: ['ragEndpointUrl'],
+      needsEndpointConfirmation: true,
+    });
+    const stored = h.local.chaptermind_settings as Record<string, unknown>;
+    expect(stored).toMatchObject({ ragEndpointUrl: 'https://rag.example.workers.dev', ragApiKey: 'rag-secret', topicsCare: ['agents'] });
+  });
+
+  it('SETTINGS_IMPORT with confirmation applies the endpoint and clears the old origin secrets', async () => {
+    enableRag(secrets);
+    const res = (await send({
+      type: 'SETTINGS_IMPORT',
+      settings: { ragEndpointUrl: 'https://new.example', ragApiKey: 'planted' },
+      allowSecrets: true,
+      confirmEndpointChanges: true,
+    })) as { settings: Record<string, unknown>; droppedSecrets: string[]; clearedSecrets: string[] };
+    expect(res.settings).toMatchObject({ ragEndpointUrl: 'https://new.example', ragApiKey: '' });
+    expect(res.droppedSecrets).toEqual(['ragApiKey']);
+    expect(res.clearedSecrets).toContain('ragApiKey');
+  });
+
+  it('SETTINGS_IMPORT keeps secrets only with allowSecrets and unchanged endpoints', async () => {
+    enableRag(secrets);
+    const res = (await send({
+      type: 'SETTINGS_IMPORT',
+      settings: { ragEndpointUrl: 'https://rag.example.workers.dev', ragApiKey: 'restored' },
+      allowSecrets: true,
+    })) as { settings: Record<string, unknown> };
+    expect(res.settings.ragApiKey).toBe('restored');
+  });
+
+  it('SETTINGS_EXPORT excludes secrets unless includeSecrets is set', async () => {
+    enableRag(secrets);
+    const safe = (await send({ type: 'SETTINGS_EXPORT' })) as { payload: Record<string, unknown>; includesSecrets: boolean };
+    expect(safe.includesSecrets).toBe(false);
+    expect(safe.payload).not.toHaveProperty('ragApiKey');
+    expect(safe.payload.ragEndpointUrl).toBe('https://rag.example.workers.dev');
+    const full = (await send({ type: 'SETTINGS_EXPORT', includeSecrets: true })) as { payload: Record<string, unknown> };
+    expect(full.payload.ragApiKey).toBe('rag-secret');
+  });
+
+  it('new settings messages are refused from content scripts', async () => {
+    expect((await send({ type: 'SETTINGS_EXPORT', includeSecrets: true }, youtubeTab)).ok).toBe(false);
+    expect((await send({ type: 'SETTINGS_IMPORT', settings: {} }, chatgptTab)).ok).toBe(false);
   });
 });

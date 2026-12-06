@@ -41,8 +41,10 @@ import {
   buildDeepSkipScanPrompt,
   buildKbQuestionPrompt,
   buildVideoAnalysisPrompt,
+  fenceUntrusted,
   parseAiAnalysisResponse,
   parseDeepSkipScanResponse,
+  UNTRUSTED_DATA_NOTICE,
 } from '../shared/prompts';
 import { AiProviderError, callAiProviderDetailed } from '../shared/ai-client';
 import {
@@ -85,6 +87,7 @@ import {
 } from '../shared/github-sync';
 import { computeEntryContentHash } from '../shared/chunker';
 import {
+  assertRagOriginPermission,
   buildRagQuestionPrompt,
   deleteVideoFromRag,
   indexEntryToRag,
@@ -94,7 +97,13 @@ import {
   testRagConnection,
 } from '../shared/rag-client';
 import { createKbRagSync } from '../shared/kb-rag-sync';
-import { FETCH_TIMEOUTS, fetchWithTimeout } from '../shared/fetch-timeout';
+import { createRagOutbox, type OutboxState } from '../shared/rag-outbox';
+import {
+  applyOriginSecretPolicy,
+  buildSettingsExport,
+  planSettingsImport,
+} from '../shared/settings-security';
+import { FETCH_TIMEOUTS, fetchTextWithTimeout } from '../shared/fetch-timeout';
 import {
   evaluateSenderPolicy,
   isExpectedHeadlessSender,
@@ -110,6 +119,8 @@ const ACTIVITY_LOGS_KEY = 'chaptermind_activity_logs_v1';
 const OR_USAGE_KEY = 'chaptermind_or_usage';
 const OR_MODELS_KEY = 'chaptermind_or_free_models';
 const GH_SYNC_STATE_KEY = 'chaptermind_gh_sync_state';
+const RAG_OUTBOX_KEY = 'chaptermind_rag_outbox_v1';
+const RAG_OUTBOX_ALARM = 'chaptermind-rag-outbox';
 const OR_MODELS_TTL_MS = 6 * 60 * 60 * 1000;
 const OR_KEYINFO_TTL_MS = 10 * 60 * 1000;
 const EXTENSION_ORIGIN = chrome.runtime.getURL('');
@@ -239,9 +250,22 @@ function sanitizeSettingsPatch(partial: Partial<ExtensionSettings>): Partial<Ext
   return out;
 }
 
-async function saveSettings(rawPartial: Partial<ExtensionSettings>): Promise<ExtensionSettings> {
-  const partial = sanitizeSettingsPatch(rawPartial);
+async function saveSettings(
+  rawPartial: Partial<ExtensionSettings>,
+  options: { secretsConfirmedForNewOrigin?: boolean; clearedSecrets?: string[] } = {}
+): Promise<ExtensionSettings> {
   const current = await loadSettings();
+  // S-3: secrets bound to an endpoint origin never follow it to a new origin silently.
+  const policy = applyOriginSecretPolicy(current, sanitizeSettingsPatch(rawPartial), options);
+  const partial = policy.patch;
+  if (policy.clearedSecrets.length > 0) {
+    options.clearedSecrets?.push(...policy.clearedSecrets);
+    addActivityLog(
+      'system',
+      'warn',
+      `Endpoint changed: cleared ${policy.clearedSecrets.join(', ')} (enter them again for the new server)`
+    );
+  }
   const next: ExtensionSettings = {
     ...current,
     ...partial,
@@ -629,6 +653,87 @@ function buildKnowledgeEntryFromAnalysis(
   };
 }
 
+interface AnalyzeInput {
+  meta: VideoMetadata;
+  transcript: TranscriptCue[];
+  youtubeChapters: Chapter[];
+  sponsorSegments: SponsorSegment[];
+}
+
+/**
+ * #18 (A-2, K15): the one analysis pipeline for the API path and the headless queue:
+ * sponsor strip (per settings) -> prompt -> AI call with the strict 'analysis' schema ->
+ * strict validation for every provider -> entry build -> save -> notify. Throws on any failure.
+ */
+async function analyzeAndSave(
+  settings: ExtensionSettings,
+  input: AnalyzeInput,
+  opts: { logScope: LogScope; startedAt?: number }
+): Promise<KnowledgeEntry> {
+  const startedAt = opts.startedAt ?? Date.now();
+  const videoId = input.meta.videoId;
+  const stripped = settings.stripSponsorsFromAi
+    ? stripSponsorSegmentsFromTranscript(input.transcript, input.sponsorSegments)
+    : { cleanedCues: input.transcript, removedCueCount: 0, removedDurationSec: 0 };
+
+  const formatted = formatTranscriptForPrompt(stripped.cleanedCues);
+  if (!formatted.text) {
+    addActivityLog('ai', 'error', 'Transcript empty — aborted analyze', videoId);
+    throw new Error('Transcript is empty — cannot analyze video.');
+  }
+
+  const sbCount = input.sponsorSegments.filter((s) => s.category !== 'chapter').length;
+  const prompt = buildVideoAnalysisPrompt(input.meta, formatted.text, input.youtubeChapters, sbCount, {
+    topicsCare: settings.topicsCare,
+    topicsIgnore: settings.topicsIgnore,
+    categories: settings.kbCategories,
+  });
+  const providerLabel =
+    settings.apiProvider === 'openrouter' && settings.openrouterAutoFree
+      ? 'openrouter:auto-free'
+      : `${settings.apiProvider}:${settings.apiModel || 'default'}`;
+  addActivityLog(
+    'ai',
+    'info',
+    `Analyze via ${providerLabel} (${stripped.cleanedCues.length} cues, ${prompt.length} chars)`,
+    videoId
+  );
+
+  const { text: rawReply, label } = await runAi(settings, prompt, true, 'analysis');
+  // runAi validates OpenRouter replies; validate every provider the same way before saving.
+  if (!isStrictValidAnalysisJson(rawReply)) {
+    throw new Error(`AI reply from ${label} failed strict analysis validation (no chapters or summary) — nothing saved.`);
+  }
+
+  const entry = buildKnowledgeEntryFromAnalysis(
+    input.meta,
+    stripped.cleanedCues,
+    sbCount,
+    stripped.removedDurationSec,
+    rawReply,
+    label,
+    settings.kbCategories
+  );
+  if (!settings.aiFallbackSponsorDetection) {
+    entry.aiSponsors = [];
+  }
+
+  await saveEntry(entry, settings);
+  await pushAnalysisToYouTubeTabs(entry);
+  chrome.runtime.sendMessage({ type: 'ANALYSIS_COMPLETED', entry }).catch(() => {});
+  const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
+  addActivityLog(
+    opts.logScope,
+    'success',
+    `Saved ${entry.chapters.length} ch, ${entry.entities.length} ent in ${elapsedSec}s`,
+    videoId
+  );
+  void maybeAutoPushGithub(settings).catch((err) => {
+    addActivityLog('github', 'warn', err instanceof Error ? err.message : String(err), videoId);
+  });
+  return entry;
+}
+
 function getSubscriptionUrl(provider: SubscriptionProvider): { url: string; matchPattern: string } {
   if (provider === 'chatgpt') {
     return { url: 'https://chatgpt.com/', matchPattern: 'https://chatgpt.com/*' };
@@ -708,22 +813,79 @@ function ragAuthFrom(settings: ExtensionSettings) {
  * The only path for Library writes: persists the entry and keeps the RAG index in step
  * (index on save, delete on trash / permanent delete). RAG failures are logged, never thrown.
  */
+const ragOutbox = createRagOutbox({
+  read: async () => (await chrome.storage.local.get(RAG_OUTBOX_KEY))[RAG_OUTBOX_KEY],
+  write: (state: OutboxState) => chrome.storage.local.set({ [RAG_OUTBOX_KEY]: state }),
+});
+
 const kbSync = createKbRagSync<ExtensionSettings>({
   putEntry,
   deleteEntry,
+  getEntry,
   loadSettings,
   indexEntry: (settings, entry) => indexEntryToRag(settings.ragEndpointUrl, ragAuthFrom(settings), entry),
   deleteFromIndex: (settings, videoId) =>
     deleteVideoFromRag(settings.ragEndpointUrl, ragAuthFrom(settings), videoId),
   log: (level, message, videoId) => addActivityLog('ai', level, message, videoId),
+  outbox: ragOutbox,
+  hasPermission: async (settings) => {
+    try {
+      await assertRagOriginPermission(settings.ragEndpointUrl);
+      return true;
+    } catch (err) {
+      return !(err instanceof Error && err.name === 'RagPermissionError');
+    }
+  },
+  onOutboxChange: () => scheduleRagOutboxDrain(),
 });
+
+let ragOutboxTimer: ReturnType<typeof setTimeout> | null = null;
+let ragOutboxScheduleQueued = false;
+
+/**
+ * Keep a retry tick alive while the outbox has records: a 1-minute chrome.alarms alarm (survives
+ * service-worker suspension) when the "alarms" permission is present, plus an in-memory timer for
+ * the next due record. Without chrome.alarms the outbox still drains on worker start and on every save.
+ */
+function scheduleRagOutboxDrain(): void {
+  if (ragOutboxScheduleQueued) return;
+  ragOutboxScheduleQueued = true;
+  queueMicrotask(() => {
+    ragOutboxScheduleQueued = false;
+    void (async () => {
+      const status = await kbSync.outboxStatus();
+      if (ragOutboxTimer !== null) {
+        clearTimeout(ragOutboxTimer);
+        ragOutboxTimer = null;
+      }
+      const alarms = (chrome as { alarms?: typeof chrome.alarms }).alarms;
+      if (status.pending === 0) {
+        await alarms?.clear?.(RAG_OUTBOX_ALARM);
+        return;
+      }
+      if (alarms?.create) {
+        const existing = await alarms.get?.(RAG_OUTBOX_ALARM);
+        if (!existing) await alarms.create(RAG_OUTBOX_ALARM, { periodInMinutes: 1 });
+      }
+      if (!status.blocked && status.nextAttemptAt !== null) {
+        const wait = Math.min(Math.max(status.nextAttemptAt - Date.now(), 1_000), 10 * 60_000);
+        ragOutboxTimer = setTimeout(() => {
+          ragOutboxTimer = null;
+          void kbSync.drainDue();
+        }, wait);
+      }
+    })().catch(() => {});
+  });
+}
 
 async function saveEntry(entry: KnowledgeEntry, settings?: ExtensionSettings): Promise<void> {
   await kbSync.saveEntry(entry, settings);
+  void kbSync.drainDue();
 }
 
 async function removeEntry(videoId: string, settings?: ExtensionSettings): Promise<void> {
   await kbSync.removeEntry(videoId, settings);
+  void kbSync.drainDue();
 }
 
 async function maybeAutoPushGithub(settings: ExtensionSettings): Promise<void> {
@@ -808,8 +970,49 @@ async function handleMessage(
           Object.entries(msg.settings ?? {}).filter(([k]) => safeKeys.has(k as keyof ExtensionSettings))
         ) as Partial<ExtensionSettings>;
       }
-      const settings = await saveSettings(patch);
-      return { settings: fromExtensionPage ? settings : redactSecrets(settings) };
+      const clearedSecrets: string[] = [];
+      const settings = await saveSettings(patch, {
+        secretsConfirmedForNewOrigin: fromExtensionPage && msg.secretsConfirmedForNewOrigin === true,
+        clearedSecrets,
+      });
+      return { settings: fromExtensionPage ? settings : redactSecrets(settings), clearedSecrets };
+    }
+
+    case 'SETTINGS_IMPORT': {
+      // S-3: secrets only with allowSecrets and unchanged endpoints; endpoint changes only when confirmed.
+      const current = await loadSettings();
+      const plan = planSettingsImport(current, msg.settings, {
+        allowSecrets: msg.allowSecrets === true,
+        confirmEndpointChanges: msg.confirmEndpointChanges === true,
+      });
+      const clearedSecrets: string[] = [];
+      const settings = plan.applied.length > 0 ? await saveSettings(plan.patch, { clearedSecrets }) : current;
+      return {
+        ok: true,
+        settings,
+        applied: plan.applied,
+        droppedSecrets: plan.droppedSecrets,
+        endpointChanges: plan.endpointChanges,
+        droppedEndpoints: plan.droppedEndpoints,
+        needsEndpointConfirmation: plan.needsEndpointConfirmation,
+        clearedSecrets,
+      };
+    }
+
+    case 'SETTINGS_EXPORT': {
+      // S-7: secrets only with an explicit opt-in.
+      const includeSecrets = msg.includeSecrets === true;
+      return { ok: true, includesSecrets: includeSecrets, payload: buildSettingsExport(await loadSettings(), { includeSecrets }) };
+    }
+
+    case 'RAG_OUTBOX_STATUS': {
+      return { ok: true, status: await kbSync.outboxStatus() };
+    }
+
+    case 'RAG_OUTBOX_RETRY': {
+      // Runs in the background; poll RAG_OUTBOX_STATUS for progress.
+      void kbSync.retryNow();
+      return { ok: true, status: await kbSync.outboxStatus() };
     }
 
     case 'FETCH_SPONSORBLOCK': {
@@ -926,9 +1129,10 @@ async function handleMessage(
           'Return STRICT JSON ONLY with this exact shape: {"assignments":{"<videoId>":"<Exact Category>"}}',
           '',
           `Allowed Categories: ${categories.join(', ')}`,
+          UNTRUSTED_DATA_NOTICE,
           '',
           'Videos:',
-          itemsText,
+          fenceUntrusted('LIBRARY VIDEOS', itemsText),
         ].join('\n');
 
         const { text: raw } = await runAi(settings, prompt, true);
@@ -1014,9 +1218,10 @@ async function handleMessage(
           '- Return STRICT JSON ONLY: {"tags":{"<videoId>":["tag-1","tag-2","tag-3"]}}',
           '',
           topExistingTags.length > 0 ? `Existing common tags to reuse/merge: ${topExistingTags.join(', ')}` : '',
+          UNTRUSTED_DATA_NOTICE,
           '',
           'Videos:',
-          itemsText,
+          fenceUntrusted('LIBRARY VIDEOS', itemsText),
         ]
           .filter(Boolean)
           .join('\n');
@@ -1137,11 +1342,8 @@ async function handleMessage(
 
     case 'KB_IMPORT_BULK': {
       const settings = await loadSettings();
-      for (const entry of msg.entries) {
-        if (entry?.videoId) {
-          await saveEntry(entry, settings);
-        }
-      }
+      // #17: every entry and its index/delete op are persisted before anything is sent.
+      await kbSync.saveEntries(msg.entries, settings);
       return { ok: true, count: msg.entries.length };
     }
 
@@ -1337,61 +1539,17 @@ async function handleMessage(
     case 'ANALYZE_VIDEO_API': {
       const startedAt = Date.now();
       const settings = await loadSettings();
-      const stripped = settings.stripSponsorsFromAi
-        ? stripSponsorSegmentsFromTranscript(msg.transcript, msg.sponsorSegments)
-        : { cleanedCues: msg.transcript, removedCueCount: 0, removedDurationSec: 0 };
-
-      const formatted = formatTranscriptForPrompt(stripped.cleanedCues);
-      if (!formatted.text) {
-        addActivityLog('ai', 'error', 'Transcript empty — aborted analyze', msg.meta.videoId);
-        throw new Error('Transcript is empty — cannot analyze video.');
-      }
-
-      const sbCount = msg.sponsorSegments.filter((s) => s.category !== 'chapter').length;
-      const prompt = buildVideoAnalysisPrompt(msg.meta, formatted.text, msg.youtubeChapters, sbCount, {
-        topicsCare: settings.topicsCare,
-        topicsIgnore: settings.topicsIgnore,
-        categories: settings.kbCategories,
-      });
-      const providerLabel =
-        settings.apiProvider === 'openrouter' && settings.openrouterAutoFree
-          ? 'openrouter:auto-free'
-          : `${settings.apiProvider}:${settings.apiModel || 'default'}`;
-      addActivityLog(
-        'ai',
-        'info',
-        `Analyze via ${providerLabel} (${stripped.cleanedCues.length} cues, ${prompt.length} chars)`,
-        msg.meta.videoId
-      );
       try {
-        const { text: rawReply, label } = await runAi(settings, prompt, true, 'analysis');
-
-        const entry = buildKnowledgeEntryFromAnalysis(
-          msg.meta,
-          stripped.cleanedCues,
-          sbCount,
-          stripped.removedDurationSec,
-          rawReply,
-          label,
-          settings.kbCategories
+        const entry = await analyzeAndSave(
+          settings,
+          {
+            meta: msg.meta,
+            transcript: msg.transcript,
+            youtubeChapters: msg.youtubeChapters,
+            sponsorSegments: msg.sponsorSegments,
+          },
+          { logScope: 'ai', startedAt }
         );
-        if (!settings.aiFallbackSponsorDetection) {
-          entry.aiSponsors = [];
-        }
-
-        await saveEntry(entry, settings);
-        await pushAnalysisToYouTubeTabs(entry);
-        chrome.runtime.sendMessage({ type: 'ANALYSIS_COMPLETED', entry }).catch(() => {});
-        const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
-        addActivityLog(
-          'ai',
-          'success',
-          `Saved ${entry.chapters.length} ch, ${entry.entities.length} ent in ${elapsedSec}s`,
-          msg.meta.videoId
-        );
-        void maybeAutoPushGithub(settings).catch((err) => {
-          addActivityLog('github', 'warn', err instanceof Error ? err.message : String(err));
-        });
         return { ok: true, entry };
       } catch (err) {
         addActivityLog('ai', 'error', err instanceof Error ? err.message : String(err), msg.meta.videoId);
@@ -1730,17 +1888,18 @@ async function handleMessage(
       addActivityLog('github', 'info', 'Fetching KB updates from GitHub...');
       try {
         const result = await fetchKnowledgeBaseFromGithub(settings, localEntries);
-        for (const entry of result.entriesToSave) {
-          await saveEntry(entry, settings);
-        }
+        // #17: persist entries and their outbox ops first, then drain.
+        await kbSync.saveEntries(result.entriesToSave, settings);
         // Sync remote Trash state
         if (result.remoteTrashed?.length) {
+          const toTrash: KnowledgeEntry[] = [];
           for (const t of result.remoteTrashed) {
             const local = await getEntry(t.videoId);
             if (local && !local.trashedAt && t.trashedAt > (local.updatedAt ?? 0)) {
-              await saveEntry({ ...local, trashedAt: t.trashedAt, updatedAt: t.trashedAt }, settings);
+              toTrash.push({ ...local, trashedAt: t.trashedAt, updatedAt: t.trashedAt });
             }
           }
+          await kbSync.saveEntries(toTrash, settings);
         }
         // Sync full profile: interests + categories + category icons/colors
         if (result.remoteInterests) {
@@ -1872,15 +2031,13 @@ async function handleMessage(
         getAllEntries(),
       ]);
       const localById = new Map(localEntries.map((e) => [e.videoId, e]));
-      let saved = 0;
-      for (const entry of remote.entries ?? []) {
-        if (!entry?.videoId) continue;
+      const newer = (remote.entries ?? []).filter((entry) => {
+        if (!entry?.videoId) return false;
         const local = localById.get(entry.videoId);
-        if (!local || (entry.updatedAt ?? 0) > (local.updatedAt ?? 0)) {
-          await saveEntry(entry, settings);
-          saved += 1;
-        }
-      }
+        return !local || (entry.updatedAt ?? 0) > (local.updatedAt ?? 0);
+      });
+      // #17: persist entries and their outbox ops first, then drain.
+      const { saved } = await kbSync.saveEntries(newer, settings);
       if (remote.profile) {
         await saveSettings({
           topicsIgnore: Array.from(new Set([...settings.topicsIgnore, ...(remote.profile.topicsIgnore ?? [])])),
@@ -2143,7 +2300,8 @@ function extractBalancedJsonAfter(text: string, marker: string): unknown | null 
 
 async function fetchWatchPageDataHeadless(videoId: string): Promise<HeadlessCaptureResult> {
   try {
-    const res = await fetchWithTimeout(
+    // One deadline covers the request and the (large) body read.
+    const { response: res, text: html } = await fetchTextWithTimeout(
       `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}&hl=en`,
       {},
       FETCH_TIMEOUTS.medium,
@@ -2153,7 +2311,6 @@ async function fetchWatchPageDataHeadless(videoId: string): Promise<HeadlessCapt
     if (!res.ok) {
       return { meta: null, transcript: [], youtubeChapters: [] };
     }
-    const html = await res.text();
     const playerResp = extractBalancedJsonAfter(html, 'ytInitialPlayerResponse =') as {
       videoDetails?: {
         videoId?: string;
@@ -2199,11 +2356,11 @@ async function fetchWatchPageDataHeadless(videoId: string): Promise<HeadlessCapt
     let transcript: TranscriptCue[] = [];
     if (preferred?.baseUrl) {
       const json3Url = `${preferred.baseUrl}${preferred.baseUrl.includes('?') ? '&' : '?'}fmt=json3`;
-      const capRes = await fetchWithTimeout(json3Url, {}, FETCH_TIMEOUTS.medium, fetch, 'YouTube captions').catch(
+      const cap = await fetchTextWithTimeout(json3Url, {}, FETCH_TIMEOUTS.medium, fetch, 'YouTube captions').catch(
         () => null
       );
-      if (capRes?.ok) {
-        const body = await capRes.text();
+      if (cap?.response.ok) {
+        const body = cap.text;
         if (body.trim()) {
           try {
             transcript = parseJson3Transcript(JSON.parse(body));
@@ -2456,55 +2613,16 @@ async function runSingleHeadlessJob(videoId: string): Promise<void> {
     const sponsorSegments = settings.sponsorBlockEnabled
       ? await fetchSponsorBlockSegments(videoId, settings.usePrivacyPrefix)
       : [];
-    const stripped = stripSponsorSegmentsFromTranscript(capture.transcript, sponsorSegments);
-    const formatted = formatTranscriptForPrompt(stripped.cleanedCues);
-    const prompt = buildVideoAnalysisPrompt(
-      capture.meta,
-      formatted.text,
-      capture.youtubeChapters,
-      sponsorSegments.filter((s) => s.category !== 'chapter').length,
-      {
-        topicsCare: settings.topicsCare,
-        topicsIgnore: settings.topicsIgnore,
-        categories: settings.kbCategories,
-      }
-    );
-
-    const providerLabel =
-      settings.apiProvider === 'openrouter' && settings.openrouterAutoFree
-        ? 'openrouter:auto-free'
-        : `${settings.apiProvider}:${settings.apiModel || 'default'}`;
-    addActivityLog(
-      'ai',
-      'info',
-      `Analyzing via ${providerLabel} (${stripped.cleanedCues.length} cues, ${prompt.length} chars)`,
-      videoId
-    );
-    const { text: rawResponse, label: actualLabel } = await runAi(
+    // #18: same pipeline as ANALYZE_VIDEO_API (strict 'analysis' schema, same settings honoured).
+    const entry = await analyzeAndSave(
       settings,
-      prompt,
-      true
-    );
-    const entry = buildKnowledgeEntryFromAnalysis(
-      capture.meta,
-      stripped.cleanedCues,
-      sponsorSegments.filter((s) => s.category !== 'chapter').length,
-      stripped.removedDurationSec,
-      rawResponse,
-      actualLabel,
-      settings.kbCategories
-    );
-
-    await saveEntry(entry, settings);
-    await pushAnalysisToYouTubeTabs(entry);
-    chrome.runtime.sendMessage({ type: 'ANALYSIS_COMPLETED', entry }).catch(() => {});
-
-    const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
-    addActivityLog(
-      'queue',
-      'success',
-      `Completed ${entry.chapters.length} ch, ${entry.entities.length} ent in ${elapsedSec}s`,
-      videoId
+      {
+        meta: capture.meta,
+        transcript: capture.transcript,
+        youtubeChapters: capture.youtubeChapters,
+        sponsorSegments,
+      },
+      { logScope: 'queue', startedAt }
     );
 
     await updateQueueJob(videoId, {
@@ -2514,11 +2632,6 @@ async function runSingleHeadlessJob(videoId: string): Promise<void> {
       chapterCount: entry.chapters.length,
       entityCount: entry.entities.length,
       error: undefined,
-    });
-
-    void maybeAutoPushGithub(settings).catch((err) => {
-      console.warn('ChapterMind auto-push skipped:', err);
-      addActivityLog('github', 'warn', err instanceof Error ? err.message : String(err), videoId);
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -2600,6 +2713,13 @@ chrome.runtime.onStartup?.addListener(() => {
     }
   });
 });
+
+// #17: retry queued search-index work on the alarm tick (when the "alarms" permission exists) and
+// on every service-worker start (covers suspension mid-queue and the no-alarms fallback).
+(chrome as { alarms?: typeof chrome.alarms }).alarms?.onAlarm?.addListener((alarm) => {
+  if (alarm.name === RAG_OUTBOX_ALARM) void kbSync.drainDue();
+});
+void kbSync.drainDue().finally(() => scheduleRagOutboxDrain());
 
 ensureContextMenus();
 void recoverStaleQueueJobs().then((jobs) => {

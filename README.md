@@ -168,7 +168,7 @@ Power **"Ask Your Library"** with hybrid **Dense `int8` Cosine + D1 FTS5 BM25 (R
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/liviuxyz-ctrl/chaptermind/tree/main/cloudflare-rag)
 
-- **Worker & Schema**: See [`cloudflare-rag/`](cloudflare-rag/README.md) (`wrangler.jsonc`, `schema.sql`, timing-safe Bearer auth, `/health`, `/index`, `/search`, `/video/:id`).
+- **Worker & Schema**: See [`cloudflare-rag/`](cloudflare-rag/README.md) (`wrangler.jsonc`, `migrations/`, timing-safe Bearer auth, `/health`, `/index`, `/search`, `/video/:id`).
 - **Zero-Click GitHub Action**: Copy [`cloudflare-rag/kb-repo-sync.yml`](cloudflare-rag/kb-repo-sync.yml) into your KB repo so any push (even Obsidian edits) automatically updates your D1 index.
 - **Graceful Fallback**: If your RAG node is offline or unconfigured, **Ask Your Library** automatically falls back to built-in local keyword search.
 

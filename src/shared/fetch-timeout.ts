@@ -49,3 +49,58 @@ export async function fetchWithTimeout(
     external?.removeEventListener('abort', onExternalAbort);
   }
 }
+
+/**
+ * fetch() plus body read under ONE deadline: `fetchWithTimeout` stops its timer once headers
+ * arrive, so a server that sends headers and then stalls the body would hang the caller. Here the
+ * timer covers both, and the body read is also raced against the deadline in case the response
+ * stream ignores the abort signal.
+ */
+export async function fetchTextWithTimeout(
+  input: string,
+  init: RequestInit = {},
+  timeoutMs: number = FETCH_TIMEOUTS.medium,
+  fetchFn: typeof fetch = fetch,
+  label = 'Request'
+): Promise<{ response: Response; text: string }> {
+  const controller = new AbortController();
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+      reject(new FetchTimeoutError(label, timeoutMs));
+    }, timeoutMs);
+  });
+  deadline.catch(() => {});
+  const external = init.signal;
+  const onExternalAbort = () => controller.abort();
+  if (external) {
+    if (external.aborted) controller.abort();
+    else external.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  try {
+    const response = await Promise.race([fetchFn(input, { ...init, signal: controller.signal }), deadline]);
+    const text = await Promise.race([response.text(), deadline]);
+    return { response, text };
+  } catch (err) {
+    if (timedOut) throw new FetchTimeoutError(label, timeoutMs);
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    external?.removeEventListener('abort', onExternalAbort);
+  }
+}
+
+/** Like fetchTextWithTimeout, then JSON.parse the body (throws on invalid JSON). */
+export async function fetchJsonWithTimeout<T = unknown>(
+  input: string,
+  init: RequestInit = {},
+  timeoutMs: number = FETCH_TIMEOUTS.medium,
+  fetchFn: typeof fetch = fetch,
+  label = 'Request'
+): Promise<{ response: Response; data: T }> {
+  const { response, text } = await fetchTextWithTimeout(input, init, timeoutMs, fetchFn, label);
+  return { response, data: JSON.parse(text) as T };
+}
