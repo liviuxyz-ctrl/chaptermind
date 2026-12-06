@@ -1,99 +1,90 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 420" width="1200" height="420">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 440" width="1200" height="440" role="img" aria-labelledby="pipeTitle pipeDesc">
+  <title id="pipeTitle">ChapterMind playback and analysis pipelines</title>
+  <desc id="pipeDesc">Row 1, on every playback tick: SponsorBlock segments are skipped, muted or shown per category; chapters about skip topics are skipped (semantic aliases, with per-chapter un-skip); a Plan ranks chapters Focus, Normal or Skip? and only suggests skips; pinned spans are never skipped, and every skip shows Watch Anyway and can be undone with Alt+Z. Row 2, on Analyze or a queued video: the transcript is read from caption tracks (or a muted background tab for queued videos), sponsor cues are removed and long transcripts sampled evenly, an AI engine or a web tab returns chapters, summary, tags and entities, and the result is saved to the Library, the search-index outbox and optionally GitHub.</desc>
   <defs>
     <linearGradient id="pipeBg" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#0b0f17" />
       <stop offset="100%" stop-color="#111827" />
     </linearGradient>
-    <marker id="arrG" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#10b981" />
-    </marker>
-    <marker id="arrO" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#f97316" />
-    </marker>
-    <marker id="arrC" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />
-    </marker>
+    <marker id="pGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#10b981" /></marker>
+    <marker id="pOrange" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#f97316" /></marker>
+    <marker id="pCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" /></marker>
+    <style>
+      text { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 12px; fill: #cbd5e1; text-anchor: middle; }
+      .row { font-size: 17px; font-weight: 800; fill: #f8fafc; text-anchor: start; }
+      .rsub { font-size: 12.5px; fill: #94a3b8; text-anchor: start; }
+      .tt { font-size: 13px; font-weight: 700; }
+      .note { font-size: 11px; }
+    </style>
   </defs>
 
-  <rect width="1200" height="420" rx="16" fill="url(#pipeBg)" stroke="#243044" stroke-width="1.5" />
+  <rect width="1200" height="440" rx="16" fill="url(#pipeBg)" stroke="#243044" stroke-width="1.5" />
 
-  <!-- LANE 1: SMART PLAYBACK AUTO-SKIP -->
-  <text x="36" y="42" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="18" font-weight="800" fill="#f8fafc">
-    1. Ad-Safe Playback Auto-Skip Engine
-  </text>
+  <!-- ============ ROW 1: PLAYBACK ============ -->
+  <text x="36" y="40" class="row">1. Playback: what gets skipped</text>
+  <text x="330" y="40" class="rsub">runs in the YouTube tab on every playback tick</text>
 
-  <g transform="translate(36, 62)" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
-    <!-- Node 1 -->
-    <rect x="0" y="0" width="190" height="110" rx="12" fill="#161f30" stroke="#334155" />
-    <text x="95" y="34" text-anchor="middle" font-size="13" font-weight="700" fill="#e2e8f0">Playback Tick</text>
-    <text x="95" y="56" text-anchor="middle" font-size="11.5" fill="#94a3b8">Checks video time</text>
-    <text x="95" y="76" text-anchor="middle" font-size="11.5" fill="#94a3b8">Skips if ad-showing</text>
+  <rect x="36" y="60" width="250" height="124" rx="12" fill="#161f30" stroke="#334155" />
+  <text x="161" y="88" class="tt" fill="#e2e8f0">Playback tick</text>
+  <text x="161" y="112">Position, rate and ad state</text>
+  <text x="161" y="132">Live to the side panel</text>
+  <text x="161" y="160" class="note" fill="#94a3b8">no action while an ad is playing</text>
 
-    <line x1="190" y1="55" x2="226" y2="55" stroke="#10b981" stroke-width="2" marker-end="url(#arrG)" />
+  <rect x="322" y="60" width="250" height="124" rx="12" fill="#0b2a1f" stroke="#10b981" stroke-opacity="0.6" />
+  <text x="447" y="88" class="tt" fill="#6ee7b7">SponsorBlock rules</text>
+  <text x="447" y="112">Sponsor · Self-promo · Intro · ...</text>
+  <text x="447" y="132">Skip, mute or show, per category</text>
+  <text x="447" y="160" class="note" fill="#6ee7b7">AI finds sponsors when SponsorBlock has none</text>
 
-    <!-- Node 2 -->
-    <rect x="232" y="0" width="250" height="110" rx="12" fill="#07281a" stroke="#10b981" stroke-opacity="0.7" />
-    <text x="357" y="32" text-anchor="middle" font-size="13" font-weight="700" fill="#4ade80">SponsorBlock + AI Ads</text>
-    <text x="357" y="54" text-anchor="middle" font-size="11.5" fill="#cbd5e1">Sponsor · SelfPromo · Intro · Filler</text>
-    <text x="357" y="74" text-anchor="middle" font-size="11.5" fill="#86efac">Skip / Mute + 1-click Undo Toast</text>
-    <text x="357" y="94" text-anchor="middle" font-size="10.5" fill="#6ee7b7">Uses movie_player.seekTo()</text>
+  <rect x="608" y="60" width="250" height="124" rx="12" fill="#2a160b" stroke="#f97316" stroke-opacity="0.6" />
+  <text x="733" y="88" class="tt" fill="#fdba74">Skip topics and Plan</text>
+  <text x="733" y="112">"image models" also matches Flux, DALL-E</text>
+  <text x="733" y="132">Plan: Focus · Normal · Skip? (suggests)</text>
+  <text x="733" y="160" class="note" fill="#fdba74">⊘ skip a topic · ↩ un-skip one chapter</text>
 
-    <line x1="482" y1="55" x2="518" y2="55" stroke="#f97316" stroke-width="2" marker-end="url(#arrO)" />
+  <rect x="894" y="60" width="270" height="124" rx="12" fill="#0b2233" stroke="#38bdf8" stroke-opacity="0.6" />
+  <text x="1029" y="88" class="tt" fill="#7dd3fc">You stay in control</text>
+  <text x="1029" y="112">Watch Anyway on every skip notice</text>
+  <text x="1029" y="132">Undo the last skip with Alt+Z</text>
+  <text x="1029" y="160" class="note" fill="#7dd3fc">pinned chapters are never skipped</text>
 
-    <!-- Node 3 -->
-    <rect x="524" y="0" width="290" height="110" rx="12" fill="#2a1208" stroke="#f97316" stroke-opacity="0.75" />
-    <text x="669" y="32" text-anchor="middle" font-size="13" font-weight="700" fill="#fdba74">"Don't Care" Interest Filter</text>
-    <text x="669" y="54" text-anchor="middle" font-size="11.5" fill="#cbd5e1">Image / Video Gen · Small Models · Crypto</text>
-    <text x="669" y="74" text-anchor="middle" font-size="11.5" fill="#fed7aa">Semantic Aliases + 1-click 👎 Topics</text>
-    <text x="669" y="94" text-anchor="middle" font-size="10.5" fill="#fdba74">Jumps to next ★ / Normal chapter + Watch Anyway</text>
+  <line x1="288" y1="122" x2="318" y2="122" stroke="#10b981" stroke-width="2" marker-end="url(#pGreen)" />
+  <line x1="574" y1="122" x2="604" y2="122" stroke="#f97316" stroke-width="2" marker-end="url(#pOrange)" />
+  <line x1="860" y1="122" x2="890" y2="122" stroke="#38bdf8" stroke-width="2" marker-end="url(#pCyan)" />
 
-    <line x1="814" y1="55" x2="850" y2="55" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrC)" />
+  <line x1="36" y1="214" x2="1164" y2="214" stroke="#334155" stroke-dasharray="4 6" />
 
-    <!-- Node 4 -->
-    <rect x="856" y="0" width="272" height="110" rx="12" fill="#0d2235" stroke="#38bdf8" stroke-opacity="0.7" />
-    <text x="992" y="34" text-anchor="middle" font-size="13" font-weight="700" fill="#7dd3fc">Watch What Matters</text>
-    <text x="992" y="56" text-anchor="middle" font-size="11.5" fill="#cbd5e1">Highlights active chapter pill</text>
-    <text x="992" y="76" text-anchor="middle" font-size="11.5" fill="#cbd5e1">[ / ] shortcuts &amp; visual timeline</text>
-    <text x="992" y="96" text-anchor="middle" font-size="11" fill="#38bdf8">Only high-signal AI content</text>
-  </g>
+  <!-- ============ ROW 2: ANALYSIS ============ -->
+  <text x="36" y="250" class="row">2. Analyze: transcript to Library</text>
+  <text x="330" y="250" class="rsub">from the Analyze button, the + CM button, the right-click menu or the Queue</text>
 
-  <!-- Divider -->
-  <line x1="36" y1="205" x2="1164" y2="205" stroke="#1e293b" stroke-width="1.5" stroke-dasharray="6 6" />
+  <rect x="36" y="270" width="250" height="124" rx="12" fill="#161f30" stroke="#334155" />
+  <text x="161" y="298" class="tt" fill="#7dd3fc">1 · Transcript</text>
+  <text x="161" y="322">Caption tracks (no audio download)</text>
+  <text x="161" y="342">Transcript panel as fallback</text>
+  <text x="161" y="370" class="note" fill="#94a3b8">queued: in background, muted tab if needed</text>
 
-  <!-- LANE 2: TRANSCRIPT-TO-KNOWLEDGE PIPELINE -->
-  <text x="36" y="242" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="18" font-weight="800" fill="#f8fafc">
-    2. Transcript-Only AI &amp; Knowledge Base Pipeline
-  </text>
+  <rect x="322" y="270" width="250" height="124" rx="12" fill="#0b2a1f" stroke="#10b981" stroke-opacity="0.6" />
+  <text x="447" y="298" class="tt" fill="#6ee7b7">2 · Clean</text>
+  <text x="447" y="322">Sponsor cues removed</text>
+  <text x="447" y="342">Long videos sampled evenly</text>
+  <text x="447" y="370" class="note" fill="#6ee7b7">your skip and priority topics added</text>
 
-  <g transform="translate(36, 262)" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
-    <rect x="0" y="0" width="242" height="122" rx="12" fill="#161f30" stroke="#334155" />
-    <text x="121" y="32" text-anchor="middle" font-size="13" font-weight="700" fill="#7dd3fc">1. Extract Transcript</text>
-    <text x="121" y="54" text-anchor="middle" font-size="11.5" fill="#cbd5e1">No audio download needed</text>
-    <text x="121" y="75" text-anchor="middle" font-size="11.5" fill="#94a3b8">captionTracks (JSON3/XML)</text>
-    <text x="121" y="96" text-anchor="middle" font-size="11.5" fill="#94a3b8">+ Transcript Drawer fallback</text>
+  <rect x="608" y="270" width="250" height="124" rx="12" fill="#1c1733" stroke="#a78bfa" stroke-opacity="0.6" />
+  <text x="733" y="298" class="tt" fill="#c4b5fd">3 · AI engine</text>
+  <text x="733" y="322">API: OpenRouter, Claude, Gemini, ...</text>
+  <text x="733" y="342">or a ChatGPT / Claude / Gemini tab</text>
+  <text x="733" y="370" class="note" fill="#c4b5fd">chapters, summary, tags, entities (JSON)</text>
 
-    <line x1="242" y1="61" x2="274" y2="61" stroke="#10b981" stroke-width="2" marker-end="url(#arrG)" />
+  <rect x="894" y="270" width="270" height="124" rx="12" fill="#0b2233" stroke="#38bdf8" stroke-opacity="0.6" />
+  <text x="1029" y="298" class="tt" fill="#7dd3fc">4 · Save</text>
+  <text x="1029" y="322">Library in IndexedDB, strip updated</text>
+  <text x="1029" y="342">Search-index outbox, if set up</text>
+  <text x="1029" y="370" class="note" fill="#7dd3fc">optional push to your GitHub repo</text>
 
-    <rect x="280" y="0" width="242" height="122" rx="12" fill="#07281a" stroke="#10b981" stroke-opacity="0.65" />
-    <text x="401" y="32" text-anchor="middle" font-size="13" font-weight="700" fill="#4ade80">2. Clean &amp; Profile</text>
-    <text x="401" y="54" text-anchor="middle" font-size="11.5" fill="#cbd5e1">Strips SponsorBlock ad cues</text>
-    <text x="401" y="75" text-anchor="middle" font-size="11.5" fill="#cbd5e1">Evenly samples long videos</text>
-    <text x="401" y="96" text-anchor="middle" font-size="11.5" fill="#86efac">Injects Care / Ignore interests</text>
+  <line x1="288" y1="332" x2="318" y2="332" stroke="#38bdf8" stroke-width="2" marker-end="url(#pCyan)" />
+  <line x1="574" y1="332" x2="604" y2="332" stroke="#38bdf8" stroke-width="2" marker-end="url(#pCyan)" />
+  <line x1="860" y1="332" x2="890" y2="332" stroke="#38bdf8" stroke-width="2" marker-end="url(#pCyan)" />
 
-    <line x1="522" y1="61" x2="554" y2="61" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrC)" />
-
-    <rect x="560" y="0" width="270" height="122" rx="12" fill="#1a1736" stroke="#818cf8" stroke-opacity="0.7" />
-    <text x="695" y="32" text-anchor="middle" font-size="13" font-weight="700" fill="#c7d2fe">3. Dual AI Analysis</text>
-    <text x="695" y="54" text-anchor="middle" font-size="11.5" fill="#cbd5e1">API: Gemini · OpenAI · Claude · Ollama</text>
-    <text x="695" y="75" text-anchor="middle" font-size="11.5" fill="#fcd34d">Sub ($0): Claude · ChatGPT · Gemini</text>
-    <text x="695" y="96" text-anchor="middle" font-size="11" fill="#a5b4fc">Outputs JSON chapters, entities, sponsors</text>
-
-    <line x1="830" y1="61" x2="862" y2="61" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrC)" />
-
-    <rect x="868" y="0" width="260" height="122" rx="12" fill="#0d2235" stroke="#38bdf8" stroke-opacity="0.7" />
-    <text x="998" y="32" text-anchor="middle" font-size="13" font-weight="700" fill="#7dd3fc">4. Live UI + GitHub KB</text>
-    <text x="998" y="54" text-anchor="middle" font-size="11.5" fill="#cbd5e1">Updates YouTube bar instantly</text>
-    <text x="998" y="75" text-anchor="middle" font-size="11.5" fill="#cbd5e1">Saves to IndexedDB + Search</text>
-    <text x="998" y="96" text-anchor="middle" font-size="11.5" fill="#6ee7b7">Push / Fetch JSON &amp; Obsidian .md</text>
-  </g>
+  <text x="600" y="422" class="note" fill="#94a3b8">With "Save to Library when I analyze" off, results stay in this browser session until you keep them.</text>
 </svg>

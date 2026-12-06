@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1922" width="1000" height="1922" role="img" aria-labelledby="t d">
   <title id="t">ChapterMind RAG pipeline: index path and query path</title>
-  <desc id="d">Index path: a Library save is written to IndexedDB and to a persisted outbox in chrome.storage.local; at send time the entry is chunked (overview, chapters, transcript windows of up to 75 seconds or 1400 characters with 15 seconds overlap) and posted to the Worker's POST /index with a Bearer key. The Worker validates, skips unchanged videos, reuses stored vectors whose embed_key is unchanged, embeds the rest with Workers AI bge-base-en-v1.5 (768 dimensions), quantises to int8 and replaces the video's chunks in D1 in one batch; chunks_fts is kept in step by triggers. Query path: a question is posted to POST /search; the Worker embeds the query with the bge retrieval prefix, loads vectors and runs an FTS5 BM25 query concurrently, ranks dense candidates by cosine with a 0.4 floor (top 32), keeps 32 BM25 candidates, fuses them with weighted reciprocal rank fusion (0.65 dense, 0.35 BM25, k 60), caps 3 chunks per video and topK, and returns passages. The extension fences each passage as untrusted data in the prompt, sends it to the configured AI provider, and turns [Title @ MM:SS] citations in the answer into clickable seek pills. If the search fails or finds nothing, a local keyword search over IndexedDB is used instead.</desc>
+  <desc id="d">Index path: a Library save is written to IndexedDB and to a persisted outbox in chrome.storage.local; at send time the entry is chunked (overview, chapters, transcript windows of up to 75 seconds or 1400 characters with 15 seconds overlap, and one chunk per Snap frame text) and posted to the Worker's POST /index with a Bearer key. The Worker validates, skips unchanged videos, reuses stored vectors whose embed_key is unchanged, embeds the rest with Workers AI bge-base-en-v1.5 (768 dimensions), quantises to int8 and replaces the video's chunks in D1 in one batch; chunks_fts is kept in step by triggers. Query path: a question is posted to POST /search; the Worker embeds the query with the bge retrieval prefix, loads vectors and runs an FTS5 BM25 query concurrently, ranks dense candidates by cosine with a 0.4 floor (top 32), keeps 32 BM25 candidates, fuses them with weighted reciprocal rank fusion (0.65 dense, 0.35 BM25, k 60), caps 3 chunks per video and topK, and returns passages. The extension fences each passage as untrusted data in the prompt, sends it to the configured AI provider, and turns [Title @ MM:SS] citations in the answer into clickable seek pills. If the search fails or finds nothing, a local keyword search over IndexedDB is used instead.</desc>
   <defs>
     <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
       <path d="M0 0 L10 5 L0 10 z" fill="#424a53"/>
@@ -31,7 +31,7 @@
 
   <!-- header -->
   <text x="20" y="42" class="h1">ChapterMind RAG pipeline</text>
-  <text x="980" y="42" text-anchor="end" class="note">as of commit a747c0f</text>
+  <text x="980" y="42" text-anchor="end" class="note">as of v1.0.0-alpha</text>
   <text x="20" y="68" class="sub">What the code does today, from a Library save to an answer with clickable timestamps.</text>
 
   <!-- legend -->
@@ -74,7 +74,7 @@
   <text x="702" y="206">overview ×1, one chunk per chapter,</text>
   <text x="702" y="226">transcript windows ≤ 75 s / 1400 chars,</text>
   <text x="702" y="246">15 s overlap, kept inside chapters</text>
-  <text x="702" y="266">embedText = context header + text</text>
+  <text x="702" y="266">one chunk per Snap frame text (preview)</text>
   <text x="702" y="286">contentHash = SHA-256 of the entry</text>
   <text x="702" y="306" class="note">src/shared/chunker.ts</text>
 
@@ -125,16 +125,18 @@
   <rect x="352" y="596" width="628" height="170" rx="8" class="cf"/>
   <rect x="352" y="596" width="7" height="170" class="band-cf"/>
   <text x="370" y="622" class="bt">D1 (SQLite) · chaptermind-rag-db</text>
-  <text x="370" y="648" class="mono">chunks</text>
-  <text x="560" y="648">text, embed_text, vec_int8 BLOB, dims, embed_key</text>
-  <text x="370" y="672" class="mono">chunks_fts</text>
-  <text x="560" y="672">FTS5 (porter unicode61), contentless, kept by triggers</text>
-  <text x="370" y="696" class="mono">video_meta</text>
-  <text x="560" y="696">content_hash, embedding_model, chunk_count</text>
-  <text x="370" y="720" class="mono">kb_entries</text>
-  <text x="560" y="720">Cloud Sync copy of the Library (/sync/push, /sync/pull)</text>
-  <text x="370" y="744" class="mono">kb_profile</text>
-  <text x="560" y="744">Cloud Sync copy of categories and interests</text>
+  <text x="370" y="646" class="mono">chunks</text>
+  <text x="560" y="646">text, embed_text, vec_int8 BLOB, dims, embed_key</text>
+  <text x="370" y="666" class="mono">chunks_fts</text>
+  <text x="560" y="666">FTS5 (porter unicode61), contentless, kept by triggers</text>
+  <text x="370" y="686" class="mono">video_meta</text>
+  <text x="560" y="686">content_hash, embedding_model, chunk_count</text>
+  <text x="370" y="706" class="mono">kb_entries</text>
+  <text x="560" y="706">Cloud Sync copy of the Library (/sync/push, /sync/pull)</text>
+  <text x="370" y="726" class="mono">kb_profile</text>
+  <text x="560" y="726">Cloud Sync copy of categories and interests</text>
+  <text x="370" y="746" class="mono">ai_usage_daily</text>
+  <text x="560" y="746">Workers AI calls per day, read by GET /limits</text>
 
   <path d="M316 681 H350" class="flow"/>
 
@@ -258,5 +260,5 @@
   <text x="20" y="1822" class="note">"Index Library" calls step 4 without the outbox; the optional kb-repo-sync.yml Action posts /index with its own chunker copy.</text>
   <text x="20" y="1844" class="note">Assumption: a client may send queryVector to skip step 4a; the extension never does.</text>
   <text x="20" y="1866" class="note">Trash and permanent delete queue a delete op: DELETE /video/:id (8 s) removes the video's chunks and video_meta row.</text>
-  <text x="20" y="1896" class="note"><tspan font-weight="700">Roadmap, not built:</tspan> Vectorize for dense search; chunking and hashing inside the Worker.</text>
+  <text x="20" y="1896" class="note"><tspan font-weight="700">Preview branch, not on main:</tspan> Vectorize for dense search. <tspan font-weight="700">Not built:</tspan> chunking and hashing inside the Worker.</text>
 </svg>
