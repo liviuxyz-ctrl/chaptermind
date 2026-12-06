@@ -41,7 +41,8 @@ export function renderTranscriptTab() {
 
   const tv = videoState?.transcriptVerification;
   if (verifiedPill) {
-    if (tv && videoState?.transcript.length) {
+    // A low-confidence pass (not double-checked against the title) shows no pill at all.
+    if (tv && videoState?.transcript.length && !(tv.ok && tv.confidence !== 'verified')) {
       setPill(verifiedPill, tv.ok
         ? { label: S.verified, tone: 'ok', icon: 'check' }
         : { label: S.mismatch, tone: 'danger', icon: 'alert', title: tv.reason });

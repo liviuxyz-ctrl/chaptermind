@@ -394,6 +394,9 @@ async function run() {
       assert.equal(state.meta.videoId, VIDEO_ID);
       assert.equal(state.meta.durationSec, DURATION_SEC);
       assert.equal(state.transcript.length, DURATION_SEC / 5);
+      // Fetched from this video's own caption track: accepted, never a mismatch.
+      assert.equal(state.transcriptVerification?.ok, true, JSON.stringify(state.transcriptVerification));
+      assert.notEqual(state.transcriptVerification?.confidence, 'mismatch');
     });
 
     await runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts });
