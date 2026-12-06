@@ -13,6 +13,7 @@ import {
   processHeadlessQueue,
 } from '../services/queue';
 import { CANCELLED_MESSAGE, cancelJob, clientJobKey, queueJobKey } from '../services/jobs';
+import { jobRunner } from '../services/bulk-jobs';
 import { getPendingHeadlessCaptures } from '../state';
 import type { PartialHandlerRegistry } from '../router';
 
@@ -96,9 +97,18 @@ export const queueHandlers = {
     return { ok: true, jobs };
   },
 
-  /** Cancels a panel job started with a client jobId (ANALYZE_VIDEO_API, DEEP_SKIP_SCAN, PLAN_WATCH_CUT). */
+  /**
+   * Cancels a persisted bulk job (#23; the stored state becomes 'cancelled', so it also holds after
+   * a worker restart), or else a panel job started with a client jobId (ANALYZE_VIDEO_API,
+   * DEEP_SKIP_SCAN, PLAN_WATCH_CUT).
+   */
   CANCEL_JOB: async (msg) => {
     if (typeof msg.jobId !== 'string' || !msg.jobId) return { ok: false, cancelled: false };
+    const persisted = await jobRunner.cancel(msg.jobId);
+    if (persisted.found) {
+      if (persisted.cancelled) addActivityLog('ai', 'warn', 'Cancelled by user');
+      return { ok: true, cancelled: persisted.cancelled };
+    }
     const cancelled = cancelJob(clientJobKey(msg.jobId));
     if (cancelled) addActivityLog('ai', 'warn', 'Cancelled by user');
     return { ok: true, cancelled };

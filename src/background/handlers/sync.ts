@@ -8,7 +8,8 @@ import {
   testGithubConnection,
 } from '../../shared/github-sync';
 import { computeEntryContentHash } from '../../shared/chunker';
-import { pullCloudSync, pushCloudSync } from '../../shared/rag-client';
+import { pullCloudSync } from '../../shared/rag-client';
+import { runJobAndWait } from '../services/bulk-jobs';
 import { addActivityLog } from '../services/logs';
 import { loadSettings, sanitizeSettingsPatch, saveSettings } from '../services/settings-store';
 import { enqueueGithubTask, loadGithubSyncState, saveGithubSyncState } from '../services/github';
@@ -130,26 +131,24 @@ export const syncHandlers = {
     };
   },
 
+  /**
+   * #23: runs as the persisted 'cloud-sync-push' job (3 videos per request, cursor persisted
+   * between requests; the profile and GitHub backup go in one final request) and still answers
+   * with the totals when it has finished.
+   */
   CLOUD_SYNC_PUSH: async () => {
-    const settings = await loadSettings();
-    if (!settings.ragEndpointUrl.trim()) {
-      throw new Error('Configure your Cloudflare Sync + RAG URL in Settings first.');
-    }
-    const entries = await getAllEntries();
-    const profile = {
-      topicsIgnore: settings.topicsIgnore,
-      topicsCare: settings.topicsCare,
-      topicsAllow: settings.topicsAllow,
-      kbCategories: settings.kbCategories,
-      kbCategoryMeta: settings.kbCategoryMeta,
+    const job = await runJobAndWait('cloud-sync-push');
+    const s = job.stats;
+    return {
+      ok: true as const,
+      syncedCount: s.syncedCount ?? 0,
+      skippedCount: s.skippedCount ?? 0,
+      indexedCount: s.indexedCount ?? 0,
+      githubBackupQueued: Boolean(s.githubBackupQueued),
+      serverTime: job.finishedAt ?? Date.now(),
+      failed: job.failedCount,
+      jobId: job.id,
     };
-    const res = await pushCloudSync(settings.ragEndpointUrl, ragAuthFrom(settings), entries, profile);
-    addActivityLog(
-      'github',
-      'success',
-      `CF Cloud Push: ${res.syncedCount} synced, ${res.skippedCount} unchanged, ${res.indexedCount} RAG-indexed${res.githubBackupQueued ? ' (+ GitHub backup)' : ''}`
-    );
-    return res;
   },
 
   CLOUD_SYNC_PULL: async () => {

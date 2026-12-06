@@ -983,3 +983,136 @@ describe('worker-lifetime caches are capped', () => {
     expect([...m.keys()]).toEqual(['a', 'c']);
   });
 });
+
+describe('persisted bulk jobs through the router (#23)', () => {
+  const storedJobs = () => (h.local.chaptermind_jobs_v1 as { jobs?: Array<Record<string, unknown>> } | undefined)?.jobs ?? [];
+
+  it('RAG_INDEX_ALL still answers with its totals, now from a stored job', async () => {
+    h.db.set('a1', makeEntry({ videoId: 'a1' }));
+    h.db.set('a2', makeEntry({ videoId: 'a2' }));
+    h.db.set('t1', makeEntry({ videoId: 't1', trashedAt: 5 }));
+    h.indexEntryToRag.mockImplementation(async (...args: unknown[]) =>
+      (args[2] as KnowledgeEntry).videoId === 'a2' ? { skipped: true, chunkCount: 0 } : { skipped: false, chunkCount: 3 }
+    );
+    const res = await send({ type: 'RAG_INDEX_ALL' });
+    expect(res).toMatchObject({ ok: true, indexed: 1, skipped: 1, totalChunks: 3, totalVideos: 2, failed: 0 });
+    expect(indexedIds().sort()).toEqual(['a1', 'a2']);
+    const jobs = (await send({ type: 'JOBS_GET' })).jobs as Array<Record<string, unknown>>;
+    expect(jobs[0]).toMatchObject({ id: res.jobId, kind: 'rag-index-all', state: 'done', total: 2, cursor: 2 });
+    expect(jobs[0]).not.toHaveProperty('items');
+  });
+
+  it('RAG_INDEX_ALL records a failing video and finishes the rest', async () => {
+    h.db.set('a1', makeEntry({ videoId: 'a1' }));
+    h.db.set('a2', makeEntry({ videoId: 'a2' }));
+    h.indexEntryToRag.mockImplementation(async (...args: unknown[]) => {
+      if ((args[2] as KnowledgeEntry).videoId === 'a1') throw new Error('RAG HTTP 500');
+      return { skipped: false, chunkCount: 2 };
+    });
+    expect(await send({ type: 'RAG_INDEX_ALL' })).toMatchObject({ ok: true, indexed: 1, failed: 1, totalVideos: 2 });
+  });
+
+  it('JOB_START returns at once; a second start of the kind is refused; CANCEL_JOB cancels the stored job', async () => {
+    h.db.set('a1', makeEntry({ videoId: 'a1' }));
+    h.db.set('a2', makeEntry({ videoId: 'a2' }));
+    const gate = deferred<{ skipped: boolean; chunkCount: number }>();
+    h.indexEntryToRag.mockImplementation(() => gate.promise);
+    const started = await send({ type: 'JOB_START', kind: 'rag-index-all' });
+    expect(started).toMatchObject({ ok: true, job: { kind: 'rag-index-all', total: 2 } });
+    const jobId = started.jobId as string;
+    expect(await send({ type: 'JOB_START', kind: 'rag-index-all' })).toMatchObject({
+      ok: false,
+      error: 'Search indexing is already running.',
+      job: { id: jobId },
+    });
+    expect(await send({ type: 'RAG_INDEX_ALL' })).toEqual({ ok: false, error: 'Search indexing is already running.' });
+    await vi.waitFor(() => expect(h.indexEntryToRag).toHaveBeenCalledTimes(1));
+    expect(await send({ type: 'CANCEL_JOB', jobId })).toEqual({ ok: true, cancelled: true });
+    gate.resolve({ skipped: false, chunkCount: 1 });
+    await vi.waitFor(() => expect(storedJobs()[0]).toMatchObject({ id: jobId, state: 'cancelled', cursor: 0 }));
+    expect(h.indexEntryToRag).toHaveBeenCalledTimes(1);
+    expect(await send({ type: 'CANCEL_JOB', jobId })).toEqual({ ok: true, cancelled: false });
+  });
+
+  it('JOB_START refuses an unknown kind and a refused plan', async () => {
+    expect(await send({ type: 'JOB_START', kind: 'format-disk' })).toEqual({ ok: false, error: 'Unknown job kind.' });
+    h.local.chaptermind_settings = { ragEndpointUrl: '' };
+    expect(await send({ type: 'JOB_START', kind: 'rag-index-all' })).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('Configure'),
+    });
+    expect(storedJobs()).toEqual([]);
+  });
+
+  it('the job stops when the search server in Settings changes mid-run (origin binding)', async () => {
+    h.db.set('a1', makeEntry({ videoId: 'a1' }));
+    h.db.set('a2', makeEntry({ videoId: 'a2' }));
+    h.indexEntryToRag.mockImplementation(async () => {
+      enableRag({ ragEndpointUrl: 'https://other.example.com' });
+      return { skipped: false, chunkCount: 1 };
+    });
+    const res = await send({ type: 'RAG_INDEX_ALL' });
+    expect(res.ok).toBe(false);
+    expect(String(res.error)).toContain('server in Settings changed');
+    const urls = h.indexEntryToRag.mock.calls.map((c: unknown[]) => c[0]);
+    expect(urls).toEqual(['https://rag.example.workers.dev']);
+  });
+
+  it('KB_AUTO_TAG_ALL runs through the runner and keeps its reply shape', async () => {
+    useTestAi();
+    h.db.set('a1', makeEntry({ videoId: 'a1', tags: ['old'] }));
+    h.aiReply.mockImplementation(async () => ({
+      text: '{"tags":{"a1":["coding-agents","llms"]}}',
+      model: 'm',
+      rateLimit: null,
+    }));
+    const res = await send({ type: 'KB_AUTO_TAG_ALL' });
+    expect(res).toMatchObject({ ok: true, updated: 1, total: 1, failed: 0 });
+    expect((h.db.get('a1') as KnowledgeEntry).tags).toEqual(['coding-agents', 'llms']);
+  });
+
+  it('KB_AUTO_CATEGORIZE_ALL keeps its reply shape and skips categorized videos', async () => {
+    useTestAi({ kbCategories: ['AI/Agents'] });
+    h.db.set('a1', makeEntry({ videoId: 'a1' }));
+    h.db.set('a2', makeEntry({ videoId: 'a2', category: 'Done' }));
+    h.aiReply.mockImplementation(async () => ({ text: '{"assignments":{"a1":"ai/agents"}}', model: 'm', rateLimit: null }));
+    const res = await send({ type: 'KB_AUTO_CATEGORIZE_ALL', onlyUncategorized: true });
+    expect(res).toMatchObject({ ok: true, categorized: 1, totalCandidates: 1 });
+    expect((h.db.get('a1') as KnowledgeEntry).category).toBe('AI / Agents');
+    expect((h.db.get('a2') as KnowledgeEntry).category).toBe('Done');
+  });
+
+  it('CLOUD_SYNC_PUSH pushes 3 videos per request and sends profile + backup only in a final request', async () => {
+    for (const id of ['c1', 'c2', 'c3', 'c4']) h.db.set(id, makeEntry({ videoId: id }));
+    const bodies: Array<Record<string, unknown>> = [];
+    h.fetch.mockImplementation(async (...args: unknown[]) => {
+      const body = JSON.parse(String((args[1] as RequestInit).body)) as Record<string, unknown>;
+      bodies.push(body);
+      const n = (body.entries as unknown[]).length;
+      return new Response(
+        JSON.stringify({ ok: true, syncedCount: n, skippedCount: 0, indexedCount: n, githubBackupQueued: Boolean(body.backupToGithub), serverTime: 1 }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+    try {
+      const res = await send({ type: 'CLOUD_SYNC_PUSH' });
+      expect(res).toMatchObject({ ok: true, syncedCount: 4, skippedCount: 0, indexedCount: 4, githubBackupQueued: true });
+      expect(bodies.map((b) => [(b.entries as unknown[]).length, Boolean(b.profile), b.backupToGithub])).toEqual([
+        [3, false, false],
+        [1, false, false],
+        [0, true, true],
+      ]);
+    } finally {
+      h.fetch.mockImplementation(async () => new Response('not found', { status: 404 }));
+    }
+  });
+
+  it('JOB_START and JOBS_GET are refused from content scripts; JOB_UPDATED is broadcast-only', async () => {
+    for (const sender of [youtubeTab, chatgptTab]) {
+      expect((await send({ type: 'JOB_START', kind: 'rag-index-all' }, sender)).ok).toBe(false);
+      expect((await send({ type: 'JOBS_GET' }, sender)).ok).toBe(false);
+    }
+    expect(await send({ type: 'JOB_UPDATED', job: {} })).toEqual({ __noReply: true });
+    expect(storedJobs()).toEqual([]);
+  });
+});

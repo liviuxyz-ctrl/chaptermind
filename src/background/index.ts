@@ -9,6 +9,8 @@ import { evaluateSenderPolicy } from '../shared/sender-policy';
 import { RAG_OUTBOX_ALARM, kbSync, scheduleRagOutboxDrain } from './services/kb-sync';
 import { recoverStaleQueueJobs, enqueueHeadlessJob, processHeadlessQueue } from './services/queue';
 import { CONTEXT_MENU_QUEUE_ID, ensureContextMenus } from './services/context-menus';
+import { JOBS_ALARM } from './services/job-runner';
+import { jobRunner } from './services/bulk-jobs';
 import { getPendingHeadlessCaptures } from './state';
 import { dispatch } from './router';
 
@@ -58,8 +60,11 @@ chrome.runtime.onStartup?.addListener(() => {
 // on every service-worker start (covers suspension mid-queue and the no-alarms fallback).
 (chrome as { alarms?: typeof chrome.alarms }).alarms?.onAlarm?.addListener((alarm) => {
   if (alarm.name === RAG_OUTBOX_ALARM) void kbSync.drainDue();
+  // #23: pick up bulk jobs whose worker was killed (also done on every worker start below).
+  if (alarm.name === JOBS_ALARM) void jobRunner.resume();
 });
 void kbSync.drainDue().finally(() => scheduleRagOutboxDrain());
+void jobRunner.resume();
 
 ensureContextMenus();
 void recoverStaleQueueJobs().then((jobs) => {

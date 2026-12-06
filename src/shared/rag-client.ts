@@ -299,30 +299,15 @@ export async function pushCloudSync(
 
   for (let i = 0; i < Math.max(1, entries.length); i += batchSize) {
     const slice = entries.slice(i, i + batchSize);
-    const items = await Promise.all(
-      slice.map(async (entry) => ({
-        videoId: entry.videoId,
-        contentHash: await computeEntryContentHash(entry),
-        entry,
-        chunks: entry.trashedAt ? [] : buildEntryChunks(entry),
-      }))
-    );
+    const items = await cloudSyncItems(slice);
     const isLast = i + batchSize >= entries.length;
-    const res = await ragFetch(
-      `${base}/sync/push`,
-      {
-        method: 'POST',
-        headers: buildRagHeaders(auth),
-        body: JSON.stringify({
-          entries: items,
-          ...(isLast ? { profile } : {}),
-          backupToGithub: isLast,
-        }),
-      },
-      60_000,
+    const part = await postCloudSyncBatch(
+      base,
+      auth,
+      items,
+      { profile: isLast ? profile : undefined, backupToGithub: isLast },
       fetchFn
     );
-    const part = parseJsonOrAccessError<CloudSyncPushResponse>(res, '/sync/push', authApiKey(auth));
     syncedCount += part.syncedCount ?? 0;
     skippedCount += part.skippedCount ?? 0;
     indexedCount += part.indexedCount ?? 0;
@@ -338,6 +323,64 @@ export async function pushCloudSync(
     githubBackupQueued,
     serverTime,
   };
+}
+
+type CloudSyncPushItem = {
+  videoId: string;
+  contentHash: string;
+  entry: KnowledgeEntry;
+  chunks: ReturnType<typeof buildEntryChunks>;
+};
+
+async function cloudSyncItems(entries: KnowledgeEntry[]): Promise<CloudSyncPushItem[]> {
+  return Promise.all(
+    entries.map(async (entry) => ({
+      videoId: entry.videoId,
+      contentHash: await computeEntryContentHash(entry),
+      entry,
+      chunks: entry.trashedAt ? [] : buildEntryChunks(entry),
+    }))
+  );
+}
+
+async function postCloudSyncBatch(
+  base: string,
+  auth: string | RagAuthConfig,
+  items: CloudSyncPushItem[],
+  opts: { profile?: Record<string, unknown>; backupToGithub?: boolean },
+  fetchFn: typeof fetch
+): Promise<CloudSyncPushResponse> {
+  const res = await ragFetch(
+    `${base}/sync/push`,
+    {
+      method: 'POST',
+      headers: buildRagHeaders(auth),
+      body: JSON.stringify({
+        entries: items,
+        ...(opts.profile ? { profile: opts.profile } : {}),
+        backupToGithub: Boolean(opts.backupToGithub),
+      }),
+    },
+    60_000,
+    fetchFn
+  );
+  return parseJsonOrAccessError<CloudSyncPushResponse>(res, '/sync/push', authApiKey(auth));
+}
+
+/**
+ * One /sync/push request (roadmap #23: the job runner pushes the Library a few videos at a time
+ * and persists its cursor between requests). Send `profile` and `backupToGithub` only with the
+ * final request, as pushCloudSync does.
+ */
+export async function pushCloudSyncBatch(
+  endpointUrl: string,
+  auth: string | RagAuthConfig,
+  entries: KnowledgeEntry[],
+  opts: { profile?: Record<string, unknown>; backupToGithub?: boolean } = {},
+  fetchFn: typeof fetch = fetch
+): Promise<CloudSyncPushResponse> {
+  const base = validateBaseUrl(endpointUrl);
+  return postCloudSyncBatch(base, auth, await cloudSyncItems(entries), opts, fetchFn);
 }
 
 export async function pullCloudSync(

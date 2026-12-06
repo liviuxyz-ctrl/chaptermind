@@ -3,16 +3,12 @@
 import type { KnowledgeEntry } from '../../shared/types';
 import { buildKbQuestionPrompt } from '../../shared/prompts';
 import { getActiveEntries, getAllEntries, searchKnowledgeBase } from '../../shared/kb-storage';
-import {
-  buildRagQuestionPrompt,
-  indexEntryToRag,
-  searchRag,
-  testRagConnection,
-} from '../../shared/rag-client';
+import { buildRagQuestionPrompt, searchRag, testRagConnection } from '../../shared/rag-client';
 import { addActivityLog } from '../services/logs';
 import { loadSettings } from '../services/settings-store';
 import { runAi } from '../services/ai';
 import { ragAuthFrom, kbSync } from '../services/kb-sync';
+import { runJobAndWait } from '../services/bulk-jobs';
 import type { PartialHandlerRegistry } from '../router';
 
 export const ragHandlers = {
@@ -37,27 +33,21 @@ export const ragHandlers = {
     return { ok: true, health };
   },
 
+  /**
+   * #23: runs as the persisted 'rag-index-all' job (resumes after a worker restart, CANCEL_JOB
+   * with the jobId cancels it) and still answers when it has finished, as before.
+   */
   RAG_INDEX_ALL: async () => {
-    const settings = await loadSettings();
-    if (!settings.ragEndpointUrl.trim()) {
-      throw new Error('Configure a RAG Endpoint URL in Settings → Semantic RAG first.');
-    }
-    const active = getActiveEntries(await getAllEntries());
-    let indexed = 0;
-    let skipped = 0;
-    let totalChunks = 0;
-    for (const entry of active) {
-      const res = await indexEntryToRag(settings.ragEndpointUrl, ragAuthFrom(settings), entry);
-      if (res.skipped) skipped += 1;
-      else indexed += 1;
-      totalChunks += res.chunkCount;
-    }
-    addActivityLog(
-      'ai',
-      'success',
-      `RAG indexed ${indexed} video(s) (${skipped} unchanged, ${totalChunks} chunks)`
-    );
-    return { ok: true, indexed, skipped, totalChunks, totalVideos: active.length };
+    const job = await runJobAndWait('rag-index-all');
+    return {
+      ok: true,
+      indexed: job.stats.indexed ?? 0,
+      skipped: job.stats.skipped ?? 0,
+      totalChunks: job.stats.totalChunks ?? 0,
+      totalVideos: job.total,
+      failed: job.failedCount,
+      jobId: job.id,
+    };
   },
 
   ASK_KB_API: async (msg) => {

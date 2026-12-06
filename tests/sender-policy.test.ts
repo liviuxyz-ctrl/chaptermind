@@ -86,6 +86,19 @@ describe('isMessageAllowed (S-9)', () => {
     }
   });
 
+  it('persisted job messages (#23) are for extension pages only; JOB_UPDATED is a broadcast', () => {
+    for (const type of ['JOB_START', 'JOBS_GET', 'CANCEL_JOB'] as const) {
+      expect(isMessageAllowed({ kind: 'youtube' }, type)).toBe(false);
+      expect(isMessageAllowed({ kind: 'ai-bridge', provider: 'claude' }, type)).toBe(false);
+      expect(isMessageAllowed({ kind: 'unknown' }, type)).toBe(false);
+      expect(isMessageAllowed({ kind: 'extension' }, type)).toBe(true);
+    }
+    expect(evaluateSenderPolicy({ type: 'JOB_START', kind: 'rag-index-all' }, youtube, RUNTIME_ID, EXT_ORIGIN).action).toBe(
+      'reject'
+    );
+    expect(evaluateSenderPolicy({ type: 'JOB_UPDATED', job: {} }, panel, RUNTIME_ID, EXT_ORIGIN).action).toBe('ignore');
+  });
+
   it('allow-lists are disjoint and unknown senders get nothing', () => {
     for (const t of AI_BRIDGE_ALLOWED) expect(YOUTUBE_ALLOWED.has(t)).toBe(false);
     expect(isMessageAllowed({ kind: 'unknown' }, 'SETTINGS_GET')).toBe(false);

@@ -19,6 +19,7 @@ import { syncHandlers } from './handlers/sync';
 import { youtubeHandlers } from './handlers/youtube';
 import { watchlistHandlers } from './handlers/watchlist';
 import { featuresLibraryHandlers } from './handlers/features-library';
+import { jobHandlers } from './handlers/jobs';
 
 export type MessageType = RuntimeMessage['type'];
 export type MessageOf<K extends MessageType> = Extract<RuntimeMessage, { type: K }>;
@@ -62,6 +63,7 @@ const notForWorkerHandlers = {
   LOGS_UPDATED: notForWorker,
   OPENROUTER_USAGE_UPDATED: notForWorker,
   PROTECTED_SPANS_UPDATED: notForWorker,
+  JOB_UPDATED: notForWorker,
 } satisfies PartialHandlerRegistry;
 
 /** Compile-time check that no message type is claimed by two handler modules. */
@@ -90,6 +92,7 @@ const noDuplicateHandlers: NoDuplicateKeys<
     typeof featuresAnalysisHandlers,
     typeof watchlistHandlers,
     typeof featuresLibraryHandlers,
+    typeof jobHandlers,
     typeof notForWorkerHandlers,
   ]
 > = true;
@@ -110,6 +113,7 @@ export const handlers = {
   ...featuresAnalysisHandlers,
   ...watchlistHandlers,
   ...featuresLibraryHandlers,
+  ...jobHandlers,
   ...notForWorkerHandlers,
 } satisfies HandlerRegistry;
 

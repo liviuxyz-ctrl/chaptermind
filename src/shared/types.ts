@@ -438,8 +438,20 @@ export type RuntimeMessage =
       /** Optional client-chosen id; CANCEL_JOB { jobId } cancels the run. */
       jobId?: string;
     }
-  /** Cancels a running ANALYZE_VIDEO_API / DEEP_SKIP_SCAN / PLAN_WATCH_CUT started with this jobId. */
+  /**
+   * Cancels a running ANALYZE_VIDEO_API / DEEP_SKIP_SCAN / PLAN_WATCH_CUT started with this jobId,
+   * or a persisted bulk job (JOB_START / JOBS_GET ids), also after a worker restart.
+   */
   | { type: 'CANCEL_JOB'; jobId: string }
+  // #23 persisted bulk jobs (extension pages only). Progress arrives as JOB_UPDATED broadcasts.
+  | {
+      type: 'JOB_START';
+      kind: import('./job-store').JobKind;
+      /** kb-auto-categorize-all: `onlyUncategorized` (default true). Other kinds take none. */
+      params?: { onlyUncategorized?: boolean };
+    }
+  | { type: 'JOBS_GET' }
+  | { type: 'JOB_UPDATED'; job: import('./job-store').JobView }
   | { type: 'PROTECTED_SPANS_GET'; videoId: string }
   | {
       type: 'PROTECTED_SPAN_SET';
