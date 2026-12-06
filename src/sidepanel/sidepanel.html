@@ -1,10 +1,13 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>ChapterMind</title>
     <link rel="stylesheet" href="sidepanel.css" />
+    <link rel="stylesheet" href="features.css" />
+    <link rel="stylesheet" href="features-watchlist.css" />
+    <link rel="stylesheet" href="features-library.css" />
   </head>
   <body>
     <div id="app">
@@ -20,455 +23,531 @@
           <span class="brand-name">ChapterMind</span>
         </div>
         <div class="topbar-right">
-          <button id="engine-chip" class="engine-chip" type="button" title="Active AI engine — click to configure">
-            <span class="engine-dot"></span>
+          <button id="engine-chip" class="engine-chip" type="button" title="AI engine. Click to configure.">
+            <span class="engine-dot" aria-hidden="true"></span>
             <span id="engine-chip-label">AI</span>
           </button>
-          <button id="refresh-btn" class="icon-btn" title="Refresh active video" aria-label="Refresh active video">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
-              <polyline points="21 3 21 9 15 9" />
-            </svg>
+          <button id="refresh-btn" class="icon-btn icon-btn-sm" type="button" title="Refresh active video" aria-label="Refresh active video">
+            <span data-icon="refresh"></span>
           </button>
         </div>
       </header>
 
-      <nav class="tabs" role="tablist">
-        <button class="tab active" data-tab="watching">Now</button>
-        <button class="tab" data-tab="transcript">Transcript</button>
-        <button class="tab" data-tab="kb">Library</button>
-        <button class="tab" data-tab="settings">Settings</button>
+      <nav class="tabs" role="tablist" aria-label="ChapterMind sections">
+        <button class="tab active" type="button" role="tab" id="tabbtn-watching" aria-controls="tab-watching" aria-selected="true" tabindex="0" data-tab="watching">Now</button>
+        <button class="tab" type="button" role="tab" id="tabbtn-transcript" aria-controls="tab-transcript" aria-selected="false" tabindex="-1" data-tab="transcript">Transcript</button>
+        <button class="tab" type="button" role="tab" id="tabbtn-kb" aria-controls="tab-kb" aria-selected="false" tabindex="-1" data-tab="kb">Library</button>
+        <button class="tab" type="button" role="tab" id="tabbtn-settings" aria-controls="tab-settings" aria-selected="false" tabindex="-1" data-tab="settings">Settings</button>
       </nav>
 
       <div id="banner" class="banner hidden" role="status" aria-live="polite"></div>
 
-      <!-- TAB 1: NOW WATCHING -->
-      <section id="tab-watching" class="panel active">
+      <div id="perm-banner" class="perm-banner hidden" role="region" aria-label="Permission needed">
+        <span class="perm-banner-icon" data-icon="alert"></span>
+        <span id="perm-banner-text"></span>
+        <span class="perm-banner-actions">
+          <button id="perm-banner-grant-btn" type="button" class="btn btn-primary btn-sm">Grant access</button>
+          <button id="perm-banner-dismiss-btn" type="button" class="icon-btn icon-btn-sm" aria-label="Dismiss permission notice" title="Dismiss">
+            <span data-icon="close"></span>
+          </button>
+        </span>
+      </div>
+
+      <!-- U-8 / K11: one row per running long job (label, elapsed time) -->
+      <div id="job-rows" class="job-rows hidden" aria-label="Running tasks"></div>
+
+      <!-- TAB 1: NOW -->
+      <section id="tab-watching" class="panel active" role="tabpanel" aria-labelledby="tabbtn-watching">
+        <!-- U-1: first-run setup checklist -->
+        <section id="setup-card" class="setup-card hidden" aria-labelledby="setup-card-title">
+          <div class="setup-head">
+            <h2 id="setup-card-title" class="setup-title">Set up ChapterMind</h2>
+            <button id="setup-dismiss-btn" type="button" class="icon-btn icon-btn-sm" aria-label="Hide setup steps" title="Hide setup steps">
+              <span data-icon="close"></span>
+            </button>
+          </div>
+          <p class="setup-sub">Sponsor skipping and transcripts already work. AI chapters and the Library need an AI engine.</p>
+          <ol class="setup-steps">
+            <li id="setup-step-engine" class="setup-step" data-done="false">
+              <span class="setup-num" aria-hidden="true">1</span>
+              <div class="setup-body">
+                <b>Connect an AI engine</b>
+                <span class="setup-state sr-only">(to do)</span>
+                <div class="setup-step-sub">OpenRouter has free models; no card needed.</div>
+                <div class="setup-actions">
+                  <button id="setup-oauth-btn" type="button" class="btn btn-primary btn-md">Connect OpenRouter (free)</button>
+                  <button id="setup-own-key-btn" type="button" class="btn btn-ghost btn-md">Use my own key</button>
+                </div>
+                <div class="setup-done-note"></div>
+              </div>
+            </li>
+            <li id="setup-step-video" class="setup-step" data-done="false">
+              <span class="setup-num" aria-hidden="true">2</span>
+              <div class="setup-body">
+                <b>Open a YouTube video</b>
+                <span class="setup-state sr-only">(to do)</span>
+                <div class="setup-step-sub">The panel follows the active tab and ticks this off when it sees a video.</div>
+              </div>
+            </li>
+            <li class="setup-step setup-step-optional">
+              <span class="setup-num" aria-hidden="true">3</span>
+              <div class="setup-body">
+                <b>Optional: use your Claude, ChatGPT or Gemini subscription instead</b>
+                <div class="setup-step-sub">No key needed. "More" next to Analyze sends a sponsor-free prompt to that site; paste the reply back with the Bridge Pill or "Paste AI reply".</div>
+              </div>
+            </li>
+          </ol>
+          <p id="setup-disclosure" class="setup-disclosure"></p>
+        </section>
+
         <div id="open-tabs-bar" class="open-tabs-bar hidden">
           <div id="open-tabs-list" class="open-tabs-list" aria-label="Open YouTube video tabs"></div>
-          <button id="queue-open-tabs-btn" class="btn btn-xs btn-ghost shrink-0" type="button" title="Queue all unsaved open YouTube tabs headlessly">
-            Queue All
-          </button>
+          <button id="queue-open-tabs-btn" class="btn btn-ghost btn-sm shrink-0" type="button" title="Queue every open YouTube tab that is not in the Library yet">Queue all</button>
         </div>
 
         <div id="no-video-card" class="empty-state hidden">
           <p class="empty-title">Open any YouTube video</p>
-          <p class="empty-sub">
-            SponsorBlock segments, transcripts, and chapters load automatically.
-          </p>
+          <p class="empty-sub">Sponsor segments, the transcript and chapters load automatically.</p>
         </div>
 
         <div id="video-workspace" class="workspace hidden">
-          <!-- Compact Video + Scrubber + 1-Row AI Dock -->
-          <div class="video-dock">
+          <div class="video-head">
             <div class="video-title-row">
-              <div class="video-title" id="video-title">Loading...</div>
-              <div class="video-title-actions">
-                <button
-                  id="pace-popover-toggle"
-                  type="button"
-                  class="speed-pill mono"
-                  aria-expanded="false"
-                  title="Smart Pace, 4 speed modes, Crisp Voice &amp; silent gaps"
-                >⚡ 1.00x</button>
-                <span id="kb-saved-badge" class="badge-dot hidden" title="Saved in Library">KB</span>
-              </div>
+              <h2 class="video-title" id="video-title">Loading…</h2>
+              <button id="pace-popover-toggle" type="button" class="speed-pill" aria-expanded="false" aria-controls="pace-bar" title="Speed, pace modes and Crisp voice">
+                <span data-icon="gauge" data-icon-size="14"></span>
+                <span id="speed-pill-label" class="mono">1.00x</span>
+                <span data-icon="chevron-down" data-icon-size="12"></span>
+              </button>
             </div>
             <div class="video-meta">
-              <span id="video-channel">Channel</span>
-              <span class="meta-sep">·</span>
+              <span id="video-channel" class="meta-channel">Channel</span>
+              <span class="meta-sep" aria-hidden="true">·</span>
               <span id="video-duration" class="mono">0:00</span>
-              <span id="video-transcript-badge" class="meta-pill">...</span>
-              <span id="video-trust-badge" class="meta-pill hidden">✓ Verified</span>
-              <span id="video-sb-badge" class="meta-pill meta-green hidden">SB</span>
+              <span id="video-transcript-badge" class="pill pill-neutral hidden"></span>
+              <span id="video-trust-badge" class="pill pill-ok hidden"></span>
+              <span id="kb-saved-badge" class="pill pill-info hidden">In Library</span>
             </div>
-            <div id="transcript-mismatch-alert" class="trust-mismatch-alert hidden"></div>
+            <div id="transcript-mismatch-alert" class="inline-alert inline-alert-danger hidden" role="alert"></div>
 
-            <div class="scrubber-row">
-              <span id="timeline-current" class="mono time-label">0:00</span>
-              <div id="visual-timeline" class="visual-timeline" title="Click timeline to seek"></div>
-              <span id="timeline-total" class="mono time-label">0:00</span>
-            </div>
-
-            <div class="ai-bar">
-              <button id="analyze-api-btn" class="btn btn-primary btn-sm">Analyze</button>
-              <div class="seg-group" aria-label="Analyze with subscription">
-                <button class="seg-btn" data-bridge-provider="claude" title="Send to Claude web subscription">Claude</button>
-                <button class="seg-btn" data-bridge-provider="chatgpt" title="Send to ChatGPT web subscription">ChatGPT</button>
-                <button class="seg-btn" data-bridge-provider="gemini" title="Send to Gemini web subscription">Gemini</button>
+            <!-- Speed and voice: opened from the speed pill (Esc closes) -->
+            <div id="pace-bar" class="pace-bar hidden" role="group" aria-labelledby="pace-bar-title">
+              <div class="pace-head">
+                <h3 id="pace-bar-title" class="section-title">Speed and voice</h3>
+                <button id="pace-close-btn" type="button" class="icon-btn icon-btn-sm" aria-label="Close speed and voice">
+                  <span data-icon="close"></span>
+                </button>
               </div>
-              <button id="toggle-manual-paste-btn" class="btn btn-ghost btn-sm" title="Paste JSON reply">Paste</button>
-            </div>
-            <div id="analyze-engine-hint" class="engine-hint"></div>
-
-            <!-- Hero Cut & Novelty Prompt Box -->
-            <div id="hero-cut-box" class="hero-cut-box">
-              <textarea
-                id="cut-goal-input"
-                class="hero-cut-input"
-                rows="2"
-                placeholder="What should we prioritize? e.g. “Show the Odoo debugging and live demos. I know the setup.”"
-              ></textarea>
-              <div class="hero-cut-actions">
-                <div class="hero-cut-budget">
-                  <span class="muted-small">In:</span>
-                  <button type="button" class="pace-opt-btn" data-cut-min="8">8m</button>
-                  <button type="button" class="pace-opt-btn active" data-cut-min="12">12m</button>
-                  <button type="button" class="pace-opt-btn" data-cut-min="18">18m</button>
-                  <input id="cut-budget-input" class="cut-min-input mono" type="number" min="2" max="120" value="12" title="Custom time budget in minutes" />
-                </div>
-                <div class="hero-cut-btns">
-                  <button id="plan-cut-btn" type="button" class="btn btn-primary btn-xs">✂ Plan Cut</button>
-                  <button id="whats-new-btn" type="button" class="btn btn-xs" title="Compare this video against your kept Library clips">🆕 New?</button>
-                  <button id="undo-last-skip-btn" type="button" class="btn btn-xs hidden" title="Undo last automatic skip (Alt+Z)">↩ Undo</button>
+              <div class="pace-row">
+                <span id="pace-speed-label" class="field-label">Speed</span>
+                <div class="stepper" role="group" aria-labelledby="pace-speed-label">
+                  <button id="pace-dec-btn" type="button" class="icon-btn icon-btn-sm" title="Slower (-0.10x)" aria-label="Slower, minus 0.10x"><span data-icon="minus"></span></button>
+                  <input id="pace-rate-input" class="input input-num mono" type="number" min="0.5" max="3.0" step="0.05" value="1.00" aria-label="Playback speed (0.5x to 3.0x)" />
+                  <button id="pace-inc-btn" type="button" class="icon-btn icon-btn-sm" title="Faster (+0.10x)" aria-label="Faster, plus 0.10x"><span data-icon="plus"></span></button>
+                  <button id="pace-reset-btn" type="button" class="btn btn-ghost btn-sm" title="Reset to 1.0x" aria-label="Reset speed to 1.0x">1x</button>
                 </div>
               </div>
-              <div id="watch-plan-preview" class="watch-plan-preview hidden"></div>
-              <div id="novelty-report-box" class="novelty-report-box hidden"></div>
-            </div>
-
-            <!-- Collapsible Smart Pace / 4 Adaptive Modes / Crisp Voice Popover -->
-            <div id="pace-bar" class="pace-bar hidden">
-              <div class="pace-top-row">
-                <span id="pace-wpm-badge" class="pace-badge" title="Estimated speaker pace from sponsor-free transcript — click to view silent gaps">Pace: —</span>
-                <div class="pace-controls" aria-label="Custom playback speed">
-                  <button id="pace-dec-btn" type="button" class="tool-btn pace-step-btn" title="Slower (-0.10x)">−</button>
-                  <input
-                    id="pace-rate-input"
-                    class="pace-rate-input mono"
-                    type="number"
-                    min="0.5"
-                    max="3.0"
-                    step="0.05"
-                    value="1.00"
-                    title="Custom playback speed (0.5x – 3.0x)"
-                  />
-                  <span class="pace-x">x</span>
-                  <button id="pace-inc-btn" type="button" class="tool-btn pace-step-btn" title="Faster (+0.10x)">+</button>
-                  <button id="pace-reset-btn" type="button" class="tool-btn pace-step-btn" title="Reset to 1.0x">1x</button>
-                </div>
+              <span id="pace-mode-label" class="field-label">Pace mode</span>
+              <div class="chip-row" role="group" aria-labelledby="pace-mode-label">
+                <button id="pace-auto-btn" type="button" class="chip" title="Whole-video speed from the speaker's words per minute">Auto</button>
+                <button id="pace-dynamic-btn" type="button" class="chip" aria-pressed="false" title="Adapts over a rolling window">Window</button>
+                <button id="pace-chapter-btn" type="button" class="chip" aria-pressed="false" title="Adapts per chapter">Per chapter</button>
+                <button id="pace-silence-btn" type="button" class="chip" aria-pressed="false" title="Speeds through pauses detected in the audio">Silence boost</button>
               </div>
-              <div class="pace-modes-row">
-                <button id="pace-auto-btn" type="button" class="btn btn-xs pace-auto-btn" title="Mode 1: Whole-video fixed WPM speed">
-                  ⚡ Auto
-                </button>
-                <button id="pace-dynamic-btn" type="button" class="btn btn-xs pace-dynamic-btn" aria-pressed="false" title="Mode 2: Windowed Dynamic Pace — adapts smoothly over a rolling window">
-                  🌊 Win
-                </button>
-                <button id="pace-chapter-btn" type="button" class="btn btn-xs pace-chapter-btn" aria-pressed="false" title="Mode 3: Per-Chapter Pace — adapts speed per YouTube/AI chapter">
-                  📑 Ch
-                </button>
-                <button id="pace-silence-btn" type="button" class="btn btn-xs pace-silence-btn" aria-pressed="false" title="Mode 4: Live Audio Silence Boost — detects pauses directly from audio stream & speeds through silence">
-                  🔇 Silence
-                </button>
-                <button id="pace-crisp-btn" type="button" class="btn btn-xs pace-crisp-btn" aria-pressed="false" title="Real-time Web Audio voice clarity (EQ + compressor) for sped-up speech">
-                  🎙 Crisp
+              <div id="pace-window-cfg" class="pace-sub-cfg hidden" role="group" aria-label="Window length">
+                <span class="muted-small">Window</span>
+                <button type="button" class="chip chip-sm" data-pace-win="30">30s</button>
+                <button type="button" class="chip chip-sm" data-pace-win="60">60s</button>
+                <button type="button" class="chip chip-sm" data-pace-win="90">90s</button>
+                <button type="button" class="chip chip-sm" data-pace-win="120">120s</button>
+              </div>
+              <div id="pace-silence-cfg" class="pace-sub-cfg hidden" role="group" aria-label="Silence boost settings">
+                <span class="muted-small">Boost</span>
+                <button type="button" class="chip chip-sm" data-sil-rate="2">2.0x</button>
+                <button type="button" class="chip chip-sm" data-sil-rate="2.5">2.5x</button>
+                <button type="button" class="chip chip-sm" data-sil-rate="3">3.0x</button>
+                <span class="muted-small">Threshold</span>
+                <button type="button" class="chip chip-sm" data-sil-db="-45">-45dB</button>
+                <button type="button" class="chip chip-sm" data-sil-db="-38">-38dB</button>
+                <button type="button" class="chip chip-sm" data-sil-db="-32">-32dB</button>
+              </div>
+              <div class="chip-row">
+                <button id="pace-crisp-btn" type="button" class="chip" aria-pressed="false" title="Real-time EQ and compression for clearer fast speech">
+                  <span data-icon="mic" data-icon-size="13"></span><span class="chip-label">Crisp voice</span>
                 </button>
               </div>
-              <div id="pace-window-cfg" class="pace-sub-cfg hidden">
-                <span class="muted-small">Window:</span>
-                <button type="button" class="pace-opt-btn" data-pace-win="30">30s</button>
-                <button type="button" class="pace-opt-btn" data-pace-win="60">60s</button>
-                <button type="button" class="pace-opt-btn" data-pace-win="90">90s</button>
-                <button type="button" class="pace-opt-btn" data-pace-win="120">120s</button>
-              </div>
-              <div id="pace-silence-cfg" class="pace-sub-cfg hidden">
-                <span class="muted-small">Boost:</span>
-                <button type="button" class="pace-opt-btn" data-sil-rate="2">2.0x</button>
-                <button type="button" class="pace-opt-btn" data-sil-rate="2.5">2.5x</button>
-                <button type="button" class="pace-opt-btn" data-sil-rate="3">3.0x</button>
-                <span class="muted-small">Thresh:</span>
-                <button type="button" class="pace-opt-btn" data-sil-db="-45">-45dB</button>
-                <button type="button" class="pace-opt-btn" data-sil-db="-38">-38dB</button>
-                <button type="button" class="pace-opt-btn" data-sil-db="-32">-32dB</button>
-              </div>
+              <button id="pace-wpm-badge" type="button" class="link-btn pace-badge" aria-expanded="false" aria-controls="pace-gaps-list">Pace: no transcript</button>
               <div id="pace-gaps-list" class="pace-gaps hidden"></div>
             </div>
 
+            <div id="tldr-wrap" class="tldr-wrap hidden">
+              <p id="video-tldr" class="tldr clamped"></p>
+              <button id="tldr-toggle-btn" type="button" class="link-btn" aria-expanded="false" aria-controls="video-tldr">More</button>
+            </div>
+
+            <div class="timeline-block">
+              <div id="visual-timeline" class="visual-timeline" role="slider" tabindex="0" aria-label="Video position" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" title="Click or use the arrow keys to seek"></div>
+              <div class="timeline-meta">
+                <span class="mono time-label"><span id="timeline-current">0:00</span> / <span id="timeline-total">0:00</span></span>
+                <span id="timeline-legend" class="timeline-legend"></span>
+              </div>
+            </div>
+
+            <div id="heatmap-peaks-bar" class="heatmap-bar hidden"></div>
+
+            <div class="action-row">
+              <button id="analyze-api-btn" type="button" class="btn btn-primary btn-md">Analyze</button>
+              <span class="menu-wrap">
+                <button id="now-more-btn" type="button" class="btn btn-ghost btn-md menu-trigger" aria-controls="now-more-menu">
+                  <span class="btn-label">More</span><span data-icon="chevron-down" data-icon-size="14"></span>
+                </button>
+                <div id="now-more-menu" class="menu" role="menu" aria-label="More actions for this video" hidden>
+                  <div class="menu-group" role="presentation">Analyze in a web tab (no key)</div>
+                  <button type="button" role="menuitem" class="menu-item" data-bridge-provider="claude"><span data-icon="chat"></span><span class="menu-label">Send to Claude tab</span></button>
+                  <button type="button" role="menuitem" class="menu-item" data-bridge-provider="chatgpt"><span data-icon="chat"></span><span class="menu-label">Send to ChatGPT tab</span></button>
+                  <button type="button" role="menuitem" class="menu-item" data-bridge-provider="gemini"><span data-icon="chat"></span><span class="menu-label">Send to Gemini tab</span></button>
+                  <button type="button" role="menuitem" class="menu-item" id="toggle-manual-paste-btn"><span data-icon="paste"></span><span class="menu-label">Paste AI reply…</span></button>
+                  <div class="menu-sep" role="separator"></div>
+                  <button type="button" role="menuitem" class="menu-item" id="ask-video-menu-item" aria-controls="ask-video-box"><span data-icon="sparkle"></span><span class="menu-label">Ask this video…</span></button>
+                  <button type="button" role="menuitem" class="menu-item" id="whats-new-btn"><span data-icon="compare"></span><span class="menu-label">New to me? Compare with Library</span></button>
+                  <button type="button" role="menuitem" class="menu-item" id="deep-skip-scan-btn"><span data-icon="scissors"></span><span class="menu-label">Deep Scan for fluff</span></button>
+                  <button type="button" role="menuitem" class="menu-item" id="open-pace-menu-item"><span data-icon="gauge"></span><span class="menu-label">Speed, pace and Crisp voice…</span></button>
+                </div>
+              </span>
+            </div>
+            <p id="analyze-engine-hint" class="engine-hint"></p>
+
+            <!-- F4: "Not saved" bar for an analysis kept for this session only -->
+            <div id="ephemeral-bar-slot"></div>
+
+            <!-- F1: Ask this video (opened from More; Esc closes) -->
+            <div id="ask-video-box" class="ask-video-box hidden"></div>
+
             <div id="manual-paste-box" class="manual-paste hidden">
-              <textarea
-                id="manual-paste-input"
-                rows="3"
-                placeholder="Paste JSON reply from Claude, ChatGPT, or Gemini..."
-              ></textarea>
+              <label for="manual-paste-input" class="field-label">Paste the JSON reply from Claude, ChatGPT or Gemini</label>
+              <textarea id="manual-paste-input" class="input" rows="3"></textarea>
               <div class="row-end">
-                <button id="copy-prompt-only-btn" class="btn btn-ghost btn-xs">Copy Prompt</button>
-                <button id="import-manual-btn" class="btn btn-primary btn-xs">Import</button>
+                <button id="copy-prompt-only-btn" type="button" class="btn btn-ghost btn-sm">Copy prompt</button>
+                <button id="close-manual-paste-btn" type="button" class="btn btn-ghost btn-sm">Cancel</button>
+                <button id="import-manual-btn" type="button" class="btn btn-primary btn-sm">Import</button>
               </div>
             </div>
+
+            <div id="novelty-report-box" class="novelty-report-box hidden"></div>
           </div>
 
-          <!-- Collapsible AI Summary -->
-          <div id="tldr-wrap" class="tldr-wrap hidden">
-            <div id="video-tldr" class="tldr clamped"></div>
-            <button id="tldr-toggle-btn" type="button" class="link-btn">More</button>
-          </div>
+          <!-- Plan: goal, target, Focus / Normal / Skip? -->
+          <section id="hero-cut-box" class="plan-card" aria-labelledby="plan-card-title">
+            <div class="plan-card-head">
+              <h3 id="plan-card-title" class="section-title">Plan</h3>
+              <span class="muted-small">Focus plays at 1.0x · Skip? only suggests</span>
+            </div>
+            <label for="cut-goal-input" class="sr-only">What do you want from this video?</label>
+            <textarea id="cut-goal-input" class="input hero-cut-input" rows="2" placeholder="What do you want from this video?"></textarea>
+            <div class="plan-controls">
+              <span id="cut-target-label" class="muted-small">Target:</span>
+              <span id="cut-preset-group" class="chip-row" role="group" aria-labelledby="cut-target-label"></span>
+              <input id="cut-budget-input" class="input input-num mono" type="number" min="1" max="600" value="12" title="Custom target in minutes" aria-label="Target watch time in minutes" />
+              <button id="plan-cut-btn" type="button" class="btn btn-primary btn-md" title="Rank the video against your goal: Focus (1.0x), Normal (your speed) and Skip? suggestions">Plan</button>
+            </div>
+            <div id="watch-plan-preview" class="watch-plan-preview hidden"></div>
+          </section>
 
-          <!-- YouTube Most Replayed Heatmap Peaks -->
-          <div id="heatmap-peaks-bar" class="heatmap-bar hidden"></div>
+          <section class="chapters-stage" aria-label="Chapters">
+            <div class="chapters-head">
+              <p id="chapters-summary" class="chapters-summary">
+                <span id="chapters-summary-text">0 chapters</span>
+                <button id="skip-topics-edit-btn" type="button" class="link-btn link-strong" aria-expanded="false" aria-controls="skip-topics-editor">edit</button>
+              </p>
+              <div class="chapters-tools">
+                <button id="chapter-search-toggle" type="button" class="icon-btn icon-btn-sm" aria-label="Filter chapters" title="Filter chapters" aria-expanded="false" aria-controls="chapter-search-row">
+                  <span data-icon="search"></span>
+                </button>
+                <span class="menu-wrap">
+                  <button id="chapters-view-btn" type="button" class="icon-btn icon-btn-sm menu-trigger" aria-label="Chapter source and navigation" title="Chapter source and navigation" aria-controls="chapters-view-menu">
+                    <span data-icon="sliders"></span>
+                  </button>
+                  <div id="chapters-view-menu" class="menu" role="menu" aria-label="Chapter source and navigation" hidden>
+                    <div class="menu-group" role="presentation">Chapter source</div>
+                    <button type="button" role="menuitemradio" class="menu-item" data-mode="best" aria-checked="true"><span class="menu-check"></span><span class="menu-label">Best available</span></button>
+                    <button type="button" role="menuitemradio" class="menu-item" data-mode="ai" aria-checked="false"><span class="menu-check"></span><span class="menu-label">AI chapters</span></button>
+                    <button type="button" role="menuitemradio" class="menu-item" data-mode="youtube" aria-checked="false"><span class="menu-check"></span><span class="menu-label">YouTube chapters</span></button>
+                    <button type="button" role="menuitemradio" class="menu-item" data-mode="sponsorblock" aria-checked="false"><span class="menu-check"></span><span class="menu-label">SponsorBlock chapters</span></button>
+                    <div class="menu-sep" role="separator"></div>
+                    <button type="button" role="menuitemcheckbox" class="menu-item" id="hide-skipped-menu-item" aria-checked="false"><span class="menu-check"></span><span class="menu-label">Hide chapters matching skip topics</span></button>
+                    <div class="menu-sep" role="separator"></div>
+                    <button type="button" role="menuitem" class="menu-item" id="prev-ch-btn"><span data-icon="chevron-left"></span><span class="menu-label">Previous chapter</span><span class="menu-hint">[</span></button>
+                    <button type="button" role="menuitem" class="menu-item" id="next-ch-btn"><span data-icon="chevron-right"></span><span class="menu-label">Next chapter</span><span class="menu-hint">]</span></button>
+                  </div>
+                </span>
+              </div>
+            </div>
 
-          <!-- Compact 1-Row Don't Care Auto-Skip Drawer -->
-          <details id="interest-drawer" class="drawer">
-            <summary class="drawer-summary">
-              <span class="drawer-left">
-                <span class="chevron">▸</span>
-                <span>Auto-Skip Filter</span>
-                <span id="interest-count-label" class="muted-tag">5</span>
-              </span>
-              <span class="drawer-controls">
-                <label class="switch-inline" title="Automatically skip Don't Care chapters">
-                  <input type="checkbox" id="quick-autoskip-toggle" checked />
-                  <span>Skip</span>
-                </label>
-                <label class="switch-inline" title="Hide ignored chapters from list">
-                  <input type="checkbox" id="hide-skipped-toggle" />
-                  <span>Hide</span>
-                </label>
-              </span>
-            </summary>
-            <div class="drawer-body">
+            <div id="chapter-search-row" class="chapter-search-row hidden">
+              <label for="chapter-search" class="sr-only">Filter chapters</label>
+              <input id="chapter-search" class="input" type="search" placeholder="Filter chapters…" />
+            </div>
+
+            <div id="skip-topics-editor" class="skip-topics-editor hidden" role="region" aria-labelledby="skip-topics-editor-title">
+              <div class="editor-head">
+                <h3 id="skip-topics-editor-title" class="section-title">Skip topics</h3>
+                <button id="skip-topics-close-btn" type="button" class="icon-btn icon-btn-sm" aria-label="Close skip topics">
+                  <span data-icon="close"></span>
+                </button>
+              </div>
+              <p class="muted-small">Chapters about these topics are marked Skip? in every video.</p>
               <div class="inline-add">
-                <input
-                  id="quick-ignore-input"
-                  class="input input-sm"
-                  type="text"
-                  placeholder="Ignore topic (e.g. image models, small models)..."
-                />
-                <button id="quick-ignore-add-btn" class="btn btn-xs">Ignore</button>
+                <label for="quick-ignore-input" class="sr-only">New skip topic</label>
+                <input id="quick-ignore-input" class="input" type="text" placeholder="Add a topic, e.g. image models" />
+                <button id="quick-ignore-add-btn" type="button" class="btn btn-secondary btn-md">Add</button>
               </div>
-              <div id="quick-ignore-chips" class="chip-group"></div>
-            </div>
-          </details>
-
-          <!-- Main Stage: Visual Chapters -->
-          <div class="chapters-stage">
-            <div class="chapters-toolbar">
-              <div class="seg-group" id="chapter-mode-chips">
-                <button class="seg-btn active" data-mode="best">Best</button>
-                <button class="seg-btn" data-mode="ai">AI</button>
-                <button class="seg-btn" data-mode="youtube">YT</button>
-                <button class="seg-btn" data-mode="sponsorblock">SB</button>
-              </div>
-              <input
-                id="chapter-search"
-                class="input input-sm search-flex"
-                type="search"
-                placeholder="Filter chapters..."
-              />
-              <div class="nav-arrows">
-                <button id="prev-ch-btn" class="btn btn-icon" title="Previous Chapter ([)">◀</button>
-                <button id="next-ch-btn" class="btn btn-icon" title="Next Chapter (])">▶</button>
-              </div>
+              <div id="quick-ignore-chips" class="token-row" role="list" aria-label="Skip topics"></div>
+              <label class="switch-row"><input type="checkbox" id="quick-autoskip-toggle" /><span>Skip matching chapters automatically</span></label>
+              <label class="switch-row"><input type="checkbox" id="hide-skipped-toggle" /><span>Hide matching chapters from this list</span></label>
             </div>
 
             <div id="chapters-list" class="flat-list"></div>
-          </div>
+          </section>
 
-          <!-- Collapsible SponsorBlock & AI Deep Skip Segments -->
-          <details id="sb-drawer" class="drawer">
-            <summary class="drawer-summary">
-              <span class="drawer-left">
-                <span class="chevron">▸</span>
-                <span>Skip &amp; Fluff Segments</span>
-              </span>
-              <span class="drawer-controls">
-                <span id="sb-summary-text" class="muted-small">0 segments</span>
-                <label class="switch-inline" title="Auto-skip AI-detected filler / over-explaining / rambling">
-                  <input type="checkbox" id="quick-autoskip-fluff-toggle" />
-                  <span>Auto-Fluff</span>
-                </label>
-                <button id="deep-skip-scan-btn" type="button" class="btn btn-xs" title="On-demand AI scan for over-explaining, rambling, self-promo &amp; YouTube meta-talk (does not save to Library)">
-                  ✂ Deep Scan
+          <section id="sb-drawer" class="disclosure">
+            <button id="sb-drawer-toggle" type="button" class="disclosure-trigger" aria-expanded="false" aria-controls="sb-drawer-body">
+              <span data-icon="chevron-right" data-icon-size="14"></span>
+              <span class="disclosure-label">Sponsor and fluff segments</span>
+              <span id="sb-summary-text" class="disclosure-count">0</span>
+            </button>
+            <div id="sb-drawer-body" class="disclosure-body hidden">
+              <div class="row-between">
+                <label class="switch-row"><input type="checkbox" id="quick-autoskip-fluff-toggle" /><span>Skip AI-found fluff automatically</span></label>
+                <button id="deep-scan-inline-btn" type="button" class="btn btn-secondary btn-sm" title="AI scan for rambling, self-promo and YouTube meta-talk (not saved to the Library)">
+                  <span data-icon="scissors" data-icon-size="14"></span><span class="btn-label">Deep Scan</span>
                 </button>
-              </span>
-            </summary>
-            <div class="drawer-body">
+              </div>
               <div id="segments-list" class="flat-list"></div>
             </div>
-          </details>
+          </section>
+
+          <footer id="now-footer" class="now-footer">
+            <button id="undo-last-skip-btn" type="button" class="btn btn-secondary btn-sm" aria-keyshortcuts="Alt+Z" disabled title="Undo last skip (Alt+Z)">
+              <span data-icon="undo" data-icon-size="14"></span><span class="btn-label">Undo skip</span><kbd>Alt+Z</kbd>
+            </button>
+            <span id="now-footer-status" class="now-footer-status"></span>
+            <button id="plan-clear-btn" type="button" class="btn btn-ghost btn-sm hidden" title="Stop and discard this plan (your speed is restored)">Clear plan</button>
+          </footer>
         </div>
       </section>
 
       <!-- TAB 2: TRANSCRIPT -->
-      <section id="tab-transcript" class="panel">
+      <section id="tab-transcript" class="panel" role="tabpanel" aria-labelledby="tabbtn-transcript">
         <div class="toolbar-sticky">
-          <div class="section-head">
-            <label class="toggle-inline">
-              <input type="checkbox" id="hide-sponsors-toggle" checked />
-              <span>Hide sponsors</span>
-            </label>
-            <button id="copy-transcript-btn" class="btn btn-xs">Copy Clean</button>
+          <div class="search-row">
+            <span class="search-field">
+              <span data-icon="search" data-icon-size="14"></span>
+              <input id="transcript-search" class="input" type="search" placeholder="Search transcript…" aria-label="Search transcript" />
+            </span>
+            <span class="menu-wrap">
+              <button id="transcript-actions-btn" type="button" class="btn btn-ghost btn-md menu-trigger" aria-controls="transcript-actions-menu">
+                <span data-icon="copy" data-icon-size="14"></span><span class="btn-label">Copy</span><span data-icon="chevron-down" data-icon-size="14"></span>
+              </button>
+              <div id="transcript-actions-menu" class="menu" role="menu" aria-label="Copy and export the transcript" hidden>
+                <button type="button" role="menuitem" class="menu-item" id="copy-transcript-btn"><span data-icon="copy"></span><span class="menu-label">Copy with timestamps</span></button>
+                <button type="button" role="menuitem" class="menu-item" id="copy-transcript-text-btn"><span data-icon="copy"></span><span class="menu-label">Copy text only</span></button>
+                <button type="button" role="menuitem" class="menu-item" id="export-transcript-txt-btn"><span data-icon="download"></span><span class="menu-label">Download .txt</span></button>
+              </div>
+            </span>
           </div>
-          <input
-            id="transcript-search"
-            class="input input-sm"
-            type="search"
-            placeholder="Search transcript..."
-          />
-          <div id="transcript-status" class="muted-small"></div>
+          <div class="chip-row">
+            <button id="hide-sponsors-toggle" type="button" class="chip active" aria-pressed="true" title="Hide lines inside sponsor segments">No sponsors</button>
+            <button id="follow-playback-toggle" type="button" class="chip active" aria-pressed="true" title="Highlight and keep the playing line in view">Follow playback</button>
+            <span id="transcript-verified-pill" class="pill pill-ok hidden"></span>
+          </div>
+          <div id="transcript-status" class="muted-small" role="status"></div>
         </div>
-        <div id="transcript-list" class="transcript-list"></div>
+        <div id="transcript-list" class="transcript-list" aria-label="Transcript lines (Up and Down arrows move between lines, Enter seeks)"></div>
       </section>
 
-      <!-- TAB 3: LIBRARY (KNOWLEDGE BASE) -->
-      <section id="tab-kb" class="panel">
-        <div class="lib-header">
-          <div class="lib-stats">
-            <span><strong id="stat-videos">0</strong> videos</span>
-            <span class="meta-sep">·</span>
-            <span><strong id="stat-entities">0</strong> entities</span>
-            <span class="meta-sep">·</span>
-            <span><strong id="stat-saved-time">0m</strong> saved</span>
-            <button id="git-sync-pill" class="sync-pill hidden" type="button" title="GitHub Sync status — click to push changes">✓ Synced</button>
+      <!-- TAB 3: LIBRARY -->
+      <section id="tab-kb" class="panel" role="tabpanel" aria-labelledby="tabbtn-kb">
+        <div class="toolbar-sticky lib-top">
+          <div class="search-row">
+            <span class="search-field">
+              <span data-icon="search" data-icon-size="14"></span>
+              <input id="kb-search-input" class="input" type="search" placeholder="Search, or ask a question…" aria-label="Search the Library, or type a question and press Ask" />
+            </span>
+            <button id="ask-kb-api-btn" type="button" class="btn btn-primary btn-md" title="Ask AI about your Library and get a cited answer">Ask</button>
           </div>
-          <div class="lib-toolbar">
-            <div id="cf-sync-group" class="tool-group tool-group-cf hidden" aria-label="Cloudflare D1 Sync & RAG">
-              <span class="tool-group-lbl">☁ CF</span>
-              <button id="cf-sync-push-btn" class="tool-btn" title="Push Library & Profile to Cloudflare D1 (+ RAG & GitHub backup)">↑ Push</button>
-              <button id="cf-sync-pull-btn" class="tool-btn" title="Pull Library & Profile from Cloudflare D1">↓ Pull</button>
-            </div>
-            <div class="tool-group" aria-label="GitHub Sync">
-              <span class="tool-group-lbl">Git</span>
-              <button id="git-push-btn" class="tool-btn" title="Push Knowledge Base to GitHub">↑</button>
-              <button id="git-fetch-btn" class="tool-btn" title="Fetch Knowledge Base from GitHub">↓</button>
-              <button id="git-open-btn" class="tool-btn" title="Open GitHub Knowledge Base repo">↗</button>
-            </div>
-            <div class="tool-group" aria-label="Export & Import">
-              <button id="export-all-md-btn" class="tool-btn" title="Export Markdown">.md</button>
-              <button id="export-all-json-btn" class="tool-btn" title="Export JSON">JSON</button>
-              <label class="tool-btn file-label" title="Import JSON">
-                Import
-                <input id="import-json-input" type="file" accept="application/json" hidden />
-              </label>
+          <div class="lib-status-row">
+            <p class="lib-stats">
+              <span><strong id="stat-videos">0</strong> <span id="stat-videos-noun">videos</span></span>
+              <span class="meta-sep" aria-hidden="true">·</span>
+              <span><strong id="stat-entities">0</strong> <span id="stat-entities-noun">entities</span></span>
+              <span class="meta-sep" aria-hidden="true">·</span>
+              <span><strong id="stat-saved-time">0m</strong> saved</span>
+            </p>
+            <div class="lib-menus">
+              <button id="git-sync-pill" class="sync-pill hidden" type="button" title="GitHub backup status. Click to push changes.">Synced</button>
+              <span class="menu-wrap">
+                <button id="lib-sync-btn" type="button" class="btn btn-ghost btn-sm menu-trigger" aria-controls="lib-sync-menu">
+                  <span class="btn-label">Sync</span><span data-icon="chevron-down" data-icon-size="14"></span>
+                </button>
+                <div id="lib-sync-menu" class="menu" role="menu" aria-label="Sync, export and import" hidden>
+                  <div class="menu-group cf-only" role="presentation">Cloudflare</div>
+                  <button type="button" role="menuitem" class="menu-item cf-only" id="cf-sync-push-btn"><span data-icon="upload"></span><span class="menu-label">Push to Cloudflare and index</span></button>
+                  <button type="button" role="menuitem" class="menu-item cf-only" id="cf-sync-pull-btn"><span data-icon="download"></span><span class="menu-label">Pull from Cloudflare</span></button>
+                  <div class="menu-group" role="presentation">GitHub</div>
+                  <button type="button" role="menuitem" class="menu-item" id="git-push-btn"><span data-icon="upload"></span><span class="menu-label">Push to GitHub</span></button>
+                  <button type="button" role="menuitem" class="menu-item" id="git-fetch-btn"><span data-icon="download"></span><span class="menu-label">Fetch from GitHub</span></button>
+                  <button type="button" role="menuitem" class="menu-item" id="git-open-btn"><span data-icon="external"></span><span class="menu-label">Open GitHub repository</span></button>
+                  <div class="menu-group" role="presentation">Files</div>
+                  <button type="button" role="menuitem" class="menu-item" id="export-all-md-btn"><span data-icon="download"></span><span class="menu-label">Export Markdown</span></button>
+                  <button type="button" role="menuitem" class="menu-item" id="export-all-json-btn"><span data-icon="download"></span><span class="menu-label">Export JSON</span></button>
+                  <button type="button" role="menuitem" class="menu-item" id="import-json-btn"><span data-icon="upload"></span><span class="menu-label">Import JSON…</span></button>
+                </div>
+              </span>
+              <span class="menu-wrap">
+                <button id="lib-organize-btn" type="button" class="btn btn-ghost btn-sm menu-trigger" aria-controls="lib-organize-menu">
+                  <span class="btn-label">Organize</span><span data-icon="chevron-down" data-icon-size="14"></span>
+                </button>
+                <div id="lib-organize-menu" class="menu" role="menu" aria-label="Organize the Library" hidden>
+                  <button type="button" role="menuitem" class="menu-item" id="kb-autocat-btn"><span data-icon="sparkle"></span><span class="menu-label">Auto-categorize</span></button>
+                  <button type="button" role="menuitem" class="menu-item" id="kb-autotag-btn"><span data-icon="tag"></span><span class="menu-label">Auto-tag and clean tags</span></button>
+                  <button type="button" role="menuitemcheckbox" class="menu-item" id="kb-bulk-toggle-btn" aria-checked="false"><span class="menu-check"></span><span class="menu-label">Select several</span></button>
+                  <button type="button" role="menuitem" class="menu-item" id="kb-new-category-btn"><span data-icon="folder"></span><span class="menu-label">New category…</span></button>
+                  <div class="menu-sep" role="separator"></div>
+                  <button type="button" role="menuitem" class="menu-item" id="queue-open-btn"><span data-icon="queue"></span><span class="menu-label">Queue videos…</span></button>
+                  <button type="button" role="menuitem" class="menu-item" id="digest-open-btn"><span data-icon="list"></span><span class="menu-label">Weekly digest…</span></button>
+                  <button type="button" role="menuitem" class="menu-item" id="collections-open-btn"><span data-icon="clip"></span><span class="menu-label">Clip collections…</span></button>
+                  <button type="button" role="menuitem" class="menu-item" id="logs-open-btn"><span data-icon="logs"></span><span class="menu-label">Activity logs</span><span id="logs-menu-count" class="menu-hint"></span></button>
+                  <div class="menu-group" role="presentation">Ask in a web tab (no key)</div>
+                  <button type="button" role="menuitem" class="menu-item" data-ask-sub="claude"><span data-icon="chat"></span><span class="menu-label">Ask in Claude tab</span></button>
+                  <button type="button" role="menuitem" class="menu-item" data-ask-sub="chatgpt"><span data-icon="chat"></span><span class="menu-label">Ask in ChatGPT tab</span></button>
+                  <button type="button" role="menuitem" class="menu-item" data-ask-sub="gemini"><span data-icon="chat"></span><span class="menu-label">Ask in Gemini tab</span></button>
+                </div>
+              </span>
             </div>
           </div>
+          <div id="kb-filter-row" class="filter-row">
+            <div id="kb-category-chips" class="filter-chips" role="group" aria-label="Categories"></div>
+            <button id="kb-trash-tab-btn" class="chip chip-trash" type="button" aria-pressed="false" title="Trash: kept 30 days, then deleted">Trash (0)</button>
+            <span class="menu-wrap">
+              <button id="kb-filter-btn" type="button" class="chip menu-trigger" aria-controls="kb-filter-menu">
+                <span data-icon="filter" data-icon-size="13"></span><span class="chip-label">Filter</span><span data-icon="chevron-down" data-icon-size="12"></span>
+              </button>
+              <div id="kb-filter-menu" class="menu menu-tall" role="menu" aria-label="More Library filters" hidden></div>
+            </span>
+          </div>
+          <div id="kb-active-filters" class="token-row hidden" aria-label="Active filters"></div>
         </div>
 
-        <details id="ask-kb-drawer" class="drawer">
-          <summary class="drawer-summary">
-            <span class="drawer-left">
-              <span class="chevron">▸</span>
-              <span>Ask Your Library</span>
-            </span>
-            <span class="muted-small">AI search across videos</span>
-          </summary>
-          <div class="drawer-body">
-            <textarea
-              id="kb-question-input"
-              rows="2"
-              placeholder="e.g. Which video covered Gemini 5 leaks or MCP routing?"
-            ></textarea>
-            <div class="ask-actions">
-              <button id="ask-kb-api-btn" class="btn btn-primary btn-xs">Ask AI</button>
-              <button class="btn btn-ghost btn-xs" data-ask-sub="claude">Claude</button>
-              <button class="btn btn-ghost btn-xs" data-ask-sub="chatgpt">ChatGPT</button>
-              <button class="btn btn-ghost btn-xs" data-ask-sub="gemini">Gemini</button>
-            </div>
-            <div id="kb-answer-box" class="answer-box hidden"></div>
-          </div>
-        </details>
+        <div id="kb-answer-box" class="answer-box hidden" aria-live="polite"></div>
+        <div id="kb-cat-creator" class="cat-creator hidden"></div>
 
-        <details id="queue-card" class="drawer hidden" open>
-          <summary class="drawer-summary">
-            <span class="drawer-left">
-              <span class="chevron">▸</span>
-              <span>Headless Queue</span>
-            </span>
-            <span class="queue-summary-right">
-              <span id="queue-summary-badge" class="badge-count">0</span>
-              <button id="queue-clear-done-btn" class="btn btn-ghost btn-xs" type="button">Clear done</button>
-            </span>
-          </summary>
-          <div class="drawer-body stack-xs">
-            <div class="queue-add-row">
-              <input
-                id="queue-url-input"
-                class="input input-sm"
-                type="text"
-                placeholder="Paste 1 or more YouTube URLs / IDs..."
-              />
-              <button id="queue-add-btn" class="btn btn-primary btn-xs" type="button">Queue</button>
-            </div>
-            <div id="queue-list" class="queue-list"></div>
-          </div>
-        </details>
+        <div id="bulk-jobs" class="bulk-jobs hidden" role="group" aria-label="Library tasks"></div>
 
-        <details id="logs-drawer" class="drawer">
-          <summary class="drawer-summary">
-            <span class="drawer-left">
-              <span class="chevron">▸</span>
-              <span>Activity Logs</span>
+        <section id="queue-card" class="lib-panel hidden" aria-labelledby="queue-title">
+          <div class="lib-panel-head">
+            <h3 id="queue-title" class="section-title">Queue <span id="queue-summary-badge" class="pill pill-neutral">0</span></h3>
+            <span class="lib-panel-actions">
+              <button id="queue-clear-done-btn" class="btn btn-ghost btn-sm" type="button">Clear done</button>
+              <button id="queue-close-btn" class="icon-btn icon-btn-sm" type="button" aria-label="Close queue"><span data-icon="close"></span></button>
             </span>
-            <span class="queue-summary-right">
-              <span id="logs-count-badge" class="badge-count">0</span>
-              <button id="logs-copy-btn" class="btn btn-ghost btn-xs" type="button">Copy</button>
-              <button id="logs-clear-btn" class="btn btn-ghost btn-xs" type="button">Clear</button>
-            </span>
-          </summary>
-          <div class="drawer-body">
-            <div id="logs-list" class="logs-list"></div>
           </div>
-        </details>
+          <p class="muted-small">Videos here are analyzed in the background, one at a time.</p>
+          <div class="inline-add">
+            <label for="queue-url-input" class="sr-only">YouTube URLs or video IDs</label>
+            <input id="queue-url-input" class="input" type="text" placeholder="Paste one or more YouTube URLs or IDs" />
+            <button id="queue-add-btn" class="btn btn-primary btn-md" type="button">Queue</button>
+          </div>
+          <div id="queue-list" class="queue-list"></div>
+        </section>
 
-        <div class="lib-filters">
-          <input
-            id="kb-search-input"
-            class="input input-sm"
-            type="search"
-            placeholder="Search models, repos, topics, or quotes..."
-          />
-          <div class="kb-cat-bar">
-            <div class="chip-group" id="kb-category-chips"></div>
-            <div class="kb-cat-bar-right">
-              <button id="kb-autocat-btn" class="chip" type="button" title="Auto-categorize uncategorized videos using AI">✨ Auto-Cat</button>
-              <button id="kb-autotag-btn" class="chip" type="button" title="Bulk AI Auto-Tag &amp; clean noisy/duplicate tags across all Library videos">🏷 Auto-Tags</button>
-              <button id="kb-bulk-toggle-btn" class="chip" type="button" title="Bulk categorize multiple videos">☑ Select</button>
-              <button id="kb-trash-tab-btn" class="chip chip-trash" type="button" title="Recycle Bin (kept 30 days)">🗑 Trash (0)</button>
-            </div>
+        <section id="logs-drawer" class="lib-panel hidden" aria-labelledby="logs-title">
+          <div class="lib-panel-head">
+            <h3 id="logs-title" class="section-title">Activity logs <span id="logs-count-badge" class="pill pill-neutral">0</span></h3>
+            <span class="lib-panel-actions">
+              <button id="logs-copy-btn" class="btn btn-ghost btn-sm" type="button">Copy</button>
+              <button id="logs-clear-btn" class="btn btn-ghost btn-sm" type="button">Clear</button>
+              <button id="logs-close-btn" class="icon-btn icon-btn-sm" type="button" aria-label="Close activity logs"><span data-icon="close"></span></button>
+            </span>
           </div>
-          <div class="chip-group" id="kb-entity-chips">
-            <button class="chip active" data-entity="all">All</button>
-            <button class="chip" data-entity="model">Models</button>
-            <button class="chip" data-entity="tool">Tools</button>
-            <button class="chip" data-entity="repo">Repos</button>
-            <button class="chip" data-entity="paper">Papers</button>
-            <button class="chip" data-entity="concept">Concepts</button>
+          <div id="logs-list" class="logs-list"></div>
+        </section>
+
+        <section id="digest-panel" class="lib-panel hidden" aria-labelledby="digest-title">
+          <div class="lib-panel-head">
+            <h3 id="digest-title" class="section-title">Weekly digest</h3>
+            <span class="lib-panel-actions">
+              <button id="digest-close-btn" class="icon-btn icon-btn-sm" type="button" aria-label="Close weekly digest"><span data-icon="close"></span></button>
+            </span>
           </div>
-          <div id="kb-tag-chips" class="chip-group kb-tag-bar hidden"></div>
-        </div>
+          <p class="muted-small">What you saved in a period, grouped by category. Timestamps open the video at that moment.</p>
+          <div id="digest-mount"></div>
+        </section>
+
+        <section id="collections-panel" class="lib-panel hidden" aria-labelledby="collections-title">
+          <div class="lib-panel-head">
+            <h3 id="collections-title" class="section-title">Clip collections</h3>
+            <span class="lib-panel-actions">
+              <button id="collections-close-btn" class="icon-btn icon-btn-sm" type="button" aria-label="Close clip collections"><span data-icon="close"></span></button>
+            </span>
+          </div>
+          <p class="muted-small">Named lists of moments from your Library, exported as Markdown.</p>
+          <div id="collections-mount"></div>
+        </section>
 
         <div id="kb-bulk-bar" class="bulk-bar hidden">
-          <span id="kb-bulk-count" class="muted-small">0 selected</span>
-          <button id="kb-bulk-all-btn" class="btn btn-ghost btn-xs" type="button">All</button>
-          <select id="kb-bulk-cat-select" class="input input-sm kb-bulk-select"></select>
-          <button id="kb-bulk-apply-btn" class="btn btn-primary btn-xs" type="button">Apply</button>
+          <span id="kb-bulk-count" class="muted-small" role="status">0 selected</span>
+          <button id="kb-bulk-all-btn" class="btn btn-ghost btn-sm" type="button">All</button>
+          <label for="kb-bulk-cat-select" class="sr-only">Category for the selected videos</label>
+          <select id="kb-bulk-cat-select" class="input kb-bulk-select"></select>
+          <button id="kb-bulk-apply-btn" class="btn btn-primary btn-sm" type="button">Apply</button>
+          <button id="kb-bulk-cancel-btn" class="btn btn-ghost btn-sm" type="button">Done</button>
         </div>
 
         <div id="kb-trash-banner" class="trash-banner hidden">
-          <span id="kb-trash-info" class="muted-small">Items in Recycle Bin are kept for 30 days.</span>
-          <button id="kb-empty-trash-btn" class="btn btn-ghost btn-xs btn-danger" type="button">Empty Trash</button>
+          <span id="kb-trash-info" class="muted-small">Items in Trash are kept for 30 days.</span>
+          <button id="kb-empty-trash-btn" class="btn btn-danger btn-sm" type="button">Empty Trash</button>
         </div>
 
-        <div id="kb-list" class="flat-list"></div>
+        <div id="kb-list" class="lib-list"></div>
+        <input id="import-json-input" type="file" accept="application/json" hidden />
       </section>
 
       <!-- TAB 4: SETTINGS -->
-      <section id="tab-settings" class="panel">
-        <details class="accordion" id="ai-config-card" open>
-          <summary class="accordion-summary">
-            <span class="chevron">▸</span>
-            <span>AI Engine</span>
+      <section id="tab-settings" class="panel" role="tabpanel" aria-labelledby="tabbtn-settings">
+        <div class="toolbar-sticky settings-top">
+          <span class="search-field">
+            <span data-icon="search" data-icon-size="14"></span>
+            <input id="settings-search" class="input" type="search" placeholder="Find a setting…" aria-label="Find a setting" />
+          </span>
+          <label class="theme-field">
+            <span class="field-label">Theme</span>
+            <select id="theme-select" class="input">
+              <option value="system">System</option>
+              <option value="light">Light</option>
+              <option value="dark">Dark</option>
+            </select>
+          </label>
+        </div>
+        <p id="settings-search-empty" class="muted-small settings-empty hidden" role="status">No setting matches that search.</p>
+
+        <!-- AI engine -->
+        <details class="settings-section" id="ai-config-card" data-section="ai">
+          <summary class="section-summary">
+            <span data-icon="chevron-right" data-icon-size="14"></span>
+            <span class="section-name">AI engine</span>
+            <span id="sum-ai" class="section-status"></span>
           </summary>
-          <div class="accordion-body stack-sm">
+          <div class="section-body">
+            <p class="section-desc">The AI that writes chapters, summaries and plans. Keys stay in this browser.</p>
             <div class="provider-grid" id="provider-grid" role="radiogroup" aria-label="AI provider">
               <button type="button" class="provider-card" data-provider="openrouter" role="radio">
                 <span class="pv-name">OpenRouter</span>
-                <span class="pv-sub">Free models · auto</span>
-                <span class="pv-badge">FREE</span>
+                <span class="pv-sub">Free models, auto-picked</span>
+                <span class="pv-badge">Free</span>
               </button>
               <button type="button" class="provider-card" data-provider="deepseek" role="radio">
                 <span class="pv-name">DeepSeek</span>
-                <span class="pv-sub">V3 chat · R1 reasoner</span>
+                <span class="pv-sub">V3 chat, R1 reasoner</span>
               </button>
               <button type="button" class="provider-card" data-provider="gemini" role="radio">
                 <span class="pv-name">Gemini</span>
@@ -488,7 +567,7 @@
               </button>
             </div>
 
-            <select id="set-api-provider" class="input sr-only" tabindex="-1" aria-hidden="true">
+            <select id="set-api-provider" class="sr-only" tabindex="-1" aria-hidden="true">
               <option value="openrouter">OpenRouter</option>
               <option value="deepseek">DeepSeek API</option>
               <option value="gemini">Google Gemini API</option>
@@ -499,39 +578,27 @@
 
             <div class="field">
               <div class="field-label-row">
-                <span id="api-key-label">API Key</span>
-                <a id="get-key-link" class="link" href="#" target="_blank" rel="noopener noreferrer">Get a key ↗</a>
+                <label id="api-key-label" for="set-api-key" class="field-label">API key</label>
+                <a id="get-key-link" class="link" href="#" target="_blank" rel="noopener noreferrer">Get a key</a>
               </div>
               <div class="inline-add">
-                <input
-                  id="set-api-key"
-                  class="input input-sm mono"
-                  type="password"
-                  autocomplete="off"
-                  spellcheck="false"
-                  placeholder="sk-or-v1-..."
-                />
-                <button id="toggle-api-key-btn" type="button" class="btn btn-xs">Show</button>
+                <input id="set-api-key" class="input mono" type="password" autocomplete="off" spellcheck="false" placeholder="sk-or-v1-..." aria-describedby="api-key-hint" />
+                <button id="toggle-api-key-btn" type="button" class="btn btn-secondary btn-md" aria-controls="set-api-key">Show</button>
               </div>
               <span id="api-key-hint" class="field-hint"></span>
             </div>
 
-            <!-- OpenRouter panel -->
             <div id="openrouter-panel" class="or-panel">
               <div class="or-oauth-row">
-                <button id="or-oauth-connect-btn" type="button" class="btn btn-primary btn-sm">
-                  ⚡ Connect with OpenRouter (OAuth)
-                </button>
-                <button id="or-oauth-disconnect-btn" type="button" class="btn btn-ghost btn-xs hidden" title="Remove stored OpenRouter key">
-                  Disconnect
-                </button>
+                <button id="or-oauth-connect-btn" type="button" class="btn btn-primary btn-md">Connect with OpenRouter</button>
+                <button id="or-oauth-disconnect-btn" type="button" class="btn btn-ghost btn-sm hidden" title="Remove the stored OpenRouter key">Disconnect</button>
               </div>
               <div class="usage-card">
                 <div class="usage-top">
                   <span class="usage-title">Free requests today</span>
-                  <span id="or-usage-count" class="usage-count">0 / 50</span>
+                  <span id="or-usage-count" class="usage-count mono">0 / 50</span>
                 </div>
-                <div class="meter"><div id="or-meter-fill" class="meter-fill"></div></div>
+                <div class="meter" aria-hidden="true"><div id="or-meter-fill" class="meter-fill"></div></div>
                 <div class="usage-bottom">
                   <span id="or-usage-reset">Resets at 00:00 UTC</span>
                   <span id="or-key-status" class="key-status">No key</span>
@@ -539,327 +606,274 @@
                 <div id="or-usage-paid" class="usage-paid hidden"></div>
                 <div id="or-last-model" class="usage-model hidden"></div>
               </div>
-
-              <label class="toggle-row">
+              <label class="switch-row">
                 <input type="checkbox" id="set-or-autofree" />
-                <span class="toggle-text">
-                  <b>Auto-pick best free models</b>
-                  <small>Ranks live free models &amp; falls back automatically if one is busy</small>
-                </span>
+                <span class="switch-text"><b>Auto-pick the best free models</b><small>Ranks live free models and falls back if one is busy</small></span>
               </label>
-              <label class="toggle-row">
+              <label class="switch-row">
                 <input type="checkbox" id="set-or-freeonly" />
-                <span class="toggle-text">
-                  <b>Free models only</b>
-                  <small>Hard guard: never sends a request to a paid model</small>
-                </span>
+                <span class="switch-text"><b>Free models only</b><small>Never sends a request to a paid model</small></span>
               </label>
-              <label class="field field-inline">
-                <span>Free daily cap <small>(0 = OpenRouter limit)</small></span>
-                <input id="set-or-daily-cap" class="input input-sm num-input" type="number" min="0" max="1000" step="1" />
-              </label>
-              <label class="field field-inline">
-                <span>Paid daily cap <small>(0 = no cap)</small></span>
-                <input id="set-or-paid-cap" class="input input-sm num-input" type="number" min="0" max="10000" step="1" />
-              </label>
-
-              <div class="or-models">
-                <div class="section-head">
-                  <span class="sub-title">Free models</span>
-                  <button id="or-refresh-models-btn" type="button" class="btn btn-xs">↻ Refresh</button>
+              <div class="grid-2">
+                <div class="field">
+                  <label for="set-or-daily-cap" class="field-label">Free daily cap</label>
+                  <input id="set-or-daily-cap" class="input input-num" type="number" min="0" max="1000" step="1" aria-describedby="set-or-daily-cap-hint" />
+                  <span id="set-or-daily-cap-hint" class="field-hint">0 = OpenRouter's limit</span>
                 </div>
-                <div id="or-models-list" class="model-list" role="radiogroup" aria-label="Free models"></div>
+                <div class="field">
+                  <label for="set-or-paid-cap" class="field-label">Paid daily cap</label>
+                  <input id="set-or-paid-cap" class="input input-num" type="number" min="0" max="10000" step="1" aria-describedby="set-or-paid-cap-hint" />
+                  <span id="set-or-paid-cap-hint" class="field-hint">0 = no cap</span>
+                </div>
+              </div>
+              <div class="or-models">
+                <div class="row-between">
+                  <span class="field-label" id="or-models-label">Free models</span>
+                  <button id="or-refresh-models-btn" type="button" class="btn btn-ghost btn-sm"><span data-icon="refresh" data-icon-size="14"></span><span class="btn-label">Refresh</span></button>
+                </div>
+                <div id="or-models-list" class="model-list" role="radiogroup" aria-labelledby="or-models-label"></div>
               </div>
             </div>
 
-            <label class="field" id="model-field">
-              <span>Model</span>
-              <input id="set-api-model" class="input input-sm mono" type="text" spellcheck="false" placeholder="gemini-2.5-flash" />
-            </label>
-            <label class="field" id="custom-url-field">
-              <span>Custom Base URL <small>(https, or http://localhost)</small></span>
-              <input
-                id="set-custom-url"
-                class="input input-sm mono"
-                type="text"
-                spellcheck="false"
-                placeholder="http://localhost:11434/v1"
-              />
-            </label>
-            <div class="row-end">
-              <button id="test-api-btn" class="btn btn-ghost btn-sm">Test connection</button>
-              <button id="save-settings-btn" class="btn btn-primary btn-sm">Save</button>
+            <div class="field" id="model-field">
+              <label for="set-api-model" class="field-label">Model</label>
+              <input id="set-api-model" class="input mono" type="text" spellcheck="false" placeholder="gemini-2.5-flash" />
             </div>
-          </div>
-        </details>
+            <div class="field" id="custom-url-field">
+              <label for="set-custom-url" class="field-label">Custom base URL</label>
+              <input id="set-custom-url" class="input mono" type="text" spellcheck="false" placeholder="http://localhost:11434/v1" aria-describedby="set-custom-url-hint set-custom-url-error" />
+              <span id="set-custom-url-hint" class="field-hint">https, or http://localhost</span>
+              <span id="set-custom-url-error" class="field-error hidden" role="alert"></span>
+            </div>
 
-        <details class="accordion" open>
-          <summary class="accordion-summary">
-            <span class="chevron">▸</span>
-            <span>GitHub Knowledge Base Sync</span>
-          </summary>
-          <div class="accordion-body stack-sm">
-            <label class="field">
-              <span>GitHub Repo (owner/repo)</span>
-              <input
-                id="set-gh-repo"
-                class="input input-sm"
-                type="text"
-                placeholder="username/chaptermind-kb"
-              />
-            </label>
-            <div class="grid-2">
-              <label class="field">
-                <span>Branch</span>
-                <input id="set-gh-branch" class="input input-sm" type="text" placeholder="main" />
-              </label>
-              <label class="field">
-                <span>Folder</span>
-                <input id="set-gh-folder" class="input input-sm" type="text" placeholder="knowledge-base" />
-              </label>
-            </div>
+            <h4 class="sub-head">Claude, ChatGPT and Gemini web tabs</h4>
             <div class="field">
-              <span>GitHub Token (Fine-grained PAT, Contents Read/Write)</span>
-              <div class="inline-add">
-                <input
-                  id="set-gh-token"
-                  class="input input-sm"
-                  type="password"
-                  autocomplete="off"
-                  placeholder="github_pat_... / ghp_..."
-                />
-                <button id="toggle-gh-token-btn" type="button" class="btn btn-xs">Show</button>
-              </div>
-            </div>
-            <label class="toggle-row">
-              <input type="checkbox" id="set-gh-autopush" />
-              <span>Auto-push newly analyzed videos to GitHub</span>
-            </label>
-            <div class="row-end">
-              <button id="open-gh-repo-btn" type="button" class="btn btn-ghost btn-sm">Open ↗</button>
-              <button id="test-gh-btn" class="btn btn-ghost btn-sm">Test Git</button>
-              <button id="save-gh-settings-btn" class="btn btn-primary btn-sm">Save Git</button>
-            </div>
-          </div>
-        </details>
-
-        <details class="accordion" id="rag-settings-card">
-          <summary class="accordion-summary">
-            <span class="chevron">▸</span>
-            <span>Cloudflare Sync &amp; Hybrid RAG (D1 + Workers AI)</span>
-          </summary>
-          <div class="accordion-body stack-sm">
-            <label class="toggle-row">
-              <input type="checkbox" id="set-rag-enabled" />
-              <span class="toggle-text">
-                <b>Enable Hybrid Semantic RAG</b>
-                <small>Uses D1 FTS5 + int8 vectors for "Ask Your Library" (falls back to local if offline)</small>
-              </span>
-            </label>
-            <label class="toggle-row">
-              <input type="checkbox" id="set-rag-autoindex" />
-              <span>Auto-index newly analyzed or edited videos</span>
-            </label>
-            <label class="field">
-              <div class="field-label-row">
-                <span>RAG Endpoint URL <small>(https:// or localhost)</small></span>
-                <a
-                  id="deploy-cf-rag-link"
-                  class="link"
-                  href="https://deploy.workers.cloudflare.com/?url=https://github.com/liviuxyz-ctrl/chaptermind/tree/main/cloudflare-rag"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >Deploy CF 1-Click ↗</a>
-              </div>
-              <input
-                id="set-rag-url"
-                class="input input-sm mono"
-                type="text"
-                spellcheck="false"
-                placeholder="https://chaptermind-rag.your-name.workers.dev"
-              />
-            </label>
-            <div class="field">
-              <span>RAG API Key (Bearer secret, stored locally)</span>
-              <div class="inline-add">
-                <input
-                  id="set-rag-key"
-                  class="input input-sm mono"
-                  type="password"
-                  autocomplete="off"
-                  spellcheck="false"
-                  placeholder="your-rag-secret"
-                />
-                <button id="toggle-rag-key-btn" type="button" class="btn btn-xs">Show</button>
-              </div>
-            </div>
-            <div class="grid-2">
-              <label class="field">
-                <span>CF Access Client ID <small>(optional)</small></span>
-                <input
-                  id="set-rag-cf-id"
-                  class="input input-sm mono"
-                  type="text"
-                  autocomplete="off"
-                  spellcheck="false"
-                  placeholder="...access"
-                />
-              </label>
-              <label class="field">
-                <span>CF Access Secret <small>(optional)</small></span>
-                <input
-                  id="set-rag-cf-secret"
-                  class="input input-sm mono"
-                  type="password"
-                  autocomplete="off"
-                  spellcheck="false"
-                  placeholder="cfast_..."
-                />
-              </label>
-            </div>
-            <div class="row-end">
-              <button id="rag-test-btn" type="button" class="btn btn-ghost btn-sm">Test</button>
-              <button id="cf-sync-push-settings-btn" type="button" class="btn btn-ghost btn-sm">☁ Push &amp; Index</button>
-              <button id="cf-sync-pull-settings-btn" type="button" class="btn btn-ghost btn-sm">☁ Pull</button>
-              <button id="save-rag-settings-btn" type="button" class="btn btn-primary btn-sm">Save</button>
-            </div>
-            <div id="rag-status-msg" class="muted-small hidden"></div>
-          </div>
-        </details>
-
-        <details class="accordion">
-          <summary class="accordion-summary">
-            <span class="chevron">▸</span>
-            <span>Personal Interest Profile</span>
-          </summary>
-          <div class="accordion-body stack-sm">
-            <label class="toggle-row">
-              <input type="checkbox" id="set-autoskip-ignored" />
-              <span>Auto-skip chapters matching "Don't Care" topics</span>
-            </label>
-            <label class="toggle-row">
-              <input type="checkbox" id="set-autoreturn-bridge" />
-              <span>Auto-return to YouTube tab after Capture Reply</span>
-            </label>
-            <div class="field">
-              <span>Topics I Don't Care About (auto-skipped)</span>
-              <div class="inline-add">
-                <input
-                  id="set-ignore-input"
-                  class="input input-sm"
-                  type="text"
-                  placeholder="e.g. image models, video generation, crypto..."
-                />
-                <button id="set-ignore-add-btn" class="btn btn-xs">Add</button>
-              </div>
-              <div id="set-ignore-chips" class="chip-group"></div>
-            </div>
-            <div class="field">
-              <span>Topics I Care About (highlighted ★)</span>
-              <div class="inline-add">
-                <input
-                  id="set-care-input"
-                  class="input input-sm"
-                  type="text"
-                  placeholder="e.g. frontier LLMs, coding agents, reasoning..."
-                />
-                <button id="set-care-add-btn" class="btn btn-xs">Add</button>
-              </div>
-              <div id="set-care-chips" class="chip-group"></div>
-            </div>
-          </div>
-        </details>
-
-        <details class="accordion">
-          <summary class="accordion-summary">
-            <span class="chevron">▸</span>
-            <span>AI Subscription Bridge</span>
-          </summary>
-          <div class="accordion-body stack-sm">
-            <label class="field">
-              <span>Preferred Web Subscription</span>
-              <select id="set-sub-provider" class="input input-sm">
+              <label for="set-sub-provider" class="field-label">Preferred web subscription</label>
+              <select id="set-sub-provider" class="input" data-autosave="subscriptionProvider">
                 <option value="gemini">Gemini (gemini.google.com)</option>
                 <option value="chatgpt">ChatGPT (chatgpt.com)</option>
                 <option value="claude">Claude (claude.ai)</option>
               </select>
-            </label>
-            <label class="toggle-row">
-              <input type="checkbox" id="set-bridge-pill" />
-              <span>Show floating Bridge Pill on Gemini / ChatGPT / Claude</span>
-            </label>
+            </div>
+            <label class="switch-row"><input type="checkbox" id="set-bridge-pill" data-autosave="bridgePillEnabled" /><span>Show the floating Bridge Pill on Gemini, ChatGPT and Claude</span></label>
+            <label class="switch-row"><input type="checkbox" id="set-autoreturn-bridge" data-autosave="autoReturnAfterBridgeCapture" /><span>Return to the YouTube tab after "Capture reply"</span></label>
+
+            <div class="section-actions">
+              <span id="ai-save-status" class="save-status" role="status"></span>
+              <button id="test-api-btn" type="button" class="btn btn-ghost btn-md">Test connection</button>
+              <button id="save-settings-btn" type="button" class="btn btn-primary btn-md">Save</button>
+            </div>
+            <div id="ai-settings-msg" class="inline-alert inline-alert-danger hidden" role="alert"></div>
           </div>
         </details>
 
-        <details class="accordion">
-          <summary class="accordion-summary">
-            <span class="chevron">▸</span>
-            <span>SponsorBlock &amp; Player Rules</span>
+        <!-- Skip topics and interests -->
+        <details class="settings-section" id="interests-card" data-section="interests">
+          <summary class="section-summary">
+            <span data-icon="chevron-right" data-icon-size="14"></span>
+            <span class="section-name">Skip topics and interests</span>
+            <span id="sum-interests" class="section-status"></span>
           </summary>
-          <div class="accordion-body stack-sm">
-            <label class="toggle-row">
-              <input type="checkbox" id="set-sb-enabled" />
-              <span>Enable SponsorBlock auto-skip &amp; timeline bars</span>
+          <div class="section-body">
+            <p class="section-desc">Chapters about skip topics are marked Skip? in every video. Priority topics are highlighted.</p>
+            <label class="switch-row"><input type="checkbox" id="set-autoskip-ignored" data-autosave="autoSkipIgnoredChapters" /><span>Skip chapters matching skip topics automatically</span></label>
+            <div class="field">
+              <label for="set-ignore-input" class="field-label">Skip topics</label>
+              <div class="inline-add">
+                <input id="set-ignore-input" class="input" type="text" placeholder="e.g. image models, crypto" />
+                <button id="set-ignore-add-btn" type="button" class="btn btn-secondary btn-md">Add</button>
+              </div>
+              <div id="set-ignore-chips" class="token-row" role="list" aria-label="Skip topics"></div>
+            </div>
+            <div class="field">
+              <label for="set-care-input" class="field-label">Priority topics</label>
+              <div class="inline-add">
+                <input id="set-care-input" class="input" type="text" placeholder="e.g. coding agents, reasoning" />
+                <button id="set-care-add-btn" type="button" class="btn btn-secondary btn-md">Add</button>
+              </div>
+              <div id="set-care-chips" class="token-row" role="list" aria-label="Priority topics"></div>
+            </div>
+            <label class="switch-row">
+              <input type="checkbox" id="set-watchlist-badges" data-autosave="watchlistBadges" />
+              <span class="switch-text"><b>Topic badges on YouTube thumbnails</b><small>Marks videos that match priority topics or may update your Library</small></span>
             </label>
-            <label class="toggle-row">
-              <input type="checkbox" id="set-privacy-prefix" />
-              <span>Use SHA-256 privacy hash prefix (k-anonymity)</span>
-            </label>
-            <label class="toggle-row">
-              <input type="checkbox" id="set-strip-ai" />
-              <span>Strip sponsor segments from transcript before AI</span>
-            </label>
-            <label class="toggle-row">
-              <input type="checkbox" id="set-ai-sponsors" />
-              <span>AI fallback sponsor detection (when SponsorBlock has none)</span>
-            </label>
-            <label class="toggle-row">
-              <input type="checkbox" id="set-inpage-hud" />
-              <span>Show visual chapter strip below YouTube player</span>
-            </label>
-            <label class="toggle-row">
-              <input type="checkbox" id="set-default-theater" />
-              <span>Default to YouTube Theater Mode on watch pages</span>
-            </label>
-            <label class="toggle-row">
-              <input type="checkbox" id="set-shortcuts" />
-              <span>Keyboard shortcuts ([ / ] chapters, Alt+S skip, Alt+C toggle)</span>
-            </label>
-            <label class="toggle-row">
-              <input type="checkbox" id="set-autopace-enabled" />
-              <span>Auto-apply Smart Pace speed when transcript loads</span>
-            </label>
-            <label class="field field-inline">
-              <span>Smart Pace target WPM <small>(default 185)</small></span>
-              <input id="set-target-wpm" class="input input-sm num-input" type="number" min="120" max="280" step="5" />
-            </label>
-            <div id="category-rules-grid" class="rules-grid"></div>
-          </div>
-        </details>
-
-        <details class="accordion" open>
-          <summary class="accordion-summary">
-            <span class="chevron">▸</span>
-            <span>Settings Backup (JSON Export / Import)</span>
-          </summary>
-          <div class="accordion-body stack-sm">
-            <p class="muted" style="margin: 0; font-size: 11px;">
-              Export non-sensitive preferences safely, or export API keys &amp; GitHub token separately.
-            </p>
-            <div class="row-end" style="flex-wrap: wrap; gap: 6px;">
-              <button id="export-settings-safe-btn" type="button" class="btn btn-ghost btn-sm">
-                Export Non-Sensitive JSON
-              </button>
-              <button id="export-settings-secrets-btn" type="button" class="btn btn-ghost btn-sm">
-                Export Sensitive JSON
-              </button>
-              <label class="btn btn-primary btn-sm file-label" title="Import settings or secrets JSON">
-                Import Settings JSON
-                <input id="import-settings-json-input" type="file" accept="application/json" hidden />
-              </label>
+            <div class="section-actions">
+              <span id="interests-save-status" class="save-status" role="status"></span>
             </div>
           </div>
         </details>
+
+        <!-- Playback -->
+        <details class="settings-section" id="playback-card" data-section="playback">
+          <summary class="section-summary">
+            <span data-icon="chevron-right" data-icon-size="14"></span>
+            <span class="section-name">Playback</span>
+            <span id="sum-playback" class="section-status"></span>
+          </summary>
+          <div class="section-body">
+            <p class="section-desc">Sponsor skipping, the strip under the player, speed and keyboard shortcuts. Changes save at once.</p>
+            <label class="switch-row"><input type="checkbox" id="set-sb-enabled" data-autosave="sponsorBlockEnabled" /><span>SponsorBlock: skip sponsors and show their bars</span></label>
+            <h4 class="sub-head" id="rules-head">What to do with each segment type</h4>
+            <div id="category-rules-grid" class="rules-grid" role="group" aria-labelledby="rules-head"></div>
+            <label class="switch-row"><input type="checkbox" id="set-inpage-hud" data-autosave="inPageHudEnabled" /><span>Show the chapter strip below the YouTube player</span></label>
+            <label class="switch-row"><input type="checkbox" id="set-default-theater" data-autosave="defaultTheaterMode" /><span>Open watch pages in Theater mode</span></label>
+            <label class="switch-row"><input type="checkbox" id="set-shortcuts" data-autosave="shortcutsEnabled" /><span>Keyboard shortcuts ([ and ] chapters, Alt+S skip, Alt+C toggle)</span></label>
+            <label class="switch-row"><input type="checkbox" id="set-autopace-enabled" data-autosave="autoPaceEnabled" /><span>Apply Smart Pace speed when the transcript loads</span></label>
+            <div class="field field-inline">
+              <label for="set-target-wpm" class="field-label">Smart Pace target (words per minute)</label>
+              <input id="set-target-wpm" class="input input-num" type="number" min="120" max="280" step="5" aria-describedby="set-target-wpm-hint set-target-wpm-error" />
+            </div>
+            <span id="set-target-wpm-hint" class="field-hint">120 to 280. Default 185.</span>
+            <span id="set-target-wpm-error" class="field-error hidden" role="alert"></span>
+            <div class="section-actions">
+              <span id="playback-save-status" class="save-status" role="status"></span>
+            </div>
+          </div>
+        </details>
+
+        <!-- Library & sync (GitHub) -->
+        <details class="settings-section" id="library-sync-card" data-section="library">
+          <summary class="section-summary">
+            <span data-icon="chevron-right" data-icon-size="14"></span>
+            <span class="section-name">Library and sync</span>
+            <span id="sum-library" class="section-status"></span>
+          </summary>
+          <div class="section-body">
+            <p class="section-desc">What happens to analyzed videos, and an optional backup of the Library as Markdown and JSON to a GitHub repository you own. Trash keeps items for 30 days.</p>
+            <label class="switch-row">
+              <input type="checkbox" id="set-analyze-saves" data-autosave="analyzeSavesByDefault" />
+              <span class="switch-text"><b>Save to Library when I analyze</b><small>When off, results are kept for this session until you choose Keep in Library</small></span>
+            </label>
+            <h4 class="sub-head">GitHub backup</h4>
+            <div class="field">
+              <label for="set-gh-repo" class="field-label">GitHub repository (owner/repo)</label>
+              <input id="set-gh-repo" class="input" type="text" placeholder="username/chaptermind-library" aria-describedby="set-gh-repo-error" />
+              <span id="set-gh-repo-error" class="field-error hidden" role="alert"></span>
+            </div>
+            <div class="grid-2">
+              <div class="field">
+                <label for="set-gh-branch" class="field-label">Branch</label>
+                <input id="set-gh-branch" class="input" type="text" placeholder="main" />
+              </div>
+              <div class="field">
+                <label for="set-gh-folder" class="field-label">Folder</label>
+                <input id="set-gh-folder" class="input" type="text" placeholder="knowledge-base" />
+              </div>
+            </div>
+            <div class="field">
+              <label for="set-gh-token" class="field-label">Token (fine-grained, Contents read and write)</label>
+              <div class="inline-add">
+                <input id="set-gh-token" class="input mono" type="password" autocomplete="off" placeholder="github_pat_... / ghp_..." />
+                <button id="toggle-gh-token-btn" type="button" class="btn btn-secondary btn-md" aria-controls="set-gh-token">Show</button>
+              </div>
+            </div>
+            <label class="switch-row"><input type="checkbox" id="set-gh-autopush" /><span>Push newly analyzed videos to GitHub automatically</span></label>
+            <div class="section-actions">
+              <span id="gh-save-status" class="save-status" role="status"></span>
+              <button id="open-gh-repo-btn" type="button" class="btn btn-ghost btn-md"><span data-icon="external" data-icon-size="14"></span><span class="btn-label">Open</span></button>
+              <button id="test-gh-btn" type="button" class="btn btn-ghost btn-md">Test</button>
+              <button id="save-gh-settings-btn" type="button" class="btn btn-primary btn-md">Save</button>
+            </div>
+          </div>
+        </details>
+
+        <!-- Search index (Cloudflare) -->
+        <details class="settings-section" id="rag-settings-card" data-section="search">
+          <summary class="section-summary">
+            <span data-icon="chevron-right" data-icon-size="14"></span>
+            <span class="section-name">Search index</span>
+            <span id="sum-search" class="section-status"></span>
+          </summary>
+          <div class="section-body">
+            <p class="section-desc">Optional Cloudflare Worker for semantic search in Ask and cloud sync of the Library.</p>
+            <label class="switch-row">
+              <input type="checkbox" id="set-rag-enabled" />
+              <span class="switch-text"><b>Use the search index for Ask</b><small>Falls back to local search when offline</small></span>
+            </label>
+            <label class="switch-row"><input type="checkbox" id="set-rag-autoindex" /><span>Index newly analyzed or edited videos automatically</span></label>
+            <div class="field">
+              <div class="field-label-row">
+                <label for="set-rag-url" class="field-label">Worker URL</label>
+                <a id="deploy-cf-rag-link" class="link" href="https://deploy.workers.cloudflare.com/?url=https://github.com/liviuxyz-ctrl/chaptermind/tree/main/cloudflare-rag" target="_blank" rel="noopener noreferrer">Deploy to Cloudflare</a>
+              </div>
+              <input id="set-rag-url" class="input mono" type="text" spellcheck="false" placeholder="https://chaptermind-rag.your-name.workers.dev" aria-describedby="set-rag-url-hint set-rag-url-error" />
+              <span id="set-rag-url-hint" class="field-hint">https, or http://localhost</span>
+              <span id="set-rag-url-error" class="field-error hidden" role="alert"></span>
+            </div>
+            <div class="field">
+              <label for="set-rag-key" class="field-label">API key (Bearer secret)</label>
+              <div class="inline-add">
+                <input id="set-rag-key" class="input mono" type="password" autocomplete="off" spellcheck="false" placeholder="your-rag-secret" />
+                <button id="toggle-rag-key-btn" type="button" class="btn btn-secondary btn-md" aria-controls="set-rag-key">Show</button>
+              </div>
+            </div>
+            <div class="grid-2">
+              <div class="field">
+                <label for="set-rag-cf-id" class="field-label">Access client ID (optional)</label>
+                <input id="set-rag-cf-id" class="input mono" type="text" autocomplete="off" spellcheck="false" placeholder="...access" />
+              </div>
+              <div class="field">
+                <label for="set-rag-cf-secret" class="field-label">Access secret (optional)</label>
+                <input id="set-rag-cf-secret" class="input mono" type="password" autocomplete="off" spellcheck="false" placeholder="cfast_..." />
+              </div>
+            </div>
+            <div id="rag-status-msg" class="inline-alert hidden" role="status" aria-live="polite"></div>
+            <div class="section-actions">
+              <span id="rag-save-status" class="save-status" role="status"></span>
+              <button id="rag-test-btn" type="button" class="btn btn-ghost btn-md">Test</button>
+              <button id="save-rag-settings-btn" type="button" class="btn btn-primary btn-md">Save</button>
+            </div>
+            <div class="section-actions section-actions-secondary">
+              <button id="rag-index-all-btn" type="button" class="btn btn-ghost btn-sm"><span data-icon="refresh" data-icon-size="14"></span><span class="btn-label">Index Library</span></button>
+              <button id="cf-sync-push-settings-btn" type="button" class="btn btn-ghost btn-sm"><span data-icon="upload" data-icon-size="14"></span><span class="btn-label">Push and index</span></button>
+              <button id="cf-sync-pull-settings-btn" type="button" class="btn btn-ghost btn-sm"><span data-icon="download" data-icon-size="14"></span><span class="btn-label">Pull</span></button>
+            </div>
+          </div>
+        </details>
+
+        <!-- Privacy & data -->
+        <details class="settings-section" id="privacy-card" data-section="privacy">
+          <summary class="section-summary">
+            <span data-icon="chevron-right" data-icon-size="14"></span>
+            <span class="section-name">Privacy and data</span>
+            <span id="sum-privacy" class="section-status"></span>
+          </summary>
+          <div class="section-body">
+            <p id="privacy-disclosure" class="section-desc"></p>
+            <label class="switch-row"><input type="checkbox" id="set-privacy-prefix" data-autosave="usePrivacyPrefix" /><span>Ask SponsorBlock with a hash prefix instead of the video ID</span></label>
+            <label class="switch-row"><input type="checkbox" id="set-strip-ai" data-autosave="stripSponsorsFromAi" /><span>Remove sponsor segments from the transcript before it goes to the AI</span></label>
+            <h4 class="sub-head">Settings backup</h4>
+            <p class="muted-small">Exports leave out API keys, the GitHub token and search-index secrets unless you choose "with secrets". Imports show which servers the file would set and ask before applying any secrets.</p>
+            <div class="section-actions section-actions-wrap">
+              <span id="privacy-save-status" class="save-status" role="status"></span>
+              <button id="export-settings-safe-btn" type="button" class="btn btn-secondary btn-md">Export settings</button>
+              <label class="btn btn-secondary btn-md file-label">
+                Import settings
+                <input id="import-settings-json-input" type="file" accept="application/json" class="sr-only" />
+              </label>
+              <button id="export-settings-secrets-btn" type="button" class="btn btn-danger btn-md">Export with secrets…</button>
+            </div>
+          </div>
+        </details>
+
+        <!-- Advanced -->
+        <details class="settings-section" id="advanced-card" data-section="advanced">
+          <summary class="section-summary">
+            <span data-icon="chevron-right" data-icon-size="14"></span>
+            <span class="section-name">Advanced</span>
+            <span id="sum-advanced" class="section-status"></span>
+          </summary>
+          <div class="section-body">
+            <p class="section-desc">Fallbacks and troubleshooting.</p>
+            <label class="switch-row"><input type="checkbox" id="set-ai-sponsors" data-autosave="aiFallbackSponsorDetection" /><span>Find sponsors with AI when SponsorBlock has none</span></label>
+            <div class="section-actions section-actions-wrap">
+              <span id="advanced-save-status" class="save-status" role="status"></span>
+              <button id="settings-open-logs-btn" type="button" class="btn btn-ghost btn-md"><span data-icon="logs" data-icon-size="14"></span><span class="btn-label">Activity logs</span></button>
+              <button id="reset-setup-btn" type="button" class="btn btn-ghost btn-md">Show setup steps again</button>
+            </div>
+          </div>
+        </details>
+        <p class="settings-foot muted-small">ChapterMind <span id="app-version"></span></p>
       </section>
     </div>
 

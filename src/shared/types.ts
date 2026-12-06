@@ -202,6 +202,18 @@ export interface ExtensionSettings {
   crispVoiceEnabled: boolean;
   /** Automatically switch YouTube watch pages into Theater Mode by default. */
   defaultTheaterMode: boolean;
+  /**
+   * Speed inside a plan's Focus spans (v0.4 Phase 2). Fixed at 1.0 for this release (no UI);
+   * never applied when the viewer's own speed is already slower.
+   */
+  focusPlaybackRate: number;
+  /**
+   * F4: when true (default, today's behaviour) Analyze saves to the Library. When false the panel
+   * sends ANALYZE_EPHEMERAL and the result is kept for this session until "Keep in Library".
+   */
+  analyzeSavesByDefault: boolean;
+  /** Topic watchlist (F2): badge thumbnails / open tabs that match care topics or the Library. */
+  watchlistBadges: boolean;
 }
 
 export const DEFAULT_CATEGORY_RULES: Record<SponsorCategory, CategoryRule> = {
@@ -286,6 +298,9 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   silenceThresholdDb: -38,
   crispVoiceEnabled: false,
   defaultTheaterMode: true,
+  focusPlaybackRate: 1.0,
+  analyzeSavesByDefault: true,
+  watchlistBadges: true,
 };
 
 export interface BridgeTask {
@@ -330,6 +345,10 @@ export interface ActiveVideoState {
     overlapRatio: number;
   };
   activeWatchPlan?: import('./watch-plan').WatchPlan | null;
+  /** The speed the viewer last chose themselves (Normal spans play at it; Focus restores it). */
+  userBaseRate?: number;
+  /** Spans the viewer pinned for this video (never skipped or suggested for skipping). */
+  protectedSpans?: import('./protected-spans').ProtectedSpan[];
   lastSkipInfo?: { fromSec: number; toSec: number; reason: string } | null;
   kbEntry: KnowledgeEntry | null;
 }
@@ -343,7 +362,22 @@ export interface KbSearchResult {
 
 export type RuntimeMessage =
   | { type: 'SETTINGS_GET' }
-  | { type: 'SETTINGS_SAVE'; settings: Partial<ExtensionSettings> }
+  | {
+      type: 'SETTINGS_SAVE';
+      settings: Partial<ExtensionSettings>;
+      /** S-3: the secrets in this save are for the new endpoint origin even if unchanged. Default false. */
+      secretsConfirmedForNewOrigin?: boolean;
+    }
+  | {
+      /** S-3: settings-file import. Secrets kept only with allowSecrets and unchanged endpoints. */
+      type: 'SETTINGS_IMPORT';
+      settings: Partial<ExtensionSettings>;
+      allowSecrets?: boolean;
+      confirmEndpointChanges?: boolean;
+    }
+  | { type: 'SETTINGS_EXPORT'; includeSecrets?: boolean }
+  | { type: 'RAG_OUTBOX_STATUS' }
+  | { type: 'RAG_OUTBOX_RETRY' }
   | { type: 'FETCH_SPONSORBLOCK'; videoId: string; forceRefresh?: boolean }
   | { type: 'KB_GET'; videoId: string }
   | { type: 'KB_LIST' }
@@ -359,12 +393,34 @@ export type RuntimeMessage =
       transcript: TranscriptCue[];
       youtubeChapters: Chapter[];
       sponsorSegments: SponsorSegment[];
+      /** Optional client-chosen id; CANCEL_JOB { jobId } cancels the run. */
+      jobId?: string;
+    }
+  | {
+      /** F4: same pipeline as ANALYZE_VIDEO_API, kept in session storage only (nothing saved or indexed). */
+      type: 'ANALYZE_EPHEMERAL';
+      meta: VideoMetadata;
+      transcript: TranscriptCue[];
+      youtubeChapters: Chapter[];
+      sponsorSegments: SponsorSegment[];
+    }
+  | { type: 'GET_EPHEMERAL'; videoId: string }
+  | { type: 'KEEP_EPHEMERAL'; videoId: string }
+  | { type: 'DISCARD_EPHEMERAL'; videoId: string }
+  | {
+      /** F1: answer a question from this video's transcript with validated [m:ss] citations. */
+      type: 'ASK_VIDEO';
+      meta: VideoMetadata;
+      transcript: TranscriptCue[];
+      question: string;
     }
   | {
       type: 'DEEP_SKIP_SCAN';
       meta: VideoMetadata;
       transcript: TranscriptCue[];
       sponsorSegments: SponsorSegment[];
+      /** Optional client-chosen id; CANCEL_JOB { jobId } cancels the run. */
+      jobId?: string;
     }
   | {
       type: 'PLAN_WATCH_CUT';
@@ -375,6 +431,33 @@ export type RuntimeMessage =
       goalPrompt: string;
       budgetMinutes: number;
       protectedIds?: string[];
+      /** Pinned spans for this video; candidates they cover are planned as Focus. */
+      protectedSpans?: import('./protected-spans').ProtectedSpan[];
+      /** The viewer's own speed; Normal spans are costed at it. Default 1.0. */
+      baseRate?: number;
+      /** Optional client-chosen id; CANCEL_JOB { jobId } cancels the run. */
+      jobId?: string;
+    }
+  /**
+   * Cancels a running ANALYZE_VIDEO_API / DEEP_SKIP_SCAN / PLAN_WATCH_CUT started with this jobId,
+   * or a persisted bulk job (JOB_START / JOBS_GET ids), also after a worker restart.
+   */
+  | { type: 'CANCEL_JOB'; jobId: string }
+  // #23 persisted bulk jobs (extension pages only). Progress arrives as JOB_UPDATED broadcasts.
+  | {
+      type: 'JOB_START';
+      kind: import('./job-store').JobKind;
+      /** kb-auto-categorize-all: `onlyUncategorized` (default true). Other kinds take none. */
+      params?: { onlyUncategorized?: boolean };
+    }
+  | { type: 'JOBS_GET' }
+  | { type: 'JOB_UPDATED'; job: import('./job-store').JobView }
+  | { type: 'PROTECTED_SPANS_GET'; videoId: string }
+  | {
+      type: 'PROTECTED_SPAN_SET';
+      videoId: string;
+      span: import('./protected-spans').ProtectedSpan;
+      protected: boolean;
     }
   | { type: 'SET_WATCH_PLAN'; plan: import('./watch-plan').WatchPlan | null }
   | { type: 'UNDO_LAST_SKIP' }
@@ -460,6 +543,8 @@ export type RuntimeMessage =
       error?: string;
     }
   | { type: 'KB_IDS_GET' }
+  // Topic watchlist (F2): batch-score open / listed videos against care topics and the Library.
+  | { type: 'WATCHLIST_SCORE'; videos: Array<{ videoId: string; title: string; channelName?: string }> }
   | { type: 'KB_SET_CATEGORY'; videoId: string; category: string }
   | { type: 'KB_SET_TAGS'; videoId: string; tags: string[] }
   | { type: 'KB_BULK_SET_CATEGORY'; videoIds: string[]; category: string }
@@ -470,7 +555,7 @@ export type RuntimeMessage =
   | { type: 'LOGS_CLEAR' }
   // Tab-targeted messages
   | { type: 'GET_ACTIVE_VIDEO_STATE' }
-  | { type: 'SEEK_TO'; seconds: number }
+  | { type: 'SEEK_TO'; seconds: number; /** Set for skips (e.g. "Jump past") so they are undoable via Alt+Z. */ skipReason?: string; skipSegmentUuid?: string }
   | { type: 'SET_PLAYBACK_RATE'; rate: number }
   | { type: 'REFRESH_VIDEO' }
   | { type: 'APPLY_ANALYSIS'; entry: KnowledgeEntry }
@@ -483,7 +568,26 @@ export type RuntimeMessage =
   | { type: 'BRIDGE_ANALYSIS_READY'; entry: KnowledgeEntry }
   | { type: 'QUEUE_UPDATED'; jobs: QueueJob[]; kbVideoIds?: string[] }
   | { type: 'LOGS_UPDATED'; logs: ActivityLogEntry[] }
-  | { type: 'OPENROUTER_USAGE_UPDATED' };
+  | { type: 'OPENROUTER_USAGE_UPDATED' }
+  | { type: 'PROTECTED_SPANS_UPDATED'; videoId: string; spans: import('./protected-spans').ProtectedSpan[] }
+  // F3 / F5 Library features (extension pages only)
+  | {
+      type: 'DIGEST_BUILD';
+      /** Explicit window (ms epoch, `to` exclusive). Used when both are set; otherwise `preset`. */
+      from?: number;
+      to?: number;
+      preset?: import('./digest').DigestPreset;
+      /** 0 = Sunday … 6 = Saturday. Default 1 (Monday). */
+      weekStartsOn?: number;
+    }
+  | { type: 'CLIP_COLLECTIONS_GET' }
+  | { type: 'CLIP_COLLECTION_SAVE'; /** Omit to create. */ id?: string; name: string }
+  | { type: 'CLIP_COLLECTION_DELETE'; id: string }
+  | { type: 'CLIP_COLLECTION_ITEM_ADD'; collectionId: string; item: import('./clip-collections').ClipItemInput }
+  | { type: 'CLIP_COLLECTION_ITEM_REMOVE'; collectionId: string; itemId: string }
+  | { type: 'CLIP_COLLECTION_REORDER'; collectionId: string; itemId: string; toIndex: number }
+  | { type: 'CLIP_COLLECTION_EXPORT'; id: string }
+  | { type: 'CLIP_COLLECTIONS_UPDATED'; collections: import('./clip-collections').ClipCollection[] };
 
 /** Returns a copy of settings with every secret blanked — safe to hand to content scripts. */
 export function redactSecrets(settings: ExtensionSettings): ExtensionSettings {

@@ -17,6 +17,8 @@ export interface AiCallOptions {
   maxRateLimitWaitMs?: number;
   /** Injectable sleep for tests. */
   sleep?: (ms: number) => Promise<void>;
+  /** Aborts the request (user cancel). Rejects with an Error named 'AbortError'. */
+  signal?: AbortSignal;
 }
 
 export interface AiCallResult {
@@ -122,9 +124,17 @@ export async function callAiProviderDetailed(
     throw new Error(`No API key configured for ${provider}. Add one in Settings or use Subscription mode.`);
   }
 
+  const cancelled = () => {
+    const err = new Error('AI request cancelled.');
+    err.name = 'AbortError';
+    return err;
+  };
+  if (options.signal?.aborted) throw cancelled();
   const controller = new AbortController();
   const timeoutMs = provider === 'openrouter' ? 150_000 : 90_000;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onCallerAbort = () => controller.abort();
+  options.signal?.addEventListener('abort', onCallerAbort, { once: true });
 
   try {
     if (provider === 'gemini') {
@@ -372,11 +382,13 @@ export async function callAiProviderDetailed(
     }
     return { text, model: usedModel, rateLimit: parseRateLimitHeaders(res.headers) };
   } catch (err) {
+    if (options.signal?.aborted) throw cancelled();
     if (err instanceof Error && err.name === 'AbortError') {
       throw new Error(`AI API request timed out after ${Math.round(timeoutMs / 1000)}s.`);
     }
     throw err;
   } finally {
     clearTimeout(timer);
+    options.signal?.removeEventListener('abort', onCallerAbort);
   }
 }

@@ -6,7 +6,9 @@ import {
   mergeTranscriptCues,
   parseJson3Transcript,
   parseXmlTranscript,
+  transcriptExceedsDuration,
   verifyTranscriptBelongsToVideo,
+  verifyTranscriptOwnership,
 } from '../src/shared/transcript';
 
 describe('Transcript parsing and formatting', () => {
@@ -143,5 +145,72 @@ describe('Transcript parsing and formatting', () => {
     const goodDex = verifyTranscriptBelongsToVideo(dexMeta, dexCues, seen);
     expect(goodDex.ok).toBe(true);
     expect(goodDex.confidence).toBe('verified');
+  });
+
+  it('G-15: rejects a 48:34 transcript presented for a 6:44 video (duration guard)', () => {
+    const shortMeta = {
+      videoId: 'short-vid',
+      title: 'Quick Tip Rust Borrow Checker',
+      channelName: 'Rustacean',
+      durationSec: 6 * 60 + 44, // 6:44
+    };
+    const longEnd = 48 * 60 + 34; // 48:34
+    // Text deliberately shares the short video's title words so only the duration guard can catch it.
+    const longCues = Array.from({ length: 30 }, (_, i) => ({
+      startSec: Math.round((longEnd * i) / 29),
+      durationSec: 6,
+      text: `quick tip rust borrow checker rustacean segment ${i}`,
+    }));
+    expect(longCues[longCues.length - 1]?.startSec).toBe(longEnd);
+
+    const res = verifyTranscriptBelongsToVideo(shortMeta, longCues);
+    expect(res.ok).toBe(false);
+    expect(res.confidence).toBe('mismatch');
+    expect(res.reason).toContain('48:34');
+    expect(res.reason).toContain('6:44');
+
+    // The same guard used by the main-world panel scraper (MW:496-505).
+    expect(transcriptExceedsDuration(longEnd, shortMeta.durationSec)).toBe(true);
+    expect(transcriptExceedsDuration(6 * 60 + 40, shortMeta.durationSec)).toBe(false);
+    // Unknown / very short durations never trip the guard.
+    expect(transcriptExceedsDuration(longEnd, 0)).toBe(false);
+    expect(transcriptExceedsDuration(longEnd, 30)).toBe(false);
+  });
+
+  it('G-4: runtime ownership check rejects a transcript already accepted for another video', () => {
+    const metaA = { videoId: 'vid-aaaa', title: 'Kubernetes Operators Deep Dive', channelName: 'CloudTalks', durationSec: 900 };
+    const metaB = { videoId: 'vid-bbbb', title: 'Kubernetes Operators Explained', channelName: 'CloudTalks', durationSec: 900 };
+    // Plausible for both videos: fits B's duration and overlaps B's title, so only the
+    // fingerprint branch can reject it.
+    const cues = Array.from({ length: 12 }, (_, i) => ({
+      startSec: i * 60,
+      durationSec: 8,
+      text: `kubernetes operators cloudtalks explained deep dive part ${i}`,
+    }));
+
+    // Without the fingerprint map (the old content-script call) the stale transcript passes.
+    expect(verifyTranscriptBelongsToVideo(metaB, cues).ok).toBe(true);
+
+    const seen = new Map<string, string>();
+    expect(verifyTranscriptOwnership(metaA, cues, seen).ok).toBe(true);
+    expect(seen.get(computeTranscriptFingerprint(cues))).toBe('vid-aaaa');
+
+    // Same transcript later presented for video B -> rejected, and ownership is not reassigned.
+    const leaked = verifyTranscriptOwnership(metaB, cues, seen);
+    expect(leaked.ok).toBe(false);
+    expect(leaked.confidence).toBe('mismatch');
+    expect(leaked.reason).toContain('vid-aaaa');
+    expect(seen.get(computeTranscriptFingerprint(cues))).toBe('vid-aaaa');
+
+    // Re-verifying on the owning video (e.g. a metadata refresh) still passes.
+    expect(verifyTranscriptOwnership(metaA, cues, seen).ok).toBe(true);
+  });
+
+  it('G-4: rejected transcripts are not remembered as owned', () => {
+    const meta = { videoId: 'vid-cccc', title: 'Tiny', channelName: 'X', durationSec: 404 };
+    const tooLong = Array.from({ length: 12 }, (_, i) => ({ startSec: i * 265, durationSec: 5, text: `line ${i}` }));
+    const seen = new Map<string, string>();
+    expect(verifyTranscriptOwnership(meta, tooLong, seen).ok).toBe(false);
+    expect(seen.size).toBe(0);
   });
 });

@@ -7,10 +7,10 @@
   "permissions": [
     "storage",
     "sidePanel",
-    "tabs",
     "identity",
     "clipboardWrite",
-    "contextMenus"
+    "contextMenus",
+    "alarms"
   ],
   "host_permissions": [
     "https://www.youtube.com/*",
@@ -21,15 +21,16 @@
     "https://api.openai.com/*",
     "https://api.anthropic.com/*",
     "https://api.deepseek.com/*",
-    "https://*.workers.dev/*",
-    "http://localhost/*",
-    "http://127.0.0.1/*",
     "https://chatgpt.com/*",
     "https://claude.ai/*",
     "https://gemini.google.com/*"
   ],
   "optional_host_permissions": [
-    "https://*/*"
+    "https://*/*",
+    "https://*.workers.dev/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*",
+    "http://[::1]/*"
   ],
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'none'; base-uri 'none'"

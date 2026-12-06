@@ -38,21 +38,27 @@ export function exportSensitiveSettings(settings: ExtensionSettings): SensitiveS
   };
 }
 
+/** Keep only recognized ExtensionSettings keys of a parsed settings object ({} for non-objects). */
+export function filterKnownSettings(parsed: unknown): Partial<ExtensionSettings> {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+  const filtered: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+    if (KNOWN_SETTINGS_KEYS.has(key) && value !== undefined) {
+      filtered[key] = value;
+    }
+  }
+  return filtered as Partial<ExtensionSettings>;
+}
+
 /** Parse an imported settings JSON string, keeping only recognized ExtensionSettings keys. */
 export function parseImportedSettingsJson(rawJson: string): Partial<ExtensionSettings> {
   const parsed: unknown = JSON.parse(rawJson);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('Expected a JSON object of ChapterMind settings.');
   }
-  const source = parsed as Record<string, unknown>;
-  const filtered: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(source)) {
-    if (KNOWN_SETTINGS_KEYS.has(key) && value !== undefined) {
-      filtered[key] = value;
-    }
-  }
+  const filtered = filterKnownSettings(parsed);
   if (Object.keys(filtered).length === 0) {
     throw new Error('No recognized ChapterMind settings keys found in JSON.');
   }
-  return filtered as Partial<ExtensionSettings>;
+  return filtered;
 }

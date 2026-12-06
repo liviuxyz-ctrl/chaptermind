@@ -1,0 +1,253 @@
+/** The analysis pipeline: entry build from an AI reply, analyzeAndSave, push to YouTube tabs. */
+
+import type {
+  Chapter,
+  ExtensionSettings,
+  KnowledgeEntry,
+  SponsorSegment,
+  TranscriptCue,
+  VideoMetadata,
+  LogScope,
+} from '../../shared/types';
+import { stripSponsorSegmentsFromTranscript } from '../../shared/sponsorblock';
+import { formatTranscriptForPrompt } from '../../shared/transcript';
+import { buildVideoAnalysisPrompt, parseAiAnalysisResponse } from '../../shared/prompts';
+import { normalizeCategoryPath } from '../../shared/kb-storage';
+import { addActivityLog } from './logs';
+import { isStrictValidAnalysisJson, runAi } from './ai';
+import { maybeAutoPushGithub } from './github';
+import { saveEntry } from './kb-sync';
+import { throwIfCancelled } from './jobs';
+
+export function buildKnowledgeEntryFromAnalysis(
+  meta: VideoMetadata,
+  cleanedTranscript: TranscriptCue[],
+  sponsorBlockCount: number,
+  sponsorTimeStrippedSec: number,
+  rawText: string,
+  aiProviderUsed: string,
+  allowedCategories?: string[]
+): KnowledgeEntry {
+  const parsed = parseAiAnalysisResponse(rawText, meta.durationSec, allowedCategories);
+  const now = Date.now();
+
+  const chapters: Chapter[] = parsed.chapters.map((c, idx) => ({
+    id: `ai-${meta.videoId}-${idx}-${c.startSec}`,
+    title: c.title,
+    startTime: c.startSec,
+    endTime: c.endSec,
+    source: 'ai' as const,
+    summary: c.summary,
+    relevance: c.relevance,
+    relevanceReason: c.relevanceReason,
+    topicTags: c.topicTags,
+  }));
+
+  const aiSponsors: SponsorSegment[] = parsed.detectedSponsors.map((s, idx) => ({
+    uuid: `ai-sp-${meta.videoId}-${idx}-${s.startSec}`,
+    category: s.category,
+    actionType: 'skip',
+    startTime: s.startSec,
+    endTime: s.endSec,
+    description: s.reason,
+    source: 'ai' as const,
+  }));
+
+  return {
+    videoId: meta.videoId,
+    url: meta.url,
+    title: meta.title,
+    channelName: meta.channelName,
+    channelUrl: meta.channelUrl,
+    durationSec: meta.durationSec,
+    savedAt: now,
+    updatedAt: now,
+    aiProviderUsed,
+    category: parsed.category ? normalizeCategoryPath(parsed.category) : undefined,
+    tldr: parsed.tldr,
+    chapters,
+    aiSponsors,
+    sponsorBlockCount,
+    sponsorTimeStrippedSec,
+    keyTakeaways: parsed.keyTakeaways,
+    entities: parsed.entities,
+    tags: parsed.tags,
+    cleanedTranscript,
+  };
+}
+
+export interface AnalyzeInput {
+  meta: VideoMetadata;
+  transcript: TranscriptCue[];
+  youtubeChapters: Chapter[];
+  sponsorSegments: SponsorSegment[];
+}
+
+export interface AnalysisReplyInput {
+  meta: VideoMetadata;
+  /** The transcript the prompt was built from (after any sponsor strip). */
+  cleanedCues: TranscriptCue[];
+  sponsorBlockCount: number;
+  sponsorTimeStrippedSec: number;
+  rawReply: string;
+  /** Who answered, e.g. "openai:gpt-4.1-mini" or "subscription:chatgpt". */
+  label: string;
+}
+
+export interface SaveAnalysisOptions {
+  logScope: LogScope;
+  startedAt?: number;
+  /** Cancelled jobs stop here, before anything is saved. */
+  signal?: AbortSignal;
+  /** Panel broadcast after the save (the bridge path has its own). Default ANALYSIS_COMPLETED. */
+  completedMessage?: 'ANALYSIS_COMPLETED' | 'BRIDGE_ANALYSIS_READY';
+  /** YouTube tab to update first (the tab the analysis was started from). */
+  preferredTabId?: number;
+}
+
+/**
+ * The one way an analysis reply becomes a Library entry, for every source (API, queue, pasted
+ * manual reply, subscription bridge): strict validation -> entry build -> aiFallbackSponsorDetection
+ * -> save -> notify -> auto-push. Throws, and saves nothing, when the reply is not an analysis.
+ */
+export async function saveValidatedAnalysis(
+  settings: ExtensionSettings,
+  input: AnalysisReplyInput,
+  opts: SaveAnalysisOptions
+): Promise<KnowledgeEntry> {
+  throwIfCancelled(opts.signal);
+  const entry = buildValidatedEntry(settings, input);
+  await persistAnalyzedEntry(settings, entry, opts);
+  return entry;
+}
+
+/** Strict validation -> entry build -> aiFallbackSponsorDetection. No side effects. Throws on a non-analysis reply. */
+export function buildValidatedEntry(settings: ExtensionSettings, input: AnalysisReplyInput): KnowledgeEntry {
+  if (!isStrictValidAnalysisJson(input.rawReply)) {
+    throw new Error(
+      `AI reply from ${input.label} failed strict analysis validation (no chapters or summary) — nothing saved.`
+    );
+  }
+  const entry = buildKnowledgeEntryFromAnalysis(
+    input.meta,
+    input.cleanedCues,
+    input.sponsorBlockCount,
+    input.sponsorTimeStrippedSec,
+    input.rawReply,
+    input.label,
+    settings.kbCategories
+  );
+  if (!settings.aiFallbackSponsorDetection) {
+    entry.aiSponsors = [];
+  }
+  return entry;
+}
+
+/** The normal save path: Library save (+ index outbox), push to YouTube tabs, broadcast, log, GitHub auto-push. */
+export async function persistAnalyzedEntry(
+  settings: ExtensionSettings,
+  entry: KnowledgeEntry,
+  opts: SaveAnalysisOptions
+): Promise<void> {
+  const startedAt = opts.startedAt ?? Date.now();
+  await saveEntry(entry, settings);
+  await pushAnalysisToYouTubeTabs(entry, opts.preferredTabId);
+  chrome.runtime
+    .sendMessage({ type: opts.completedMessage ?? 'ANALYSIS_COMPLETED', entry })
+    .catch(() => {});
+  const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
+  addActivityLog(
+    opts.logScope,
+    'success',
+    `Saved ${entry.chapters.length} ch, ${entry.entities.length} ent in ${elapsedSec}s`,
+    entry.videoId
+  );
+  // maybeAutoPushGithub never rejects; it logs its own failures.
+  void maybeAutoPushGithub(settings);
+}
+
+/**
+ * #18 (A-2, K15): the one analysis pipeline for the API path and the headless queue:
+ * sponsor strip (per settings) -> prompt -> AI call with the strict 'analysis' schema ->
+ * saveValidatedAnalysis. Throws on any failure, and on cancel (signal) before saving.
+ */
+export async function analyzeAndSave(
+  settings: ExtensionSettings,
+  input: AnalyzeInput,
+  opts: { logScope: LogScope; startedAt?: number; signal?: AbortSignal }
+): Promise<KnowledgeEntry> {
+  const startedAt = opts.startedAt ?? Date.now();
+  const reply = await requestAnalysisReply(settings, input, opts.signal);
+  return saveValidatedAnalysis(settings, reply, { logScope: opts.logScope, startedAt, signal: opts.signal });
+}
+
+/**
+ * The same strict pipeline without touching the Library (Try without saving):
+ * sponsor strip -> prompt -> AI call -> strict validation -> entry build.
+ */
+export async function buildAnalyzedEntry(
+  settings: ExtensionSettings,
+  input: AnalyzeInput,
+  signal?: AbortSignal
+): Promise<KnowledgeEntry> {
+  return buildValidatedEntry(settings, await requestAnalysisReply(settings, input, signal));
+}
+
+/** Sponsor strip (per settings) -> prompt -> AI call with the strict 'analysis' schema. */
+async function requestAnalysisReply(
+  settings: ExtensionSettings,
+  input: AnalyzeInput,
+  signal?: AbortSignal
+): Promise<AnalysisReplyInput> {
+  const videoId = input.meta.videoId;
+  const stripped = settings.stripSponsorsFromAi
+    ? stripSponsorSegmentsFromTranscript(input.transcript, input.sponsorSegments)
+    : { cleanedCues: input.transcript, removedCueCount: 0, removedDurationSec: 0 };
+
+  const formatted = formatTranscriptForPrompt(stripped.cleanedCues);
+  if (!formatted.text) {
+    addActivityLog('ai', 'error', 'Transcript empty — aborted analyze', videoId);
+    throw new Error('Transcript is empty — cannot analyze video.');
+  }
+
+  const sbCount = input.sponsorSegments.filter((s) => s.category !== 'chapter').length;
+  const prompt = buildVideoAnalysisPrompt(input.meta, formatted.text, input.youtubeChapters, sbCount, {
+    topicsCare: settings.topicsCare,
+    topicsIgnore: settings.topicsIgnore,
+    categories: settings.kbCategories,
+  });
+  const providerLabel =
+    settings.apiProvider === 'openrouter' && settings.openrouterAutoFree
+      ? 'openrouter:auto-free'
+      : `${settings.apiProvider}:${settings.apiModel || 'default'}`;
+  addActivityLog(
+    'ai',
+    'info',
+    `Analyze via ${providerLabel} (${stripped.cleanedCues.length} cues, ${prompt.length} chars)`,
+    videoId
+  );
+
+  throwIfCancelled(signal);
+  const { text: rawReply, label } = await runAi(settings, prompt, true, 'analysis', signal);
+  // runAi validates OpenRouter replies; buildValidatedEntry validates every provider the same way.
+  return {
+    meta: input.meta,
+    cleanedCues: stripped.cleanedCues,
+    sponsorBlockCount: sbCount,
+    sponsorTimeStrippedSec: stripped.removedDurationSec,
+    rawReply,
+    label,
+  };
+}
+
+export async function pushAnalysisToYouTubeTabs(entry: KnowledgeEntry, preferredTabId?: number) {
+  if (preferredTabId) {
+    chrome.tabs.sendMessage(preferredTabId, { type: 'APPLY_ANALYSIS', entry }).catch(() => {});
+  }
+  const ytTabs = await chrome.tabs.query({ url: 'https://www.youtube.com/*' });
+  for (const t of ytTabs) {
+    if (t.id && t.id !== preferredTabId) {
+      chrome.tabs.sendMessage(t.id, { type: 'APPLY_ANALYSIS', entry }).catch(() => {});
+    }
+  }
+}

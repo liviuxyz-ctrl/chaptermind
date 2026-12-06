@@ -35,6 +35,31 @@ export async function getAllEntries(): Promise<KnowledgeEntry[]> {
   });
 }
 
+/**
+ * Cheap version stamp of the Library: entry count plus the newest `updatedAt` (read through the
+ * updatedAt index, without loading entries). Every save, trash, restore and delete changes it.
+ */
+export async function getLibrarySignature(): Promise<string> {
+  const db = await openKbDatabase();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readonly');
+    const store = tx.objectStore(STORE_NAME);
+    let count = 0;
+    let newest = 0;
+    const countReq = store.count();
+    countReq.onsuccess = () => {
+      count = countReq.result;
+    };
+    const cursorReq = store.index('updatedAt').openKeyCursor(null, 'prev');
+    cursorReq.onsuccess = () => {
+      const key = cursorReq.result?.key;
+      newest = typeof key === 'number' ? key : 0;
+    };
+    tx.oncomplete = () => resolve(`${count}:${newest}`);
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
 export async function getEntry(videoId: string): Promise<KnowledgeEntry | null> {
   if (!videoId) return null;
   const db = await openKbDatabase();
@@ -64,17 +89,6 @@ export async function deleteEntry(videoId: string): Promise<void> {
     const tx = db.transaction(STORE_NAME, 'readwrite');
     const store = tx.objectStore(STORE_NAME);
     store.delete(videoId);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
-}
-
-export async function clearAllEntries(): Promise<void> {
-  const db = await openKbDatabase();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    const store = tx.objectStore(STORE_NAME);
-    store.clear();
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });

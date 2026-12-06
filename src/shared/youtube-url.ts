@@ -34,6 +34,27 @@ function isValidVideoId(id: string | null | undefined): id is string {
 }
 
 /**
+ * Canonical timestamped watch URL (`https://www.youtube.com/watch?v=<id>&t=<sec>s`) built only from a
+ * validated 11-char video ID, so saved data can never steer the link elsewhere. Returns '' for an
+ * invalid ID. Seconds are floored and clamped to >= 0; 0 omits `&t=`.
+ */
+export function buildYouTubeTimestampUrl(videoId: string, seconds = 0): string {
+  if (!isValidVideoId(videoId)) return '';
+  const sec = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
+  return `https://www.youtube.com/watch?v=${videoId}${sec > 0 ? `&t=${sec}s` : ''}`;
+}
+
+/** `h:mm:ss` / `m:ss` label for a position in seconds. */
+export function formatTimestampLabel(seconds: number): string {
+  const total = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const ss = String(s).padStart(2, '0');
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
+}
+
+/**
  * Extracts unique canonical 11-char YouTube video IDs from whitespace/comma/newline separated
  * URLs or raw video IDs, preserving input order.
  */

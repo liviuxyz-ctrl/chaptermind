@@ -1,0 +1,137 @@
+/** Settings persistence: load with defaults/migration, sanitise patches, save and broadcast. */
+
+import { DEFAULT_SETTINGS, redactSecrets, type ExtensionSettings } from '../../shared/types';
+import { applyOriginSecretPolicy } from '../../shared/settings-security';
+import { addActivityLog } from './logs';
+import { setKeyInfoCache } from '../state';
+
+export const SETTINGS_STORAGE_KEY = 'chaptermind_settings';
+
+export async function loadSettings(): Promise<ExtensionSettings> {
+  const stored = await chrome.storage.local.get(SETTINGS_STORAGE_KEY);
+  const partial = (stored[SETTINGS_STORAGE_KEY] as Partial<ExtensionSettings> | undefined) ?? {};
+  const merged: ExtensionSettings = {
+    ...DEFAULT_SETTINGS,
+    ...partial,
+    providerKeys: { ...(partial.providerKeys ?? {}) },
+    topicsIgnore: Array.isArray(partial.topicsIgnore)
+      ? partial.topicsIgnore
+      : [...DEFAULT_SETTINGS.topicsIgnore],
+    topicsCare: Array.isArray(partial.topicsCare)
+      ? partial.topicsCare
+      : [...DEFAULT_SETTINGS.topicsCare],
+    topicsAllow: Array.isArray(partial.topicsAllow)
+      ? partial.topicsAllow
+      : [...DEFAULT_SETTINGS.topicsAllow],
+    kbCategories:
+      Array.isArray(partial.kbCategories) && partial.kbCategories.length > 0
+        ? partial.kbCategories
+        : [...DEFAULT_SETTINGS.kbCategories],
+    kbCategoryMeta: {
+      ...DEFAULT_SETTINGS.kbCategoryMeta,
+      ...(partial.kbCategoryMeta ?? {}),
+    },
+    trashRetentionDays:
+      typeof partial.trashRetentionDays === 'number' && partial.trashRetentionDays > 0
+        ? partial.trashRetentionDays
+        : DEFAULT_SETTINGS.trashRetentionDays,
+    categoryRules: {
+      ...DEFAULT_SETTINGS.categoryRules,
+      ...(partial.categoryRules ?? {}),
+    },
+  };
+  // Migrate the legacy single key into the per-provider key map.
+  if (merged.apiKey && !merged.providerKeys[merged.apiProvider]) {
+    merged.providerKeys[merged.apiProvider] = merged.apiKey;
+  }
+  return merged;
+}
+
+export function sanitizeSettingsPatch(partial: Partial<ExtensionSettings>): Partial<ExtensionSettings> {
+  const out: Partial<ExtensionSettings> = { ...partial };
+  if (out.openrouterDailyCap !== undefined) {
+    const n = Math.floor(Number(out.openrouterDailyCap));
+    out.openrouterDailyCap = Number.isFinite(n) ? Math.min(Math.max(n, 0), 1000) : 0;
+  }
+  if (out.openrouterPaidDailyCap !== undefined) {
+    const n = Math.floor(Number(out.openrouterPaidDailyCap));
+    out.openrouterPaidDailyCap = Number.isFinite(n) ? Math.min(Math.max(n, 0), 10000) : 0;
+  }
+  if (out.targetWpm !== undefined) {
+    const n = Math.round(Number(out.targetWpm));
+    out.targetWpm = Number.isFinite(n) ? Math.min(Math.max(n, 120), 280) : 185;
+  }
+  if (out.dynamicWindowSec !== undefined) {
+    const n = Math.round(Number(out.dynamicWindowSec));
+    out.dynamicWindowSec = Number.isFinite(n) ? Math.min(Math.max(n, 15), 180) : 60;
+  }
+  if (out.silenceBoostRate !== undefined) {
+    const n = Number(out.silenceBoostRate);
+    out.silenceBoostRate = Number.isFinite(n) ? Math.min(Math.max(Math.round(n * 20) / 20, 1.5), 3.0) : 2.5;
+  }
+  if (out.silenceThresholdDb !== undefined) {
+    const n = Math.round(Number(out.silenceThresholdDb));
+    out.silenceThresholdDb = Number.isFinite(n) ? Math.min(Math.max(n, -55), -20) : -38;
+  }
+  if (out.paceMode && !['off', 'auto', 'window', 'chapter', 'silence'].includes(out.paceMode)) {
+    delete out.paceMode;
+  }
+  if (out.apiProvider && !['openrouter', 'deepseek', 'gemini', 'openai', 'anthropic', 'custom'].includes(out.apiProvider)) {
+    delete out.apiProvider;
+  }
+  for (const k of ['apiKey', 'apiModel', 'customBaseUrl', 'githubToken', 'githubRepo', 'ragEndpointUrl', 'ragApiKey', 'ragCfAccessClientId', 'ragCfAccessClientSecret'] as const) {
+    if (typeof out[k] === 'string') out[k] = (out[k] as string).trim().slice(0, 500);
+  }
+  return out;
+}
+
+export async function saveSettings(
+  rawPartial: Partial<ExtensionSettings>,
+  options: { secretsConfirmedForNewOrigin?: boolean; clearedSecrets?: string[] } = {}
+): Promise<ExtensionSettings> {
+  const current = await loadSettings();
+  // S-3: secrets bound to an endpoint origin never follow it to a new origin silently.
+  const policy = applyOriginSecretPolicy(current, sanitizeSettingsPatch(rawPartial), options);
+  const partial = policy.patch;
+  if (policy.clearedSecrets.length > 0) {
+    options.clearedSecrets?.push(...policy.clearedSecrets);
+    addActivityLog(
+      'system',
+      'warn',
+      `Endpoint changed: cleared ${policy.clearedSecrets.join(', ')} (enter them again for the new server)`
+    );
+  }
+  const next: ExtensionSettings = {
+    ...current,
+    ...partial,
+    providerKeys: { ...current.providerKeys, ...(partial.providerKeys ?? {}) },
+    kbCategoryMeta: {
+      ...current.kbCategoryMeta,
+      ...(partial.kbCategoryMeta ?? {}),
+    },
+    categoryRules: {
+      ...current.categoryRules,
+      ...(partial.categoryRules ?? {}),
+    },
+  };
+  if (partial.apiKey !== undefined) {
+    next.providerKeys[next.apiProvider] = next.apiKey;
+  } else if (partial.apiProvider !== undefined) {
+    next.apiKey = next.providerKeys[next.apiProvider] ?? '';
+  }
+  if (partial.apiKey !== undefined || partial.apiProvider !== undefined) {
+    setKeyInfoCache(null);
+  }
+  await chrome.storage.local.set({ [SETTINGS_STORAGE_KEY]: next });
+
+  // Notify Side Panel (full) and open YouTube tabs (secrets redacted).
+  chrome.runtime.sendMessage({ type: 'SETTINGS_UPDATED', settings: next }).catch(() => {});
+  const safe = redactSecrets(next);
+  const tabs = await chrome.tabs.query({ url: 'https://www.youtube.com/*' });
+  for (const tab of tabs) {
+    if (tab.id) {
+      chrome.tabs.sendMessage(tab.id, { type: 'SETTINGS_UPDATED', settings: safe }).catch(() => {});
+    }
+  }
+  return next;
+}

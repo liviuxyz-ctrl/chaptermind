@@ -1,0 +1,40 @@
+/*
+ * Topic watchlist pill (F2) inside an open-tabs pill on the Now tab. Only sidepanel.css tokens,
+ * so the dark and light themes both stay readable (status foregrounds reach 4.5:1 on surfaces).
+ */
+.cm-wl-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--neutral-border);
+  background: var(--neutral-bg);
+  color: var(--neutral-fg);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
+}
+.cm-wl-pill.is-match {
+  border-color: var(--ok-border);
+  background: var(--ok-bg);
+  color: var(--ok-fg);
+}
+.cm-wl-pill.is-update {
+  border-color: var(--info-border);
+  background: var(--info-bg);
+  color: var(--info-fg);
+}
+.cm-wl-pill.is-maybe {
+  color: var(--muted);
+}
+.cm-wl-pill.is-ignored {
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  font-weight: 500;
+}

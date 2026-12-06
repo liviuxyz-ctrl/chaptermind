@@ -177,10 +177,17 @@ async function build() {
     path.join(rootDir, 'src/sidepanel/sidepanel.html'),
     path.join(distDir, 'sidepanel.html')
   );
-  fs.copyFileSync(
-    path.join(rootDir, 'src/sidepanel/sidepanel.css'),
-    path.join(distDir, 'sidepanel.css')
-  );
+  // Every side panel stylesheet (sidepanel.css plus the feature sheets sidepanel.html links).
+  const sidepanelDir = path.join(rootDir, 'src/sidepanel');
+  for (const file of fs.readdirSync(sidepanelDir).filter((f) => f.endsWith('.css'))) {
+    fs.copyFileSync(path.join(sidepanelDir, file), path.join(distDir, file));
+  }
+  const panelHtml = fs.readFileSync(path.join(distDir, 'sidepanel.html'), 'utf8');
+  for (const m of panelHtml.matchAll(/<link[^>]+href="([^"]+\.css)"/g)) {
+    if (!fs.existsSync(path.join(distDir, m[1]))) {
+      throw new Error(`sidepanel.html links ${m[1]}, which is not in dist/`);
+    }
+  }
 
   // Verify all files referenced by dist/manifest.json exist
   const manifest = JSON.parse(fs.readFileSync(path.join(distDir, 'manifest.json'), 'utf8'));

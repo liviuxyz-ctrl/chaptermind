@@ -286,3 +286,49 @@ describe('OpenRouter & security hardening in ai-client', () => {
     expect(bodies[1]?.provider).toBeUndefined();
   });
 });
+
+describe('callAiProviderDetailed signal option (queue / panel job cancel)', () => {
+  it('aborts the in-flight fetch and rejects with a cancel (not a timeout) error', async () => {
+    let seenSignal: AbortSignal | undefined;
+    const hangingFetch = (_url: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        seenSignal = init?.signal ?? undefined;
+        init?.signal?.addEventListener('abort', () => {
+          const err = new Error('aborted');
+          err.name = 'AbortError';
+          reject(err);
+        });
+      });
+    const controller = new AbortController();
+    const call = callAiProviderDetailed(
+      makeOpenAiSettings('gpt-4.1-mini'),
+      'Reply OK',
+      false,
+      hangingFetch as typeof fetch,
+      { signal: controller.signal }
+    );
+    await Promise.resolve();
+    controller.abort();
+    await expect(call).rejects.toMatchObject({ name: 'AbortError', message: 'AI request cancelled.' });
+    expect(seenSignal?.aborted).toBe(true);
+  });
+
+  it('does not call fetch at all when the signal is already aborted', async () => {
+    let calls = 0;
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      callAiProviderDetailed(
+        makeOpenAiSettings('gpt-4.1-mini'),
+        'x',
+        false,
+        (async () => {
+          calls += 1;
+          return new Response('{}');
+        }) as typeof fetch,
+        { signal: controller.signal }
+      )
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(calls).toBe(0);
+  });
+});

@@ -20,7 +20,13 @@ export interface NoveltyItem {
   kbTimestampSec?: number;
   kbQuote?: string;
   verdict: string;
+  /** Search-index check only: best dense similarity to another kept video (0..1). */
+  similarity?: number;
+  /** Search-index check only: the kept chunk that already covers this span (exact kept timestamp). */
+  knownFrom?: { videoId: string; title: string; startSec: number };
 }
+
+export type NoveltyMethod = 'search-index' | 'local';
 
 export interface NoveltyReport {
   videoId: string;
@@ -28,6 +34,10 @@ export interface NoveltyReport {
   comparedCount: number;
   matchedVideos: Array<{ videoId: string; title: string }>;
   items: NoveltyItem[];
+  /** Which check produced the report (absent on reports from older builds = local). */
+  method?: NoveltyMethod;
+  /** Why the search-index check was not used, when method is 'local'. */
+  fallbackReason?: string;
 }
 
 const STOP = new Set([

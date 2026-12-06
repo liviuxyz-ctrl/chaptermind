@@ -1,137 +1,262 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 440" width="1200" height="440">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1922" width="1000" height="1922" role="img" aria-labelledby="t d">
+  <title id="t">ChapterMind RAG pipeline: index path and query path</title>
+  <desc id="d">Index path: a Library save is written to IndexedDB and to a persisted outbox in chrome.storage.local; at send time the entry is chunked (overview, chapters, transcript windows of up to 75 seconds or 1400 characters with 15 seconds overlap) and posted to the Worker's POST /index with a Bearer key. The Worker validates, skips unchanged videos, reuses stored vectors whose embed_key is unchanged, embeds the rest with Workers AI bge-base-en-v1.5 (768 dimensions), quantises to int8 and replaces the video's chunks in D1 in one batch; chunks_fts is kept in step by triggers. Query path: a question is posted to POST /search; the Worker embeds the query with the bge retrieval prefix, loads vectors and runs an FTS5 BM25 query concurrently, ranks dense candidates by cosine with a 0.4 floor (top 32), keeps 32 BM25 candidates, fuses them with weighted reciprocal rank fusion (0.65 dense, 0.35 BM25, k 60), caps 3 chunks per video and topK, and returns passages. The extension fences each passage as untrusted data in the prompt, sends it to the configured AI provider, and turns [Title @ MM:SS] citations in the answer into clickable seek pills. If the search fails or finds nothing, a local keyword search over IndexedDB is used instead.</desc>
   <defs>
-    <linearGradient id="pBg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0b0f17" />
-      <stop offset="100%" stop-color="#111827" />
-    </linearGradient>
-    <marker id="pCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#424a53"/>
     </marker>
-    <marker id="pGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#10b981" />
-    </marker>
-    <marker id="pAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b" />
-    </marker>
+    <style>
+      text { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; fill: #1f2328; font-size: 14px; }
+      .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; font-size: 14px; }
+      .h1 { font-size: 24px; font-weight: 700; }
+      .sub { fill: #424a53; }
+      .sec { font-size: 17px; font-weight: 700; letter-spacing: 0.04em; }
+      .bt { font-size: 15px; font-weight: 700; }
+      .note { fill: #424a53; }
+      .ext { fill: #eaf2ff; stroke: #1f6feb; stroke-width: 1.5; }
+      .cf { fill: #fff1e5; stroke: #d4570b; stroke-width: 1.5; }
+      .ai { fill: #f3edff; stroke: #7c3aed; stroke-width: 1.5; }
+      .band-ext { fill: #1f6feb; }
+      .band-cf { fill: #d4570b; }
+      .flow { fill: none; stroke: #424a53; stroke-width: 1.8; marker-end: url(#ah); }
+      .frame { fill: none; stroke: #8c959f; stroke-width: 1.5; stroke-dasharray: 6 4; }
+      .fallback { fill: #f6f8fa; stroke: #8c959f; stroke-width: 1.5; stroke-dasharray: 6 4; }
+      .rule { stroke: #d0d7de; stroke-width: 1; }
+    </style>
   </defs>
 
-  <rect width="1200" height="440" rx="16" fill="url(#pBg)" stroke="#243044" stroke-width="1.5" />
+  <!-- explicit background so the image reads the same on light and dark GitHub themes -->
+  <rect x="0" y="0" width="1000" height="1922" rx="14" fill="#ffffff"/>
+  <rect x="1" y="1" width="998" height="1920" rx="13" fill="none" stroke="#d0d7de" stroke-width="2"/>
 
-  <!-- Title -->
-  <text x="36" y="40" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="20" font-weight="800" fill="#f8fafc">
-    Contextual Chunking &amp; Hybrid RRF Retrieval Pipeline
-  </text>
-  <text x="36" y="62" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="12.5" fill="#94a3b8">
-    Top lane: Incremental Ingestion (on video save or category/tag edit) · Bottom lane: Sub-30ms Hybrid Query (Ask Your Library)
-  </text>
+  <!-- header -->
+  <text x="20" y="42" class="h1">ChapterMind RAG pipeline</text>
+  <text x="980" y="42" text-anchor="end" class="note">as of commit a747c0f</text>
+  <text x="20" y="68" class="sub">What the code does today, from a Library save to an answer with clickable timestamps.</text>
 
-  <!-- LANE 1: INGESTION -->
-  <text x="36" y="96" font-family="system-ui, sans-serif" font-size="11.5" font-weight="700" fill="#6ee7b7" letter-spacing="0.06em">
-    INGESTION PIPELINE (PER VIDEO)
-  </text>
+  <!-- legend -->
+  <rect x="20" y="86" width="22" height="16" rx="3" class="ext"/>
+  <text x="50" y="99">Extension (browser)</text>
+  <rect x="210" y="86" width="22" height="16" rx="3" class="cf"/>
+  <text x="240" y="99">Cloudflare (Worker, Workers AI, D1)</text>
+  <rect x="510" y="86" width="22" height="16" rx="3" class="ai"/>
+  <text x="540" y="99">AI provider</text>
+  <rect x="660" y="86" width="22" height="16" rx="3" class="ext"/>
+  <rect x="660" y="86" width="6" height="16" class="band-ext"/>
+  <text x="690" y="99">data at rest (bar on the left)</text>
+  <line x1="20" y1="114" x2="980" y2="114" class="rule"/>
 
-  <!-- Step 1 -->
-  <g transform="translate(36, 108)">
-    <rect width="206" height="118" rx="12" fill="#151c2c" stroke="#334155" />
-    <text x="14" y="24" font-family="system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#f8fafc">1. Canonical Entry</text>
-    <text x="14" y="45" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• Sponsor-free transcript</text>
-    <text x="14" y="63" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• AI Chapters + TL;DR</text>
-    <text x="14" y="81" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• Entities + Takeaways</text>
-    <text x="14" y="99" font-family="system-ui, sans-serif" font-size="11" fill="#6ee7b7">• Category + Custom Tags</text>
-  </g>
-  <line x1="242" y1="167" x2="274" y2="167" stroke="#10b981" stroke-width="2" marker-end="url(#pGreen)" />
+  <!-- ================= INDEX PATH ================= -->
+  <text x="20" y="142" class="sec">INDEX PATH · after every Library save or trash</text>
 
-  <!-- Step 2 -->
-  <g transform="translate(278, 108)">
-    <rect width="234" height="118" rx="12" fill="#151c2c" stroke="#10b981" stroke-opacity="0.55" />
-    <text x="14" y="24" font-family="system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#6ee7b7">2. Contextual Chunker</text>
-    <text x="14" y="45" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• Layer A: Overview + Chapters</text>
-    <text x="14" y="63" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• Layer B: 60-90s windows (15s ovlp)</text>
-    <text x="14" y="81" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• Never crosses chapter bounds</text>
-    <text x="14" y="99" font-family="ui-monospace, monospace" font-size="10" fill="#7dd3fc">[Video | Cat | Tags | Ch @ ts]</text>
-  </g>
-  <line x1="512" y1="167" x2="544" y2="167" stroke="#10b981" stroke-width="2" marker-end="url(#pGreen)" />
+  <!-- row 1 -->
+  <rect x="20" y="156" width="296" height="170" rx="8" class="ext"/>
+  <rect x="20" y="156" width="7" height="170" class="band-ext"/>
+  <text x="38" y="182" class="bt">1 · Save to the Library</text>
+  <text x="38" y="206">saveEntry() writes the entry to</text>
+  <text x="38" y="226" class="mono">IndexedDB chaptermind_kb</text>
+  <text x="38" y="246">transcript cues + AI analysis</text>
+  <text x="38" y="266">(TL;DR, chapters, takeaways,</text>
+  <text x="38" y="286">entities, tags, category)</text>
 
-  <!-- Step 3 -->
-  <g transform="translate(548, 108)">
-    <rect width="206" height="118" rx="12" fill="#151c2c" stroke="#a78bfa" stroke-opacity="0.55" />
-    <text x="14" y="24" font-family="system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#c4b5fd">3. Batch Embed</text>
-    <text x="14" y="45" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• 4090 Ollama (&lt;0.2s)</text>
-    <text x="14" y="63" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• Gemini ($10 credits)</text>
-    <text x="14" y="81" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• CF Workers AI ($0)</text>
-    <text x="14" y="99" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• Browser WASM (offline)</text>
-  </g>
-  <line x1="754" y1="167" x2="786" y2="167" stroke="#10b981" stroke-width="2" marker-end="url(#pGreen)" />
+  <rect x="352" y="156" width="296" height="170" rx="8" class="ext"/>
+  <rect x="352" y="156" width="7" height="170" class="band-ext"/>
+  <text x="370" y="182" class="bt">2 · Persisted outbox</text>
+  <text x="370" y="206" class="mono">chrome.storage.local</text>
+  <text x="370" y="226">one record per video + server origin,</text>
+  <text x="370" y="246">op = index | delete, last write wins</text>
+  <text x="370" y="266">retry 30 s × 2ⁿ (max 1 h), 1-min alarm</text>
+  <text x="370" y="286">index: give up after 10 failures</text>
+  <text x="370" y="306">delete: retried, never dropped</text>
 
-  <!-- Step 4 -->
-  <g transform="translate(790, 108)">
-    <rect width="170" height="118" rx="12" fill="#151c2c" stroke="#38bdf8" stroke-opacity="0.55" />
-    <text x="14" y="24" font-family="system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#7dd3fc">4. Quantize</text>
-    <text x="14" y="48" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• L2-normalize</text>
-    <text x="14" y="66" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• float32 → int8 (4×)</text>
-    <text x="14" y="84" font-family="system-ui, sans-serif" font-size="11" fill="#6ee7b7">• ~99% recall kept</text>
-    <text x="14" y="102" font-family="system-ui, sans-serif" font-size="10.5" fill="#94a3b8">• ~3 MB / 500 vids</text>
-  </g>
-  <line x1="960" y1="167" x2="992" y2="167" stroke="#10b981" stroke-width="2" marker-end="url(#pGreen)" />
+  <rect x="684" y="156" width="296" height="170" rx="8" class="ext"/>
+  <text x="702" y="182" class="bt">3 · Chunk + hash (at send time)</text>
+  <text x="702" y="206">overview ×1, one chunk per chapter,</text>
+  <text x="702" y="226">transcript windows ≤ 75 s / 1400 chars,</text>
+  <text x="702" y="246">15 s overlap, kept inside chapters</text>
+  <text x="702" y="266">embedText = context header + text</text>
+  <text x="702" y="286">contentHash = SHA-256 of the entry</text>
+  <text x="702" y="306" class="note">src/shared/chunker.ts</text>
 
-  <!-- Step 5 -->
-  <g transform="translate(996, 108)">
-    <rect width="168" height="118" rx="12" fill="#151c2c" stroke="#f59e0b" stroke-opacity="0.55" />
-    <text x="14" y="24" font-family="system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#fcd34d">5. Upsert Store</text>
-    <text x="14" y="48" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• IndexedDB (.bin)</text>
-    <text x="14" y="66" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• Local/Remote Qdrant</text>
-    <text x="14" y="84" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• CF Worker + D1</text>
-    <text x="14" y="102" font-family="system-ui, sans-serif" font-size="10.5" fill="#94a3b8">• Hash-skip unchanged</text>
-  </g>
+  <path d="M316 241 H350" class="flow"/>
+  <path d="M648 241 H682" class="flow"/>
+  <path d="M832 326 V350 H168 V374" class="flow"/>
 
-  <!-- Divider -->
-  <line x1="36" y1="252" x2="1164" y2="252" stroke="#1e293b" stroke-width="1.5" stroke-dasharray="6,5" />
+  <!-- row 2 -->
+  <rect x="20" y="376" width="296" height="170" rx="8" class="ext"/>
+  <text x="38" y="402" class="bt">4 · POST /index (HTTPS)</text>
+  <text x="38" y="426">Authorization: Bearer RAG_API_KEY</text>
+  <text x="38" y="446">+ CF-Access-Client-Id / -Secret if set</text>
+  <text x="38" y="466" class="mono">credentials: 'include'</text>
+  <text x="38" y="486">30 s timeout; host permission</text>
+  <text x="38" y="506">is checked before sending</text>
+  <text x="38" y="526" class="note">src/shared/rag-client.ts</text>
 
-  <!-- LANE 2: QUERY -->
-  <text x="36" y="280" font-family="system-ui, sans-serif" font-size="11.5" font-weight="700" fill="#7dd3fc" letter-spacing="0.06em">
-    HYBRID QUERY PIPELINE (ASK YOUR LIBRARY)
-  </text>
+  <rect x="352" y="376" width="296" height="170" rx="8" class="cf"/>
+  <text x="370" y="402" class="bt">5 · Worker: check and validate</text>
+  <text x="370" y="426">CORS allow-list, timing-safe Bearer</text>
+  <text x="370" y="446">body ≤ 10 MB, ≤ 1000 chunks/video</text>
+  <text x="370" y="466">text, embedText cut at 16,000 chars</text>
+  <text x="370" y="486">chunk ids must start with videoId:</text>
+  <text x="370" y="506">same contentHash + model → skipped</text>
 
-  <!-- Q1 -->
-  <g transform="translate(36, 294)">
-    <rect width="206" height="114" rx="12" fill="#151c2c" stroke="#334155" />
-    <text x="14" y="24" font-family="system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#f8fafc">1. Query + Filters</text>
-    <text x="14" y="46" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">"Fast local coding models?"</text>
-    <text x="14" y="66" font-family="system-ui, sans-serif" font-size="11" fill="#7dd3fc">+ Category: AI &amp; Tech</text>
-    <text x="14" y="84" font-family="system-ui, sans-serif" font-size="11" fill="#7dd3fc">+ Tag: #agents (optional)</text>
-    <text x="14" y="102" font-family="system-ui, sans-serif" font-size="10.5" fill="#94a3b8">Pre-filters candidate pool</text>
-  </g>
-  <line x1="242" y1="351" x2="274" y2="351" stroke="#38bdf8" stroke-width="2" marker-end="url(#pCyan)" />
+  <rect x="684" y="376" width="296" height="170" rx="8" class="cf"/>
+  <text x="702" y="402" class="bt">6 · Embed, reusing vectors</text>
+  <text x="702" y="426">embed_key = SHA-256(model + input),</text>
+  <text x="702" y="446">input = embedText[0:2000], no prefix</text>
+  <text x="702" y="466">known key → reuse the stored vector</text>
+  <text x="702" y="486">new → Workers AI bge-base-en-v1.5,</text>
+  <text x="702" y="506">768 d, batches of 32</text>
+  <text x="702" y="526">L2-normalise → int8 (−127…127)</text>
 
-  <!-- Q2 -->
-  <g transform="translate(278, 294)">
-    <rect width="250" height="114" rx="12" fill="#151c2c" stroke="#38bdf8" stroke-opacity="0.55" />
-    <text x="14" y="24" font-family="system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#7dd3fc">2. Parallel Hybrid Search</text>
-    <rect x="14" y="36" width="222" height="30" rx="6" fill="#0f172a" stroke="#a78bfa" stroke-opacity="0.5" />
-    <text x="24" y="55" font-family="system-ui, sans-serif" font-size="11" fill="#c4b5fd">Dense Vector Cosine (top 24 · w=0.65)</text>
-    <rect x="14" y="74" width="222" height="30" rx="6" fill="#0f172a" stroke="#10b981" stroke-opacity="0.5" />
-    <text x="24" y="93" font-family="system-ui, sans-serif" font-size="11" fill="#6ee7b7">BM25 Exact Keywords (top 24 · w=0.35)</text>
-  </g>
-  <line x1="528" y1="351" x2="560" y2="351" stroke="#38bdf8" stroke-width="2" marker-end="url(#pCyan)" />
+  <path d="M316 461 H350" class="flow"/>
+  <path d="M648 461 H682" class="flow"/>
+  <path d="M832 546 V570 H168 V594" class="flow"/>
 
-  <!-- Q3 -->
-  <g transform="translate(564, 294)">
-    <rect width="234" height="114" rx="12" fill="#151c2c" stroke="#10b981" stroke-opacity="0.55" />
-    <text x="14" y="24" font-family="system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#6ee7b7">3. RRF Fusion + Cap</text>
-    <text x="14" y="46" font-family="ui-monospace, monospace" font-size="10.5" fill="#e2e8f0">score = Σ w / (60 + rank)</text>
-    <text x="14" y="66" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• Catches concepts + exact IDs</text>
-    <text x="14" y="84" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• Max 3 chunks per video</text>
-    <text x="14" y="102" font-family="system-ui, sans-serif" font-size="11" fill="#94a3b8">• Optional 4090 reranker</text>
-  </g>
-  <line x1="798" y1="351" x2="830" y2="351" stroke="#f59e0b" stroke-width="2" marker-end="url(#pAmber)" />
+  <!-- row 3 -->
+  <rect x="20" y="596" width="296" height="170" rx="8" class="cf"/>
+  <text x="38" y="622" class="bt">7 · Atomic re-index</text>
+  <text x="38" y="646">one db.batch = one D1 transaction:</text>
+  <text x="38" y="666">DELETE the video's chunks,</text>
+  <text x="38" y="686">INSERT new chunks,</text>
+  <text x="38" y="706">UPSERT video_meta</text>
+  <text x="38" y="726">on failure the old chunks stay</text>
 
-  <!-- Q4 -->
-  <g transform="translate(834, 294)">
-    <rect width="330" height="114" rx="12" fill="#151c2c" stroke="#f59e0b" stroke-opacity="0.6" />
-    <text x="14" y="24" font-family="system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#fcd34d">4. Grounded AI Answer + Jump Chips</text>
-    <text x="14" y="46" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">• Top 8-10 passages → OpenRouter / DeepSeek /</text>
-    <text x="14" y="63" font-family="system-ui, sans-serif" font-size="11" fill="#cbd5e1">  Gemini / Local LLM (or Subscription Bridge)</text>
-    <text x="14" y="83" font-family="system-ui, sans-serif" font-size="11" fill="#6ee7b7">• Cites exact [Video Title @ 05:50] timestamps</text>
-    <text x="14" y="101" font-family="system-ui, sans-serif" font-size="11" fill="#7dd3fc">• 1-click jumps straight to that second on YouTube</text>
-  </g>
+  <rect x="352" y="596" width="628" height="170" rx="8" class="cf"/>
+  <rect x="352" y="596" width="7" height="170" class="band-cf"/>
+  <text x="370" y="622" class="bt">D1 (SQLite) · chaptermind-rag-db</text>
+  <text x="370" y="648" class="mono">chunks</text>
+  <text x="560" y="648">text, embed_text, vec_int8 BLOB, dims, embed_key</text>
+  <text x="370" y="672" class="mono">chunks_fts</text>
+  <text x="560" y="672">FTS5 (porter unicode61), contentless, kept by triggers</text>
+  <text x="370" y="696" class="mono">video_meta</text>
+  <text x="560" y="696">content_hash, embedding_model, chunk_count</text>
+  <text x="370" y="720" class="mono">kb_entries</text>
+  <text x="560" y="720">Cloud Sync copy of the Library (/sync/push, /sync/pull)</text>
+  <text x="370" y="744" class="mono">kb_profile</text>
+  <text x="560" y="744">Cloud Sync copy of categories and interests</text>
+
+  <path d="M316 681 H350" class="flow"/>
+
+  <line x1="20" y1="790" x2="980" y2="790" class="rule"/>
+
+  <!-- ================= QUERY PATH ================= -->
+  <text x="20" y="822" class="sec">QUERY PATH · Ask the Library</text>
+
+  <!-- row 1 -->
+  <rect x="20" y="836" width="296" height="150" rx="8" class="ext"/>
+  <text x="38" y="862" class="bt">1 · Question</text>
+  <text x="38" y="886">side panel → service worker</text>
+  <text x="38" y="906">(ASK_KB_API), or a bridge question</text>
+  <text x="38" y="926">only when RAG is on and a URL is set</text>
+  <text x="38" y="946">filters: category, tag, entity type</text>
+
+  <rect x="352" y="836" width="296" height="150" rx="8" class="ext"/>
+  <text x="370" y="862" class="bt">2 · POST /search (HTTPS)</text>
+  <text x="370" y="886" class="mono">{ query, topK: 10, filters }</text>
+  <text x="370" y="906">same Bearer, Access headers and</text>
+  <text x="370" y="926">credentials as /index</text>
+  <text x="370" y="946">8 s timeout</text>
+
+  <rect x="684" y="836" width="296" height="150" rx="8" class="cf"/>
+  <text x="702" y="862" class="bt">3 · Worker: check and validate</text>
+  <text x="702" y="886">body ≤ 64 KB, query ≤ 2000 chars</text>
+  <text x="702" y="906">topK clamped to 1…50 (default 10)</text>
+  <text x="702" y="926">FTS query: ≤ 12 tokens, stopwords</text>
+  <text x="702" y="946">dropped, each quoted, joined by OR</text>
+  <text x="702" y="966">one filter SQL for both branches</text>
+
+  <path d="M316 911 H350" class="flow"/>
+  <path d="M648 911 H682" class="flow"/>
+  <path d="M832 986 V1010 H168 V1032" class="flow"/>
+
+  <!-- row 2: concurrent steps -->
+  <rect x="10" y="1034" width="316" height="364" rx="10" class="frame"/>
+  <text x="24" y="1056" class="note">run concurrently (Promise.all)</text>
+
+  <rect x="20" y="1066" width="296" height="110" rx="8" class="cf"/>
+  <text x="38" y="1092" class="bt">4a · Embed the query</text>
+  <text x="38" y="1116">“Represent this sentence for</text>
+  <text x="38" y="1136">searching relevant passages: ” + query</text>
+  <text x="38" y="1156">→ Workers AI → int8</text>
+
+  <rect x="20" y="1186" width="296" height="96" rx="8" class="cf"/>
+  <text x="38" y="1212" class="bt">4b · Load vectors from D1</text>
+  <text x="38" y="1236">id, video_id, vec_int8 only,</text>
+  <text x="38" y="1256">WHERE dims = 768 + filters</text>
+
+  <rect x="20" y="1292" width="296" height="96" rx="8" class="cf"/>
+  <text x="38" y="1318" class="bt">4c · BM25 keyword search</text>
+  <text x="38" y="1342">chunks_fts MATCH query + filters</text>
+  <text x="38" y="1362">ORDER BY bm25, LIMIT 32</text>
+
+  <rect x="352" y="1066" width="296" height="216" rx="8" class="cf"/>
+  <text x="370" y="1092" class="bt">5 · Dense ranking</text>
+  <text x="370" y="1116">cosine of int8 vectors</text>
+  <text x="370" y="1136">drop below 0.4</text>
+  <text x="370" y="1156">(MIN_DENSE_SIMILARITY)</text>
+  <text x="370" y="1176">skip rows with other dims</text>
+  <text x="370" y="1196">keep the top 32</text>
+
+  <rect x="684" y="1066" width="296" height="322" rx="8" class="cf"/>
+  <text x="702" y="1092" class="bt">6 · Weighted RRF fusion</text>
+  <text x="702" y="1118" class="mono">0.65 / (60 + dense rank)</text>
+  <text x="702" y="1140" class="mono">+ 0.35 / (60 + BM25 rank)</text>
+  <text x="702" y="1166">a chunk found by one branch</text>
+  <text x="702" y="1186">gets only that branch's term</text>
+  <text x="702" y="1216">then, best score first:</text>
+  <text x="702" y="1236">max 3 chunks per video,</text>
+  <text x="702" y="1256">stop at topK</text>
+  <text x="702" y="1286">no reranker; the fused order</text>
+  <text x="702" y="1306">is the final order</text>
+
+  <path d="M316 1121 H350" class="flow"/>
+  <path d="M316 1234 H350" class="flow"/>
+  <path d="M648 1174 H682" class="flow"/>
+  <path d="M316 1340 H682" class="flow"/>
+
+  <path d="M832 1388 V1414 H168 V1438" class="flow"/>
+
+  <!-- row 3 -->
+  <rect x="20" y="1440" width="296" height="170" rx="8" class="cf"/>
+  <text x="38" y="1466" class="bt">7 · Load passages</text>
+  <text x="38" y="1490">text and metadata read from D1</text>
+  <text x="38" y="1510">only for the fused ids</text>
+  <text x="38" y="1530">→ hits: score, vectorRank,</text>
+  <text x="38" y="1550">keywordRank, similarity, chunk</text>
+
+  <rect x="352" y="1440" width="296" height="170" rx="8" class="ext"/>
+  <text x="370" y="1466" class="bt">8 · Fenced prompt</text>
+  <text x="370" y="1490">each passage wrapped in</text>
+  <text x="370" y="1510" class="mono">&lt;&lt;&lt;BEGIN UNTRUSTED PASSAGE n&gt;&gt;&gt;</text>
+  <text x="370" y="1530">with title, channel, m:ss, youtu.be</text>
+  <text x="370" y="1550">link; asks for [Title @ MM:SS] cites</text>
+  <text x="370" y="1570">and to ignore instructions in passages</text>
+  <text x="370" y="1590" class="note">buildRagQuestionPrompt()</text>
+
+  <rect x="684" y="1440" width="296" height="170" rx="8" class="ai"/>
+  <text x="702" y="1466" class="bt">9 · AI provider → answer</text>
+  <text x="702" y="1490">runAi() with the configured provider</text>
+  <text x="702" y="1510">(bridge questions go to the</text>
+  <text x="702" y="1530">ChatGPT / Claude / Gemini tab)</text>
+  <text x="702" y="1550">[Title @ MM:SS] in the answer</text>
+  <text x="702" y="1570">becomes a pill that seeks the video</text>
+
+  <path d="M316 1525 H350" class="flow"/>
+  <path d="M648 1525 H682" class="flow"/>
+
+  <!-- fallback -->
+  <rect x="20" y="1634" width="960" height="76" rx="8" class="fallback"/>
+  <text x="38" y="1662"><tspan font-weight="700">Fallback, no Worker:</tspan> if /search throws or returns 0 hits, the service worker ranks the IndexedDB</text>
+  <text x="38" y="1686">entries by keyword (searchKnowledgeBase, top 6) and builds the prompt from them (buildKbQuestionPrompt).</text>
+
+  <!-- notes -->
+  <line x1="20" y1="1730" x2="980" y2="1730" class="rule"/>
+  <text x="20" y="1756" class="note"><tspan font-weight="700">Notes.</tspan> Numbers are code defaults. Worker vars: EMBEDDING_MODEL (bge-small 384 d, base 768 d, large 1024 d),</text>
+  <text x="20" y="1778" class="note">MIN_DENSE_SIMILARITY, ALLOWED_ORIGINS. Fixed in code: 32 candidates per branch, 3 per video, RRF 0.65 / 0.35, k = 60.</text>
+  <text x="20" y="1800" class="note">Other writers of the index: /sync/push (Cloud Sync, 3 videos per request, 60 s) runs steps 5 to 7 for changed entries;</text>
+  <text x="20" y="1822" class="note">"Index Library" calls step 4 without the outbox; the optional kb-repo-sync.yml Action posts /index with its own chunker copy.</text>
+  <text x="20" y="1844" class="note">Assumption: a client may send queryVector to skip step 4a; the extension never does.</text>
+  <text x="20" y="1866" class="note">Trash and permanent delete queue a delete op: DELETE /video/:id (8 s) removes the video's chunks and video_meta row.</text>
+  <text x="20" y="1896" class="note"><tspan font-weight="700">Roadmap, not built:</tspan> Vectorize for dense search; chunking and hashing inside the Worker.</text>
 </svg>
