@@ -8,6 +8,7 @@ import type {
   VideoMetadata,
 } from './types';
 import { formatTimestamp, parseTimestamp } from './chapters';
+import { sanitizeFrameArtifacts } from './frame-artifact';
 
 /**
  * S-13: transcripts, video titles and saved Library text come from third parties. Everything of that
@@ -427,6 +428,11 @@ export function buildKbQuestionPrompt(
       .slice(0, 12)
       .map((e) => `  - ${e.name} (${e.type}) @ ${formatTimestamp(e.timestampSec)}: ${e.note}`)
       .join('\n');
+    // Snapped frames (preview): only listed when the entry has some, so other prompts are unchanged.
+    const frameLines = sanitizeFrameArtifacts(entry.frameArtifacts)
+      .slice(0, 6)
+      .map((a) => `  - [${formatTimestamp(a.timeSec)}] ${a.kind}: ${a.summary}${a.text ? `\n    ${a.text.slice(0, 800).replace(/\n/g, '\n    ')}` : ''}`)
+      .join('\n');
 
     return `### Video ${idx + 1}
 ${fenceUntrusted(
@@ -440,7 +446,7 @@ ${chLines || '  (none)'}
 Key Takeaways:
 ${tkLines || '  (none)'}
 Entities:
-${entLines || '  (none)'}`
+${entLines || '  (none)'}${frameLines ? `\nOn screen (read from video frames):\n${frameLines}` : ''}`
 )}`;
   });
 

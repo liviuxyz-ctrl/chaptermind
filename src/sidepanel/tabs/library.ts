@@ -42,6 +42,8 @@ import { button, iconButton } from '../components/button';
 import { chip, pill, removableChip, setChipPressed } from '../components/chip';
 import { bindMenu, createMenu, renderMenuItems, setMenuItemChecked, type MenuEntry } from '../components/menu';
 import { emptyState } from '../components/empty-state';
+import { renderFrameList } from '../components/frame-artifact';
+import { sanitizeFrameArtifacts } from '../../shared/frame-artifact';
 import { mountDigest } from '../components/digest-view';
 import {
   addToCollectionEntries,
@@ -722,6 +724,22 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
     });
     detail.appendChild(tkList);
   }
+
+  // Preview (v0.4 Phase 5): text read from snapped frames, with seek links and Remove.
+  const frames = renderFrameList(entry.videoId, sanitizeFrameArtifacts(entry.frameArtifacts), {
+    onSeek: (sec) => void openOrSeekVideo(entry.videoId, sec),
+    onRemove: async (art) => {
+      const ts = formatTimestamp(art.timeSec);
+      try {
+        await sendMessage({ type: 'FRAME_ARTIFACT_DELETE', videoId: entry.videoId, artifactId: art.id });
+        await loadKb();
+        showBanner(S.frameRemoved(ts), 'info');
+      } catch (err) {
+        showErrorBanner(err, S.frameRemoveFailed);
+      }
+    },
+  });
+  if (frames) detail.appendChild(frames);
 
   const catRow = document.createElement('div');
   catRow.className = 'field-inline';

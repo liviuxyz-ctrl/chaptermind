@@ -146,6 +146,7 @@ The video you are watching.
 - **Plan**: describe what you want from the video and a target length. Chapters are ranked Focus (played at 1.0x), Normal or Skip?. Skip? only suggests; it never skips on its own.
 - **More**: Ask this video, compare it with your Library ("New to me?"), Deep Scan for fluff (rambling, self-promo), and the web-tab engines.
 - Speed control: manual speed, Smart Pace from the speaker's words per minute (whole video, rolling window or per chapter), Silence boost, and Crisp voice (equaliser and compression for fast speech).
+- **Snap frame** (preview, off by default): reads code, a table or a slide shown on screen and saves the text to the video's Library entry at that timestamp, so Ask can cite it. Needs the search index Worker; the picture itself is never stored. If the frame cannot be captured, the panel says why and offers a screenshot of the player or pasting your own image. Turn it on in **Settings → Search index**.
 - Chapter source switch (best available, AI, YouTube, SponsorBlock), chapter filter, skip-topic editor, "Most replayed" peaks when YouTube has them, and the list of sponsor segments.
 
 ### Transcript
@@ -176,10 +177,9 @@ How close you are to each quota ChapterMind uses: OpenRouter daily requests and 
 
 ### Coming next
 
-These are on preview branches, not on `main`:
+On a preview branch, not on `main`:
 
-- **Snap frame**: read code or a table shown on screen from a video frame, behind a setting.
-- **Vectorize dense store**: an alternative vector store for the Worker.
+- **Vectorize dense store**: an alternative vector store for the Worker, for Libraries too large to scan in D1.
 
 ## Privacy and data
 
@@ -203,7 +203,7 @@ API keys and tokens are removed from settings before they reach the scripts that
 | SponsorBlock (`sponsor.ajay.app`) | The first characters of a hash of the video ID, not the ID itself | When SponsorBlock is on (default). The hash prefix can be turned off in Settings → Privacy and data. |
 | Your AI engine | Transcript (sponsor segments removed by default), title, channel, your skip and priority topics, your question | When you Analyze, Plan, Ask, Deep Scan or auto-categorize |
 | Claude, ChatGPT or Gemini web tab | The same prompt, pasted into the site you opened | Only when you use a web tab |
-| Your Cloudflare Worker | Library entries and transcript chunks for indexing and sync; questions for search | Only with the search index set up |
+| Your Cloudflare Worker | Library entries and transcript chunks for indexing and sync; questions for search; one video frame per Snap frame, read by Workers AI and not stored | Only with the search index set up |
 | Your GitHub repository | Library JSON and Markdown notes | Only with GitHub backup set up |
 
 Requests to AI providers and GitHub are sent without cookies. Requests to your Worker are sent with cookies, so a Cloudflare Access sign-in in the same browser is reused. Custom AI and Worker URLs must be `https://`, or `http://` on localhost.
@@ -216,7 +216,8 @@ Requests to AI providers and GitHub are sent without cookies. Requests to your W
 | `sidePanel` | The side panel UI |
 | `identity` | Sign-in flow for **Connect with OpenRouter** |
 | `clipboardWrite` | Copy prompts, transcripts and logs |
-| `contextMenus` | **Queue & Analyze (Headless)** on right-click |
+| `contextMenus` | **Queue & Analyze (Headless)** on right-click, and **Snap frame (screenshot)** while that preview is on |
+| `activeTab` | Screenshot of the player for Snap frame, granted only when you pick that right-click item |
 | `alarms` | Wake the service worker to continue queued jobs and retry index uploads |
 | `https://www.youtube.com/*` | Chapter strip, transcript and playback control on YouTube |
 | `https://sponsor.ajay.app/*` | SponsorBlock segments |

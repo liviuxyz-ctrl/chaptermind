@@ -161,11 +161,19 @@ export const syncHandlers = {
       getAllEntries(),
     ]);
     const localById = new Map(localEntries.map((e) => [e.videoId, e]));
-    const newer = (remote.entries ?? []).filter((entry) => {
-      if (!entry?.videoId) return false;
-      const local = localById.get(entry.videoId);
-      return !local || (entry.updatedAt ?? 0) > (local.updatedAt ?? 0);
-    });
+    const newer = (remote.entries ?? [])
+      .filter((entry) => {
+        if (!entry?.videoId) return false;
+        const local = localById.get(entry.videoId);
+        return !local || (entry.updatedAt ?? 0) > (local.updatedAt ?? 0);
+      })
+      .map((entry) => {
+        // A copy pushed by a build without Snap frame has no frameArtifacts: keep the local ones.
+        const local = localById.get(entry.videoId);
+        return !entry.frameArtifacts && local?.frameArtifacts?.length
+          ? { ...entry, frameArtifacts: local.frameArtifacts }
+          : entry;
+      });
     // #17: persist entries and their outbox ops first, then drain.
     const { saved } = await kbSync.saveEntries(newer, settings);
     if (remote.profile) {
