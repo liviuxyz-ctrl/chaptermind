@@ -215,7 +215,7 @@ export function renderSettingsTab() {
   const themeSel = document.getElementById('theme-select') as HTMLSelectElement | null;
   if (themeSel) themeSel.value = getThemePreference();
   const ver = document.getElementById('app-version');
-  if (ver) ver.textContent = chrome.runtime?.getManifest?.().version ?? '';
+  if (ver) ver.textContent = (chrome.runtime?.getManifest?.().version_name || chrome.runtime?.getManifest?.().version) ?? '';
 
   renderSettingsInterestChips();
   renderInterestFilterBar();
@@ -790,7 +790,7 @@ function engineLabel(): { text: string; ready: boolean } {
   return { text: `${PROVIDER_META[p].label} · ${shortModelName(settings.apiModel)}`, ready: true };
 }
 
-function renderEngineChip() {
+export function renderEngineChip() {
   const { text, ready } = engineLabel();
   const chip = document.getElementById('engine-chip');
   const label = document.getElementById('engine-chip-label');

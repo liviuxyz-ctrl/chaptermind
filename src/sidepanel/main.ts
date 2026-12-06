@@ -55,6 +55,7 @@ import {
 } from './tabs/library';
 import {
   renderSettingsInterestChips,
+  renderEngineChip,
   renderSettingsTab,
   loadOpenRouterStatus,
   renderOpenRouterPanel,
@@ -116,6 +117,8 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, sender) => {
     renderWatchingTab();
     renderTranscriptTab();
     renderSettingsInterestChips();
+    // Settings can change outside the form (import, another panel); keep the header chip in step.
+    renderEngineChip();
     void refreshPermissionBanner();
   } else if (msg.type === 'ANALYSIS_COMPLETED') {
     for (const [tid, st] of tabStateByTabId.entries()) {

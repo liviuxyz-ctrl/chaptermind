@@ -1,12 +1,16 @@
 /** Panel helpers for persisted bulk jobs (#23): labels, progress, summaries and done banners. */
 import { describe, expect, it } from 'vitest';
 import {
+  DISMISSED_JOBS_KEY,
+  FINISHED_JOB_ROW_MS,
+  finishedJobsToShow,
   isJobFinished,
   jobDoneBanner,
   jobLabel,
   jobProgress,
   jobSummary,
   orderJobs,
+  withDismissedJob,
   type JobLike,
 } from '../src/sidepanel/components/bulk-jobs';
 import { JOB_KINDS } from '../src/shared/job-store';
@@ -85,6 +89,52 @@ describe('jobDoneBanner (same text the old awaiting replies showed)', () => {
     expect(jobDoneBanner(job({ kind: 'kb-auto-categorize-all', state: 'done', total: 3, stats: { categorized: 3 } }))).toBe(
       S.autoCatDone(3, 3)
     );
+  });
+});
+
+describe('jobDoneBanner with failed items (e2e: "Tagged 0 of 5" read as a success)', () => {
+  it('adds the failed count', () => {
+    expect(jobDoneBanner(job({ kind: 'kb-auto-tag-all', state: 'done', total: 5, failedCount: 5, stats: {} }))).toBe(
+      `${S.autoTagDone(0, 5)} ${S.jobFailedCount(5)}.`
+    );
+  });
+  it('an unknown kind is not counted twice', () => {
+    expect(jobDoneBanner(job({ kind: 'other' as JobLike['kind'], state: 'done', failedCount: 2 }))).toBe(
+      `${S.jobStateDone} ${S.jobFailedCount(2)}.`
+    );
+  });
+});
+
+describe('finished rows on panel open (e2e: a reload lost how a job ended)', () => {
+  const now = 1_000_000_000;
+  const v = (id: string, state: JobLike['state'], endedAgo: number, finished = true) => ({
+    id,
+    state,
+    updatedAt: now - endedAgo,
+    ...(finished ? { finishedAt: now - endedAgo } : {}),
+  });
+  it('shows recently finished jobs that were not dismissed', () => {
+    const jobs = [
+      v('done', 'done', 1000),
+      v('failed', 'failed', 1000),
+      v('cancelled', 'cancelled', 1000),
+      v('running', 'running', 1000, false),
+      v('old', 'done', FINISHED_JOB_ROW_MS + 1),
+      v('dismissed', 'failed', 1000),
+    ];
+    expect(finishedJobsToShow(jobs, new Set(['dismissed']), now).map((j) => j.id)).toEqual(['done', 'failed', 'cancelled']);
+  });
+  it('falls back to updatedAt without finishedAt', () => {
+    expect(finishedJobsToShow([v('a', 'failed', 10, false)], new Set(), now).map((j) => j.id)).toEqual(['a']);
+  });
+  it('remembers dismissed ids without duplicates, newest last, capped', () => {
+    expect(withDismissedJob(undefined, 'a')).toEqual(['a']);
+    expect(withDismissedJob(['a', 'b', 7], 'a')).toEqual(['b', 'a']);
+    const many = Array.from({ length: 60 }, (_, i) => `j${i}`);
+    const next = withDismissedJob(many, 'new');
+    expect(next).toHaveLength(50);
+    expect(next[next.length - 1]).toBe('new');
+    expect(DISMISSED_JOBS_KEY).toBe('chaptermind_jobs_dismissed_v1');
   });
 });
 

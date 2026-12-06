@@ -54,8 +54,16 @@ export function jobSummary(job: JobLike): string {
   }
 }
 
-/** The success banner a finished "done" job shows (the same text the old awaiting replies drove). */
+/**
+ * The banner a finished "done" job shows (the same text the old awaiting replies drove), with
+ * "N failed." added when items failed so a run where nothing worked does not read as a success.
+ */
 export function jobDoneBanner(job: JobLike): string {
+  const text = jobDoneText(job);
+  return job.failedCount > 0 ? `${text} ${S.jobFailedCount(job.failedCount)}.` : text;
+}
+
+function jobDoneText(job: JobLike): string {
   switch (job.kind) {
     case 'rag-index-all':
       return S.jobRagIndexed(stat(job, 'indexed'), job.total, stat(job, 'skipped'), stat(job, 'totalChunks'));
@@ -71,8 +79,38 @@ export function jobDoneBanner(job: JobLike): string {
     case 'kb-auto-categorize-all':
       return S.autoCatDone(stat(job, 'categorized'), job.total);
     default:
-      return jobSummary(job);
+      return S.jobStateDone;
   }
+}
+
+/** chrome.storage.local key: ids of finished jobs whose row the user dismissed. */
+export const DISMISSED_JOBS_KEY = 'chaptermind_jobs_dismissed_v1';
+/** A finished job keeps its row for this long after it ended (until dismissed). */
+export const FINISHED_JOB_ROW_MS = 24 * 3600 * 1000;
+const MAX_DISMISSED_IDS = 50;
+
+/**
+ * Finished jobs whose row a newly opened panel shows: ended within `windowMs` and not dismissed.
+ * So a job that finished while the panel was closed (or before a reload) still reports how it ended.
+ */
+export function finishedJobsToShow<T extends Pick<JobView, 'id' | 'state' | 'updatedAt'> & { finishedAt?: number }>(
+  jobs: T[],
+  dismissed: ReadonlySet<string>,
+  now: number,
+  windowMs: number = FINISHED_JOB_ROW_MS
+): T[] {
+  return jobs.filter((j) => {
+    if (!isJobFinished(j.state) || dismissed.has(j.id)) return false;
+    const endedAt = j.finishedAt ?? j.updatedAt ?? 0;
+    return now - endedAt <= windowMs;
+  });
+}
+
+/** The stored dismissed-id list with `id` added (newest last, capped). */
+export function withDismissedJob(stored: unknown, id: string): string[] {
+  const list = Array.isArray(stored) ? stored.filter((x): x is string => typeof x === 'string' && x !== id) : [];
+  list.push(id);
+  return list.slice(-MAX_DISMISSED_IDS);
 }
 
 /** Newest first (by startedAt; unknown start times last, stable otherwise). */
