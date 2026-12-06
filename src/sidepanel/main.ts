@@ -55,11 +55,18 @@ import {
 } from '../shared/pace';
 import { recalculateWatchPlanTotals, type WatchPlan } from '../shared/watch-plan';
 import type { NoveltyReport } from '../shared/novelty';
+import { parseImportedSettingsJson } from '../shared/settings-export';
 import {
-  exportNonSensitiveSettings,
-  exportSensitiveSettings,
-  parseImportedSettingsJson,
-} from '../shared/settings-export';
+  buildSettingsExport,
+  describeSettingsImport,
+  settingsImportPatch,
+} from './settings-transfer';
+import {
+  FRIENDLY_ACTION_LABELS,
+  errorText,
+  friendlyError,
+  type FriendlyAction,
+} from './friendly-error';
 import { extractAllYouTubeVideoIds, extractYouTubeVideoId } from '../shared/youtube-url';
 import {
   FREE_TIER_DAILY_LIMIT,
@@ -74,13 +81,20 @@ import {
   type OpenRouterUsageState,
 } from '../shared/openrouter';
 import {
+  DATA_DISCLOSURE,
+  SETUP_CARD_DISMISSED_KEY,
   analyzeButtonState,
+  defaultWatchPreset,
   emptyTranscriptStatus,
-  friendlyAiError,
+  formatElapsed,
+  isAiEngineConfigured,
   isGlyphOnlyLabel,
+  nextRovingIndex,
   nextTabIndex,
   originPatternForUrl,
+  setupCardState,
   transcriptWindow,
+  watchInPresets,
 } from './ui-logic';
 
 type AiProviderId = ExtensionSettings['apiProvider'];
@@ -200,6 +214,14 @@ let transcriptShowAll = false;
 let transcriptWindowKey = '';
 /** S-8: the permission banner was dismissed for this panel session. */
 let permBannerDismissed = false;
+/** U-1: first-run card closed by the user (persisted under SETUP_CARD_DISMISSED_KEY). */
+let setupCardDismissed = false;
+/** True once KB_LIST answered, so the setup card never flashes for users with a Library. */
+let kbLoaded = false;
+/** G-6: `${videoId}|${durationSec}` the "Target:" presets were last built for. */
+let cutPresetKey = '';
+/** U-13: last OpenRouter model-list failure, shown in place of "Loading…". */
+let orModelsError: string | null = null;
 
 function sendMessage<T = unknown>(msg: RuntimeMessage): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -284,6 +306,21 @@ function confirmAction(opts: {
   confirmLabel: string;
   danger?: boolean;
 }): Promise<boolean> {
+  return confirmDialog(opts).then((r) => r.confirmed);
+}
+
+/**
+ * confirmAction plus an optional bullet list (`details`) and an opt-in checkbox whose state
+ * is returned as `checked` (S-3: "also apply secrets"). The checkbox starts unticked.
+ */
+function confirmDialog(opts: {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  danger?: boolean;
+  details?: string[];
+  checkbox?: { label: string };
+}): Promise<{ confirmed: boolean; checked: boolean }> {
   return new Promise((resolve) => {
     const opener = document.activeElement as HTMLElement | null;
 
@@ -323,7 +360,32 @@ function confirmAction(opts: {
     okBtn.textContent = opts.confirmLabel;
 
     actions.append(cancelBtn, okBtn);
-    dialog.append(title, message, actions);
+    dialog.append(title, message);
+
+    if (opts.details?.length) {
+      const list = document.createElement('ul');
+      list.className = 'confirm-details';
+      for (const line of opts.details) {
+        const li = document.createElement('li');
+        li.textContent = line;
+        list.appendChild(li);
+      }
+      dialog.appendChild(list);
+    }
+
+    let checkboxEl: HTMLInputElement | null = null;
+    if (opts.checkbox) {
+      const label = document.createElement('label');
+      label.className = 'confirm-check';
+      checkboxEl = document.createElement('input');
+      checkboxEl.type = 'checkbox';
+      const span = document.createElement('span');
+      span.textContent = opts.checkbox.label;
+      label.append(checkboxEl, span);
+      dialog.appendChild(label);
+    }
+
+    dialog.appendChild(actions);
     backdrop.appendChild(dialog);
 
     let settled = false;
@@ -332,7 +394,7 @@ function confirmAction(opts: {
       settled = true;
       backdrop.remove();
       if (opener && document.contains(opener)) opener.focus();
-      resolve(result);
+      resolve({ confirmed: result, checked: result && Boolean(checkboxEl?.checked) });
     };
 
     cancelBtn.addEventListener('click', () => close(false));
@@ -346,15 +408,171 @@ function confirmAction(opts: {
         e.stopPropagation();
         close(false);
       } else if (e.key === 'Tab') {
-        // Two focusable controls: keep focus cycling between them.
+        // Keep focus cycling inside the dialog (checkbox, Cancel, confirm).
         e.preventDefault();
-        (document.activeElement === cancelBtn ? okBtn : cancelBtn).focus();
+        const order: HTMLElement[] = [...(checkboxEl ? [checkboxEl] : []), cancelBtn, okBtn];
+        const idx = order.indexOf(document.activeElement as HTMLElement);
+        const step = e.shiftKey ? -1 : 1;
+        order[(idx + step + order.length) % order.length]!.focus();
       }
     });
 
     document.body.appendChild(backdrop);
     cancelBtn.focus();
   });
+}
+
+/** Thrown by runLongJob when the panel stops waiting; the background may still finish. */
+class PanelWaitTimeout extends Error {
+  constructor(label: string, ms: number) {
+    super(
+      `Stopped waiting for ${label} after ${formatElapsed(ms)}. It may still finish in the background; check the Library or Activity Logs.`
+    );
+    this.name = 'PanelWaitTimeout';
+  }
+}
+
+/**
+ * U-9 / U-10: every error banner goes through friendlyError(). The mapped action becomes the
+ * banner button; the raw text goes to the console and the banner's tooltip ("Details").
+ */
+function showErrorBanner(err: unknown, fallback: string, opts: { retry?: () => void } = {}) {
+  if (err instanceof PanelWaitTimeout) {
+    showBanner(err.message, 'info');
+    return;
+  }
+  const fe = friendlyError(err, { labels: aiProviderLabels(), fallback });
+  if (fe.raw) console.warn('[ChapterMind]', fe.raw);
+  const handler = fe.action ? friendlyActionHandler(fe.action, opts.retry) : null;
+  showBanner(
+    fe.message,
+    'error',
+    handler && fe.action ? { label: FRIENDLY_ACTION_LABELS[fe.action], onClick: handler } : undefined
+  );
+  const textEl = document.querySelector<HTMLElement>('#banner .banner-text') ?? document.getElementById('banner');
+  if (textEl && fe.raw && fe.raw !== fe.message) textEl.title = fe.raw;
+}
+
+function friendlyActionHandler(action: FriendlyAction, retry?: () => void): (() => void) | null {
+  switch (action) {
+    case 'open-ai-settings':
+      return () => openAiEngineSettings();
+    case 'open-search-settings':
+      return () => openSearchIndexSettings();
+    case 'retry':
+      return retry ?? null;
+    case 'grant-access':
+      // Runs inside the banner button's click, so chrome.permissions.request has its gesture.
+      return () => void requestConfiguredEndpointAccess();
+    case 'refresh-transcript':
+      return () => void refreshActiveVideo();
+  }
+}
+
+async function requestConfiguredEndpointAccess() {
+  const patterns = configuredEndpointPatterns().map((p) => p.pattern);
+  if (patterns.length === 0) {
+    openSearchIndexSettings();
+    return;
+  }
+  let granted = false;
+  try {
+    granted = await chrome.permissions.request({ origins: patterns });
+  } catch {
+    granted = false;
+  }
+  showBanner(
+    granted ? 'Access granted. Try again.' : 'Access not granted. Sync and RAG to that server stay off.',
+    granted ? 'success' : 'info'
+  );
+  void refreshPermissionBanner();
+}
+
+async function refreshActiveVideo() {
+  hideBanner();
+  if (activeTabId) {
+    await sendTabMessage(activeTabId, { type: 'REFRESH_VIDEO' }).catch(() => {});
+  }
+  await syncActiveYouTubeTab();
+}
+
+/** Panel-side wait limits (ms). The background has its own per-request timeouts. */
+const JOB_WAIT_MS = {
+  ai: 5 * 60_000,
+  bulk: 20 * 60_000,
+} as const;
+
+/**
+ * U-8 / K11: one inline status row per running job with a ticking elapsed counter. Disables
+ * `trigger` while running and always removes the row on success, error or timeout. A Cancel
+ * button appears only when `onCancel` is given; no long-running background message supports
+ * cancellation yet, so no caller passes it today.
+ */
+async function runLongJob<T>(
+  opts: {
+    label: string;
+    trigger?: HTMLButtonElement | null;
+    timeoutMs: number;
+    onCancel?: () => void;
+  },
+  work: () => Promise<T>
+): Promise<T> {
+  const container = document.getElementById('job-rows');
+  const row = document.createElement('div');
+  row.className = 'job-row';
+  row.setAttribute('role', 'status');
+  const spinner = document.createElement('span');
+  spinner.className = 'job-spinner';
+  spinner.setAttribute('aria-hidden', 'true');
+  const label = document.createElement('span');
+  label.className = 'job-label';
+  label.textContent = `${opts.label}…`;
+  const elapsed = document.createElement('span');
+  elapsed.className = 'job-elapsed mono';
+  elapsed.setAttribute('aria-hidden', 'true');
+  elapsed.textContent = '0s';
+  row.append(spinner, label, elapsed);
+  if (opts.onCancel) {
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'btn btn-ghost btn-xs';
+    cancel.textContent = 'Cancel';
+    cancel.addEventListener('click', () => opts.onCancel?.());
+    row.appendChild(cancel);
+  }
+  container?.appendChild(row);
+  container?.classList.remove('hidden');
+
+  const trigger = opts.trigger ?? null;
+  if (trigger) {
+    trigger.disabled = true;
+    trigger.setAttribute('aria-busy', 'true');
+  }
+  const started = Date.now();
+  const tick = window.setInterval(() => {
+    elapsed.textContent = formatElapsed(Date.now() - started);
+  }, 1000);
+  let timer: number | undefined;
+  try {
+    return await Promise.race([
+      work(),
+      new Promise<never>((_, reject) => {
+        timer = window.setTimeout(
+          () => reject(new PanelWaitTimeout(opts.label, opts.timeoutMs)),
+          opts.timeoutMs
+        );
+      }),
+    ]);
+  } finally {
+    window.clearInterval(tick);
+    if (timer !== undefined) window.clearTimeout(timer);
+    row.remove();
+    if (container && container.childElementCount === 0) container.classList.add('hidden');
+    if (trigger) {
+      trigger.disabled = false;
+      trigger.removeAttribute('aria-busy');
+    }
+  }
 }
 
 /**
@@ -1263,6 +1481,7 @@ function renderWatchingTab() {
   if (!noVideo || !workspace) return;
 
   updateAnalyzeButtonState();
+  renderSetupCard();
 
   if (!videoState?.meta) {
     lastWatchingRenderSig = 'none';
@@ -1362,6 +1581,7 @@ function renderWatchingTab() {
     currentNoveltyReport = null;
   }
 
+  renderCutPresets();
   renderPaceBar();
   renderWatchPlanPreview();
   renderNoveltyReport();
@@ -1799,8 +2019,9 @@ function renderTranscriptTab() {
       !hideSponsors &&
       sponsorRanges.some((r) => cue.startSec >= r.startTime && cue.startSec <= r.endTime);
     row.className = `cue-row${isSponsor ? ' is-sponsor' : ''}`;
+    row.setAttribute('role', 'button');
+    row.tabIndex = listEl.childElementCount === 0 ? 0 : -1;
     row.addEventListener('click', () => void seekVideo(cue.startSec));
-    makeActivatable(row);
 
     const ts = document.createElement('span');
     ts.className = 'ts-badge';
@@ -1827,6 +2048,41 @@ function renderTranscriptTab() {
     });
     listEl.appendChild(moreBtn);
   }
+}
+
+/**
+ * Transcript cue rows are one Tab stop (roving tabindex): Up / Down / Home / End move between
+ * rows, Enter / Space seek. Clicking or focusing a row makes it the Tab stop.
+ */
+function bindTranscriptRovingFocus() {
+  const listEl = document.getElementById('transcript-list');
+  if (!listEl) return;
+  const rows = () => Array.from(listEl.querySelectorAll<HTMLElement>('.cue-row'));
+  const makeCurrent = (row: HTMLElement) => {
+    for (const r of rows()) r.tabIndex = r === row ? 0 : -1;
+  };
+  listEl.addEventListener('focusin', (e) => {
+    const row = (e.target as HTMLElement | null)?.closest<HTMLElement>('.cue-row');
+    if (row) makeCurrent(row);
+  });
+  listEl.addEventListener('keydown', (e) => {
+    const row = (e.target as HTMLElement | null)?.closest<HTMLElement>('.cue-row');
+    if (!row || e.target !== row) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      row.click();
+      return;
+    }
+    const all = rows();
+    const next = nextRovingIndex(all.indexOf(row), all.length, e.key);
+    if (next === null) return;
+    e.preventDefault();
+    const target = all[next];
+    if (target) {
+      makeCurrent(target);
+      target.focus();
+    }
+  });
 }
 
 async function saveInterestUpdate(partial: Partial<ExtensionSettings>) {
@@ -2161,40 +2417,55 @@ function renderTagFilterBar(activeEntries: KnowledgeEntry[]) {
   }
   for (const { tag, count } of counts) {
     if (tag === kbTagFilter) continue;
+    // Two sibling buttons in one pill: filter, and remove-everywhere (keyboard reachable).
+    const group = document.createElement('span');
+    group.className = 'kb-tag-filter-group';
+
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'kb-tag-filter-chip';
-    btn.appendChild(document.createTextNode(`#${tag} (${count}) `));
-
-    const del = document.createElement('span');
-    del.textContent = '×';
-    del.title = `Remove #${tag} from all ${count} video(s) in Library`;
-    del.style.opacity = '0.65';
-    del.style.marginLeft = '2px';
-    del.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      if (
-        count > 1 &&
-        !window.confirm(`Remove #${tag} from all ${count} videos in your Library?`)
-      ) {
-        return;
-      }
-      const res = await sendMessage<{ updatedCount: number }>({
-        type: 'KB_DELETE_TAG_GLOBAL',
-        tag,
-      });
-      if (kbTagFilter === tag) kbTagFilter = 'all';
-      await loadKb();
-      showBanner(`Removed #${tag} from ${res.updatedCount} video(s).`, 'info');
-    });
-
-    btn.appendChild(del);
+    btn.textContent = `#${tag} (${count})`;
+    btn.title = `Show videos tagged #${tag}`;
     btn.addEventListener('click', () => {
       kbViewingTrash = false;
       kbTagFilter = tag;
       renderKbTab();
     });
-    bar.appendChild(btn);
+
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'kb-tag-del-btn';
+    del.textContent = '×';
+    const delLabel = `Remove #${tag} from all ${count} video${count === 1 ? '' : 's'} in Library`;
+    del.title = delLabel;
+    del.setAttribute('aria-label', delLabel);
+    del.addEventListener('click', async () => {
+      if (
+        count > 1 &&
+        !(await confirmAction({
+          title: `Remove #${tag}?`,
+          message: `The tag will be removed from all ${count} videos in your Library.`,
+          confirmLabel: 'Remove tag',
+        }))
+      ) {
+        return;
+      }
+      try {
+        const res = await sendMessage<{ updatedCount: number }>({
+          type: 'KB_DELETE_TAG_GLOBAL',
+          tag,
+        });
+        if (kbTagFilter === tag) kbTagFilter = 'all';
+        await loadKb();
+        showBanner(`Removed #${tag} from ${res.updatedCount} video(s).`, 'info');
+        document.querySelector<HTMLElement>('#kb-tag-chips button')?.focus();
+      } catch (err) {
+        showErrorBanner(err, 'Could not remove the tag');
+      }
+    });
+
+    group.append(btn, del);
+    bar.appendChild(group);
   }
 }
 
@@ -2238,7 +2509,7 @@ function undoTrashAction(entry: KnowledgeEntry): BannerAction {
         await loadKb();
         showBanner(`Restored "${entry.title.slice(0, 36)}" to Library.`, 'success');
       } catch (err) {
-        showBanner(err instanceof Error ? err.message : 'Restore failed', 'error');
+        showErrorBanner(err, 'Restore failed');
       }
     },
   };
@@ -2798,7 +3069,9 @@ async function refreshGithubSyncPill() {
 async function loadKb() {
   const res = await sendMessage<{ entries: KnowledgeEntry[] }>({ type: 'KB_LIST' });
   kbEntries = res.entries ?? [];
+  kbLoaded = true;
   renderKbTab();
+  renderSetupCard();
   renderOpenTabsBar();
   void refreshGithubSyncPill();
 }
@@ -3021,6 +3294,7 @@ async function loadOpenRouterModels(forceRefresh: boolean) {
       forceRefresh,
     });
     orModels = res.models ?? [];
+    orModelsError = null;
     if (forceRefresh) {
       showBanner(
         res.stale
@@ -3030,7 +3304,10 @@ async function loadOpenRouterModels(forceRefresh: boolean) {
       );
     }
   } catch (err) {
-    if (forceRefresh) showBanner(err instanceof Error ? err.message : 'Could not load models', 'error');
+    orModelsError = errorText(err) || 'Could not load models';
+    if (forceRefresh) {
+      showErrorBanner(err, 'Could not load models', { retry: () => void loadOpenRouterModels(true) });
+    }
   } finally {
     list?.classList.remove('loading');
     renderOpenRouterPanel();
@@ -3193,7 +3470,18 @@ function renderModelsList() {
   if (orModels.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'muted-small model-empty';
-    empty.textContent = 'Loading free models from OpenRouter…';
+    if (orModelsError) {
+      empty.textContent = "Couldn't reach OpenRouter. ";
+      empty.title = orModelsError;
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'btn btn-xs';
+      retry.textContent = 'Retry';
+      retry.addEventListener('click', () => void loadOpenRouterModels(true));
+      empty.appendChild(retry);
+    } else {
+      empty.textContent = 'Loading free models from OpenRouter…';
+    }
     list.appendChild(empty);
   }
 
@@ -3282,7 +3570,7 @@ async function pickOpenRouterModel(modelId: string | null) {
     renderEngineChip();
     showBanner(modelId ? `Using ${shortModelName(modelId)} on OpenRouter.` : 'Auto free mode on.', 'success');
   } catch (err) {
-    showBanner(err instanceof Error ? err.message : 'Could not save model', 'error');
+    showErrorBanner(err, 'Could not save model');
   }
 }
 
@@ -3317,6 +3605,157 @@ function renderEngineChip() {
     hint.classList.toggle('warn', !ready);
   }
   updateAnalyzeButtonState();
+  renderSetupCard();
+}
+
+/**
+ * OpenRouter OAuth (PKCE) sign-in, shared by Settings → AI Engine and the first-run card.
+ * Both buttons are disabled while the sign-in window is open.
+ */
+async function connectOpenRouterOAuth() {
+  const btns = ['or-oauth-connect-btn', 'setup-oauth-btn']
+    .map((id) => document.getElementById(id) as HTMLButtonElement | null)
+    .filter((b): b is HTMLButtonElement => Boolean(b));
+  const labels = btns.map((b) => b.textContent);
+  for (const b of btns) {
+    b.disabled = true;
+    b.textContent = 'Opening OpenRouter…';
+  }
+  showBanner('Complete sign-in in the OpenRouter window (you can pick an Org/Project there)…', 'info');
+  try {
+    const res = await sendMessage<{ settings: ExtensionSettings; status: OpenRouterStatus }>({
+      type: 'OPENROUTER_OAUTH_CONNECT',
+    });
+    settings = res.settings;
+    orStatus = res.status;
+    for (const k of Object.keys(keyDrafts)) delete keyDrafts[k as AiProviderId];
+    (document.getElementById('set-api-key') as HTMLInputElement).value = settings.apiKey;
+    updateKeyHint();
+    renderOpenRouterPanel();
+    renderEngineChip();
+    showBanner('Connected to OpenRouter via OAuth PKCE!', 'success');
+  } catch (err) {
+    showErrorBanner(err, 'OpenRouter sign-in failed', { retry: () => void connectOpenRouterOAuth() });
+  } finally {
+    btns.forEach((b, i) => {
+      b.disabled = false;
+      b.textContent = labels[i] ?? b.textContent;
+    });
+    renderOpenRouterPanel();
+  }
+}
+
+/**
+ * S-7: settings export payload from the service worker (SETTINGS_EXPORT, authoritative stored
+ * values). Falls back to the same shared builder on the panel's copy if the message fails.
+ */
+async function exportSettingsPayload(includeSecrets: boolean): Promise<Record<string, unknown>> {
+  try {
+    const res = await sendMessage<{ payload?: Record<string, unknown> }>({
+      type: 'SETTINGS_EXPORT',
+      includeSecrets,
+    });
+    if (res?.payload && typeof res.payload === 'object') return res.payload;
+  } catch {
+    // fall through
+  }
+  return buildSettingsExport(settings, { includeSecrets });
+}
+
+/** U-1: first-run checklist above the Now tab content. */
+function renderSetupCard() {
+  const card = document.getElementById('setup-card');
+  if (!card) return;
+  const state = setupCardState({
+    engineConfigured: isAiEngineConfigured(settings),
+    videoDetected: Boolean(videoState?.meta),
+    libraryCount: getActiveEntries(kbEntries).length,
+    dismissed: setupCardDismissed || !kbLoaded,
+  });
+  card.classList.toggle('hidden', !state.visible);
+  if (!state.visible) return;
+  const setStep = (id: string, done: boolean) => {
+    const li = document.getElementById(id);
+    if (!li) return;
+    li.dataset.done = String(done);
+    const num = li.querySelector('.setup-num');
+    if (num) num.textContent = done ? '✓' : id === 'setup-step-engine' ? '1' : '2';
+    const sr = li.querySelector('.setup-state');
+    if (sr) sr.textContent = done ? '(done)' : '(to do)';
+  };
+  setStep('setup-step-engine', state.engineDone);
+  setStep('setup-step-video', state.videoDone);
+  const note = document.querySelector('#setup-step-engine .setup-done-note');
+  if (note) {
+    note.textContent = state.engineDone
+      ? `Connected: ${settings.apiProvider === 'custom' ? 'Local / Custom server' : PROVIDER_META[settings.apiProvider].label}.`
+      : '';
+  }
+  const disclosure = document.getElementById('setup-disclosure');
+  if (disclosure && !disclosure.textContent) disclosure.textContent = DATA_DISCLOSURE;
+}
+
+async function dismissSetupCard() {
+  setupCardDismissed = true;
+  renderSetupCard();
+  try {
+    await chrome.storage.local.set({ [SETUP_CARD_DISMISSED_KEY]: true });
+  } catch {
+    // Not persisted; the card stays hidden for this panel session.
+  }
+  // Keep keyboard users in the Now tab rather than losing focus to <body>.
+  document.getElementById('tabbtn-watching')?.focus();
+}
+
+async function loadSetupCardDismissed() {
+  try {
+    const res = await chrome.storage.local.get(SETUP_CARD_DISMISSED_KEY);
+    setupCardDismissed = res?.[SETUP_CARD_DISMISSED_KEY] === true;
+  } catch {
+    setupCardDismissed = false;
+  }
+}
+
+/** G-6 / K6: rebuild the "Target:" presets when the video (or its known duration) changes. */
+function renderCutPresets() {
+  const group = document.getElementById('cut-preset-group');
+  const input = document.getElementById('cut-budget-input') as HTMLInputElement | null;
+  if (!group || !input) return;
+  const meta = videoState?.meta;
+  const durationSec = meta?.durationSec ?? 0;
+  const key = `${meta?.videoId ?? ''}|${durationSec}`;
+  if (key === cutPresetKey) return;
+  cutPresetKey = key;
+  const presets = watchInPresets(durationSec);
+  const selected = defaultWatchPreset(presets);
+  group.textContent = '';
+  for (const p of presets) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'pace-opt-btn';
+    btn.dataset.cutMin = String(p.minutes);
+    btn.textContent = p.label;
+    btn.title = p.title;
+    group.appendChild(btn);
+  }
+  if (selected) input.value = String(selected.minutes);
+  syncCutPresetSelection();
+}
+
+/** Marks the preset whose minutes equal the input value (none when a custom value is typed). */
+function syncCutPresetSelection() {
+  const input = document.getElementById('cut-budget-input') as HTMLInputElement | null;
+  const val = Number(input?.value);
+  document.querySelectorAll<HTMLButtonElement>('#cut-preset-group [data-cut-min]').forEach((b) => {
+    const on = Number(b.dataset.cutMin) === val;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', String(on));
+  });
+}
+
+/** Display name of the configured engine for status rows ("OpenRouter", "Gemini", ...). */
+function engineName(): string {
+  return PROVIDER_META[settings.apiProvider]?.label ?? 'AI';
 }
 
 function aiProviderLabels(): Record<string, string> {
@@ -3353,6 +3792,18 @@ function openAiEngineSettings() {
     card.querySelector<HTMLElement>('.provider-card.active') ??
     card.querySelector<HTMLElement>('.provider-card') ??
     card.querySelector<HTMLElement>('summary');
+  focusTarget?.focus({ preventScroll: true });
+}
+
+/** U-10 action "open search-index settings": Settings → Cloudflare Sync & RAG. */
+function openSearchIndexSettings() {
+  activateTab('settings');
+  const card = document.getElementById('rag-settings-card') as HTMLDetailsElement | null;
+  if (!card) return;
+  card.open = true;
+  card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const focusTarget =
+    card.querySelector<HTMLElement>('#set-rag-url') ?? card.querySelector<HTMLElement>('summary');
   focusTarget?.focus({ preventScroll: true });
 }
 
@@ -3622,20 +4073,26 @@ function bindEvents() {
     e.stopPropagation();
     if (!videoState?.meta) return;
     if (videoState.transcript.length === 0) {
-      showBanner('No transcript loaded yet for this video.', 'error');
+      showErrorBanner(new Error('No transcript loaded yet for this video.'), 'No transcript');
       return;
     }
     const btn = e.currentTarget as HTMLButtonElement;
-    btn.disabled = true;
     btn.textContent = 'Scanning…';
-    showBanner('Scanning transcript for over-explaining, self-promo & YouTube fluff…', 'info');
+    const meta = videoState.meta;
+    const transcript = videoState.transcript;
+    const sponsorSegments = videoState.sponsorSegments;
     try {
-      const res = await sendMessage<{ segments: SponsorSegment[] }>({
-        type: 'DEEP_SKIP_SCAN',
-        meta: videoState.meta,
-        transcript: videoState.transcript,
-        sponsorSegments: videoState.sponsorSegments,
-      });
+      const res = await runLongJob(
+        { label: 'Deep Scan: looking for fluff and self-promo', trigger: btn, timeoutMs: JOB_WAIT_MS.ai },
+        () =>
+          sendMessage<{ segments: SponsorSegment[] }>({
+            type: 'DEEP_SKIP_SCAN',
+            meta,
+            transcript,
+            sponsorSegments,
+          })
+      );
+      if (!videoState || videoState.meta?.videoId !== meta.videoId) return;
       videoState.aiSponsors = res.segments ?? [];
       renderWatchingTab();
       const drawer = document.getElementById('sb-drawer') as HTMLDetailsElement | null;
@@ -3647,29 +4104,31 @@ function bindEvents() {
         'success'
       );
     } catch (err) {
-      showBanner(err instanceof Error ? err.message : 'Deep Skip Scan failed', 'error');
+      showErrorBanner(err, 'Deep Skip Scan failed', { retry: () => btn.click() });
     } finally {
-      btn.disabled = false;
       btn.textContent = '✂ Deep Scan';
     }
   });
 
   // Hero Cut & Novelty Prompt Box controls
-  document.querySelectorAll<HTMLButtonElement>('[data-cut-min]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const mins = Number(btn.dataset.cutMin) || 12;
-      const input = document.getElementById('cut-budget-input') as HTMLInputElement | null;
-      if (input) input.value = String(mins);
-      document.querySelectorAll<HTMLButtonElement>('[data-cut-min]').forEach((b) => {
-        b.classList.toggle('active', b === btn);
-      });
-    });
+  // G-6: presets are rebuilt per video (renderCutPresets), so listen on the group.
+  document.getElementById('cut-preset-group')?.addEventListener('click', (e) => {
+    const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-cut-min]');
+    if (!btn) return;
+    const mins = Number(btn.dataset.cutMin) || 12;
+    const input = document.getElementById('cut-budget-input') as HTMLInputElement | null;
+    if (input) input.value = String(mins);
+    syncCutPresetSelection();
   });
+  document.getElementById('cut-budget-input')?.addEventListener('input', () => syncCutPresetSelection());
 
   document.getElementById('plan-cut-btn')?.addEventListener('click', async (e) => {
     if (!videoState?.meta) return;
     if (videoState.transcriptVerification && !videoState.transcriptVerification.ok) {
-      showBanner('Transcript verification failed — click ↻ to refresh captions before cutting.', 'error');
+      showErrorBanner(
+        new Error('Transcript verification failed — refresh captions before cutting.'),
+        'Transcript mismatch'
+      );
       return;
     }
     const btn = e.currentTarget as HTMLButtonElement;
@@ -3677,22 +4136,29 @@ function bindEvents() {
       (document.getElementById('cut-goal-input') as HTMLTextAreaElement | null)?.value.trim() ||
       'Focus on live demos, core insights, and skip basic intro/setup.';
     const budgetMinutes = Math.max(
-      2,
-      Math.min(120, Number((document.getElementById('cut-budget-input') as HTMLInputElement | null)?.value) || 12)
+      1,
+      Math.min(600, Number((document.getElementById('cut-budget-input') as HTMLInputElement | null)?.value) || 12)
     );
-    btn.disabled = true;
     btn.textContent = 'Planning…';
+    const meta = videoState.meta;
+    const chapters = getMergedChapters();
+    const transcript = videoState.transcript;
+    const sponsorSegments = [...videoState.sponsorSegments, ...videoState.aiSponsors];
     try {
-      const res = await sendMessage<{ plan: WatchPlan; usedAi: boolean }>({
-        type: 'PLAN_WATCH_CUT',
-        meta: videoState.meta,
-        chapters: getMergedChapters(),
-        transcript: videoState.transcript,
-        sponsorSegments: [...videoState.sponsorSegments, ...videoState.aiSponsors],
-        goalPrompt,
-        budgetMinutes,
-        protectedIds: [...protectedSegmentIds],
-      });
+      const res = await runLongJob(
+        { label: `Planning a ${budgetMinutes}m cut`, trigger: btn, timeoutMs: JOB_WAIT_MS.ai },
+        () =>
+          sendMessage<{ plan: WatchPlan; usedAi: boolean }>({
+            type: 'PLAN_WATCH_CUT',
+            meta,
+            chapters,
+            transcript,
+            sponsorSegments,
+            goalPrompt,
+            budgetMinutes,
+            protectedIds: [...protectedSegmentIds],
+          })
+      );
       draftWatchPlan = res.plan;
       renderWatchingTab();
       showBanner(
@@ -3700,9 +4166,8 @@ function bindEvents() {
         'success'
       );
     } catch (err) {
-      showBanner(err instanceof Error ? err.message : 'Failed to plan watch cut', 'error');
+      showErrorBanner(err, 'Failed to plan watch cut', { retry: () => btn.click() });
     } finally {
-      btn.disabled = false;
       btn.textContent = '✂ Plan Cut';
     }
   });
@@ -3710,15 +4175,21 @@ function bindEvents() {
   document.getElementById('whats-new-btn')?.addEventListener('click', async (e) => {
     if (!videoState?.meta) return;
     const btn = e.currentTarget as HTMLButtonElement;
-    btn.disabled = true;
     btn.textContent = 'Comparing…';
+    const meta = videoState.meta;
+    const chapters = getMergedChapters();
+    const transcript = videoState.transcript;
     try {
-      const res = await sendMessage<{ report: NoveltyReport; usedAi: boolean }>({
-        type: 'CHECK_VIDEO_NOVELTY',
-        meta: videoState.meta,
-        chapters: getMergedChapters(),
-        transcript: videoState.transcript,
-      });
+      const res = await runLongJob(
+        { label: 'Comparing with your Library', trigger: btn, timeoutMs: JOB_WAIT_MS.ai },
+        () =>
+          sendMessage<{ report: NoveltyReport; usedAi: boolean }>({
+            type: 'CHECK_VIDEO_NOVELTY',
+            meta,
+            chapters,
+            transcript,
+          })
+      );
       currentNoveltyReport = res.report;
       renderNoveltyReport();
       showBanner(
@@ -3726,9 +4197,8 @@ function bindEvents() {
         'success'
       );
     } catch (err) {
-      showBanner(err instanceof Error ? err.message : 'Novelty comparison failed', 'error');
+      showErrorBanner(err, 'Novelty comparison failed', { retry: () => btn.click() });
     } finally {
-      btn.disabled = false;
       btn.textContent = '🆕 New?';
     }
   });
@@ -3913,7 +4383,7 @@ function bindEvents() {
     }
     if (!videoState?.meta) return;
     if (videoState.transcript.length === 0) {
-      showBanner('No transcript available for this video yet.', 'error');
+      showErrorBanner(new Error('No transcript available for this video yet.'), 'No transcript');
       return;
     }
 
@@ -3928,16 +4398,22 @@ function bindEvents() {
     analyzingVideoIds.add(targetVideoId);
     updateAnalyzeButtonState();
     renderOpenTabsBar();
-    showBanner(`Analyzing "${targetMeta.title.slice(0, 42)}" via AI API...`, 'info');
 
     try {
-      const res = await sendMessage<{ entry: KnowledgeEntry }>({
-        type: 'ANALYZE_VIDEO_API',
-        meta: targetMeta,
-        transcript: targetTranscript,
-        youtubeChapters: targetChapters,
-        sponsorSegments: targetSponsors,
-      });
+      const res = await runLongJob(
+        {
+          label: `Analyzing "${targetMeta.title.slice(0, 36)}" with ${engineName()}`,
+          timeoutMs: JOB_WAIT_MS.ai,
+        },
+        () =>
+          sendMessage<{ entry: KnowledgeEntry }>({
+            type: 'ANALYZE_VIDEO_API',
+            meta: targetMeta,
+            transcript: targetTranscript,
+            youtubeChapters: targetChapters,
+            sponsorSegments: targetSponsors,
+          })
+      );
 
       for (const [tid, st] of tabStateByTabId.entries()) {
         if (st.meta?.videoId === res.entry.videoId) {
@@ -3960,13 +4436,9 @@ function bindEvents() {
         'success'
       );
     } catch (err) {
-      const raw = err instanceof Error ? err.message : 'API analysis failed';
-      const friendly = friendlyAiError(raw, aiProviderLabels());
-      if (friendly !== raw) {
-        showBanner(friendly, 'error', { label: 'Set up AI →', onClick: () => openAiEngineSettings() });
-      } else {
-        showBanner(raw, 'error');
-      }
+      showErrorBanner(err, 'API analysis failed', {
+        retry: () => document.getElementById('analyze-api-btn')?.click(),
+      });
     } finally {
       analyzingVideoIds.delete(targetVideoId);
       updateAnalyzeButtonState();
@@ -3980,7 +4452,7 @@ function bindEvents() {
     btn.addEventListener('click', async () => {
       if (!videoState?.meta) return;
       if (videoState.transcript.length === 0) {
-        showBanner('No transcript loaded yet for this video.', 'error');
+        showErrorBanner(new Error('No transcript loaded yet for this video.'), 'No transcript');
         return;
       }
       const provider = (btn as HTMLElement).dataset.bridgeProvider as SubscriptionProvider;
@@ -4001,7 +4473,7 @@ function bindEvents() {
           'success'
         );
       } catch (err) {
-        showBanner(err instanceof Error ? err.message : 'Could not launch bridge', 'error');
+        showErrorBanner(err, 'Could not launch bridge');
       }
     });
   });
@@ -4059,11 +4531,12 @@ function bindEvents() {
       await loadKb();
       showBanner(`Imported ${res.entry.chapters.length} chapters into KB!`, 'success');
     } catch (err) {
-      showBanner(err instanceof Error ? err.message : 'Failed to parse reply', 'error');
+      showErrorBanner(err, 'Failed to parse reply');
     }
   });
 
   // Transcript tab
+  bindTranscriptRovingFocus();
   document
     .getElementById('hide-sponsors-toggle')
     ?.addEventListener('change', () => renderTranscriptTab());
@@ -4088,20 +4561,23 @@ function bindEvents() {
     const btn = e.currentTarget as HTMLButtonElement;
     const activeEntries = getActiveEntries(kbEntries);
     if (activeEntries.length === 0) return;
-    if (
-      !window.confirm(
-        `AI will standardize tags across all ${activeEntries.length} videos (merging duplicates and dropping generic/unneeded tags). Continue?`
-      )
-    ) {
-      return;
-    }
-    btn.disabled = true;
+    const ok = await confirmAction({
+      title: 'Auto-tag the Library?',
+      message: `AI will standardize tags across all ${activeEntries.length} videos (merging duplicates and dropping generic or unneeded tags).`,
+      confirmLabel: 'Auto-tag',
+      danger: false,
+    });
+    if (!ok) return;
     btn.textContent = '🏷 Tagging…';
-    showBanner(`Bulk auto-tagging & cleaning ${activeEntries.length} video(s)…`, 'info');
     try {
-      const res = await sendMessage<{ updated: number; total: number }>({
-        type: 'KB_AUTO_TAG_ALL',
-      });
+      const res = await runLongJob(
+        {
+          label: `Auto-tagging ${activeEntries.length} video(s)`,
+          trigger: btn,
+          timeoutMs: JOB_WAIT_MS.bulk,
+        },
+        () => sendMessage<{ updated: number; total: number }>({ type: 'KB_AUTO_TAG_ALL' })
+      );
       kbTagFilter = 'all';
       await loadKb();
       showBanner(
@@ -4109,9 +4585,8 @@ function bindEvents() {
         'success'
       );
     } catch (err) {
-      showBanner(err instanceof Error ? err.message : 'Auto-tag failed', 'error');
+      showErrorBanner(err, 'Auto-tag failed', { retry: () => btn.click() });
     } finally {
-      btn.disabled = false;
       btn.textContent = '🏷 Auto-Tags';
     }
   });
@@ -4123,32 +4598,35 @@ function bindEvents() {
     const onlyUncategorized = uncatCount > 0;
     if (
       !onlyUncategorized &&
-      !window.confirm(
-        `All ${activeEntries.length} videos already have categories. Re-run AI auto-categorization on all of them?`
-      )
+      !(await confirmAction({
+        title: 'Re-categorize every video?',
+        message: `All ${activeEntries.length} videos already have categories. AI auto-categorization will run on all of them again.`,
+        confirmLabel: 'Re-categorize',
+        danger: false,
+      }))
     ) {
       return;
     }
-    btn.disabled = true;
     btn.textContent = '✨ Categorizing…';
-    showBanner(
-      `AI auto-categorizing ${onlyUncategorized ? uncatCount : activeEntries.length} video(s)…`,
-      'info'
-    );
+    const n = onlyUncategorized ? uncatCount : activeEntries.length;
     try {
-      const res = await sendMessage<{ categorized: number; totalCandidates: number }>({
-        type: 'KB_AUTO_CATEGORIZE_ALL',
-        onlyUncategorized,
-      });
+      const res = await runLongJob(
+        { label: `Auto-categorizing ${n} video(s)`, trigger: btn, timeoutMs: JOB_WAIT_MS.bulk },
+        () =>
+          sendMessage<{ categorized: number; totalCandidates: number }>({
+            type: 'KB_AUTO_CATEGORIZE_ALL',
+            onlyUncategorized,
+          })
+      );
       await loadKb();
       showBanner(
         `Auto-categorized ${res.categorized}/${res.totalCandidates} video(s)!`,
         'success'
       );
     } catch (err) {
-      showBanner(err instanceof Error ? err.message : 'Auto-categorize failed', 'error');
+      showErrorBanner(err, 'Auto-categorize failed', { retry: () => btn.click() });
     } finally {
-      btn.disabled = false;
+      btn.textContent = '✨ Auto-Cat';
       renderKbTab();
     }
   });
@@ -4174,7 +4652,8 @@ function bindEvents() {
     const btn = e.currentTarget as HTMLButtonElement;
     btn.disabled = true;
     const ansBox = document.getElementById('kb-answer-box') as HTMLElement;
-    ansBox.classList.remove('hidden');
+    ansBox.classList.remove('hidden', 'is-error');
+    ansBox.removeAttribute('title');
     ansBox.textContent = settings.ragEnabled
       ? 'Searching Hybrid RAG index & querying AI...'
       : 'Searching Knowledge Base & querying AI API...';
@@ -4191,7 +4670,21 @@ function bindEvents() {
         showBanner('Answered using Hybrid Semantic RAG (D1 FTS5 + vectors)!', 'success');
       }
     } catch (err) {
-      ansBox.textContent = err instanceof Error ? err.message : 'Query failed';
+      const fe = friendlyError(err, { labels: aiProviderLabels(), fallback: 'Query failed' });
+      ansBox.textContent = fe.message;
+      ansBox.classList.add('is-error');
+      if (fe.raw && fe.raw !== fe.message) ansBox.title = fe.raw;
+      if (fe.action) {
+        const handler = friendlyActionHandler(fe.action, () => btn.click());
+        if (handler) {
+          const act = document.createElement('button');
+          act.type = 'button';
+          act.className = 'btn btn-xs answer-action';
+          act.textContent = FRIENDLY_ACTION_LABELS[fe.action];
+          act.addEventListener('click', handler);
+          ansBox.append(' ', act);
+        }
+      }
     } finally {
       btn.disabled = false;
     }
@@ -4221,7 +4714,7 @@ function bindEvents() {
           'success'
         );
       } catch (err) {
-        showBanner(err instanceof Error ? err.message : 'Bridge launch failed', 'error');
+        showErrorBanner(err, 'Bridge launch failed');
       }
     });
   });
@@ -4244,7 +4737,7 @@ function bindEvents() {
       );
       void refreshGithubSyncPill();
     } catch (err) {
-      showBanner(err instanceof Error ? err.message : 'GitHub push failed', 'error');
+      showErrorBanner(err, 'GitHub push failed');
     } finally {
       btn.disabled = false;
     }
@@ -4306,24 +4799,24 @@ function bindEvents() {
   });
 
   const runCloudPush = async (btn: HTMLButtonElement) => {
-    btn.disabled = true;
-    showBanner('Syncing Library + Profile to Cloudflare D1 & indexing RAG...', 'info');
     try {
-      const res = await sendMessage<{
-        syncedCount: number;
-        skippedCount: number;
-        indexedCount: number;
-        githubBackupQueued: boolean;
-      }>({ type: 'CLOUD_SYNC_PUSH' });
+      const res = await runLongJob(
+        { label: 'Pushing to Cloudflare and indexing', trigger: btn, timeoutMs: JOB_WAIT_MS.bulk },
+        () =>
+          sendMessage<{
+            syncedCount: number;
+            skippedCount: number;
+            indexedCount: number;
+            githubBackupQueued: boolean;
+          }>({ type: 'CLOUD_SYNC_PUSH' })
+      );
       const ghNote = res.githubBackupQueued ? ' + GitHub backup queued' : '';
       showBanner(
         `Cloud Sync done: ${res.syncedCount} synced, ${res.skippedCount} unchanged, ${res.indexedCount} RAG-indexed${ghNote}!`,
         'success'
       );
     } catch (err) {
-      showBanner(err instanceof Error ? err.message : 'Cloud Sync push failed', 'error');
-    } finally {
-      btn.disabled = false;
+      showErrorBanner(err, 'Cloud Sync push failed', { retry: () => void runCloudPush(btn) });
     }
   };
 
@@ -4343,7 +4836,7 @@ function bindEvents() {
         'success'
       );
     } catch (err) {
-      showBanner(err instanceof Error ? err.message : 'Cloud Sync pull failed', 'error');
+      showErrorBanner(err, 'Cloud Sync pull failed');
     } finally {
       btn.disabled = false;
     }
@@ -4420,23 +4913,23 @@ function bindEvents() {
 
   document.getElementById('rag-index-all-btn')?.addEventListener('click', async (e) => {
     const btn = e.currentTarget as HTMLButtonElement;
-    btn.disabled = true;
-    showBanner('Indexing Library videos into Semantic RAG...', 'info');
     try {
-      const res = await sendMessage<{
-        indexed: number;
-        skipped: number;
-        totalChunks: number;
-        totalVideos: number;
-      }>({ type: 'RAG_INDEX_ALL' });
+      const res = await runLongJob(
+        { label: 'Indexing the Library for search', trigger: btn, timeoutMs: JOB_WAIT_MS.bulk },
+        () =>
+          sendMessage<{
+            indexed: number;
+            skipped: number;
+            totalChunks: number;
+            totalVideos: number;
+          }>({ type: 'RAG_INDEX_ALL' })
+      );
       showBanner(
         `Indexed ${res.indexed}/${res.totalVideos} video(s) (${res.skipped} unchanged, ${res.totalChunks} chunks)!`,
         'success'
       );
     } catch (err) {
-      showBanner(err instanceof Error ? err.message : 'RAG indexing failed', 'error');
-    } finally {
-      btn.disabled = false;
+      showErrorBanner(err, 'RAG indexing failed', { retry: () => btn.click() });
     }
   });
 
@@ -4459,7 +4952,7 @@ function bindEvents() {
         'success'
       );
     } catch (err) {
-      showBanner(err instanceof Error ? err.message : 'GitHub fetch failed', 'error');
+      showErrorBanner(err, 'GitHub fetch failed');
     } finally {
       btn.disabled = false;
     }
@@ -4492,7 +4985,7 @@ function bindEvents() {
         : `https://github.com/${owner}/${repo}`;
       void chrome.tabs.create({ url });
     } catch (err) {
-      showBanner(err instanceof Error ? err.message : 'Invalid GitHub repository', 'error');
+      showErrorBanner(err, 'Invalid GitHub repository');
     }
   };
 
@@ -4549,7 +5042,7 @@ function bindEvents() {
       await loadKb();
       showBanner(`Imported ${parsed.length} Knowledge Base entries!`, 'success');
     } catch (err) {
-      showBanner(err instanceof Error ? err.message : 'JSON import failed', 'error');
+      showErrorBanner(err, 'JSON import failed');
     }
   });
 
@@ -4644,30 +5137,19 @@ function bindEvents() {
     }
   });
 
-  document.getElementById('or-oauth-connect-btn')?.addEventListener('click', async (e) => {
-    const btn = e.currentTarget as HTMLButtonElement;
-    btn.disabled = true;
-    btn.textContent = 'Opening OpenRouter…';
-    showBanner('Complete sign-in in the OpenRouter window (you can pick an Org/Project there)…', 'info');
-    try {
-      const res = await sendMessage<{ settings: ExtensionSettings; status: OpenRouterStatus }>({
-        type: 'OPENROUTER_OAUTH_CONNECT',
-      });
-      settings = res.settings;
-      orStatus = res.status;
-      for (const k of Object.keys(keyDrafts)) delete keyDrafts[k as AiProviderId];
-      (document.getElementById('set-api-key') as HTMLInputElement).value = settings.apiKey;
-      updateKeyHint();
-      renderOpenRouterPanel();
-      renderEngineChip();
-      showBanner('Connected to OpenRouter via OAuth PKCE!', 'success');
-    } catch (err) {
-      showBanner(err instanceof Error ? err.message : 'OpenRouter OAuth failed', 'error');
-    } finally {
-      btn.disabled = false;
-      renderOpenRouterPanel();
-    }
+  document.getElementById('or-oauth-connect-btn')?.addEventListener('click', () => {
+    void connectOpenRouterOAuth();
   });
+  document.getElementById('setup-oauth-btn')?.addEventListener('click', () => {
+    void connectOpenRouterOAuth();
+  });
+  document.getElementById('setup-own-key-btn')?.addEventListener('click', () => {
+    openAiEngineSettings();
+  });
+  document.getElementById('setup-dismiss-btn')?.addEventListener('click', () => {
+    void dismissSetupCard();
+  });
+
 
   document.getElementById('or-oauth-disconnect-btn')?.addEventListener('click', async () => {
     // U-3: removing the stored key is not reversible from the panel.
@@ -4690,7 +5172,7 @@ function bindEvents() {
       await loadOpenRouterStatus(true);
       showBanner('Disconnected OpenRouter key from this browser.', 'info');
     } catch (err) {
-      showBanner(err instanceof Error ? err.message : 'Disconnect failed', 'error');
+      showErrorBanner(err, 'Disconnect failed');
     }
   });
 
@@ -4734,42 +5216,99 @@ function bindEvents() {
     showBanner('Settings saved!', 'success');
   });
 
-  document.getElementById('export-settings-safe-btn')?.addEventListener('click', () => {
-    const payload = exportNonSensitiveSettings(settings);
+  // S-7: exports leave secrets out unless the user explicitly asks for them.
+  document.getElementById('export-settings-safe-btn')?.addEventListener('click', async () => {
+    const payload = await exportSettingsPayload(false);
+    downloadTextFile('chaptermind-settings.json', JSON.stringify(payload, null, 2), 'application/json');
+    showBanner('Exported settings without API keys, tokens or RAG secrets.', 'success');
+  });
+
+  document.getElementById('export-settings-secrets-btn')?.addEventListener('click', async () => {
+    const ok = await confirmAction({
+      title: 'Export with secrets?',
+      message:
+        'The file will contain your AI API keys, GitHub token and RAG / Cloudflare Access secrets in plain text. Anyone who gets the file can use them. Store it somewhere private.',
+      confirmLabel: 'Export with secrets',
+    });
+    if (!ok) return;
+    const payload = await exportSettingsPayload(true);
     downloadTextFile(
-      'chaptermind-settings.json',
+      'chaptermind-settings-with-secrets.json',
       JSON.stringify(payload, null, 2),
       'application/json'
     );
-    showBanner('Exported non-sensitive settings JSON.', 'success');
+    showBanner('Exported settings including secrets. Keep this file private.', 'info');
   });
 
-  document.getElementById('export-settings-secrets-btn')?.addEventListener('click', () => {
-    const payload = exportSensitiveSettings(settings);
-    downloadTextFile(
-      'chaptermind-secrets.json',
-      JSON.stringify(payload, null, 2),
-      'application/json'
-    );
-    showBanner('Exported sensitive credentials JSON. Keep this file private.', 'info');
-  });
-
+  // S-3: show which servers the file sets, apply secrets only on an explicit opt-in.
   document.getElementById('import-settings-json-input')?.addEventListener('change', async (e) => {
     const input = e.target as HTMLInputElement;
     const file = input.files?.[0];
     if (!file) return;
     try {
       const text = await file.text();
-      const partial = parseImportedSettingsJson(text);
-      const res = await sendMessage<{ settings: ExtensionSettings }>({
-        type: 'SETTINGS_SAVE',
-        settings: partial,
+      const imported = parseImportedSettingsJson(text);
+      const preview = describeSettingsImport(settings, imported);
+      if (preview.applyCount === 0 && (preview.secretKeys.length === 0 || !preview.secretsAllowed)) {
+        showBanner(
+          preview.secretKeys.length > 0
+            ? 'Nothing imported: the file only holds secrets, and it also changes a server, so they were not applied.'
+            : 'Nothing to import in that file.',
+          'info'
+        );
+        return;
+      }
+      const details = [...preview.endpointLines];
+      for (const c of preview.clearedSecrets) details.push(`Stored ${c} will be cleared (its server changes).`);
+      if (preview.secretKeys.length > 0 && !preview.secretsAllowed) {
+        details.push(
+          `The file also holds ${preview.secretKeys.length} secret(s); they are not applied because it changes a server. Add them in Settings after checking it.`
+        );
+      }
+      const secretWord = preview.secretKeys.length === 1 ? 'secret' : 'secrets';
+      const res = await confirmDialog({
+        title: 'Import settings?',
+        message: preview.endpointChanged
+          ? `This file changes where ChapterMind sends data. Check the servers below before importing ${preview.applyCount} setting(s).`
+          : `${preview.applyCount} setting(s) will be applied.${details.length ? ' Servers in the file:' : ''}`,
+        confirmLabel: 'Import',
+        danger: preview.endpointChanged,
+        details,
+        checkbox:
+          preview.secretKeys.length > 0 && preview.secretsAllowed
+            ? {
+                label: `Also apply the ${preview.secretKeys.length} ${secretWord} in this file (API keys / tokens)`,
+              }
+            : undefined,
       });
-      settings = res.settings;
+      if (!res.confirmed) return;
+      const applySecrets = res.checked && preview.secretsAllowed;
+      // The service worker applies the same policy (shared/settings-security.ts) and is the
+      // authority; the panel preview above only describes it.
+      const saved = await sendMessage<{
+        settings: ExtensionSettings;
+        applied?: string[];
+        droppedSecrets?: string[];
+        clearedSecrets?: string[];
+      }>({
+        type: 'SETTINGS_IMPORT',
+        settings: imported,
+        allowSecrets: applySecrets,
+        confirmEndpointChanges: true,
+      });
+      settings = saved.settings;
       renderSettingsTab();
-      showBanner(`Imported ${Object.keys(partial).length} setting(s)!`, 'success');
+      void refreshPermissionBanner();
+      const appliedCount =
+        saved.applied?.length ?? Object.keys(settingsImportPatch(settings, imported, { applySecrets })).length;
+      const secretNote =
+        preview.secretKeys.length === 0 ? '' : applySecrets ? ' including secrets' : ', secrets not applied';
+      const clearedNote = saved.clearedSecrets?.length
+        ? ` Cleared ${saved.clearedSecrets.length} stored secret(s) for a changed server.`
+        : '';
+      showBanner(`Imported ${appliedCount} setting(s)${secretNote}.${clearedNote}`, 'success');
     } catch (err) {
-      showBanner(err instanceof Error ? err.message : 'Settings JSON import failed', 'error');
+      showErrorBanner(err, 'Settings JSON import failed');
     } finally {
       input.value = '';
     }
@@ -4835,7 +5374,7 @@ function bindEvents() {
         );
       }
     } catch (err) {
-      showBanner(err instanceof Error ? err.message : 'Could not queue open tabs', 'error');
+      showErrorBanner(err, 'Could not queue open tabs');
     }
   });
 
@@ -4921,7 +5460,7 @@ function bindEvents() {
         'success'
       );
     } catch (err) {
-      showBanner(err instanceof Error ? err.message : 'GitHub test failed', 'error');
+      showErrorBanner(err, 'GitHub test failed');
     }
   });
 
@@ -4949,8 +5488,7 @@ function bindEvents() {
         'success'
       );
     } catch (err) {
-      const raw = err instanceof Error ? err.message : 'API test failed';
-      showBanner(friendlyAiError(raw, aiProviderLabels()), 'error');
+      showErrorBanner(err, 'API test failed', { retry: () => btn.click() });
     } finally {
       btn.disabled = false;
       if (candidate.apiProvider === 'openrouter') void loadOpenRouterStatus(false);
@@ -5310,6 +5848,7 @@ async function init() {
   const app = document.getElementById('app');
   if (app) observeGlyphButtons(app);
   bindEvents();
+  await loadSetupCardDismissed();
   const res = await sendMessage<{ settings: ExtensionSettings }>({ type: 'SETTINGS_GET' });
   settings = res.settings;
   renderSettingsTab();

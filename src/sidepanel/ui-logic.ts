@@ -161,3 +161,144 @@ export function isGlyphOnlyLabel(text: string): boolean {
   if (!t) return true;
   return !/[\p{L}\p{N}]/u.test(t);
 }
+
+// ---------------------------------------------------------------------------
+// First-run setup card (U-1)
+// ---------------------------------------------------------------------------
+
+/** chrome.storage.local key that remembers the user closed the setup card. */
+export const SETUP_CARD_DISMISSED_KEY = 'cmSetupCardDismissed';
+
+export interface SetupCardInput {
+  engineConfigured: boolean;
+  videoDetected: boolean;
+  libraryCount: number;
+  dismissed: boolean;
+}
+
+export interface SetupCardState {
+  visible: boolean;
+  engineDone: boolean;
+  videoDone: boolean;
+}
+
+/**
+ * The card is for a fresh install: it shows while the Library is empty and the user has
+ * not dismissed it, and goes away by itself once both required steps are done (the normal
+ * Analyze button then takes over).
+ */
+export function setupCardState(i: SetupCardInput): SetupCardState {
+  const engineDone = i.engineConfigured;
+  const videoDone = i.videoDetected;
+  const visible = !i.dismissed && i.libraryCount === 0 && !(engineDone && videoDone);
+  return { visible, engineDone, videoDone };
+}
+
+/**
+ * One-line disclosure of what leaves the browser. Matches the code paths: the analysis
+ * prompt carries the transcript plus title, channel name and the user's topic lists
+ * (shared/prompts.ts); SponsorBlock gets the video id or a hash prefix of it
+ * (shared/sponsorblock.ts); GitHub / Cloudflare only receive data once configured.
+ */
+export const DATA_DISCLOSURE =
+  'What leaves your browser: the transcript, title, channel and your topic lists go to the AI engine you pick; ' +
+  'SponsorBlock gets the video ID (or a hash prefix). Library sync to GitHub or Cloudflare only if you set it up.';
+
+// ---------------------------------------------------------------------------
+// Long-job row (U-8, K11)
+// ---------------------------------------------------------------------------
+
+/** "7s", "1m 05s", "1h 02m" for the elapsed counter of a running job. */
+export function formatElapsed(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  if (total < 60) return `${total}s`;
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  if (m < 60) return `${m}m ${String(s).padStart(2, '0')}s`;
+  const h = Math.floor(m / 60);
+  return `${h}h ${String(m % 60).padStart(2, '0')}m`;
+}
+
+// ---------------------------------------------------------------------------
+// "Watch in" presets scaled to the video (G-6, K6)
+// ---------------------------------------------------------------------------
+
+export const WATCH_PRESET_PERCENTS = [25, 40, 60] as const;
+/** Used when the duration is not known yet (matches the old fixed buttons). */
+export const WATCH_PRESET_FALLBACK_MINUTES = [8, 12, 18] as const;
+
+export interface WatchPreset {
+  minutes: number;
+  /** Share of the video's duration, or null for the fallback presets. */
+  percent: number | null;
+  label: string;
+  title: string;
+}
+
+/** Below 15 min: whole minutes. From 15 min: nearest 5. Never below 1 minute. */
+export function roundPresetMinutes(rawMinutes: number): number {
+  if (!Number.isFinite(rawMinutes) || rawMinutes <= 0) return 1;
+  const rounded = rawMinutes < 15 ? Math.round(rawMinutes) : Math.round(rawMinutes / 5) * 5;
+  return Math.max(1, rounded);
+}
+
+/**
+ * Duration-scaled presets (about 25 / 40 / 60 % of the video). Duplicates that rounding
+ * produces on short videos are dropped, so a 2-minute video may get fewer buttons.
+ */
+export function watchInPresets(
+  durationSec: number,
+  percents: readonly number[] = WATCH_PRESET_PERCENTS
+): WatchPreset[] {
+  if (!Number.isFinite(durationSec) || durationSec <= 0) {
+    return WATCH_PRESET_FALLBACK_MINUTES.map((m) => ({
+      minutes: m,
+      percent: null,
+      label: `${m}m`,
+      title: `Watch in about ${m} minutes`,
+    }));
+  }
+  const out: WatchPreset[] = [];
+  for (const pct of percents) {
+    const minutes = roundPresetMinutes(((durationSec / 60) * pct) / 100);
+    if (out.some((p) => p.minutes === minutes)) continue;
+    out.push({
+      minutes,
+      percent: pct,
+      label: `${minutes}m`,
+      title: `Watch in about ${minutes} minutes (${pct}% of the video)`,
+    });
+  }
+  return out;
+}
+
+/** The preset selected by default when a new video loads: the middle one (about 40 %). */
+export function defaultWatchPreset(presets: WatchPreset[]): WatchPreset | null {
+  if (presets.length === 0) return null;
+  return presets[Math.floor((presets.length - 1) / 2)] ?? presets[0]!;
+}
+
+// ---------------------------------------------------------------------------
+// Roving tabindex for vertical lists (transcript cues)
+// ---------------------------------------------------------------------------
+
+/**
+ * Next row for ArrowUp / ArrowDown / Home / End in a vertical list (no wrap).
+ * Returns null for other keys.
+ */
+export function nextRovingIndex(current: number, count: number, key: string): number | null {
+  if (count <= 0) return null;
+  const cur = Math.min(Math.max(current, 0), count - 1);
+  switch (key) {
+    case 'ArrowDown':
+      return Math.min(cur + 1, count - 1);
+    case 'ArrowUp':
+      return Math.max(cur - 1, 0);
+    case 'Home':
+      return 0;
+    case 'End':
+      return count - 1;
+    default:
+      return null;
+  }
+}

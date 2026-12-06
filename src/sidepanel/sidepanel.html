@@ -50,8 +50,50 @@
         </span>
       </div>
 
+      <!-- U-8 / K11: one row per running long job (label, elapsed time) -->
+      <div id="job-rows" class="job-rows hidden" aria-label="Running tasks"></div>
+
       <!-- TAB 1: NOW WATCHING -->
       <section id="tab-watching" class="panel active" role="tabpanel" aria-labelledby="tabbtn-watching">
+        <!-- U-1: first-run setup checklist -->
+        <section id="setup-card" class="setup-card hidden" aria-labelledby="setup-card-title">
+          <div class="setup-head">
+            <h2 id="setup-card-title" class="setup-title">Set up ChapterMind</h2>
+            <button id="setup-dismiss-btn" type="button" class="btn btn-ghost btn-xs" aria-label="Hide setup steps" title="Hide setup steps">✕</button>
+          </div>
+          <p class="setup-sub">Sponsor skipping and transcripts already work. AI chapters and the Library need an AI engine.</p>
+          <ol class="setup-steps">
+            <li id="setup-step-engine" class="setup-step" data-done="false">
+              <span class="setup-num" aria-hidden="true">1</span>
+              <div class="setup-body">
+                <b>Connect an AI engine</b>
+                <span class="setup-state sr-only">(to do)</span>
+                <div class="setup-step-sub">OpenRouter has free models; no card needed.</div>
+                <div class="setup-actions">
+                  <button id="setup-oauth-btn" type="button" class="btn btn-primary btn-sm">Connect OpenRouter (free)</button>
+                  <button id="setup-own-key-btn" type="button" class="btn btn-ghost btn-sm">Use my own key</button>
+                </div>
+                <div class="setup-done-note">Connected.</div>
+              </div>
+            </li>
+            <li id="setup-step-video" class="setup-step" data-done="false">
+              <span class="setup-num" aria-hidden="true">2</span>
+              <div class="setup-body">
+                <b>Open a YouTube video</b>
+                <span class="setup-state sr-only">(to do)</span>
+                <div class="setup-step-sub">The panel follows the active tab and ticks this off when it sees a video.</div>
+              </div>
+            </li>
+            <li class="setup-step setup-step-optional">
+              <span class="setup-num" aria-hidden="true">3</span>
+              <div class="setup-body">
+                <b>Optional: use your Claude / ChatGPT / Gemini subscription instead</b>
+                <div class="setup-step-sub">No key needed. The Claude / ChatGPT / Gemini buttons next to Analyze open that site and copy a sponsor-free prompt; paste the reply back with the Bridge Pill or Paste.</div>
+              </div>
+            </li>
+          </ol>
+          <p id="setup-disclosure" class="setup-disclosure"></p>
+        </section>
         <div id="open-tabs-bar" class="open-tabs-bar hidden">
           <div id="open-tabs-list" class="open-tabs-list" aria-label="Open YouTube video tabs"></div>
           <button id="queue-open-tabs-btn" class="btn btn-xs btn-ghost shrink-0" type="button" title="Queue all unsaved open YouTube tabs headlessly">
@@ -119,11 +161,13 @@
               ></textarea>
               <div class="hero-cut-actions">
                 <div class="hero-cut-budget">
-                  <span class="muted-small">In:</span>
-                  <button type="button" class="pace-opt-btn" data-cut-min="8">8m</button>
-                  <button type="button" class="pace-opt-btn active" data-cut-min="12">12m</button>
-                  <button type="button" class="pace-opt-btn" data-cut-min="18">18m</button>
-                  <input id="cut-budget-input" class="cut-min-input mono" type="number" min="2" max="120" value="12" title="Custom time budget in minutes" />
+                  <span id="cut-target-label" class="muted-small">Target:</span>
+                  <span id="cut-preset-group" class="cut-preset-group" role="group" aria-labelledby="cut-target-label">
+                    <button type="button" class="pace-opt-btn" data-cut-min="8" aria-pressed="false">8m</button>
+                    <button type="button" class="pace-opt-btn active" data-cut-min="12" aria-pressed="true">12m</button>
+                    <button type="button" class="pace-opt-btn" data-cut-min="18" aria-pressed="false">18m</button>
+                  </span>
+                  <input id="cut-budget-input" class="cut-min-input mono" type="number" min="1" max="600" value="12" title="Custom target in minutes" aria-label="Target watch time in minutes" />
                 </div>
                 <div class="hero-cut-btns">
                   <button id="plan-cut-btn" type="button" class="btn btn-primary btn-xs">✂ Plan Cut</button>
@@ -315,7 +359,7 @@
           />
           <div id="transcript-status" class="muted-small"></div>
         </div>
-        <div id="transcript-list" class="transcript-list"></div>
+        <div id="transcript-list" class="transcript-list" aria-label="Transcript lines (Up and Down arrows move between lines, Enter seeks)"></div>
       </section>
 
       <!-- TAB 3: LIBRARY (KNOWLEDGE BASE) -->
@@ -853,16 +897,17 @@
           </summary>
           <div class="accordion-body stack-sm">
             <p class="muted" style="margin: 0; font-size: 11px;">
-              Export non-sensitive preferences safely, or export API keys &amp; GitHub token separately.
+              Exports leave out API keys, the GitHub token and RAG secrets unless you choose "with secrets".
+              Imports show which servers the file would set and ask before applying any secrets in it.
             </p>
             <div class="row-end" style="flex-wrap: wrap; gap: 6px;">
               <button id="export-settings-safe-btn" type="button" class="btn btn-ghost btn-sm">
-                Export Non-Sensitive JSON
+                Export settings (no secrets)
               </button>
               <button id="export-settings-secrets-btn" type="button" class="btn btn-ghost btn-sm">
-                Export Sensitive JSON
+                Export with secrets…
               </button>
-              <label class="btn btn-primary btn-sm file-label" title="Import settings or secrets JSON">
+              <label class="btn btn-primary btn-sm file-label" title="Import a settings JSON file">
                 Import Settings JSON
                 <input id="import-settings-json-input" type="file" accept="application/json" hidden />
               </label>

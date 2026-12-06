@@ -2502,3 +2502,235 @@ textarea:focus,
   margin: 8px 10px 12px;
   align-self: center;
 }
+
+/* ==========================================================================
+   Review Tier 2: setup card (U-1), long-job rows (U-8), import dialog (S-3),
+   tag remove buttons, transcript roving focus, "Target:" presets (G-6)
+   ========================================================================== */
+.setup-card {
+  margin: 10px 10px 4px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  background: var(--surface);
+}
+
+.setup-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.setup-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.setup-sub {
+  margin: 4px 0 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.setup-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.setup-step {
+  display: grid;
+  grid-template-columns: 22px 1fr;
+  gap: 8px;
+  align-items: start;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+}
+
+.setup-step:first-child {
+  border-top: 0;
+}
+
+.setup-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.setup-step[data-done='true'] .setup-num {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #041d15;
+}
+
+.setup-step[data-done='true'] .setup-body > b {
+  color: var(--muted);
+}
+
+.setup-step-optional .setup-num {
+  border-style: dashed;
+}
+
+.setup-step-sub {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--subtle);
+}
+
+.setup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.setup-done-note {
+  display: none;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--accent);
+}
+
+.setup-step[data-done='true'] .setup-actions {
+  display: none;
+}
+
+.setup-step[data-done='true'] .setup-done-note {
+  display: block;
+}
+
+.setup-disclosure {
+  margin: 8px 0 0;
+  font-size: 10.5px;
+  color: var(--subtle);
+}
+
+.job-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 8px 10px 0;
+}
+
+.job-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(56, 189, 248, 0.07);
+  font-size: 11.5px;
+}
+
+.job-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.job-elapsed {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.job-spinner {
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  border: 2px solid rgba(56, 189, 248, 0.3);
+  border-top-color: var(--cyan);
+  animation: cm-spin 0.9s linear infinite;
+}
+
+@keyframes cm-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .job-spinner {
+    animation: none;
+  }
+}
+
+.confirm-details {
+  margin: -4px 0 12px;
+  padding-left: 16px;
+  font-size: 11px;
+  color: var(--text);
+  word-break: break-all;
+}
+
+.confirm-details li + li {
+  margin-top: 3px;
+}
+
+.confirm-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0 0 12px;
+  font-size: 11.5px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.kb-tag-filter-group {
+  display: inline-flex;
+  align-items: stretch;
+}
+
+.kb-tag-filter-group .kb-tag-filter-chip {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  border-right: 0;
+}
+
+.kb-tag-del-btn {
+  padding: 0 6px;
+  border-radius: 0 999px 999px 0;
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  background: rgba(56, 189, 248, 0.08);
+  color: #7dd3fc;
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.kb-tag-del-btn:hover {
+  background: rgba(239, 68, 68, 0.18);
+  color: #fecaca;
+}
+
+.cue-row:focus-visible {
+  outline-offset: -2px;
+  background: var(--surface-hover);
+}
+
+.answer-box.is-error {
+  border-color: rgba(239, 68, 68, 0.5);
+  color: #fecaca;
+}
+
+.answer-action {
+  margin-left: 4px;
+}
+
+.cut-preset-group {
+  display: inline-flex;
+  gap: 4px;
+}
