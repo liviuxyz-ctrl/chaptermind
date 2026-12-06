@@ -277,6 +277,13 @@ svg.ic-sm {
   align-items: center;
   gap: 6px;
   min-width: 0;
+  overflow: hidden;
+}
+
+.cmd-trigger-l span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .kbd {
@@ -287,6 +294,8 @@ svg.ic-sm {
   background: var(--surface);
   border: 1px solid var(--border-strong);
   color: var(--subtle);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .nav-group {
@@ -421,6 +430,8 @@ svg.ic-sm {
   border: 1px solid var(--border-strong);
   background: var(--surface);
   color: var(--fg);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .btn:hover {
