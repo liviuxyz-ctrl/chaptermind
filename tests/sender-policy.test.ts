@@ -99,6 +99,21 @@ describe('isMessageAllowed (S-9)', () => {
     expect(evaluateSenderPolicy({ type: 'JOB_UPDATED', job: {} }, panel, RUNTIME_ID, EXT_ORIGIN).action).toBe('ignore');
   });
 
+  it('LIMITS_GET (Limits tab) is for extension pages only', () => {
+    expect(YOUTUBE_ALLOWED.has('LIMITS_GET')).toBe(false);
+    expect(AI_BRIDGE_ALLOWED.has('LIMITS_GET')).toBe(false);
+    expect(isMessageAllowed({ kind: 'youtube' }, 'LIMITS_GET')).toBe(false);
+    expect(isMessageAllowed({ kind: 'ai-bridge', provider: 'gemini' }, 'LIMITS_GET')).toBe(false);
+    expect(isMessageAllowed({ kind: 'unknown' }, 'LIMITS_GET')).toBe(false);
+    expect(isMessageAllowed({ kind: 'extension' }, 'LIMITS_GET')).toBe(true);
+    expect(evaluateSenderPolicy({ type: 'LIMITS_GET' }, youtube, RUNTIME_ID, EXT_ORIGIN).action).toBe('reject');
+    expect(evaluateSenderPolicy({ type: 'LIMITS_GET' }, chatgpt, RUNTIME_ID, EXT_ORIGIN).action).toBe('reject');
+    expect(evaluateSenderPolicy({ type: 'LIMITS_GET' }, panel, RUNTIME_ID, EXT_ORIGIN)).toEqual({
+      action: 'handle',
+      context: { kind: 'extension' },
+    });
+  });
+
   it('allow-lists are disjoint and unknown senders get nothing', () => {
     for (const t of AI_BRIDGE_ALLOWED) expect(YOUTUBE_ALLOWED.has(t)).toBe(false);
     expect(isMessageAllowed({ kind: 'unknown' }, 'SETTINGS_GET')).toBe(false);

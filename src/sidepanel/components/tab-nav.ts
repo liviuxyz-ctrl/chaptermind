@@ -4,8 +4,9 @@ import { hideBanner } from './banner';
 import { loadKb } from '../tabs/library';
 import { closeOpenMenu } from './menu';
 import { updateTranscriptPlayback } from '../tabs/transcript';
+import { onLimitsTabShown } from '../tabs/limits';
 
-const TAB_ORDER = ['watching', 'transcript', 'kb', 'settings'] as const;
+const TAB_ORDER = ['watching', 'transcript', 'kb', 'settings', 'limits'] as const;
 /** The panel document scrolls as a whole; keep one scroll position per tab. */
 const scrollByTab = new Map<string, number>();
 
@@ -28,6 +29,7 @@ function activateTab(target: string, opts: { focus?: boolean } = {}) {
   if (target === 'kb') void loadKb();
   // Follow playback: opening the Transcript tab brings the line being spoken into view.
   if (target === 'transcript') updateTranscriptPlayback(true);
+  if (target === 'limits') onLimitsTabShown();
 }
 
 /** U-2: route "Set up AI" to Settings, open the AI engine section and focus it. */

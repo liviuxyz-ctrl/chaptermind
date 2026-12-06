@@ -511,7 +511,7 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts }) {
     const tabs = await panel.$$eval('.tab', (els) =>
       els.map((t) => ({ role: t.getAttribute('role'), tabindex: t.getAttribute('tabindex') }))
     );
-    assert.equal(tabs.length, 4);
+    assert.equal(tabs.length, 5);
     assert.ok(tabs.every((t) => t.role === 'tab'), 'every tab needs role="tab"');
     assert.equal(tabs.filter((t) => t.tabindex === '0').length, 1, 'exactly one tab in the Tab order');
     assert.equal(await selectedTab(), 'watching');
@@ -519,6 +519,8 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts }) {
     await panel.keyboard.press('ArrowRight');
     assert.equal(await selectedTab(), 'transcript');
     await panel.keyboard.press('End');
+    assert.equal(await selectedTab(), 'limits');
+    await panel.keyboard.press('ArrowLeft');
     assert.equal(await selectedTab(), 'settings');
     await panel.keyboard.press('Home');
     assert.equal(await selectedTab(), 'watching');
@@ -1409,6 +1411,126 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts }) {
     assert.equal(restored?.apiProvider, before.apiProvider, 'provider restored');
     assert.equal(restored?.apiKey ?? '', before.apiKey ?? '', 'no key left behind');
     assert.equal(restored?.providerKeys?.openai ?? '', before.providerKeys?.openai ?? '', 'no OpenAI key left behind');
+    clean();
+  });
+
+  await step('Limits tab: rows render from a stubbed Worker reply; an old Worker asks for a redeploy', async () => {
+    const clean = noNewPanelProblems();
+    const WORKER = 'https://cm-limits.example.workers.dev';
+    const before = (await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'SETTINGS_GET' })))?.settings;
+    assert.ok(before, 'settings readable');
+    // The service worker's GET /limits is answered here (never sent); the optional host permission
+    // for the made-up Worker origin is reported as granted only while this step runs.
+    await sw.evaluate((worker) => {
+      self.__cmLimitsCalls = [];
+      self.__cmLimitsStatus = 200;
+      self.__cmLimitsOn = true;
+      if (!self.__cmLimitsWrapped) {
+        const prevFetch = self.fetch;
+        self.fetch = (input, init) => {
+          const url = String(input?.url ?? input);
+          if (self.__cmLimitsOn && url.startsWith(`${worker}/`)) {
+            self.__cmLimitsCalls.push({ url, auth: new Headers(init?.headers).get('Authorization') });
+            const body =
+              self.__cmLimitsStatus === 404
+                ? { ok: false, error: 'Not found' }
+                : {
+                    ok: true,
+                    version: 1,
+                    serverTime: Date.now(),
+                    d1: { sizeBytes: 460 * 1024 * 1024, videoCount: 12, chunkCount: 340, kbEntryCount: 12 },
+                    workersAi: { day: new Date().toISOString().slice(0, 10), calls: 37, counterAvailable: true, neuronsReported: false },
+                    github: { configured: false },
+                  };
+            return Promise.resolve(
+              new Response(JSON.stringify(body), { status: self.__cmLimitsStatus, headers: { 'content-type': 'application/json' } })
+            );
+          }
+          return prevFetch(input, init);
+        };
+        const prevContains = chrome.permissions.contains.bind(chrome.permissions);
+        chrome.permissions.contains = (perm, cb) => {
+          const ours = self.__cmLimitsOn && (perm?.origins ?? []).every((o) => o.startsWith(worker));
+          const p = ours ? Promise.resolve(true) : prevContains(perm);
+          if (typeof cb === 'function') p.then(cb);
+          return p;
+        };
+        self.__cmLimitsWrapped = true;
+      }
+    }, WORKER);
+    const saved = await panel.evaluate(
+      (w) => chrome.runtime.sendMessage({ type: 'SETTINGS_SAVE', settings: { ragEndpointUrl: w, ragApiKey: 'e2e-placeholder-rag-key' } }),
+      WORKER
+    );
+    assert.equal(saved?.settings?.ragEndpointUrl, WORKER, 'Worker URL stored');
+    try {
+      await panel.bringToFront();
+      await panel.click('.tab[data-tab="limits"]');
+      assert.equal(await selectedTab(), 'limits');
+      await panel.waitForSelector('#limits-list .limit-row[data-limit-id="cf-d1-size"]', { timeout: 8000 });
+      const rows = await panel.$$eval('#limits-list .limit-row', (els) =>
+        els.map((e) => ({
+          id: e.dataset.limitId,
+          state: e.dataset.state,
+          usage: e.querySelector('.limit-usage')?.textContent?.trim() ?? '',
+          label: e.querySelector('.limit-state')?.textContent?.trim() ?? '',
+          note: e.querySelector('.limit-note')?.textContent ?? '',
+        }))
+      );
+      const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
+      console.log(`       limits rows: ${rows.map((r) => `${r.id}=${r.state}${r.usage ? ` (${r.usage})` : ''}`).join(', ')}`);
+      assert.deepEqual(
+        byId['cf-d1-size'] && { state: byId['cf-d1-size'].state, usage: byId['cf-d1-size'].usage, label: byId['cf-d1-size'].label },
+        { state: 'nearly-out', usage: '460 MB / 500 MB', label: 'Nearly out' }
+      );
+      assert.equal(byId['cf-ai-calls']?.usage, '37');
+      assert.match(byId['cf-ai-calls']?.note ?? '', /does not report neurons/);
+      assert.equal(byId['cf-requests']?.state, 'not-measured');
+      assert.match(byId['cf-requests']?.note ?? '', /Cloudflare does not report this to the Worker/);
+      for (const id of ['browser-local', 'browser-session', 'browser-unsaved', 'browser-library', 'gh-ext']) {
+        assert.ok(byId[id], `row ${id} rendered`);
+      }
+      assert.equal(byId['gh-ext'].state, 'off', 'GitHub is not set up in the test profile');
+      assert.match(byId['browser-local'].usage, /B \/ 10 MB$/);
+      assert.match((await panel.textContent('#limits-checked')) ?? '', /^Last checked/);
+      assert.match((await panel.textContent('#limits-summary')) ?? '', /1 nearly out/);
+      const meter = await panel.$eval('.limit-row[data-limit-id="cf-d1-size"] [role="meter"]', (m) => m.getAttribute('aria-valuenow'));
+      assert.equal(meter, '92');
+      const calls = await sw.evaluate(() => self.__cmLimitsCalls);
+      assert.deepEqual(calls, [{ url: `${WORKER}/limits`, auth: 'Bearer e2e-placeholder-rag-key' }]);
+      assert.equal(JSON.stringify(rows).includes('e2e-placeholder-rag-key'), false, 'the key never reaches the panel');
+      await panel.evaluate(() => window.scrollTo(0, 0));
+      await shot(panel, '25-limits.png');
+
+      // A Worker deployed before /limits answers 404: one clear row, no error banner.
+      await sw.evaluate(() => {
+        self.__cmLimitsStatus = 404;
+      });
+      await panel.click('#limits-refresh-btn');
+      await panel.waitForSelector('#limits-list .limit-row[data-limit-id="cf-worker"]', { timeout: 8000 });
+      const old = await panel.$eval('#limits-list .limit-row[data-limit-id="cf-worker"]', (e) => ({
+        state: e.dataset.state,
+        label: e.querySelector('.limit-state')?.textContent?.trim() ?? '',
+        note: e.querySelector('.limit-note')?.textContent ?? '',
+      }));
+      assert.equal(old.state, 'error');
+      assert.equal(old.label, 'Needs redeploy');
+      assert.match(old.note, /Worker needs redeploy/);
+      assert.equal(await panel.$('#limits-list .limit-row[data-limit-id="cf-d1-size"]'), null, 'no stale Worker rows');
+      assert.equal(await panel.$eval('#banner', (b) => b.classList.contains('hidden')), true, 'no banner');
+      await shot(panel, '25b-limits-old-worker.png');
+    } finally {
+      await sw.evaluate(() => {
+        self.__cmLimitsOn = false;
+      });
+      await panel.evaluate(
+        (s) => chrome.runtime.sendMessage({ type: 'SETTINGS_SAVE', settings: { ragEndpointUrl: s.ragEndpointUrl ?? '', ragApiKey: s.ragApiKey ?? '' } }),
+        before
+      );
+    }
+    const restored = (await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'SETTINGS_GET' })))?.settings;
+    assert.equal(restored?.ragEndpointUrl ?? '', before.ragEndpointUrl ?? '', 'Worker URL restored');
+    assert.equal(restored?.ragApiKey ?? '', before.ragApiKey ?? '', 'no Worker key left behind');
     clean();
   });
 
