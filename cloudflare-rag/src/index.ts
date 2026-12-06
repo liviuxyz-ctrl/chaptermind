@@ -1,8 +1,62 @@
-interface Env {
-  DB: D1Database;
-  AI: Ai;
+import {
+  HttpError,
+  LIMITS,
+  assertDims,
+  base64ToInt8,
+  buildCorsHeaders,
+  buildFilterSql,
+  buildQueryEmbeddingText,
+  constantTimeEqual,
+  fuseRrf,
+  isAllowedOrigin,
+  parseSimilarityFloor,
+  quantizeInt8,
+  rankDense,
+  resolveEmbeddingModel,
+  sanitizeFtsQuery,
+  validateIndexRequest,
+  validateSearchRequest,
+  type EmbeddingModelSpec,
+  type RankedCandidate,
+  type ValidChunk,
+  type ValidIndexRequest,
+  type VectorRow,
+} from './lib';
+
+/*
+ * Minimal structural types for the bindings this Worker uses. They are satisfied by the real
+ * D1Database / Ai / ExecutionContext at runtime, and they let the handler be type-checked and
+ * unit-tested outside the Workers runtime (tests/worker-*.test.ts use in-memory fakes).
+ */
+export interface D1StatementLike {
+  bind(...values: unknown[]): D1StatementLike;
+  first<T = Record<string, unknown>>(): Promise<T | null>;
+  all<T = Record<string, unknown>>(): Promise<{ results?: T[] }>;
+}
+
+export interface D1Like {
+  prepare(query: string): D1StatementLike;
+  batch(statements: D1StatementLike[]): Promise<unknown>;
+}
+
+export interface AiLike {
+  run(model: string, inputs: { text: string[] }): Promise<unknown>;
+}
+
+export interface ExecutionContextLike {
+  waitUntil(promise: Promise<unknown>): void;
+}
+
+export interface Env {
+  DB: D1Like;
+  AI: AiLike;
   RAG_API_KEY: string;
+  /** Optional: must be one of SUPPORTED_EMBEDDING_MODELS (lib.ts). Defaults to bge-base-en-v1.5. */
   EMBEDDING_MODEL?: string;
+  /** Optional comma-separated exact origins allowed in addition to chrome-extension://<id>. */
+  ALLOWED_ORIGINS?: string;
+  /** Optional dense cosine floor (default 0.4). */
+  MIN_DENSE_SIMILARITY?: string;
   /** Optional server-side GitHub backup secrets (zero PAT in browser!) */
   GITHUB_TOKEN?: string;
   GITHUB_REPO?: string;
@@ -26,27 +80,7 @@ interface IncomingChunk {
   vecInt8B64?: string;
 }
 
-interface IndexRequest {
-  videoId: string;
-  title?: string;
-  channelName?: string;
-  contentHash: string;
-  embeddingModel?: string;
-  chunks: IncomingChunk[];
-}
-
-interface SearchRequest {
-  query: string;
-  queryVector?: number[];
-  topK?: number;
-  filters?: {
-    category?: string;
-    tag?: string;
-    entityType?: string;
-  };
-}
-
-interface StoredChunkRow {
+interface ChunkDetailRow {
   id: string;
   video_id: string;
   title: string;
@@ -56,32 +90,19 @@ interface StoredChunkRow {
   end_sec: number;
   category: string;
   tags_json: string;
-  entity_types_json: string;
   text: string;
-  vec_int8: number[] | ArrayBuffer | Uint8Array;
-  dims: number;
 }
 
-const DEFAULT_EMBEDDING_MODEL = '@cf/baai/bge-base-en-v1.5';
 const MAX_CHUNKS_PER_VIDEO_RESULT = 3;
+/** Candidates kept per branch (dense and BM25) before fusion. */
+const CANDIDATE_POOL = 32;
+/** Embedding input cap per text (characters). */
+const EMBED_INPUT_CHARS = 2000;
 
-function buildCorsHeaders(origin?: string | null): Record<string, string> {
-  return {
-    'Access-Control-Allow-Origin': origin || '*',
-    ...(origin ? { 'Access-Control-Allow-Credentials': 'true', Vary: 'Origin' } : {}),
-    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Authorization, Content-Type, CF-Access-Client-Id, CF-Access-Client-Secret',
-    'Access-Control-Max-Age': '86400',
-  };
-}
-
-function jsonResponse(body: unknown, status = 200, origin?: string | null): Response {
+function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: {
-      'Content-Type': 'application/json',
-      ...buildCorsHeaders(origin),
-    },
+    headers: { 'Content-Type': 'application/json' },
   });
 }
 
@@ -94,88 +115,60 @@ async function timingSafeBearerCheck(authHeader: string | null, expectedSecret: 
     crypto.subtle.digest('SHA-256', enc.encode(match[1].trim())),
     crypto.subtle.digest('SHA-256', enc.encode(expectedSecret.trim())),
   ]);
-  return crypto.subtle.timingSafeEqual(a, b);
+  // Workers expose crypto.subtle.timingSafeEqual; other runtimes (tests) use the JS fallback.
+  const subtle = crypto.subtle as unknown as { timingSafeEqual?: (x: ArrayBuffer, y: ArrayBuffer) => boolean };
+  return typeof subtle.timingSafeEqual === 'function' ? subtle.timingSafeEqual(a, b) : constantTimeEqual(a, b);
 }
 
-function quantizeInt8(vec: number[]): Int8Array {
-  let normSq = 0;
-  for (let i = 0; i < vec.length; i++) normSq += vec[i]! * vec[i]!;
-  const norm = Math.sqrt(normSq) || 1;
-  const out = new Int8Array(vec.length);
-  for (let i = 0; i < vec.length; i++) {
-    out[i] = Math.max(-127, Math.min(127, Math.round((vec[i]! / norm) * 127)));
+/** Read a JSON body, rejecting anything over maxBytes (413) or not JSON (400) (S-5). */
+async function readJsonBody(request: Request, maxBytes: number): Promise<unknown> {
+  const tooLarge = () => new HttpError(413, `Request body exceeds ${maxBytes} bytes.`);
+  const declared = Number(request.headers.get('Content-Length'));
+  if (Number.isFinite(declared) && declared > maxBytes) throw tooLarge();
+  let text = '';
+  if (request.body) {
+    const reader = request.body.getReader();
+    const decoder = new TextDecoder();
+    const parts: string[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const bytes = value as Uint8Array;
+      total += bytes.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw tooLarge();
+      }
+      parts.push(decoder.decode(bytes, { stream: true }));
+    }
+    parts.push(decoder.decode());
+    text = parts.join('');
   }
-  return out;
-}
-
-function base64ToInt8(b64: string): Int8Array {
-  const bin = atob(b64.replace(/\s+/g, ''));
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return new Int8Array(bytes.buffer);
-}
-
-function toInt8Array(blob: number[] | ArrayBuffer | Uint8Array): Int8Array {
-  if (blob instanceof Uint8Array) {
-    return new Int8Array(blob.buffer, blob.byteOffset, blob.byteLength);
+  if (!text.trim()) throw new HttpError(400, 'Request body must be JSON.');
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    throw new HttpError(400, 'Invalid JSON body.');
   }
-  if (blob instanceof ArrayBuffer) {
-    return new Int8Array(blob);
-  }
-  const u8 = new Uint8Array(blob);
-  return new Int8Array(u8.buffer);
 }
 
-function cosineInt8(a: Int8Array, b: Int8Array): number {
-  const len = Math.min(a.length, b.length);
-  if (len === 0) return 0;
-  let dot = 0;
-  let magA = 0;
-  let magB = 0;
-  for (let i = 0; i < len; i++) {
-    const av = a[i]!;
-    const bv = b[i]!;
-    dot += av * bv;
-    magA += av * av;
-    magB += bv * bv;
-  }
-  const denom = Math.sqrt(magA) * Math.sqrt(magB);
-  return denom > 0 ? dot / denom : 0;
-}
-
-async function embedTexts(env: Env, model: string, texts: string[]): Promise<number[][]> {
+async function embedTexts(env: Env, spec: EmbeddingModelSpec, texts: string[]): Promise<number[][]> {
   const vectors: number[][] = [];
   const batchSize = 32;
   for (let i = 0; i < texts.length; i += batchSize) {
     const slice = texts.slice(i, i + batchSize);
-    const res = (await env.AI.run(model as Parameters<Ai['run']>[0], {
-      text: slice,
-    })) as { data?: number[][] };
+    const res = (await env.AI.run(spec.id, { text: slice })) as { data?: number[][] } | null;
     if (!Array.isArray(res?.data) || res.data.length !== slice.length) {
       throw new Error(`Workers AI embedding failed for batch ${i}`);
+    }
+    for (const vec of res.data) {
+      // R-5: never store or compare vectors whose dimension differs from the pinned model.
+      assertDims(Array.isArray(vec) ? vec.length : 0, spec, 'Workers AI embedding', 502);
     }
     vectors.push(...res.data);
   }
   return vectors;
-}
-
-function sanitizeFtsQuery(raw: string): string {
-  const tokens = raw
-    .toLowerCase()
-    .replace(/[^a-z0-9\s_-]+/g, ' ')
-    .split(/\s+/)
-    .filter((t) => t.length >= 2)
-    .slice(0, 12);
-  if (tokens.length === 0) return '';
-  return tokens.map((t) => `"${t}"`).join(' OR ');
-}
-
-function matchesCategory(rowCat: string, filterCat?: string): boolean {
-  if (!filterCat || filterCat === 'all') return true;
-  const r = rowCat.trim().toLowerCase();
-  if (filterCat === 'uncategorized') return !r;
-  const f = filterCat.trim().toLowerCase();
-  return r === f || r.startsWith(`${f} / `);
 }
 
 function safeJsonArray(raw: string): string[] {
@@ -194,28 +187,26 @@ interface SyncPushItem {
   chunks?: IncomingChunk[];
 }
 
-interface SyncPushRequest {
-  entries: SyncPushItem[];
-  profile?: Record<string, unknown>;
-  backupToGithub?: boolean;
-}
-
 async function handleHealth(env: Env): Promise<Response> {
-  const model = env.EMBEDDING_MODEL || DEFAULT_EMBEDDING_MODEL;
+  const spec = resolveEmbeddingModel(env.EMBEDDING_MODEL);
   const [stats, kbStats] = await Promise.all([
     env.DB.prepare(
-      'SELECT COUNT(*) AS chunkCount, COUNT(DISTINCT video_id) AS videoCount, MAX(dims) AS dims FROM chunks'
-    ).first<{ chunkCount: number; videoCount: number; dims: number | null }>(),
-    env.DB.prepare(
-      'SELECT COUNT(*) AS syncedVideos FROM kb_entries WHERE trashed_at IS NULL'
-    ).first<{ syncedVideos: number }>().catch(() => ({ syncedVideos: 0 })),
+      'SELECT COUNT(*) AS chunkCount, COUNT(DISTINCT video_id) AS videoCount, MAX(dims) AS dims, SUM(CASE WHEN dims != ? THEN 1 ELSE 0 END) AS staleDimChunkCount FROM chunks'
+    )
+      .bind(spec.dims)
+      .first<{ chunkCount: number; videoCount: number; dims: number | null; staleDimChunkCount: number | null }>(),
+    env.DB.prepare('SELECT COUNT(*) AS syncedVideos FROM kb_entries WHERE trashed_at IS NULL')
+      .first<{ syncedVideos: number }>()
+      .catch(() => ({ syncedVideos: 0 })),
   ]);
 
   return jsonResponse({
     ok: true,
     backend: 'cloudflare-d1',
-    embeddingModel: model,
-    dims: stats?.dims ?? 768,
+    embeddingModel: spec.id,
+    dims: stats?.dims ?? spec.dims,
+    expectedDims: spec.dims,
+    staleDimChunkCount: stats?.staleDimChunkCount ?? 0,
     videoCount: stats?.videoCount ?? 0,
     syncedVideos: kbStats?.syncedVideos ?? 0,
     chunkCount: stats?.chunkCount ?? 0,
@@ -223,13 +214,25 @@ async function handleHealth(env: Env): Promise<Response> {
   });
 }
 
-async function handleIndex(request: Request, env: Env): Promise<Response> {
-  const body = (await request.json()) as IndexRequest;
-  if (!body?.videoId || !Array.isArray(body.chunks) || !body.contentHash) {
-    return jsonResponse({ ok: false, error: 'Missing videoId, contentHash, or chunks.' }, 400);
-  }
-
-  const targetModel = body.embeddingModel || env.EMBEDDING_MODEL || DEFAULT_EMBEDDING_MODEL;
+async function indexVideo(
+  body: ValidIndexRequest,
+  env: Env,
+  spec: EmbeddingModelSpec
+): Promise<{ skipped: boolean; chunkCount: number }> {
+  // Decode + dimension-check client-supplied vectors before anything is written or embedded (R-5).
+  const int8Vectors: Int8Array[] = new Array(body.chunks.length);
+  const needEmbedIdx: number[] = [];
+  const textsToEmbed: string[] = [];
+  body.chunks.forEach((ch: ValidChunk, i) => {
+    if (ch.vecInt8B64) {
+      const vec = base64ToInt8(ch.vecInt8B64);
+      assertDims(vec.length, spec, `chunks[${i}].vecInt8B64`);
+      int8Vectors[i] = vec;
+    } else {
+      needEmbedIdx.push(i);
+      textsToEmbed.push(ch.embedText.slice(0, EMBED_INPUT_CHARS));
+    }
+  });
 
   const existing = await env.DB.prepare(
     'SELECT content_hash, embedding_model, chunk_count FROM video_meta WHERE video_id = ?'
@@ -237,43 +240,20 @@ async function handleIndex(request: Request, env: Env): Promise<Response> {
     .bind(body.videoId)
     .first<{ content_hash: string; embedding_model: string; chunk_count: number }>();
 
-  if (
-    existing &&
-    existing.content_hash === body.contentHash &&
-    existing.embedding_model === targetModel
-  ) {
-    return jsonResponse({
-      ok: true,
-      skipped: true,
-      videoId: body.videoId,
-      chunkCount: existing.chunk_count,
-    });
-  }
-
-  // Embed any chunks that don't already carry pre-computed int8 vectors
-  const needEmbedIdx: number[] = [];
-  const textsToEmbed: string[] = [];
-  const int8Vectors: Int8Array[] = new Array(body.chunks.length);
-
-  for (let i = 0; i < body.chunks.length; i++) {
-    const ch = body.chunks[i]!;
-    if (ch.vecInt8B64) {
-      int8Vectors[i] = base64ToInt8(ch.vecInt8B64);
-    } else {
-      needEmbedIdx.push(i);
-      textsToEmbed.push((ch.embedText || ch.text).slice(0, 2000));
-    }
+  if (existing && existing.content_hash === body.contentHash && existing.embedding_model === spec.id) {
+    return { skipped: true, chunkCount: existing.chunk_count };
   }
 
   if (textsToEmbed.length > 0) {
-    const embedded = await embedTexts(env, targetModel, textsToEmbed);
+    // Passages are embedded without the query prefix (bge instruction is for queries only).
+    const embedded = await embedTexts(env, spec, textsToEmbed);
     for (let k = 0; k < needEmbedIdx.length; k++) {
       int8Vectors[needEmbedIdx[k]!] = quantizeInt8(embedded[k]!);
     }
   }
 
   const now = Date.now();
-  const stmts: D1PreparedStatement[] = [
+  const stmts: D1StatementLike[] = [
     env.DB.prepare('DELETE FROM chunks WHERE video_id = ?').bind(body.videoId),
     env.DB.prepare('DELETE FROM chunks_fts WHERE video_id = ?').bind(body.videoId),
   ];
@@ -282,12 +262,6 @@ async function handleIndex(request: Request, env: Env): Promise<Response> {
     const ch = body.chunks[i]!;
     const vec = int8Vectors[i]!;
     const bytes = new Uint8Array(vec.buffer, vec.byteOffset, vec.byteLength);
-    const title = ch.title || body.title || '';
-    const channelName = ch.channelName || body.channelName || '';
-    const category = ch.category || '';
-    const tags = Array.isArray(ch.tags) ? ch.tags : [];
-    const entityTypes = Array.isArray(ch.entityTypes) ? ch.entityTypes : [];
-
     stmts.push(
       env.DB.prepare(
         `INSERT INTO chunks (
@@ -298,27 +272,26 @@ async function handleIndex(request: Request, env: Env): Promise<Response> {
       ).bind(
         ch.id,
         body.videoId,
-        title,
-        channelName,
+        ch.title,
+        ch.channelName,
         ch.kind,
         Math.floor(ch.startSec || 0),
         Math.ceil(ch.endSec || 0),
-        category,
-        JSON.stringify(tags),
-        JSON.stringify(entityTypes),
+        ch.category,
+        JSON.stringify(ch.tags),
+        JSON.stringify(ch.entityTypes),
         ch.text,
-        ch.embedText || ch.text,
+        ch.embedText,
         bytes,
         vec.length,
         body.contentHash,
         now
       )
     );
-
     stmts.push(
       env.DB.prepare(
         'INSERT INTO chunks_fts (chunk_id, video_id, title, category, tags, text) VALUES (?, ?, ?, ?, ?, ?)'
-      ).bind(ch.id, body.videoId, title, category, tags.join(' '), ch.text)
+      ).bind(ch.id, body.videoId, ch.title, ch.category, ch.tags.join(' '), ch.text)
     );
   }
 
@@ -331,7 +304,7 @@ async function handleIndex(request: Request, env: Env): Promise<Response> {
          embedding_model = excluded.embedding_model,
          chunk_count = excluded.chunk_count,
          updated_at = excluded.updated_at`
-    ).bind(body.videoId, body.contentHash, targetModel, body.chunks.length, now)
+    ).bind(body.videoId, body.contentHash, spec.id, body.chunks.length, now)
   );
 
   // D1 batch limit safety: run in chunks of 80 statements
@@ -339,138 +312,114 @@ async function handleIndex(request: Request, env: Env): Promise<Response> {
     await env.DB.batch(stmts.slice(i, i + 80));
   }
 
+  return { skipped: false, chunkCount: body.chunks.length };
+}
+
+async function handleIndex(request: Request, env: Env): Promise<Response> {
+  const spec = resolveEmbeddingModel(env.EMBEDDING_MODEL);
+  const body = validateIndexRequest(await readJsonBody(request, LIMITS.maxWriteBodyBytes), spec);
+  const result = await indexVideo(body, env, spec);
   return jsonResponse({
     ok: true,
-    skipped: false,
+    skipped: result.skipped,
     videoId: body.videoId,
-    chunkCount: body.chunks.length,
-    embeddingModel: targetModel,
+    chunkCount: result.chunkCount,
+    ...(result.skipped ? {} : { embeddingModel: spec.id }),
   });
 }
 
 async function handleSearch(request: Request, env: Env): Promise<Response> {
-  const body = (await request.json()) as SearchRequest;
-  const query = (body?.query ?? '').trim();
-  if (!query) {
-    return jsonResponse({ ok: false, error: 'Query is required.' }, 400);
-  }
+  const spec = resolveEmbeddingModel(env.EMBEDDING_MODEL);
+  const req = validateSearchRequest(await readJsonBody(request, LIMITS.maxSearchBodyBytes), spec);
+  const minSimilarity = parseSimilarityFloor(env.MIN_DENSE_SIMILARITY);
+  // R-12: the same filter SQL is applied to the dense and the BM25 branch.
+  const filter = buildFilterSql(req.filters, 'c');
+  const ftsQuery = sanitizeFtsQuery(req.query);
 
-  const topK = Math.min(Math.max(Math.floor(body.topK ?? 10), 1), 30);
-  const filters = body.filters ?? {};
-  const model = env.EMBEDDING_MODEL || DEFAULT_EMBEDDING_MODEL;
+  const embedQuery = async (): Promise<Int8Array> => {
+    const vec =
+      req.queryVector ?? (await embedTexts(env, spec, [buildQueryEmbeddingText(req.query, spec)]))[0]!;
+    return quantizeInt8(vec);
+  };
 
-  const queryVecFloat =
-    Array.isArray(body.queryVector) && body.queryVector.length > 0
-      ? body.queryVector
-      : (await embedTexts(env, model, [query]))[0]!;
-  const queryVec = quantizeInt8(queryVecFloat);
-
-  // 1. Load candidate chunks (with optional SQL category prefix filter)
-  let rows: StoredChunkRow[];
-  if (filters.category && filters.category !== 'all' && filters.category !== 'uncategorized') {
-    const cat = filters.category.trim();
+  // R-3 stopgap: only id, video_id and the vector are read for scoring; text is fetched for the top K.
+  const loadVectors = async (): Promise<VectorRow[]> => {
     const res = await env.DB.prepare(
-      'SELECT id, video_id, title, channel_name, kind, start_sec, end_sec, category, tags_json, entity_types_json, text, vec_int8, dims FROM chunks WHERE lower(category) = lower(?) OR lower(category) LIKE lower(?)'
+      `SELECT c.id AS id, c.video_id AS video_id, c.vec_int8 AS vec_int8 FROM chunks c WHERE c.dims = ?${filter.sql}`
     )
-      .bind(cat, `${cat} / %`)
-      .all<StoredChunkRow>();
-    rows = res.results ?? [];
-  } else {
-    const res = await env.DB.prepare(
-      'SELECT id, video_id, title, channel_name, kind, start_sec, end_sec, category, tags_json, entity_types_json, text, vec_int8, dims FROM chunks'
-    ).all<StoredChunkRow>();
-    rows = res.results ?? [];
-  }
+      .bind(spec.dims, ...filter.params)
+      .all<VectorRow>();
+    return res.results ?? [];
+  };
 
-  const tagFilter = filters.tag && filters.tag !== 'all' ? filters.tag.trim().toLowerCase() : '';
-  const entityFilter =
-    filters.entityType && filters.entityType !== 'all'
-      ? filters.entityType.trim().toLowerCase()
-      : '';
-
-  const filtered = rows.filter((row) => {
-    if (!matchesCategory(row.category, filters.category)) return false;
-    if (tagFilter) {
-      const tags = safeJsonArray(row.tags_json).map((t) => t.toLowerCase());
-      if (!tags.includes(tagFilter)) return false;
-    }
-    if (entityFilter) {
-      const types = safeJsonArray(row.entity_types_json).map((t) => t.toLowerCase());
-      if (!types.includes(entityFilter)) return false;
-    }
-    return true;
-  });
-
-  // 2. Dense int8 Cosine ranking
-  const vecRanked = filtered
-    .map((row) => ({
-      row,
-      sim: cosineInt8(queryVec, toInt8Array(row.vec_int8)),
-    }))
-    .sort((a, b) => b.sim - a.sim)
-    .slice(0, 32);
-
-  const vecRankById = new Map<string, number>();
-  vecRanked.forEach((item, idx) => vecRankById.set(item.row.id, idx + 1));
-
-  // 3. FTS5 BM25 keyword ranking
-  const kwRankById = new Map<string, number>();
-  const ftsQuery = sanitizeFtsQuery(query);
-  if (ftsQuery) {
+  const keywordSearch = async (): Promise<RankedCandidate[]> => {
+    if (!ftsQuery) return [];
     try {
-      const ftsRes = await env.DB.prepare(
-        'SELECT chunk_id FROM chunks_fts WHERE chunks_fts MATCH ? ORDER BY bm25(chunks_fts) LIMIT 32'
+      const res = await env.DB.prepare(
+        `SELECT chunks_fts.chunk_id AS id, c.video_id AS video_id
+         FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.chunk_id
+         WHERE chunks_fts MATCH ?${filter.sql}
+         ORDER BY bm25(chunks_fts) LIMIT ${CANDIDATE_POOL}`
       )
-        .bind(ftsQuery)
-        .all<{ chunk_id: string }>();
-      (ftsRes.results ?? []).forEach((r, idx) => kwRankById.set(r.chunk_id, idx + 1));
-    } catch {
-      // Malformed FTS query fallback: rely on dense vector hits
+        .bind(ftsQuery, ...filter.params)
+        .all<{ id: string; video_id: string }>();
+      return (res.results ?? []).map((r) => ({ id: r.id, videoId: r.video_id }));
+    } catch (err) {
+      // Keyword branch is best-effort: fall back to dense hits only.
+      console.error('[chaptermind-rag] FTS query failed', err);
+      return [];
     }
+  };
+
+  // R-16: the three independent steps run concurrently.
+  const [queryVec, vectorRows, keywordHits] = await Promise.all([embedQuery(), loadVectors(), keywordSearch()]);
+
+  const { ranked: denseHits, skippedDims } = rankDense(queryVec, vectorRows, {
+    minSimilarity,
+    limit: CANDIDATE_POOL,
+  });
+  if (skippedDims > 0) {
+    console.warn(`[chaptermind-rag] skipped ${skippedDims} chunk(s) whose stored vector length != ${spec.dims}`);
   }
 
-  // 4. Reciprocal Rank Fusion (0.65 dense + 0.35 BM25) + per-video diversity cap
-  const rowById = new Map<string, StoredChunkRow>(filtered.map((r) => [r.id, r]));
-  const candidateIds = new Set<string>([...vecRankById.keys(), ...kwRankById.keys()]);
+  const fused = fuseRrf(denseHits, keywordHits, {
+    topK: req.topK,
+    maxPerVideo: MAX_CHUNKS_PER_VIDEO_RESULT,
+  });
+  if (fused.length === 0) return jsonResponse({ ok: true, hits: [] });
 
-  const fused = Array.from(candidateIds)
-    .map((id) => {
-      const row = rowById.get(id);
-      if (!row) return null;
-      const vRank = vecRankById.get(id);
-      const kRank = kwRankById.get(id);
-      const score =
-        (vRank ? 0.65 / (60 + vRank) : 0) + (kRank ? 0.35 / (60 + kRank) : 0);
-      return { row, score, vectorRank: vRank ?? null, keywordRank: kRank ?? null };
-    })
-    .filter((x): x is NonNullable<typeof x> => x !== null)
-    .sort((a, b) => b.score - a.score);
+  const detailRes = await env.DB.prepare(
+    `SELECT id, video_id, title, channel_name, kind, start_sec, end_sec, category, tags_json, text
+     FROM chunks WHERE id IN (${fused.map(() => '?').join(', ')})`
+  )
+    .bind(...fused.map((f) => f.id))
+    .all<ChunkDetailRow>();
+  const rowById = new Map<string, ChunkDetailRow>((detailRes.results ?? []).map((r) => [r.id, r]));
 
-  const perVideoCount = new Map<string, number>();
-  const hits = [];
-  for (const item of fused) {
-    const c = perVideoCount.get(item.row.video_id) ?? 0;
-    if (c >= MAX_CHUNKS_PER_VIDEO_RESULT) continue;
-    perVideoCount.set(item.row.video_id, c + 1);
-    hits.push({
-      score: Number(item.score.toFixed(6)),
-      vectorRank: item.vectorRank,
-      keywordRank: item.keywordRank,
-      chunk: {
-        id: item.row.id,
-        videoId: item.row.video_id,
-        title: item.row.title,
-        channelName: item.row.channel_name,
-        kind: item.row.kind,
-        startSec: item.row.start_sec,
-        endSec: item.row.end_sec,
-        category: item.row.category,
-        tags: safeJsonArray(item.row.tags_json),
-        text: item.row.text,
+  const hits = fused.flatMap((item) => {
+    const row = rowById.get(item.id);
+    if (!row) return [];
+    return [
+      {
+        score: Number(item.score.toFixed(6)),
+        vectorRank: item.vectorRank,
+        keywordRank: item.keywordRank,
+        similarity: item.similarity === null ? null : Number(item.similarity.toFixed(4)),
+        chunk: {
+          id: row.id,
+          videoId: row.video_id,
+          title: row.title,
+          channelName: row.channel_name,
+          kind: row.kind,
+          startSec: row.start_sec,
+          endSec: row.end_sec,
+          category: row.category,
+          tags: safeJsonArray(row.tags_json),
+          text: row.text,
+        },
       },
-    });
-    if (hits.length >= topK) break;
-  }
+    ];
+  });
 
   return jsonResponse({ ok: true, hits });
 }
@@ -625,11 +574,62 @@ async function commitToGithubAtomic(
   });
 }
 
-async function handleSyncPush(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-  const body = (await request.json()) as SyncPushRequest;
-  if (!Array.isArray(body?.entries)) {
+interface SyncPushRequest {
+  entries: SyncPushItem[];
+  profile?: Record<string, unknown>;
+  backupToGithub?: boolean;
+}
+
+function isIndexableItem(item: SyncPushItem): boolean {
+  return Boolean(
+    item?.videoId &&
+      item.contentHash &&
+      item.entry &&
+      typeof item.entry === 'object' &&
+      !item.entry.trashedAt &&
+      Array.isArray(item.chunks) &&
+      item.chunks.length > 0
+  );
+}
+
+async function handleSyncPush(request: Request, env: Env, ctx: ExecutionContextLike): Promise<Response> {
+  const body = (await readJsonBody(request, LIMITS.maxWriteBodyBytes)) as SyncPushRequest | null;
+  if (!body || typeof body !== 'object' || !Array.isArray(body.entries)) {
     return jsonResponse({ ok: false, error: 'entries array is required.' }, 400);
   }
+  if (body.entries.length > LIMITS.maxEntriesPerPush) {
+    throw new HttpError(413, `Too many entries (${body.entries.length}); the limit is ${LIMITS.maxEntriesPerPush} per request.`);
+  }
+  if (body.profile != null && (typeof body.profile !== 'object' || Array.isArray(body.profile))) {
+    throw new HttpError(400, 'profile must be an object.');
+  }
+
+  // Validate every chunk payload up front (S-5). An entry whose chunks are invalid is still
+  // synced, but not indexed, and is reported in `notIndexed` so one bad video cannot block the batch.
+  const notIndexed: Array<{ videoId: string; error: string }> = [];
+  const spec = resolveEmbeddingModel(env.EMBEDDING_MODEL);
+  const validIndexBodies = new Map<SyncPushItem, ValidIndexRequest>();
+  body.entries.forEach((item, i) => {
+    if (!isIndexableItem(item)) return;
+    try {
+      validIndexBodies.set(
+        item,
+        validateIndexRequest(
+          {
+            videoId: item.videoId,
+            title: String(item.entry.title || ''),
+            channelName: String(item.entry.channelName || ''),
+            contentHash: item.contentHash,
+            chunks: item.chunks,
+          },
+          spec
+        )
+      );
+    } catch (err) {
+      if (!(err instanceof HttpError)) throw err;
+      notIndexed.push({ videoId: String(item.videoId).slice(0, 64), error: `entries[${i}]: ${err.publicMessage}` });
+    }
+  });
 
   const now = Date.now();
   const [existingRows, indexedRows] = await Promise.all([
@@ -654,7 +654,7 @@ async function handleSyncPush(request: Request, env: Env, ctx: ExecutionContext)
   let indexedCount = 0;
   const changedItems: SyncPushItem[] = [];
   const itemsToIndex: SyncPushItem[] = [];
-  const upserts: D1PreparedStatement[] = [];
+  const upserts: D1StatementLike[] = [];
 
   for (const item of body.entries) {
     if (!item?.videoId || !item.contentHash || !item.entry) continue;
@@ -703,20 +703,12 @@ async function handleSyncPush(request: Request, env: Env, ctx: ExecutionContext)
   for (const item of indexTargets.values()) {
     if (item.entry.trashedAt) {
       await handleDeleteVideo(item.videoId, env);
-    } else if (Array.isArray(item.chunks) && item.chunks.length > 0) {
-      const idxReq = new Request(request.url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          videoId: item.videoId,
-          title: String(item.entry.title || ''),
-          channelName: String(item.entry.channelName || ''),
-          contentHash: item.contentHash,
-          chunks: item.chunks,
-        }),
-      });
-      const idxRes = await handleIndex(idxReq, env);
-      if (idxRes.ok) indexedCount += 1;
+    } else {
+      const valid = validIndexBodies.get(item);
+      if (valid) {
+        await indexVideo(valid, env, spec);
+        indexedCount += 1;
+      }
     }
   }
 
@@ -741,7 +733,9 @@ async function handleSyncPush(request: Request, env: Env, ctx: ExecutionContext)
       }
     }
     ctx.waitUntil(
-      commitToGithubAtomic(env, changedItems, active, trashed, body.profile ?? null).catch(() => {})
+      commitToGithubAtomic(env, changedItems, active, trashed, body.profile ?? null).catch((err) => {
+        console.error('[chaptermind-rag] GitHub backup failed:', err);
+      })
     );
   }
 
@@ -750,6 +744,7 @@ async function handleSyncPush(request: Request, env: Env, ctx: ExecutionContext)
     syncedCount,
     skippedCount,
     indexedCount,
+    ...(notIndexed.length > 0 ? { notIndexed } : {}),
     githubBackupQueued,
     serverTime: now,
   });
@@ -792,56 +787,77 @@ async function handleSyncPull(url: URL, env: Env): Promise<Response> {
   });
 }
 
+function newRequestId(): string {
+  try {
+    return crypto.randomUUID();
+  } catch {
+    return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  }
+}
+
+async function route(request: Request, env: Env, ctx: ExecutionContextLike, url: URL): Promise<Response> {
+  if (request.method === 'GET' && url.pathname === '/health') {
+    return handleHealth(env);
+  }
+  if (request.method === 'POST' && url.pathname === '/sync/push') {
+    return handleSyncPush(request, env, ctx);
+  }
+  if (request.method === 'GET' && url.pathname === '/sync/pull') {
+    return handleSyncPull(url, env);
+  }
+  if (request.method === 'POST' && url.pathname === '/index') {
+    return handleIndex(request, env);
+  }
+  if (request.method === 'POST' && url.pathname === '/search') {
+    return handleSearch(request, env);
+  }
+  const delMatch = url.pathname.match(/^\/video\/([A-Za-z0-9_-]{4,32})$/);
+  if (request.method === 'DELETE' && delMatch?.[1]) {
+    return handleDeleteVideo(delMatch[1], env);
+  }
+  return jsonResponse({ ok: false, error: 'Not found' }, 404);
+}
+
+export async function handleRequest(request: Request, env: Env, ctx: ExecutionContextLike): Promise<Response> {
+  const origin = request.headers.get('Origin');
+  // S-4: only extension origins (and ALLOWED_ORIGINS) get CORS headers; others are refused outright.
+  // Requests without an Origin (curl, GitHub Actions, extension service worker GETs) are unaffected.
+  if (origin && !isAllowedOrigin(origin, env.ALLOWED_ORIGINS)) {
+    return jsonResponse({ ok: false, error: 'Origin not allowed' }, 403);
+  }
+  const corsHeaders = origin ? buildCorsHeaders(origin) : {};
+  const withCors = (res: Response): Response => {
+    if (!origin) return res;
+    const h = new Headers(res.headers);
+    for (const [k, v] of Object.entries(corsHeaders)) h.set(k, v);
+    return new Response(res.body, { status: res.status, headers: h });
+  };
+
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: corsHeaders });
+  }
+
+  const authorized = await timingSafeBearerCheck(request.headers.get('Authorization'), env.RAG_API_KEY);
+  if (!authorized) {
+    return withCors(jsonResponse({ ok: false, error: 'Unauthorized' }, 401));
+  }
+
+  const url = new URL(request.url);
+  try {
+    return withCors(await route(request, env, ctx, url));
+  } catch (err) {
+    if (err instanceof HttpError && err.status < 500) {
+      return withCors(jsonResponse({ ok: false, error: err.publicMessage }, err.status));
+    }
+    // S-14: log the detail, return a generic message plus a request id for correlation.
+    const requestId = newRequestId();
+    console.error(`[chaptermind-rag] ${requestId} ${request.method} ${url.pathname} failed:`, err);
+    const status = err instanceof HttpError ? err.status : 500;
+    const error = err instanceof HttpError ? err.publicMessage : 'Internal error';
+    return withCors(jsonResponse({ ok: false, error, requestId }, status));
+  }
+}
+
 export default {
-  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    const origin = request.headers.get('Origin');
-    if (request.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: buildCorsHeaders(origin) });
-    }
-
-    const withCors = (res: Response): Response => {
-      if (!origin) return res;
-      const h = new Headers(res.headers);
-      for (const [k, v] of Object.entries(buildCorsHeaders(origin))) h.set(k, v);
-      return new Response(res.body, { status: res.status, headers: h });
-    };
-
-    const authorized = await timingSafeBearerCheck(
-      request.headers.get('Authorization'),
-      env.RAG_API_KEY
-    );
-    if (!authorized) {
-      return jsonResponse({ ok: false, error: 'Unauthorized' }, 401, origin);
-    }
-
-    const url = new URL(request.url);
-    try {
-      if (request.method === 'GET' && url.pathname === '/health') {
-        return withCors(await handleHealth(env));
-      }
-      if (request.method === 'POST' && url.pathname === '/sync/push') {
-        return withCors(await handleSyncPush(request, env, ctx));
-      }
-      if (request.method === 'GET' && url.pathname === '/sync/pull') {
-        return withCors(await handleSyncPull(url, env));
-      }
-      if (request.method === 'POST' && url.pathname === '/index') {
-        return withCors(await handleIndex(request, env));
-      }
-      if (request.method === 'POST' && url.pathname === '/search') {
-        return withCors(await handleSearch(request, env));
-      }
-      const delMatch = url.pathname.match(/^\/video\/([A-Za-z0-9_-]{4,32})$/);
-      if (request.method === 'DELETE' && delMatch?.[1]) {
-        return withCors(await handleDeleteVideo(delMatch[1], env));
-      }
-      return jsonResponse({ ok: false, error: 'Not found' }, 404, origin);
-    } catch (err) {
-      return jsonResponse(
-        { ok: false, error: err instanceof Error ? err.message : String(err) },
-        500,
-        origin
-      );
-    }
-  },
-} satisfies ExportedHandler<Env>;
+  fetch: handleRequest,
+};
