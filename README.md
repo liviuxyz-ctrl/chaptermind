@@ -8,7 +8,7 @@
 [![OpenRouter Auto-Free](https://img.shields.io/badge/OpenRouter-Auto--Free%20%2B%20OAuth-34d399?style=for-the-badge)](src/shared/openrouter.ts)
 [![Cloudflare Hybrid RAG](https://img.shields.io/badge/Cloudflare%20RAG-D1%20FTS5%20%2B%20int8-f38020?style=for-the-badge)](cloudflare-rag/README.md)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178c6?style=for-the-badge&logo=typescript&logoColor=white)](tsconfig.json)
-[![Vitest](https://img.shields.io/badge/Tests-680%20Passing-22c55e?style=for-the-badge)](tests)
+[![Vitest](https://img.shields.io/badge/Tests-848%20Passing-22c55e?style=for-the-badge)](tests)
 [![License: MIT](https://img.shields.io/badge/License-MIT-f59e0b?style=for-the-badge)](LICENSE)
 
 [What's New](#-whats-new) • [Screenshots](#-live-screenshots) • [Architecture](#-system-architecture) • [Auto-Skip Pipeline](#-smart-auto-skip-and-ai-pipeline) • [Headless Queue](#-headless-background-queue) • [OpenRouter Free](#-openrouter-auto-free--rate-limit-guard) • [GitHub KB Sync](#-github-knowledge-base-sync) • [Cloudflare RAG](#-1-click-cloudflare-hybrid-rag-0-free-tier) • [Security](#-privacy-security--credits) • [Install](#-installation-chrome--brave--edge)
@@ -28,7 +28,7 @@ ChapterMind is built for people who watch **high-density AI & tech videos** on Y
 
 ## 🆕 What's New
 
-The service worker, storage and logic for these features are in place and unit-tested. The YouTube thumbnail watchlist badges are already live; the Side Panel wiring for the rest (question box, unsaved-analysis bar, digest and collections views, Cancel buttons) is landing in the same release, so the screenshots below do not show them yet.
+All of these are wired into the Side Panel: the question box and the unsaved-analysis bar on Now, digest, collections and job progress in Library, and the two switches in Settings. The offline end-to-end run covers Ask this video without an AI engine, the unsaved-analysis flow and the playback port.
 
 - **Ask this video** ([ask-video.ts](src/shared/ask-video.ts)): ask a question about the video you are watching and get an answer from its transcript with clickable `[m:ss]` timestamps. Only timestamps that fall inside the transcript passages the model was given are kept; any other cited time is dropped. *Leaves the browser:* your question, the video title and channel, and the transcript windows that best match it (about 45 s each, up to ~8,000 characters) go to your configured AI provider. Needs an API key or a Custom / local endpoint.
 - **Try without saving** ([ephemeral-analysis.ts](src/shared/ephemeral-analysis.ts)): turn off `analyzeSavesByDefault` and Analyze shows chapters for this browser session only (kept in `chrome.storage.session`, last 20 videos). Nothing is written to the Library, indexed or synced until you click **Keep in Library**. The transcript still goes to your AI provider, exactly as with a normal Analyze.
@@ -274,7 +274,7 @@ chaptermind/
 │   │   ├── logs.ts               # Live Activity Logs ring buffer
 │   │   └── types.ts              # Shared TypeScript interfaces, defaults & secret redaction
 │   └── sidepanel/                # 4-tab Side Panel UI (Now, Transcript, Library, Settings)
-└── tests/                        # Vitest unit tests (680 tests across 51 files)
+└── tests/                        # Vitest unit tests (848 tests across 58 files)
 ```
 
 ---
