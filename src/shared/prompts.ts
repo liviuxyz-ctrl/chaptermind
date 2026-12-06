@@ -8,6 +8,7 @@ import type {
   VideoMetadata,
 } from './types';
 import { formatTimestamp, parseTimestamp } from './chapters';
+import { buildSmartJunkPromptRules } from './focus-filter';
 import { sanitizeFrameArtifacts } from './frame-artifact';
 
 /**
@@ -314,21 +315,22 @@ export function parseAiAnalysisResponse(
 export function buildDeepSkipScanPrompt(
   meta: VideoMetadata,
   formattedTranscript: string,
-  topicsIgnore: string[] = []
+  topicsIgnore: string[] = [],
+  smartJunkRules?: import('./focus-filter').SmartJunkRules
 ): string {
-  const ignoreLine =
-    topicsIgnore.length > 0
-      ? `\nAlso flag any segments focused on topics the viewer doesn't care about: ${topicsIgnore.join(', ')}.`
-      : '';
+  const smartRulesText = buildSmartJunkPromptRules(smartJunkRules, topicsIgnore);
+  const rulesBlock = smartRulesText
+    ? `\nVIEWER SMART JUNK & PERSONALITY RULES:\n${smartRulesText}\n`
+    : '';
 
   return `You are an aggressive, viewer-first YouTube fluff & skip detector.
-Your job is to find every segment in this video that wastes the viewer's time so they can skip or auto-skip it.
+Your job is to find every segment in this video that wastes the viewer's time so they can skip or auto-skip it — while preserving genuine humor, personality, and high-signal content.
 ${UNTRUSTED_DATA_NOTICE}
 
 VIDEO METADATA:
 - Duration: ${formatTimestamp(meta.durationSec)} (${meta.durationSec}s)
 ${fenceUntrusted('VIDEO TITLE AND CHANNEL', `Title: ${meta.title}\nChannel: ${meta.channelName}`)}
-${ignoreLine}
+${rulesBlock}
 
 TRANSCRIPT (timestamps in seconds / MM:SS):
 ${fenceUntrusted('TRANSCRIPT', formattedTranscript)}

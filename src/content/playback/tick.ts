@@ -4,6 +4,7 @@ import { clipSkipTargetToProtected, rangeOverlapsProtected } from '../../shared/
 import { CATEGORY_LABELS } from '../../shared/sponsorblock';
 import { getActiveChapter } from '../../shared/chapters';
 import { evaluateChapterRelevance } from '../../shared/interests';
+import { resolveSmartJunkAction } from '../../shared/focus-filter';
 import { syncCrispVoice } from '../voice-enhancer';
 import { suggestToastId } from '../strip-ui';
 import {
@@ -135,9 +136,18 @@ export function handlePlaybackTick() {
         rule = 'show';
       } else if (seg.source === 'ai') {
         // D11 / #21: AI-detected segments (Deep Scan, fluff, repeats) never touch a pinned span,
-        // and are only suggestions unless the viewer opted in with the Auto-Fluff toggle.
+        // respect Smart Junk vs Personality rules (jokes default to 'keep'),
+        // and are only auto-skipped when the viewer opted in with the Auto-Fluff toggle.
         if (rangeOverlapsProtected(protectedSpans, seg.startTime, seg.endTime)) continue;
-        if (rule === 'skip' && !aiAutoSkipOptIn()) rule = 'show';
+        const junkAction = resolveSmartJunkAction(seg, settings.smartJunkRules);
+        if (junkAction === 'keep') continue;
+        if (junkAction === 'suggest') {
+          rule = 'show';
+        } else if (junkAction === 'skip') {
+          rule = aiAutoSkipOptIn() ? 'skip' : 'show';
+        } else if (rule === 'skip' && !aiAutoSkipOptIn()) {
+          rule = 'show';
+        }
       }
 
       if (t >= seg.startTime && t < seg.endTime - 0.35) {

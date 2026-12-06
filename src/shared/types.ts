@@ -249,6 +249,12 @@ export interface ExtensionSettings {
   autoTrackWatchProgress: boolean;
   /** Optional per-task AI route overrides and local/Tailscale custom OpenAI-compatible nodes. */
   aiRouting?: import('./ai-routing').AiRoutingConfig;
+  /** Opt-in Work / Learning Focus Mode on YouTube feeds ('off' leaves YouTube untouched). */
+  workFocusMode?: import('./focus-filter').WorkFocusMode;
+  /** Hide or dim YouTube Shorts shelves when Work / Learning Focus Mode is enabled. */
+  focusHideShorts?: boolean;
+  /** Granular Smart Junk vs Personality filter rules (jokes/humor default to 'keep'). */
+  smartJunkRules?: import('./focus-filter').SmartJunkRules;
 }
 
 export const DEFAULT_CATEGORY_RULES: Record<SponsorCategory, CategoryRule> = {
@@ -343,6 +349,15 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   libraryShowTldrPreview: true,
   autoTrackWatchProgress: true,
   aiRouting: {},
+  workFocusMode: 'off',
+  focusHideShorts: true,
+  smartJunkRules: {
+    retentionHooks: 'skip',
+    sponsorPromo: 'skip',
+    boilerplateSetup: 'skip',
+    jokesHumor: 'keep',
+    tangents: 'suggest',
+  },
 };
 
 export interface BridgeTask {

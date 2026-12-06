@@ -15,6 +15,12 @@ import {
   type CustomAiNode,
   type TaskRouteOverride,
 } from '../shared/ai-routing';
+import {
+  DEFAULT_SMART_JUNK_RULES,
+  type JunkAction,
+  type SmartJunkRules,
+  type WorkFocusMode,
+} from '../shared/focus-filter';
 import { getFrameThumb } from '../shared/frame-thumbs';
 import { sanitizeFrameArtifacts, type FrameArtifact } from '../shared/frame-artifact';
 import { isMermaidSource, renderMermaidMiniSvg } from '../shared/mermaid-mini';
@@ -193,9 +199,11 @@ function syncSpaceChrome() {
   const ncLib = document.getElementById('nc-lib');
   const ncCards = document.getElementById('nc-cards');
   const ncVault = document.getElementById('nc-vault');
+  const ncFocus = document.getElementById('nc-focus');
   if (ncLib) ncLib.textContent = String(spaceEntries(sp.id).length);
   if (ncCards) ncCards.textContent = String(collectSpaceCards(sp.id).length);
   if (ncVault) ncVault.textContent = String(collectSpaceVisuals(sp.id).length);
+  if (ncFocus) ncFocus.textContent = (settings.workFocusMode ?? 'off').toUpperCase();
 
   const listEl = document.getElementById('spaces-list');
   if (listEl) {
@@ -979,10 +987,90 @@ function renderFocusView() {
   const sp = curSpace();
   const root = document.getElementById('focus-root');
   if (!root) return;
+  const focusMode: WorkFocusMode = settings.workFocusMode ?? 'off';
+  const hideShorts = settings.focusHideShorts !== false;
+  const junk: SmartJunkRules = {
+    ...DEFAULT_SMART_JUNK_RULES,
+    ...(settings.smartJunkRules ?? {}),
+  };
+
+  const junkRows: Array<{ key: keyof SmartJunkRules; label: string; desc: string }> = [
+    {
+      key: 'retentionHooks',
+      label: 'Fake Retention Hooks',
+      desc: 'Clickbait intros, "stay until #4", teased cliffhangers, and algorithm chatter.',
+    },
+    {
+      key: 'sponsorPromo',
+      label: 'Sponsors & Self-Promo',
+      desc: 'Paid ad reads, course/newsletter plugs, and subscribe reminders.',
+    },
+    {
+      key: 'boilerplateSetup',
+      label: 'Boilerplate Setup & Version Filler',
+      desc: 'Repetitive install steps or version changelogs you do not care about.',
+    },
+    {
+      key: 'jokesHumor',
+      label: 'Good Jokes & Speaker Personality',
+      desc: 'Witty remarks and brief humor — kept by default so videos stay human.',
+    },
+    {
+      key: 'tangents',
+      label: 'Tangents & War Stories',
+      desc: 'Side stories and extended examples — default to Suggest so you choose.',
+    },
+  ];
+
   root.innerHTML = `
     <div class="box-card">
       <div class="reader-head-row">
-        <strong>Work / Learning Focus Topics for ${esc(sp.name)}</strong>
+        <strong>Work / Learning Focus Mode (YouTube Cleaner)</strong>
+        <span class="mono subtle-note">Opt-in · Toggle live on YouTube with Alt+W</span>
+      </div>
+      <div class="subtle-note">When active, uses <strong>${esc(sp.name)}</strong> topics to dim or collapse distracting homepage/sidebar cards (gaming, clickbait, off-topic recs) while keeping your Space crisp.</div>
+      <div class="reader-head-row" style="flex-wrap:wrap;gap:10px">
+        <div class="seg-group" id="focus-mode-seg">
+          <button type="button" class="seg-btn ${focusMode === 'off' ? 'active' : ''}" data-fmode="off">Off</button>
+          <button type="button" class="seg-btn ${focusMode === 'soft' ? 'active' : ''}" data-fmode="soft">Soft (Dim)</button>
+          <button type="button" class="seg-btn ${focusMode === 'strict' ? 'active' : ''}" data-fmode="strict">Strict (Hide + Peek)</button>
+        </div>
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)">
+          <input id="focus-hide-shorts-chk" type="checkbox" ${hideShorts ? 'checked' : ''} />
+          Hide YouTube Shorts shelves when Work Mode is active
+        </label>
+      </div>
+    </div>
+
+    <div class="box-card">
+      <div class="reader-head-row">
+        <strong>Smart Junk vs Personality Filter</strong>
+        <span class="mono subtle-note">Never blindly skip good jokes</span>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px">
+        ${junkRows
+          .map((row) => {
+            const cur = junk[row.key];
+            return `
+            <div class="rule-chip" style="align-items:center">
+              <div style="flex:1;min-width:0">
+                <strong>${esc(row.label)}</strong>
+                <div style="font-size:11.5px;color:var(--muted)">${esc(row.desc)}</div>
+              </div>
+              <div class="seg-group">
+                <button type="button" class="seg-btn ${cur === 'skip' ? 'active' : ''}" data-jkey="${row.key}" data-jval="skip">Skip</button>
+                <button type="button" class="seg-btn ${cur === 'suggest' ? 'active' : ''}" data-jkey="${row.key}" data-jval="suggest">Suggest?</button>
+                <button type="button" class="seg-btn ${cur === 'keep' ? 'active' : ''}" data-jkey="${row.key}" data-jval="keep">Keep</button>
+              </div>
+            </div>`;
+          })
+          .join('')}
+      </div>
+    </div>
+
+    <div class="box-card">
+      <div class="reader-head-row">
+        <strong>Space Topics &amp; Custom Ignore Phrases for ${esc(sp.name)}</strong>
         <span class="mono subtle-note">Active Space allowlist &amp; blocklist</span>
       </div>
       <div class="grid-2">
@@ -1004,6 +1092,36 @@ function renderFocusView() {
       </div>
     </div>
   `;
+
+  root.querySelectorAll<HTMLButtonElement>('[data-fmode]').forEach((btn) => {
+    btn.onclick = async () => {
+      const next = (btn.dataset.fmode as WorkFocusMode) || 'off';
+      settings = { ...settings, workFocusMode: next };
+      await sendMsg({ type: 'SETTINGS_SAVE', settings: { workFocusMode: next } }).catch(() => {});
+      syncSpaceChrome();
+      renderFocusView();
+      showToast(`Work Mode set to ${next.toUpperCase()}`);
+    };
+  });
+
+  root.querySelector<HTMLInputElement>('#focus-hide-shorts-chk')?.addEventListener('change', async (e) => {
+    const next = (e.target as HTMLInputElement).checked;
+    settings = { ...settings, focusHideShorts: next };
+    await sendMsg({ type: 'SETTINGS_SAVE', settings: { focusHideShorts: next } }).catch(() => {});
+    showToast(next ? 'Shorts hidden in Work Mode' : 'Shorts kept in Work Mode');
+  });
+
+  root.querySelectorAll<HTMLButtonElement>('[data-jkey]').forEach((btn) => {
+    btn.onclick = async () => {
+      const key = btn.dataset.jkey as keyof SmartJunkRules;
+      const val = btn.dataset.jval as JunkAction;
+      const nextRules: SmartJunkRules = { ...junk, [key]: val };
+      settings = { ...settings, smartJunkRules: nextRules };
+      await sendMsg({ type: 'SETTINGS_SAVE', settings: { smartJunkRules: nextRules } }).catch(() => {});
+      renderFocusView();
+      showToast(`Updated ${key} -> ${val}`);
+    };
+  });
 
   root.querySelector('#save-space-focus-btn')?.addEventListener('click', async () => {
     const parseCsv = (id: string) =>
