@@ -17,6 +17,7 @@ import { setBridgeTask, getBridgeTask } from '../services/bridge-store';
 import { analyzeAndSave, saveValidatedAnalysis } from '../services/analysis';
 import { runCancellable, throwIfCancelled } from '../services/jobs';
 import { runSearchIndexNovelty } from '../services/novelty-rag';
+import { clearSavedDeepScan, getSavedDeepScan, saveDeepScan } from '../services/deep-scan-store';
 import type { PartialHandlerRegistry } from '../router';
 
 export const analysisHandlers = {
@@ -129,6 +130,7 @@ export const analysisHandlers = {
             type: 'APPLY_AI_SPONSORS',
             videoId: msg.meta.videoId,
             segments,
+            saved: false,
           })
           .catch(() => {});
       }
@@ -142,6 +144,29 @@ export const analysisHandlers = {
     );
     return { ok: true, segments };
   }),
+
+  DEEP_SCAN_GET: async (msg) => {
+    if (typeof msg.videoId !== 'string' || !msg.videoId) return { saved: false, segments: [] };
+    return getSavedDeepScan(msg.videoId);
+  },
+
+  DEEP_SCAN_SAVE: async (msg) => {
+    if (typeof msg.videoId !== 'string' || !msg.videoId || msg.videoId.length > 32) {
+      throw new Error('Invalid video id for Deep Scan save.');
+    }
+    const segments = await saveDeepScan(msg.videoId, Array.isArray(msg.segments) ? msg.segments : []);
+    addActivityLog('ai', 'success', `Kept Deep Scan (${segments.length} segment(s))`, msg.videoId);
+    return { ok: true, segments };
+  },
+
+  DEEP_SCAN_CLEAR: async (msg) => {
+    if (typeof msg.videoId !== 'string' || !msg.videoId || msg.videoId.length > 32) {
+      throw new Error('Invalid video id for Deep Scan clear.');
+    }
+    await clearSavedDeepScan(msg.videoId);
+    addActivityLog('ai', 'info', 'Cleared saved Deep Scan', msg.videoId);
+    return { ok: true };
+  },
 
   ANALYZE_VIDEO_API: (msg) => runCancellable(msg.jobId, async (signal) => {
     const startedAt = Date.now();

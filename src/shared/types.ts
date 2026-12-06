@@ -360,6 +360,8 @@ export interface ActiveVideoState {
   } | null;
   sponsorSegments: SponsorSegment[];
   aiSponsors: SponsorSegment[];
+  /** True when `aiSponsors` came from an explicit saved Deep Scan for this video. */
+  deepScanSaved?: boolean;
   transcript: TranscriptCue[];
   transcriptStatus: 'idle' | 'loading' | 'ready' | 'unavailable' | 'error';
   transcriptError?: string;
@@ -505,7 +507,10 @@ export type RuntimeMessage =
       timestampSec: number;
       text: string;
     }
-  | { type: 'APPLY_AI_SPONSORS'; videoId: string; segments: SponsorSegment[] }
+  | { type: 'APPLY_AI_SPONSORS'; videoId: string; segments: SponsorSegment[]; saved?: boolean }
+  | { type: 'DEEP_SCAN_GET'; videoId: string }
+  | { type: 'DEEP_SCAN_SAVE'; videoId: string; segments: SponsorSegment[] }
+  | { type: 'DEEP_SCAN_CLEAR'; videoId: string }
   | {
       type: 'START_SUBSCRIPTION_BRIDGE';
       provider: SubscriptionProvider;
@@ -646,6 +651,8 @@ export type RuntimeMessage =
       title?: string;
       meta?: VideoMetadata;
     }
+  /** Broadcast to the side panel: a right-click Snap frame has started capturing/reading. */
+  | { type: 'FRAME_SNAP_STARTED' }
   /** Broadcast to the side panel: result of a Snap frame started from the right-click menu. */
   | { type: 'FRAME_SNAP_RESULT'; reply: import('./frame-recovery').FrameSnapReply }
   /** Panel -> YouTube tab (content script): Most Replayed highlight reel controls. */

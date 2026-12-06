@@ -190,6 +190,7 @@ export function handleRuntimeMessage(
   if (msg.type === 'APPLY_AI_SPONSORS') {
     if (msg.videoId === currentVideoId) {
       state.aiSponsors = msg.segments ?? [];
+      if (typeof msg.saved === 'boolean') state.deepScanSaved = msg.saved;
       renderTimelineOverlay();
       renderInPageStrip();
       broadcastStateToPanel(true);

@@ -104,6 +104,18 @@ export const S = {
   peakFocusSlowLabel: '1.0x peaks',
   peakFocusSlowTitle: 'Slow playback to 1.0x on strong Most Replayed peaks (≥ 75%), then restore your speed',
   peakSnapTitle: (ts: string) => `Seek to ${ts} and Snap frame into Library`,
+  peakBackTo: (ts: string) => `Back to ${ts}`,
+  peakBackToTitle: (ts: string) => `Return to ${ts} where you were watching before jumping to a peak`,
+  frameReadingAt: (ts: string) => `Reading frame at ${ts}…`,
+  nowSavedFrames: (n: number) => `On screen (${n})`,
+  deepScanUnsavedHint: (active: number, total: number) =>
+    `Deep Scan (${active}/${total} active) · turn off any you want to watch, then keep it`,
+  deepScanKeepBtn: 'Keep scan',
+  deepScanSavedHint: (active: number, total: number) =>
+    `Deep Scan kept (${active}/${total} active) · persists across reloads`,
+  deepScanClearBtn: 'Clear',
+  deepScanSavedToast: (active: number) => `Kept Deep Scan (${active} active segment${active === 1 ? '' : 's'}).`,
+  deepScanClearedToast: 'Cleared saved Deep Scan.',
   peakSponsorHint: (start: string, end: string, dur: number) =>
     `Possible promo before peak: ${start}–${end} (${dur}s)`,
   timelineValue: (cur: string, total: string) => `${cur} of ${total}`,

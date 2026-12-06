@@ -14,6 +14,50 @@ export interface FrameCardActions {
   onSeek: (sec: number) => void;
   onCopy: (text: string) => void;
   onClose: () => void;
+  returnAction?: { label: string; onReturn: () => void };
+}
+
+function scrollBoxIntoView(box: HTMLElement) {
+  try {
+    box.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+  } catch {
+    // jsdom / detached elements
+  }
+}
+
+/** Inline progress card shown immediately while capturing or calling the vision Worker. */
+export function renderFramePending(
+  box: HTMLElement,
+  label: string,
+  returnAction?: { label: string; onReturn: () => void }
+): void {
+  box.textContent = '';
+  box.classList.remove('frame-failure');
+  box.classList.add('frame-pending');
+  const row = document.createElement('div');
+  row.className = 'frame-head';
+  const dot = document.createElement('span');
+  dot.className = 'frame-spinner';
+  dot.setAttribute('aria-hidden', 'true');
+  const title = document.createElement('span');
+  title.className = 'section-title';
+  title.textContent = label;
+  row.append(dot, title);
+  if (returnAction) {
+    row.append(
+      button({
+        label: returnAction.label,
+        icon: 'undo',
+        size: 'sm',
+        variant: 'secondary',
+        className: 'frame-return-btn',
+        onClick: () => returnAction.onReturn(),
+      })
+    );
+  }
+  box.append(row);
+  box.classList.remove('hidden');
+  scrollBoxIntoView(box);
 }
 
 function kindPill(kind: string) {
@@ -44,6 +88,7 @@ function textBlock(art: FrameArtifact): HTMLPreElement {
 /** Fills `box` with the card for a freshly read frame. */
 export function renderFrameResult(box: HTMLElement, art: FrameArtifact, actions: FrameCardActions): void {
   box.textContent = '';
+  box.classList.remove('frame-pending', 'frame-failure');
   const ts = formatTimestamp(art.timeSec);
   const head = document.createElement('div');
   head.className = 'frame-head';
@@ -52,6 +97,18 @@ export function renderFrameResult(box: HTMLElement, art: FrameArtifact, actions:
   title.textContent = S.frameHeading(ts);
   const btns = document.createElement('div');
   btns.className = 'btn-row';
+  if (actions.returnAction) {
+    btns.append(
+      button({
+        label: actions.returnAction.label,
+        icon: 'undo',
+        size: 'sm',
+        variant: 'secondary',
+        className: 'frame-return-btn',
+        onClick: () => actions.returnAction!.onReturn(),
+      })
+    );
+  }
   btns.append(
     button({ label: S.frameCopy, icon: 'copy', className: 'frame-copy-btn', onClick: () => actions.onCopy(art.text || art.summary) }),
     iconButton({ icon: 'close', label: S.frameClose, className: 'frame-close-btn', onClick: () => actions.onClose() })
@@ -66,6 +123,7 @@ export function renderFrameResult(box: HTMLElement, art: FrameArtifact, actions:
   }
   box.appendChild(textBlock(art));
   box.classList.remove('hidden');
+  scrollBoxIntoView(box);
 }
 
 /** The "On screen" list of a Library card: seek link, kind, summary and a remove button per frame. */
@@ -143,8 +201,10 @@ export function renderFrameFailure(
     );
   });
   box.append(head, msg, actions);
+  box.classList.remove('frame-pending');
   box.classList.add('frame-failure');
   box.classList.remove('hidden');
+  scrollBoxIntoView(box);
   actions.querySelector<HTMLButtonElement>('button')?.focus();
 }
 
@@ -217,7 +277,9 @@ export function renderPasteZone(
   actions.append(button({ label: S.framePasteChoose, icon: 'upload', className: 'frame-paste-choose', onClick: () => input.click() }));
 
   box.append(head, hint, zone, actions, input);
+  box.classList.remove('frame-pending');
   box.classList.remove('hidden');
+  scrollBoxIntoView(box);
   zone.focus();
   return zone;
 }

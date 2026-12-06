@@ -51,6 +51,7 @@ function snapFrameFromMenu(tabId: number) {
   void (async () => {
     // Let the native menu close so it is not in the screenshot.
     await new Promise((r) => setTimeout(r, 200));
+    chrome.runtime.sendMessage({ type: 'FRAME_SNAP_STARTED' }).catch(() => {});
     const reply = await createFrameArtifactFromScreenshot(tabId).catch((err: unknown) => ({
       ok: false as const,
       code: 'encode-failed',

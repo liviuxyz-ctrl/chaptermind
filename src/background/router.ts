@@ -68,6 +68,7 @@ const notForWorkerHandlers = {
   JOB_UPDATED: notForWorker,
   CAPTURE_FRAME: notForWorker,
   FRAME_VIDEO_GEOMETRY: notForWorker,
+  FRAME_SNAP_STARTED: notForWorker,
   FRAME_SNAP_RESULT: notForWorker,
   START_PEAK_REEL: notForWorker,
   NEXT_PEAK_REEL: notForWorker,
