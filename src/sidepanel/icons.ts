@@ -65,6 +65,7 @@ const ICONS = {
   chat: [['path', 'M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z']],
   select: [['rect', 3, 3, 18, 18, 2.5], ['polyline', '8 12 11 15 16 9']],
   target: [['circle', 12, 12, 9], ['circle', 12, 12, 5], ['circle', 12, 12, 1.2]],
+  camera: [['path', 'M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z'], ['circle', 12, 13, 3.5]],
 } as const satisfies Record<string, readonly Shape[]>;
 
 export type IconName = keyof typeof ICONS;

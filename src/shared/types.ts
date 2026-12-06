@@ -127,6 +127,8 @@ export interface KnowledgeEntry {
   entities: KnowledgeEntity[];
   tags: string[];
   cleanedTranscript: TranscriptCue[];
+  /** Preview (v0.4 Phase 5): text read from snapped video frames. Only the text is stored. */
+  frameArtifacts?: import('./frame-artifact').FrameArtifact[];
 }
 
 export type AiProvider = 'openrouter' | 'deepseek' | 'gemini' | 'openai' | 'anthropic' | 'custom';
@@ -214,6 +216,11 @@ export interface ExtensionSettings {
   analyzeSavesByDefault: boolean;
   /** Topic watchlist (F2): badge thumbnails / open tabs that match care topics or the Library. */
   watchlistBadges: boolean;
+  /**
+   * Preview (v0.4 Phase 5), off by default: "Snap frame" sends the current video frame to the
+   * user's own search-index Worker, whose vision model returns the on-screen text.
+   */
+  frameArtifactsEnabled: boolean;
 }
 
 export const DEFAULT_CATEGORY_RULES: Record<SponsorCategory, CategoryRule> = {
@@ -301,6 +308,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   focusPlaybackRate: 1.0,
   analyzeSavesByDefault: true,
   watchlistBadges: true,
+  frameArtifactsEnabled: false,
 };
 
 export interface BridgeTask {
@@ -587,7 +595,20 @@ export type RuntimeMessage =
   | { type: 'CLIP_COLLECTION_ITEM_REMOVE'; collectionId: string; itemId: string }
   | { type: 'CLIP_COLLECTION_REORDER'; collectionId: string; itemId: string; toIndex: number }
   | { type: 'CLIP_COLLECTION_EXPORT'; id: string }
-  | { type: 'CLIP_COLLECTIONS_UPDATED'; collections: import('./clip-collections').ClipCollection[] };
+  | { type: 'CLIP_COLLECTIONS_UPDATED'; collections: import('./clip-collections').ClipCollection[] }
+  /** Panel -> YouTube tab (content script): capture the current frame. Never handled by the service worker. */
+  | { type: 'CAPTURE_FRAME' }
+  | {
+      /** Extension pages only: read the text in a captured frame via the search-index Worker and store it. */
+      type: 'FRAME_ARTIFACT_CREATE';
+      videoId: string;
+      timeSec: number;
+      dataUrl: string;
+      title?: string;
+      /** Used to create a minimal Library entry when the video is not saved yet. */
+      meta?: VideoMetadata;
+    }
+  | { type: 'FRAME_ARTIFACT_DELETE'; videoId: string; artifactId: string };
 
 /** Returns a copy of settings with every secret blanked — safe to hand to content scripts. */
 export function redactSecrets(settings: ExtensionSettings): ExtensionSettings {

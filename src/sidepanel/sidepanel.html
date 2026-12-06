@@ -212,6 +212,7 @@
                   <button type="button" role="menuitem" class="menu-item" id="whats-new-btn"><span data-icon="compare"></span><span class="menu-label">New to me? Compare with Library</span></button>
                   <button type="button" role="menuitem" class="menu-item" id="deep-skip-scan-btn"><span data-icon="scissors"></span><span class="menu-label">Deep Scan for fluff</span></button>
                   <button type="button" role="menuitem" class="menu-item" id="open-pace-menu-item"><span data-icon="gauge"></span><span class="menu-label">Speed, pace and Crisp voice…</span></button>
+                  <button type="button" role="menuitem" class="menu-item" id="snap-frame-menu-item" hidden><span data-icon="camera"></span><span class="menu-label">Snap frame (preview)</span></button>
                 </div>
               </span>
             </div>
@@ -234,6 +235,9 @@
             </div>
 
             <div id="novelty-report-box" class="novelty-report-box hidden"></div>
+
+            <!-- Preview (v0.4 Phase 5): text read from a snapped frame -->
+            <div id="frame-artifact-box" class="frame-artifact-box hidden" aria-live="polite"></div>
           </div>
 
           <!-- Plan: goal, target, Focus / Normal / Skip? -->
@@ -791,6 +795,10 @@
               <span class="switch-text"><b>Use the search index for Ask</b><small>Falls back to local search when offline</small></span>
             </label>
             <label class="switch-row"><input type="checkbox" id="set-rag-autoindex" /><span>Index newly analyzed or edited videos automatically</span></label>
+            <label class="switch-row">
+              <input type="checkbox" id="set-frame-artifacts" data-autosave="frameArtifactsEnabled" />
+              <span class="switch-text"><b>Snap frame (preview)</b><small>The current video frame is sent to your own Worker and its vision model; only the text it reads is kept in the Library.</small></span>
+            </label>
             <div class="field">
               <div class="field-label-row">
                 <label for="set-rag-url" class="field-label">Worker URL</label>

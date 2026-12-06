@@ -219,3 +219,72 @@
 .novelty-known-quote {
   color: var(--muted);
 }
+
+/* ---- Snap frame (preview, v0.4 Phase 5) -------------------------------------- */
+.frame-artifact-box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+  padding: var(--sp-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+}
+
+.frame-artifact-box.hidden {
+  display: none;
+}
+
+.frame-head,
+.frame-row-top {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.frame-head .btn-row {
+  margin-left: auto;
+}
+
+.frame-summary {
+  margin: 0;
+  color: var(--muted);
+}
+
+.frame-text {
+  margin: 0;
+  max-height: 240px;
+  overflow: auto;
+  padding: var(--sp-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  white-space: pre;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.frame-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.frame-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.frame-row-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.frame-row .frame-text {
+  max-height: 140px;
+}

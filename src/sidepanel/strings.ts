@@ -494,6 +494,28 @@ export const S = {
     `Known from "${trim(title, 48)}" at ${ts}` + (similarityPct !== undefined ? ` · ${similarityPct}% similar` : ''),
   knownFromTitle: (title: string, ts: string) => `Open "${title}" at ${ts}`,
   askVideoMenu: 'Ask this video…',
+
+  // ---- Snap frame (preview, v0.4 Phase 5) ---------------------------------------
+  frameReading: 'Reading the frame',
+  frameNeedsIndex: 'Snap frame needs the search index. Set up your Worker in Settings, Search index.',
+  frameFailed: 'Could not read the frame',
+  frameSaved: (kind: string, ts: string) => `Saved the ${kind} at ${ts} to the Library. Ask the Library can now find it.`,
+  frameHeading: (ts: string) => `Frame at ${ts}`,
+  frameKind: {
+    code: 'Code',
+    table: 'Table',
+    diagram: 'Diagram',
+    slide: 'Slide',
+    other: 'On screen',
+  } as Record<string, string>,
+  frameText: 'Text read from the frame',
+  frameCopy: 'Copy',
+  frameCopied: 'Copied the frame text.',
+  frameClose: 'Close',
+  framesInLibrary: 'On screen',
+  frameRemove: (ts: string) => `Remove the frame at ${ts}`,
+  frameRemoved: (ts: string) => `Removed the frame at ${ts}.`,
+  frameRemoveFailed: 'Could not remove the frame',
 } as const;
 
 export type Strings = typeof S;

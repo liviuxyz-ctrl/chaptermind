@@ -400,6 +400,52 @@ export async function pullCloudSync(
   return parseJsonOrAccessError<CloudSyncPullResponse>(res, '/sync/pull', authApiKey(auth));
 }
 
+export interface FrameArtifactRequest {
+  videoId: string;
+  timeSec: number;
+  dataUrl: string;
+  title?: string;
+}
+
+export interface FrameArtifactWorkerReply {
+  ok?: boolean;
+  kind?: unknown;
+  text?: unknown;
+  summary?: unknown;
+  model?: unknown;
+}
+
+/**
+ * Preview (v0.4 Phase 5): sends one captured frame to the Worker's POST /frame-artifact, which
+ * runs its vision model and returns { kind, text, summary }. The Worker does not keep the image.
+ * Same headers, permission check and Access handling as the other routes; vision models are slow,
+ * so the deadline is longer than /search.
+ */
+export async function extractFrameArtifact(
+  endpointUrl: string,
+  auth: string | RagAuthConfig,
+  req: FrameArtifactRequest,
+  fetchFn: typeof fetch = fetch
+): Promise<FrameArtifactWorkerReply> {
+  const base = validateBaseUrl(endpointUrl);
+  const res = await ragFetch(
+    `${base}/frame-artifact`,
+    {
+      method: 'POST',
+      headers: buildRagHeaders(auth),
+      body: JSON.stringify({
+        videoId: req.videoId,
+        timeSec: req.timeSec,
+        dataUrl: req.dataUrl,
+        ...(req.title ? { title: req.title } : {}),
+      }),
+    },
+    60_000,
+    fetchFn
+  );
+  return parseJsonOrAccessError<FrameArtifactWorkerReply>(res, '/frame-artifact', authApiKey(auth));
+}
+
 export function buildRagQuestionPrompt(question: string, hits: RagSearchHit[]): string {
   const passages = hits
     .map((h, i) => {
