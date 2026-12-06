@@ -1,0 +1,536 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>ChapterMind UI: current vs proposed</title>
+<style>
+  /* Page chrome (follows the viewer's theme). The panels themselves are always dark,
+     because the extension ships a dark-only palette (src/sidepanel/sidepanel.css:1-16). */
+  :root {
+    --pg-bg: #f5f5f4; --pg-card: #ffffff; --pg-text: #1c1917; --pg-muted: #57534e;
+    --pg-border: #e2e0dc; --pg-accent: #047857; --pg-warn: #b45309; --pg-code: #efedea;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --pg-bg: #0c0c0e; --pg-card: #151518; --pg-text: #ececee; --pg-muted: #a3a3ad;
+      --pg-border: #2a2a30; --pg-accent: #34d399; --pg-warn: #fbbf24; --pg-code: #1f1f24; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--pg-bg); color: var(--pg-text);
+    font: 14px/1.5 Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .page { max-width: 1280px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: -0.01em; }
+  .lede { color: var(--pg-muted); margin: 0 0 16px; max-width: 78ch; }
+  nav.toc { position: sticky; top: 0; z-index: 5; background: var(--pg-bg); padding: 8px 0;
+    display: flex; flex-wrap: wrap; gap: 6px; border-bottom: 1px solid var(--pg-border); margin-bottom: 20px; }
+  nav.toc a { font-size: 12.5px; padding: 4px 10px; border: 1px solid var(--pg-border); border-radius: 999px;
+    color: var(--pg-text); text-decoration: none; background: var(--pg-card); }
+  nav.toc a:hover, nav.toc a:focus-visible { border-color: var(--pg-accent); outline: none; }
+  section.screen { margin: 0 0 40px; scroll-margin-top: 56px; }
+  section.screen > h2 { font-size: 16px; margin: 0 0 2px; }
+  section.screen > p.sub { margin: 0 0 12px; color: var(--pg-muted); font-size: 13px; }
+  .row { display: grid; grid-template-columns: 360px 360px minmax(260px, 1fr); gap: 20px; align-items: start; }
+  @media (max-width: 1140px) { .row { grid-template-columns: repeat(auto-fit, minmax(320px, 360px)); } .notes { grid-column: 1 / -1; } }
+  .col-label { font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; margin-bottom: 6px; }
+  .col-label.cur { color: var(--pg-warn); } .col-label.new { color: var(--pg-accent); }
+  .notes { background: var(--pg-card); border: 1px solid var(--pg-border); border-radius: 10px; padding: 12px 14px; font-size: 13px; }
+  .notes h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; margin: 0 0 6px; color: var(--pg-muted); }
+  .notes ol { margin: 0; padding-left: 18px; } .notes li { margin-bottom: 8px; }
+  .notes code, .lede code { font: 11.5px ui-monospace, Consolas, monospace; background: var(--pg-code); padding: 1px 4px; border-radius: 4px; white-space: nowrap; }
+  .notes .why { color: var(--pg-muted); display: block; }
+
+  /* ---------- Side panel replica ---------- */
+  .sp { --bg:#09090b; --surface:#111113; --surface-hover:#18181b; --border:rgba(255,255,255,.08);
+    --border-strong:rgba(255,255,255,.16); --text:#f4f4f5; --muted:#a1a1aa; --subtle:#71717a;
+    --accent:#10b981; --cyan:#38bdf8; --orange:#f97316; --danger:#ef4444;
+    width: 360px; background: var(--bg); color: var(--text); border: 1px solid #2a2a30; border-radius: 10px;
+    font-size: 12.5px; line-height: 1.42; position: relative; }
+  .sp .body { position: static; }
+  .sp .foot, .sp .toast:last-child { border-radius: 0 0 9px 9px; }
+  .sp.new { --subtle:#8e8e99; } /* proposed: 5.9:1 on --bg instead of 4.1:1 */
+  .sp * { box-sizing: border-box; }
+  .sp .mono { font-family: ui-monospace, Consolas, monospace; font-variant-numeric: tabular-nums; }
+  .sp .topbar { display:flex; align-items:center; justify-content:space-between; height:40px; padding:0 12px; border-bottom:1px solid var(--border); }
+  .sp .brand { display:flex; align-items:center; gap:8px; font-weight:600; font-size:13px; }
+  .sp .logo { width:20px; height:20px; border-radius:5px; background:#18181b; border:1px solid var(--border-strong); position:relative; }
+  .sp .logo::after { content:""; position:absolute; left:7px; top:4px; border-left:7px solid var(--accent); border-top:4.5px solid transparent; border-bottom:4.5px solid transparent; }
+  .sp .chip-engine { display:inline-flex; align-items:center; gap:5px; font-size:11px; color:var(--muted); border:1px solid var(--border); border-radius:999px; padding:2px 8px; background:transparent; }
+  .sp .dot { width:6px; height:6px; border-radius:50%; background:var(--accent); display:inline-block; }
+  .sp .dot.off { background:var(--subtle); } .sp .dot.warn { background:var(--orange); }
+  .sp .tabs { display:grid; grid-template-columns:repeat(4,1fr); border-bottom:1px solid var(--border); }
+  .sp .tab { text-align:center; padding:8px 4px; font-size:11.5px; font-weight:500; color:var(--subtle); border-bottom:1.5px solid transparent; }
+  .sp .tab.on { color:var(--text); border-bottom-color:var(--accent); }
+  .sp .body { padding:10px 12px; display:flex; flex-direction:column; gap:8px; min-height:120px; }
+  .sp .flush { margin:0 -12px; padding:8px 12px; border-top:1px solid var(--border); }
+  .sp .title { font-weight:600; font-size:13px; }
+  .sp .meta { color:var(--muted); font-size:11.5px; display:flex; flex-wrap:wrap; gap:5px; align-items:center; }
+  .sp .pill { border:1px solid var(--border); border-radius:999px; padding:0 7px; font-size:10.5px; color:var(--muted); }
+  .sp .pill.g { color:#6ee7b7; border-color:rgba(16,185,129,.4); background:rgba(16,185,129,.1); }
+  .sp .pill.o { color:#fdba74; border-color:rgba(249,115,22,.4); background:rgba(249,115,22,.1); }
+  .sp .pill.c { color:#7dd3fc; border-color:rgba(56,189,248,.4); background:rgba(56,189,248,.1); }
+  .sp .btn { display:inline-flex; align-items:center; gap:4px; border:1px solid var(--border-strong); background:var(--surface); color:var(--text); border-radius:6px; padding:3px 8px; font-size:11.5px; font-weight:500; white-space:nowrap; }
+  .sp .btn.p { background:var(--accent); border-color:var(--accent); color:#04130d; font-weight:600; }
+  .sp .btn.ghost { border-color:transparent; background:transparent; color:var(--muted); }
+  .sp .btn.danger { color:#fca5a5; border-color:rgba(239,68,68,.4); }
+  .sp .btn.lg { padding:7px 12px; font-size:12.5px; }
+  .sp .seg { display:inline-flex; border:1px solid var(--border); border-radius:6px; overflow:hidden; }
+  .sp .seg span { padding:3px 8px; font-size:11.5px; color:var(--muted); } .sp .seg span.on { background:var(--surface-hover); color:var(--text); }
+  .sp .rowx { display:flex; gap:6px; align-items:center; flex-wrap:wrap; } .sp .sb { justify-content:space-between; }
+  .sp .input { flex:1; min-width:0; border:1px solid var(--border); background:var(--surface); border-radius:6px; padding:5px 8px; color:var(--subtle); font-size:11.5px; }
+  .sp .ta { border:1px solid var(--border); background:var(--surface); border-radius:6px; padding:6px 8px; color:var(--subtle); font-size:11.5px; min-height:38px; }
+  .sp .tl { height:8px; border-radius:4px; background:#27272a; position:relative; flex:1; overflow:hidden; }
+  .sp .tl i { position:absolute; top:0; bottom:0; }
+  .sp .small { font-size:11px; color:var(--muted); } .sp .tiny { font-size:10.5px; color:var(--subtle); }
+  .sp .drawer { display:flex; justify-content:space-between; align-items:center; font-weight:500; color:var(--muted); }
+  .sp .ch { display:grid; grid-template-columns:40px 1fr auto; gap:8px; padding:7px 12px; margin:0 -12px; border-top:1px solid var(--border); border-left:2px solid transparent; align-items:start; }
+  .sp .ch.act { border-left-color:var(--cyan); background:var(--surface); } .sp .ch.keep { border-left-color:var(--accent); }
+  .sp .ch.skip { opacity:.45; border-left-color:var(--orange); } .sp .ch.skip b { text-decoration:line-through; }
+  .sp .ch .ts { font-size:11px; color:var(--subtle); padding-top:1px; } .sp .ch.act .ts { color:var(--cyan); }
+  .sp .ch b { font-weight:600; display:block; } .sp .ch small { color:var(--subtle); font-size:11px; }
+  .sp .chips { display:flex; flex-wrap:wrap; gap:4px; }
+  .sp .chip { border:1px solid var(--border); border-radius:999px; padding:1px 8px; font-size:11px; color:var(--muted); white-space:nowrap; }
+  .sp .chip.on { background:var(--surface-hover); color:var(--text); border-color:var(--border-strong); }
+  .sp .card { border:1px solid var(--border); border-radius:8px; background:var(--surface); padding:8px 10px; }
+  .sp .acc { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:9px 12px; margin:0 -12px; border-top:1px solid var(--border); font-weight:500; }
+  .sp .acc .st { font-size:11px; color:var(--muted); font-weight:400; text-align:right; }
+  .sp .empty { text-align:center; padding:22px 10px; color:var(--muted); } .sp .empty b { display:block; color:var(--text); font-size:13px; margin-bottom:3px; }
+  .sp .toast { margin:4px 10px 10px; padding:8px 10px; border-radius:9px; border:1px solid var(--border-strong); background:#111113; font-size:11.5px; }
+  .sp .toast.err { border-color:rgba(239,68,68,.5); color:#fecaca; }
+  .sp .foot { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:8px 12px; border-top:1px solid var(--border); background:var(--surface); font-size:11.5px; }
+  .sp .step { display:grid; grid-template-columns:22px 1fr; gap:8px; align-items:start; padding:8px 0; border-top:1px solid var(--border); }
+  .sp .step:first-of-type { border-top:0; }
+  .sp .num { width:20px; height:20px; border-radius:50%; border:1px solid var(--border-strong); display:grid; place-items:center; font-size:11px; color:var(--muted); }
+  .sp .num.done { background:var(--accent); border-color:var(--accent); color:#04130d; font-weight:700; }
+  .sp .bar { height:4px; border-radius:2px; background:#27272a; overflow:hidden; } .sp .bar i { display:block; height:100%; width:55%; background:var(--accent); }
+  .sp .cue { display:grid; grid-template-columns:40px 1fr auto; gap:8px; padding:4px 0; font-size:12px; } .sp .cue .ts { color:var(--cyan); font-size:11px; }
+  .sp .cue.dim { opacity:.45; }
+  .sp .inline-err { border:1px solid rgba(239,68,68,.45); background:rgba(239,68,68,.08); color:#fecaca; border-radius:8px; padding:8px 10px; font-size:11.5px; }
+  .sp .inline-err b { display:block; color:#fff; }
+  .annot { position:absolute; right:-10px; z-index:2; box-shadow:0 0 0 2px var(--pg-bg); width:18px; height:18px; border-radius:50%; background:#f59e0b; color:#1c1917; font:700 11px/18px system-ui; text-align:center; }
+  .sp.new .annot { background:#34d399; }
+
+  /* ---------- YouTube strip replica ---------- */
+  .yt { width:100%; max-width:740px; background:#0f0f0f; border-radius:10px; padding:8px 10px; color:#f1f1f1; font-size:12px; border:1px solid #2a2a30; }
+  .yt .r { display:flex; gap:6px; align-items:center; flex-wrap:wrap; } .yt .r + .r { margin-top:6px; flex-wrap:nowrap; overflow:hidden; }
+  .yt .b { border:1px solid rgba(255,255,255,.18); border-radius:999px; padding:2px 9px; white-space:nowrap; background:#1a1a1a; }
+  .yt .b.g { color:#6ee7b7; border-color:rgba(16,185,129,.5); } .yt .b.w { background:#f1f1f1; color:#0f0f0f; font-weight:600; }
+  .yt .sp1 { flex:1; }
+  .yt .toastp { display:inline-flex; gap:8px; align-items:center; background:rgba(15,15,15,.92); border:1px solid rgba(255,255,255,.2); border-radius:10px; padding:6px 10px; margin-top:8px; }
+  .wide { grid-template-columns: minmax(0,1fr) minmax(0,1fr) minmax(260px, .8fr); }
+  @media (max-width: 1140px) { .wide { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>ChapterMind UI — current vs proposed</h1>
+  <p class="lede">Each row shows a screen as the code renders it today (left, rebuilt from <code>src/sidepanel/sidepanel.html</code>, <code>src/sidepanel/main.ts</code> and <code>docs/sidepanel-preview.png</code>) next to the proposed version (right). The proposal takes the "calm 380px" direction from <code>docs/specs/v0.4-spec.md:80-97</code> as its base and adds the pieces that spec leaves out: first run, loading, error and empty states, and accessibility. Static replicas, not the live extension. The older <code>docs/specs/v0.4-ui-mocks.html</code> loads Tailwind from an Antigravity-only URL and uses CSS variables it never defines (<code>:7</code>, <code>:15</code>), so it does not render correctly outside that IDE; this page has no external dependencies. Numbered badges match the notes.</p>
+
+  <nav class="toc" aria-label="Screens">
+    <a href="#s1">1 · First run</a><a href="#s2">2 · Now</a><a href="#s3">3 · Plan + states</a>
+    <a href="#s4">4 · Transcript</a><a href="#s5">5 · Library</a><a href="#s6">6 · Settings</a><a href="#s7">7 · In-page strip</a>
+  </nav>
+
+  <!-- ===================== 1. FIRST RUN ===================== -->
+  <section class="screen" id="s1">
+    <h2>1 · First run (no API key, no video open)</h2>
+    <p class="sub">What a new user sees the first time they click the toolbar icon.</p>
+    <div class="row">
+      <div>
+        <div class="col-label cur">Current</div>
+        <div class="sp">
+          <div class="topbar"><div class="brand"><span class="logo"></span>ChapterMind</div><span class="chip-engine"><span class="dot warn"></span>Set up AI</span></div>
+          <div class="tabs"><div class="tab on">Now</div><div class="tab">Transcript</div><div class="tab">Library</div><div class="tab">Settings</div></div>
+          <div class="body">
+            <div class="empty"><b>Open any YouTube video</b>SponsorBlock segments, transcripts, and chapters load automatically.</div>
+            <div class="tiny" style="text-align:center">— then, with a video open and no key —</div>
+            <div class="rowx"><span class="btn p">Analyze</span><span class="seg"><span>Claude</span><span>ChatGPT</span><span>Gemini</span></span><span class="btn ghost">Paste</span></div>
+            <div class="tiny" style="color:#fdba74">No AI key yet — open Settings → AI Engine, or use a subscription below.</div>
+            <div class="small">No chapters yet. Click "Analyze via API" or pick Gemini / ChatGPT / Claude above.</div>
+            <div style="height:30px"></div>
+            <span class="annot" style="top:46px">1</span><span class="annot" style="top:120px">2</span><span class="annot" style="top:196px">3</span>
+          </div>
+          <div class="toast err">No API key configured for openrouter. Add one in Settings or use Subscription mode.</div>
+        </div>
+      </div>
+      <div>
+        <div class="col-label new">Proposed</div>
+        <div class="sp new">
+          <div class="topbar"><div class="brand"><span class="logo"></span>ChapterMind</div><span class="chip-engine"><span class="dot off"></span>No AI engine</span></div>
+          <div class="tabs"><div class="tab on">Now</div><div class="tab">Transcript</div><div class="tab">Library</div><div class="tab">Settings</div></div>
+          <div class="body">
+            <div class="title">Set up in three steps</div>
+            <div class="small">Sponsor skipping and transcripts already work. AI chapters and the Library need an engine.</div>
+            <div class="card">
+              <div class="step"><span class="num">1</span><div><b>Pick an AI engine</b><div class="small">Free tier, no card needed.</div>
+                <div class="rowx" style="margin-top:6px"><span class="btn p lg">Connect OpenRouter (free)</span><span class="btn ghost">Use my own key</span></div>
+                <div class="tiny" style="margin-top:4px">Or skip the key and send prompts to your Claude / ChatGPT / Gemini tab.</div></div></div>
+              <div class="step"><span class="num">2</span><div><b>Open a YouTube video</b><div class="small">The panel follows the active tab.</div></div></div>
+              <div class="step"><span class="num">3</span><div><b>Press Analyze</b><div class="small">Chapters, summary, and a Library entry in about 20 s.</div></div></div>
+            </div>
+            <div class="tiny">What leaves your browser: the transcript goes to the engine you pick. Nothing else. <u>Details</u></div>
+            <span class="annot" style="top:46px">1</span><span class="annot" style="top:150px">2</span><span class="annot" style="top:330px">3</span>
+          </div>
+        </div>
+      </div>
+      <div class="notes">
+        <h3>What changed and why</h3>
+        <ol>
+          <li><b>The chip is the only setup cue.</b> With no key the header chip reads "Set up AI" (<code>main.ts:3026</code>), and nothing else on the screen explains what the product needs. There is no first-run flow: <code>onInstalled</code> only registers context menus (<code>background/index.ts:2594-2596</code>).</li>
+          <li><b>Setup checklist replaces the lone empty state.</b> The only first-run content is "Open any YouTube video" (<code>sidepanel.html:54-59</code>). <span class="why">The OAuth button already exists but sits among about 35 inputs in Settings (<code>sidepanel.html:522</code>); surfacing it makes first value one click away.</span></li>
+          <li><b>Analyze no longer fails on purpose.</b> Today the button stays enabled without a key and ends in an error banner with a lowercase provider id and no link (<code>shared/ai-client.ts:122</code>). The hint says "use a subscription below" although those buttons are beside it (<code>main.ts:3050</code>), and the empty list names a button "Analyze via API" that does not exist (<code>main.ts:1329</code>, <code>sidepanel.html:94</code>). The checklist owns this state, so the dead end never renders.</li>
+          <li><b>One-line data disclosure</b> (badge 3 on the proposed side). The manifest requests seven AI/back-end hosts (<code>manifest.json:15-30</code>); saying up front what is sent where earns the permission prompt.</li>
+        </ol>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== 2. NOW ===================== -->
+  <section class="screen" id="s2">
+    <h2>2 · Now tab (video open, analysed)</h2>
+    <p class="sub">The main working screen. Current side counts roughly 30 visible controls before the first chapter row.</p>
+    <div class="row">
+      <div>
+        <div class="col-label cur">Current</div>
+        <div class="sp">
+          <div class="topbar"><div class="brand"><span class="logo"></span>ChapterMind</div><span class="chip-engine"><span class="dot"></span>OpenRouter</span></div>
+          <div class="tabs"><div class="tab on">Now</div><div class="tab">Transcript</div><div class="tab">Library</div><div class="tab">Settings</div></div>
+          <div class="body">
+            <div class="rowx sb"><div class="title">GEMINI 5 LEAKED?! GLM 5.4 Is Out, OpenAI GPT-7…</div><span class="rowx"><span class="pill mono">⚡ 1.00x</span><span class="pill c">KB</span></span></div>
+            <div class="meta">WorldofAI · <span class="mono">25:03</span> <span class="pill">191 cues</span><span class="pill g">✓ Verified</span><span class="pill g">SB</span></div>
+            <div class="rowx"><span class="tiny mono">15:00</span><div class="tl"><i style="left:17%;width:7%;background:#00d400"></i><i style="left:36%;width:1%;background:#ffff00"></i><i style="left:55%;width:2%;background:#cc00ff"></i><i style="left:61%;width:4%;background:#00d400"></i></div><span class="tiny mono">25:03</span></div>
+            <div class="rowx"><span class="btn p">Analyze</span><span class="seg"><span>Claude</span><span>ChatGPT</span><span>Gemini</span></span><span class="btn ghost">Paste</span></div>
+            <div class="card" style="display:flex;flex-direction:column;gap:6px">
+              <div class="ta">What should we prioritize? e.g. "Show the Odoo debugging and live demos…"</div>
+              <div class="rowx sb"><span class="rowx"><span class="tiny">In:</span><span class="chip">8m</span><span class="chip on">12m</span><span class="chip">18m</span><span class="chip mono">12</span></span><span class="rowx"><span class="btn p">✂ Plan Cut</span><span class="btn">🆕 New?</span></span></div>
+            </div>
+            <div class="small">Weekly AI roundup covering Gemini 5 leaks, GLM 5.4, OpenAI updates… <u>More</u></div>
+            <div class="flush drawer"><span>▾ Auto-Skip Filter <span class="pill o">5</span></span><span class="small">☑ Skip ☐ Hide</span></div>
+            <div class="rowx"><span class="input">Ignore topic (e.g. image models…)</span><span class="btn">Ignore</span></div>
+            <div class="chips"><span class="chip">image models ✕</span><span class="chip">video generation ✕</span><span class="chip">AI art ✕</span><span class="chip">crypto ✕</span></div>
+            <div class="flush rowx"><span class="seg"><span class="on">Best</span><span>AI</span><span>YT</span><span>SB</span></span><span class="input">Filter chapters…</span><span class="btn">◀</span><span class="btn">▶</span></div>
+            <div class="ch keep"><span class="ts mono">0:10</span><div><b>Gemini 5 Leaks</b><small>Rumor breakdown and benchmarks</small></div><span class="small">★ ⊘</span></div>
+            <div class="ch skip"><span class="ts mono">10:00</span><div><b>Nano Banana Pro 2</b><small>Ignored topic: image models</small></div><span class="small">☆ ↩</span></div>
+            <div class="ch act"><span class="ts mono">15:00</span><div><b>OpenAI Frontier Safety</b><small>Safety thresholds update</small></div><span class="small">☆ ⊘</span></div>
+            <div class="flush drawer"><span>▸ Skip &amp; Fluff Segments</span><span class="small">4 segments ☐ Auto-Fluff <span class="btn">✂ Deep Scan</span></span></div>
+            <span class="annot" style="top:86px">1</span><span class="annot" style="top:150px">2</span><span class="annot" style="top:196px">3</span><span class="annot" style="top:300px">4</span><span class="annot" style="top:392px">5</span><span class="annot" style="top:430px">6</span>
+          </div>
+        </div>
+      </div>
+      <div>
+        <div class="col-label new">Proposed</div>
+        <div class="sp new">
+          <div class="topbar"><div class="brand"><span class="logo"></span>ChapterMind</div><span class="chip-engine"><span class="dot"></span>OpenRouter · 12/50</span></div>
+          <div class="tabs"><div class="tab on">Now</div><div class="tab">Transcript</div><div class="tab">Library</div><div class="tab">Settings</div></div>
+          <div class="body">
+            <div class="rowx sb"><div class="title">GEMINI 5 LEAKED?! GLM 5.4 Is Out, OpenAI GPT-7…</div><span class="pill mono" style="color:var(--text)">⚡ 1.50x · 🎙 ▾</span></div>
+            <div class="meta">WorldofAI · <span class="mono">25:03</span> · <span class="pill g">✓ Transcript verified</span><span class="pill c">In Library</span></div>
+            <div class="small">Weekly AI roundup: Gemini 5 leaks, GLM 5.4, OpenAI updates. <u>More</u></div>
+            <div>
+              <div class="tl" style="height:12px"><i style="left:0;width:23%;background:#10b981"></i><i style="left:23%;width:17%;background:#3f3f46"></i><i style="left:40%;width:20%;background:rgba(249,115,22,.55)"></i><i style="left:60%;width:25%;background:#10b981"></i><i style="left:85%;width:15%;background:#3f3f46"></i><i style="left:17%;width:3%;background:#00d400;top:9px"></i><i style="left:60%;width:2px;background:#fff"></i></div>
+              <div class="rowx sb tiny" style="margin-top:3px"><span class="mono">15:00 / 25:03</span><span><span style="color:#34d399">■</span> Focus <span style="color:#71717a">■</span> Normal <span style="color:#fb923c">■</span> Skip? <span style="color:#00d400">▁</span> Sponsor</span></div>
+            </div>
+            <div class="card" style="display:flex;flex-direction:column;gap:6px">
+              <div class="ta">What do you want from this video?</div>
+              <div class="rowx sb"><span class="rowx"><span class="tiny">Watch in</span><span class="chip">6m</span><span class="chip on">10m</span><span class="chip">15m</span></span><span class="rowx"><span class="btn p">🎯 Prioritize</span><span class="btn">New to me?</span><span class="btn ghost">More ▾</span></span></div>
+            </div>
+            <div class="rowx sb"><span class="small">22 chapters · 3 match skip topics <u>edit</u></span><span class="rowx"><span class="btn ghost">Source: Best ▾</span><span class="btn ghost">🔍</span></span></div>
+            <div class="ch keep"><span class="ts mono">0:10</span><div><b>Gemini 5 Leaks <span class="tiny">🔥</span></b><small>Rumor breakdown and benchmarks</small></div><span class="pill g">🎯 Focus 1.0x</span></div>
+            <div class="ch"><span class="ts mono">5:50</span><div><b>GLM 5.4 Release</b><small>Open weights &amp; coding specs · <u>Pin</u> · <u>Skip this topic</u></small></div><span class="pill">Normal</span></div>
+            <div class="ch"><span class="ts mono">10:00</span><div><b>Nano Banana Pro 2</b><small>Matches "image models" · <u>Jump past ⏭</u></small></div><span class="pill o">Skip?</span></div>
+            <div class="ch act"><span class="ts mono">15:00</span><div><b>OpenAI Frontier Safety</b><small>Safety thresholds update</small></div><span class="pill g">🎯 Focus 1.0x</span></div>
+            <span class="annot" style="top:86px">1</span><span class="annot" style="top:150px">2</span><span class="annot" style="top:206px">3</span><span class="annot" style="top:272px">4</span><span class="annot" style="top:350px">5</span>
+          </div>
+          <div class="foot"><span>◉ Focus + suggestions <b style="color:#6ee7b7">on</b></span><span class="btn">↩ Undo skip <span class="tiny mono">Alt+Z</span></span></div>
+        </div>
+      </div>
+      <div class="notes">
+        <h3>What changed and why</h3>
+        <ol>
+          <li><b>One status line, plain words.</b> "191 cues", "SB", "KB" are internal vocabulary (<code>sidepanel.html:74-84</code>). Proposed: "Transcript verified", "In Library"; sponsor info moves onto the timeline legend.</li>
+          <li><b>One timeline that carries the plan.</b> Today the scrubber (<code>sidepanel.html:87-91</code>) shows sponsor bars only and the plan lives in a separate list below. Proposed: Focus / Normal / Skip? bands on the same bar with a legend (spec <code>v0.4-spec.md:85</code>).</li>
+          <li><b>Two AI rows become one goal box.</b> The Analyze row (<code>sidepanel.html:93-101</code>) and the goal box (<code>:105-128</code>) compete for the same job with five buttons each. Proposed: one primary action; Claude / ChatGPT / Gemini / Paste / Save move under "More ▾". The unlabelled "In:" (<code>:114</code>) becomes "Watch in", and presets scale with video length (spec <code>:70</code>) instead of fixed 8/12/18.</li>
+          <li><b>Filter drawer and chapter toolbar collapse to one line.</b> The Auto-Skip drawer (<code>sidepanel.html:211-241</code>) plus the Best/AI/YT/SB toggle, filter box and arrows (<code>:245-262</code>) take ~110px above the list. Proposed: a summary line with "3 hidden by your filters", source in a menu, search behind an icon. Topic editing already exists in Settings (<code>:745-756</code>). <span class="why">The "Don't Care" feature itself stays. The v0.4 mock drops the ★/⊘ controls and the TL;DR entirely, which would regress the main personalisation feature (<code>main.ts:1368-1416</code>, <code>:1191-1202</code>). Here they become labelled row actions ("Skip this topic", "Pin") and a one-line summary under the title. Today ★/⊘ sit at 45% opacity until hover (<code>sidepanel.css:663-672</code>).</span></li>
+          <li><b>Chapter rows show the decision, not icons.</b> ★ and ⊘ have no visible label; the plan uses Keep / Fast 1.75x / Skip (<code>main.ts:649-657</code>), which the v0.4 spec replaces with Focus 1.0x / Normal / Skip? (<code>v0.4-spec.md:65-68</code>). One labelled pill per row, click to cycle.</li>
+          <li><b>Persistent footer for the two safety controls.</b> Undo is hidden until a skip happens (<code>sidepanel.html:123</code>) and the master auto-skip toggle sits inside a drawer header (<code>:219-222</code>). A fixed footer keeps both one click away (spec <code>:88</code>). Alt+Z currently works only on the YouTube page (<code>youtube-content.ts:1913-1916</code>) even though the panel banner advertises it (<code>main.ts:599</code>); the panel should handle it too. The "Skip &amp; Fluff" drawer moves under "More ▾".</li>
+        </ol>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== 3. STATES ===================== -->
+  <section class="screen" id="s3">
+    <h2>3 · Planning a cut: loading and error states</h2>
+    <p class="sub">Long AI calls are where the current UI gives the least feedback.</p>
+    <div class="row">
+      <div>
+        <div class="col-label cur">Current</div>
+        <div class="sp">
+          <div class="body">
+            <div class="card" style="display:flex;flex-direction:column;gap:6px">
+              <div class="ta" style="color:var(--text)">Show the Odoo debugging and live demos.</div>
+              <div class="rowx sb"><span class="rowx"><span class="tiny">In:</span><span class="chip on">12m</span></span><span class="rowx"><span class="btn p" style="opacity:.6">✂ Plan Cut</span><span class="btn">🆕 New?</span></span></div>
+              <div class="rowx sb small"><span>✂ 11:40 / 12:00 budget · saves ~13m</span><span class="rowx"><span class="btn p">▶ Apply Cut</span><span class="btn ghost">✕</span></span></div>
+              <div class="rowx sb"><span><span class="tiny mono">0:10–5:50</span> <b>📌 Gemini 5 Leaks</b></span><span class="rowx"><span class="btn">Keep 1x</span><span class="btn ghost">📌</span></span></div>
+              <div class="rowx sb"><span><span class="tiny mono">5:50–10:00</span> <b>GLM 5.4 Release</b></span><span class="rowx"><span class="btn">Fast 1.75x</span><span class="btn ghost">Pin</span></span></div>
+              <div class="rowx sb"><span><span class="tiny mono">10:00–15:00</span> <b>Nano Banana Pro 2</b></span><span class="rowx"><span class="btn">Skip</span><span class="btn ghost">Pin</span></span></div>
+            </div>
+            <div style="height:36px"></div>
+            <span class="annot" style="top:52px">1</span><span class="annot" style="top:120px">2</span><span class="annot" style="top:214px">3</span>
+          </div>
+          <div class="toast err">HTTP 429: {"error":{"message":"Rate limit exceeded: free-models-per-day…</div>
+        </div>
+      </div>
+      <div>
+        <div class="col-label new">Proposed</div>
+        <div class="sp new">
+          <div class="body">
+            <div class="card" style="display:flex;flex-direction:column;gap:6px">
+              <div class="ta" style="color:var(--text)">Show the Odoo debugging and live demos.</div>
+              <div class="rowx sb small"><span>Ranking 22 chapters with OpenRouter…</span><span class="btn ghost">Cancel</span></div>
+              <div class="bar"><i></i></div>
+            </div>
+            <div class="tiny" style="text-align:center">— when it fails —</div>
+            <div class="inline-err"><b>Free daily limit reached (50/50)</b>Resets at 00:00 UTC. Your goal text is kept.
+              <div class="rowx" style="margin-top:6px"><span class="btn">Send to Claude tab instead</span><span class="btn ghost">Switch engine</span><span class="btn ghost">Details</span></div></div>
+            <div class="tiny" style="text-align:center">— when it succeeds —</div>
+            <div class="card small"><b style="color:var(--text)">Plan ready: 10:20 of 25:03</b> · 4 focus · 12 normal · 6 suggested skips
+              <div class="rowx" style="margin-top:6px"><span class="btn p">Start</span><span class="btn ghost">Adjust in list</span><span class="btn ghost">Discard</span></div></div>
+            <span class="annot" style="top:52px">1</span><span class="annot" style="top:128px">2</span><span class="annot" style="top:238px">3</span>
+          </div>
+        </div>
+      </div>
+      <div class="notes">
+        <h3>What changed and why</h3>
+        <ol>
+          <li><b>Progress and Cancel live where the user is looking.</b> Analyze and Plan Cut report progress only through the bottom banner (<code>main.ts:3521</code>, banner at <code>sidepanel.css:128-140</code>) and cannot be cancelled. Proposed: inline status naming the engine, a progress bar, and Cancel.</li>
+          <li><b>Errors are translated and offer a way forward.</b> Most failures surface <code>err.message</code> verbatim (<code>main.ts:3292</code>, <code>:3318</code>, <code>:3553</code> and 15 more call sites), so provider JSON reaches the user. Error banners also never auto-dismiss and have no close button (<code>main.ts:226-228</code>). Proposed: a mapped headline, what was preserved, and recovery actions; raw text behind "Details".</li>
+          <li><b>Plan summary first, per-row editing in the chapter list.</b> Today the plan is a second list of every segment inside the goal box (<code>main.ts:624-707</code>), duplicating the chapter list below it. Proposed: a three-number summary with Start; edits happen on the chapter rows (screen 2, note 5).</li>
+        </ol>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== 4. TRANSCRIPT ===================== -->
+  <section class="screen" id="s4">
+    <h2>4 · Transcript tab</h2>
+    <p class="sub">Read, search, and jump.</p>
+    <div class="row">
+      <div>
+        <div class="col-label cur">Current</div>
+        <div class="sp">
+          <div class="tabs"><div class="tab">Now</div><div class="tab on">Transcript</div><div class="tab">Library</div><div class="tab">Settings</div></div>
+          <div class="body">
+            <div class="rowx sb"><span class="small">☑ Hide sponsors</span><span class="btn">Copy Clean</span></div>
+            <div class="rowx"><span class="input">Search transcript…</span></div>
+            <div class="tiny">600 lines shown · 14 sponsor cues (173s) hidden</div>
+            <div class="cue"><span class="ts mono">1:43</span><span>We all know how incredible Google's comeback has been</span><span></span></div>
+            <div class="cue"><span class="ts mono">1:50</span><span>Argon, Carbon, and Neon, which reportedly runs on</span><span></span></div>
+            <div class="cue"><span class="ts mono">1:58</span><span>discussed the possibility of Google making progress</span><span></span></div>
+            <div class="cue"><span class="ts mono">2:06</span><span>and that brings us to the benchmark table on screen</span><span></span></div>
+            <span class="annot" style="top:46px">1</span><span class="annot" style="top:100px">2</span><span class="annot" style="top:150px">3</span>
+          </div>
+        </div>
+      </div>
+      <div>
+        <div class="col-label new">Proposed</div>
+        <div class="sp new">
+          <div class="tabs"><div class="tab">Now</div><div class="tab on">Transcript</div><div class="tab">Library</div><div class="tab">Settings</div></div>
+          <div class="body">
+            <div class="rowx"><span class="input">Search transcript…</span><span class="btn ghost">Copy ▾</span></div>
+            <div class="rowx sb"><span class="chips"><span class="chip on">No sponsors</span><span class="chip">🔥 Peaks only</span><span class="chip">Follow playback</span></span><span class="pill g">✓ Verified</span></div>
+            <div class="tiny">191 lines · 14 sponsor lines hidden (2:53)</div>
+            <div class="cue"><span class="ts mono">1:43</span><span>We all know how incredible Google's comeback has been</span><span class="tiny">☆</span></div>
+            <div class="cue" style="background:var(--surface);margin:0 -12px;padding:4px 12px;border-left:2px solid var(--cyan)"><span class="ts mono">1:50</span><span>Argon, Carbon, and Neon, which reportedly runs on</span><span class="tiny">☆</span></div>
+            <div class="cue"><span class="ts mono">1:58</span><span>discussed the possibility of Google making progress</span><span class="tiny">☆</span></div>
+            <div class="cue dim"><span class="ts mono">2:06</span><span>and that brings us to the benchmark table on screen</span><span class="tiny">Skip?</span></div>
+            <div class="rowx" style="justify-content:center"><span class="btn ghost">Show the remaining 0 lines</span></div>
+            <span class="annot" style="top:46px">1</span><span class="annot" style="top:100px">2</span><span class="annot" style="top:150px">3</span>
+          </div>
+        </div>
+      </div>
+      <div class="notes">
+        <h3>What changed and why</h3>
+        <ol>
+          <li><b>Search first, filters as chips.</b> The toolbar leads with a checkbox and "Copy Clean" (<code>sidepanel.html:294-309</code>). Proposed order follows use: search, then filter chips including the "Peaks" filter and verified pill from spec <code>v0.4-spec.md:90</code>.</li>
+          <li><b>No silent truncation.</b> Rendering stops at 600 cues with no notice (<code>main.ts:1595</code>) while the status line reports the full filtered count (<code>main.ts:1589</code>), so long videos look complete when they are not. Proposed: an explicit "Show remaining N lines" control (or virtualised list).</li>
+          <li><b>Loading is not "unavailable".</b> While captions are still loading the tab already says "Transcript unavailable for this video." (<code>main.ts:1576-1579</code>). Show "Loading transcript…" until the fetch settles.</li>
+          <li><b>Rows are reachable and show where playback is.</b> Cue rows are click-only <code>div</code>s (<code>main.ts:1596-1601</code>) with no keyboard access and no current-line highlight. Proposed: button rows, current line highlighted, "Follow playback" toggle, per-line ☆ Clip (spec <code>:90</code>).</li>
+        </ol>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== 5. LIBRARY ===================== -->
+  <section class="screen" id="s5">
+    <h2>5 · Library tab</h2>
+    <p class="sub">The knowledge base. Current side shows 20+ controls above the first saved video.</p>
+    <div class="row">
+      <div>
+        <div class="col-label cur">Current</div>
+        <div class="sp">
+          <div class="tabs"><div class="tab">Now</div><div class="tab">Transcript</div><div class="tab on">Library</div><div class="tab">Settings</div></div>
+          <div class="body">
+            <div class="small"><b>41</b> videos · <b>595</b> entities · <b>37m</b> saved <span class="pill g">✓ Synced</span></div>
+            <div class="rowx"><span class="seg"><span>☁ CF</span><span>↑ Push</span><span>↓ Pull</span></span><span class="seg"><span>Git</span><span>↑</span><span>↓</span><span>↗</span></span><span class="seg"><span>.md</span><span>JSON</span><span>Import</span></span></div>
+            <div class="flush drawer"><span>▸ Ask Your Library</span><span class="small">AI search across videos</span></div>
+            <div class="flush drawer"><span>▸ Activity Logs</span><span class="small"><span class="pill">12</span> Copy Clear</span></div>
+            <div class="flush rowx"><span class="input">Search models, repos, topics, or quotes…</span></div>
+            <div class="chips"><span class="chip on">All</span><span class="chip">Work</span><span class="chip">AI &amp; Tech</span><span class="chip">Learning</span><span class="chip">✨ Auto-Cat (3)</span><span class="chip">🏷 Auto-Tags</span><span class="chip">☑ Select</span><span class="chip">🗑 Trash (2)</span></div>
+            <div class="chips"><span class="chip on">All</span><span class="chip">Models</span><span class="chip">Tools</span><span class="chip">Repos</span><span class="chip">Papers</span><span class="chip">Concepts</span></div>
+            <div class="chips"><span class="chip">#agents</span><span class="chip">#gemini</span><span class="chip">#benchmarks</span><span class="chip">#mcp</span></div>
+            <div class="ch"><span class="ts mono">0:10</span><div><b>GEMINI 5 LEAKED?! GLM 5.4 Is Out…</b><small>WorldofAI · Rumor breakdown and benchmarks</small></div><span class="small"><span class="pill c">22 ch</span> 🗑</span></div>
+            <div class="ch"><span class="ts mono">3:47</span><div><b>Claude Opus 5.6 Early Preview</b><small>WorldofAI · Agentic coding results</small></div><span class="small"><span class="pill c">9 ch</span> 🗑</span></div>
+            <span class="annot" style="top:70px">1</span><span class="annot" style="top:110px">2</span><span class="annot" style="top:212px">3</span><span class="annot" style="top:330px">4</span>
+          </div>
+        </div>
+      </div>
+      <div>
+        <div class="col-label new">Proposed</div>
+        <div class="sp new">
+          <div class="tabs"><div class="tab">Now</div><div class="tab">Transcript</div><div class="tab on">Library</div><div class="tab">Settings</div></div>
+          <div class="body">
+            <div class="rowx"><span class="input">Search, or ask a question about your videos…</span><span class="btn p">Ask</span></div>
+            <div class="rowx sb"><span class="small">41 videos · <span class="pill g">☁ Synced 2m ago</span></span><span class="rowx"><span class="btn ghost">Sync ▾</span><span class="btn ghost">Organize ▾</span></span></div>
+            <div class="chips"><span class="chip on">All</span><span class="chip">Work</span><span class="chip">AI &amp; Tech</span><span class="chip">Learning</span><span class="chip">Filter ▾</span></div>
+            <div class="card">
+              <div class="rowx sb"><b>GEMINI 5 LEAKED?! GLM 5.4 Is Out…</b><span class="tiny">⋯</span></div>
+              <div class="small">WorldofAI · 22 chapters · saved 2 d ago</div>
+              <div class="small" style="margin-top:4px">★ <span class="mono" style="color:var(--cyan)">0:10</span> Gemini 5 "Neon" benchmark claims</div>
+            </div>
+            <div class="card">
+              <div class="rowx sb"><b>Claude Opus 5.6 Early Preview</b><span class="tiny">⋯</span></div>
+              <div class="small">WorldofAI · 9 chapters · saved 5 d ago</div>
+            </div>
+            <div class="tiny" style="text-align:center">— empty Library —</div>
+            <div class="empty" style="padding:10px"><b>Nothing saved yet</b>Analyze a video and it lands here, searchable.<div class="rowx" style="justify-content:center;margin-top:6px"><span class="btn">Queue the 3 open YouTube tabs</span><span class="btn ghost">Import JSON</span></div></div>
+            <span class="annot" style="top:46px">1</span><span class="annot" style="top:84px">2</span><span class="annot" style="top:114px">3</span><span class="annot" style="top:176px">4</span>
+          </div>
+          <div class="toast">Moved to Trash · <u>Undo</u></div>
+        </div>
+      </div>
+      <div class="notes">
+        <h3>What changed and why</h3>
+        <ol>
+          <li><b>One box for search and Ask.</b> "Ask Your Library" is a collapsed drawer (<code>sidepanel.html:347-369</code>) and search is a separate field further down (<code>:414-419</code>). Proposed: typing filters live; "Ask" sends the same text to RAG (spec <code>v0.4-spec.md:93</code>).</li>
+          <li><b>Eleven sync/export buttons become one menu with a status.</b> Three button groups labelled "☁ CF", "Git ↑ ↓ ↗", ".md JSON Import" (<code>sidepanel.html:324-344</code>) rely on tooltips to be understood. Proposed: "Sync ▾" plus a pill saying when the last sync happened. Activity Logs and the headless Queue (<code>:371-411</code>) move under "Organize ▾" (spec <code>:92-94</code>).</li>
+          <li><b>One filter row.</b> Category chips, four action chips styled like filters (<code>sidepanel.html:423-426</code>), entity chips (<code>:429-436</code>) and tag chips (<code>:437</code>) stack up to four rows. Proposed: categories stay; entity type and tags fold into "Filter ▾"; actions leave the filter row.</li>
+          <li><b>Safer deletes, real empty state.</b> "Delete" in Trash removes permanently with no confirm (<code>main.ts:2097-2100</code>), and so does "Empty Trash" (<code>main.ts:4082-4086</code>); the row 🗑 has only a tooltip (<code>main.ts:2196-2200</code>); the empty Library is one grey sentence (<code>main.ts:2131-2134</code>). Proposed: Undo toast on trash, confirm on permanent delete, an empty state with next actions. Cards are click-only <code>div</code>s that re-render the whole list on expand (<code>main.ts:2140</code>, <code>:2217-2221</code>); make the header a button.</li>
+        </ol>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== 6. SETTINGS ===================== -->
+  <section class="screen" id="s6">
+    <h2>6 · Settings tab</h2>
+    <p class="sub">Seven accordions, three of them open by default; three separate Save buttons.</p>
+    <div class="row">
+      <div>
+        <div class="col-label cur">Current</div>
+        <div class="sp">
+          <div class="tabs"><div class="tab">Now</div><div class="tab">Transcript</div><div class="tab">Library</div><div class="tab on">Settings</div></div>
+          <div class="body">
+            <div class="acc" style="border-top:0"><span>▾ AI Engine</span></div>
+            <div class="chips"><span class="chip on">OpenRouter FREE</span><span class="chip">DeepSeek</span><span class="chip">Gemini</span><span class="chip">OpenAI</span><span class="chip">Claude</span><span class="chip">Local / Custom</span></div>
+            <div class="rowx"><span class="input mono">sk-or-v1-…</span><span class="btn">Show</span></div>
+            <div class="small">Free requests today 0 / 50 · caps · model list…</div>
+            <div class="rowx" style="justify-content:flex-end"><span class="btn ghost">Test connection</span><span class="btn p">Save</span></div>
+            <div class="acc"><span>▾ GitHub Knowledge Base Sync</span></div>
+            <div class="rowx"><span class="input">username/chaptermind-kb</span></div>
+            <div class="rowx"><span class="input">github_pat_… / ghp_…</span><span class="btn">Show</span></div>
+            <div class="rowx" style="justify-content:flex-end"><span class="btn ghost">Open ↗</span><span class="btn ghost">Test Git</span><span class="btn p">Save Git</span></div>
+            <div class="acc"><span>▸ Cloudflare Sync &amp; Hybrid RAG (D1 + Workers AI)</span></div>
+            <div class="acc"><span>▸ Personal Interest Profile</span></div>
+            <div class="acc"><span>▸ AI Subscription Bridge</span></div>
+            <div class="acc"><span>▸ SponsorBlock &amp; Player Rules</span></div>
+            <div class="acc"><span>▾ Settings Backup (JSON Export / Import)</span></div>
+            <div class="rowx"><span class="btn ghost">Export Non-Sensitive JSON</span><span class="btn ghost">Export Sensitive JSON</span></div>
+            <span class="annot" style="top:46px">1</span><span class="annot" style="top:158px">2</span><span class="annot" style="top:300px">3</span><span class="annot" style="top:470px">4</span>
+          </div>
+        </div>
+      </div>
+      <div>
+        <div class="col-label new">Proposed</div>
+        <div class="sp new">
+          <div class="tabs"><div class="tab">Now</div><div class="tab">Transcript</div><div class="tab">Library</div><div class="tab on">Settings</div></div>
+          <div class="body">
+            <div class="acc" style="border-top:0"><span>▸ AI engine</span><span class="st"><span class="dot"></span> OpenRouter · free · 12/50 today</span></div>
+            <div class="acc"><span>▸ Playback &amp; skipping</span><span class="st">185 WPM · sponsors on</span></div>
+            <div class="acc"><span>▸ Interests</span><span class="st">5 ignored · 3 starred</span></div>
+            <div class="acc"><span>▾ Sync &amp; search</span><span class="st"><span class="dot warn"></span> Cloudflare: key rejected</span></div>
+            <div class="card" style="display:flex;flex-direction:column;gap:6px">
+              <div class="rowx sb"><b>Cloudflare (search + sync)</b><span class="pill o">needs attention</span></div>
+              <div class="rowx"><span class="input mono">https://chaptermind-rag.….workers.dev</span></div>
+              <div class="rowx"><span class="input mono">••••••••••••</span><span class="btn">Show</span></div>
+              <div class="inline-err"><b>The Worker answered 401</b>The API key doesn't match the Worker's secret.</div>
+              <div class="rowx sb"><span class="tiny">Saved automatically</span><span class="btn">Test again</span></div>
+              <div class="rowx sb" style="border-top:1px solid var(--border);padding-top:6px"><b>GitHub backup</b><span class="pill g">connected</span></div>
+            </div>
+            <div class="acc"><span>▸ AI web tabs (Claude / ChatGPT / Gemini)</span><span class="st">Gemini preferred</span></div>
+            <div class="acc"><span>▸ Backup &amp; data</span><span class="st">5 folders · 30 d trash</span></div>
+            <div class="tiny">ChapterMind 0.4.0 · <u>What data leaves this browser</u></div>
+            <span class="annot" style="top:46px">1</span><span class="annot" style="top:158px">2</span><span class="annot" style="top:262px">3</span><span class="annot" style="top:400px">4</span>
+          </div>
+        </div>
+      </div>
+      <div class="notes">
+        <h3>What changed and why</h3>
+        <ol>
+          <li><b>Every section closed, each with a live status.</b> AI Engine, GitHub and Backup are open by default (<code>sidepanel.html:457</code>, <code>:596</code>, <code>:840</code>), so the tab opens as a ~900px form. Proposed: status summaries on closed rows (spec <code>v0.4-spec.md:97</code>) so the tab doubles as a health check.</li>
+          <li><b>Group by intent, name by outcome.</b> "Cloudflare Sync &amp; Hybrid RAG (D1 + Workers AI)" (<code>sidepanel.html:649</code>) and "GitHub Knowledge Base Sync" (<code>:599</code>) are two back ends for one user goal. Proposed: one "Sync &amp; search" section. "SponsorBlock &amp; Player Rules" (<code>:797</code>) also holds Smart Pace and shortcuts, so it becomes "Playback &amp; skipping".</li>
+          <li><b>One save model.</b> Three buttons — "Save" (<code>:591</code>), "Save Git" (<code>:641</code>), "Save" (<code>:724</code>) — while toggles elsewhere save instantly. Proposed: autosave on blur with a "Saved" tick, and test results rendered inline next to the field that failed instead of in the bottom banner.</li>
+          <li><b>Secrets export gets a guard; version and data note in the footer.</b> "Export Sensitive JSON" sits next to the safe export with the same styling (<code>sidepanel.html:850-855</code>). Proposed: move under "Backup &amp; data" behind a confirm that names what the file contains.</li>
+        </ol>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== 7. IN-PAGE STRIP ===================== -->
+  <section class="screen" id="s7">
+    <h2>7 · In-page strip under the YouTube player</h2>
+    <p class="sub">Injected by <code style="font-size:12px">src/content/youtube-content.ts</code> in a shadow root (<code style="font-size:12px">:902</code>).</p>
+    <div class="row wide">
+      <div>
+        <div class="col-label cur">Current</div>
+        <div class="yt">
+          <div class="r"><span class="b g">ChapterMind</span><span>2/22 · Gemini 5</span><span class="sp1"></span><span class="b g">SB: 3 seg (2:03)</span><span class="b">🔥 Peak 19:20</span><span class="b">↩ Undo Skip</span><span class="b">◀ Prev</span><span class="b">Next ▶</span><span class="b">⚡ 1.5x</span><span class="b">🌊 60s 1.55x</span><span class="b">📑 Ch 1.40x</span><span class="b">🔇 Sil 2.5x</span><span class="b">🎙 Crisp</span><span class="b g">Auto-Skip ON</span><span class="b">Filters (5)</span><span class="b">✨ AI Chapters / KB</span><span class="b">Hide</span></div>
+          <div class="r"><span class="b">0:00 Intro ⊘</span><span class="b w">1:38 Gemini 5 ⊘</span><span class="b">2:36 Google's Next AI Breakthrough ⊘</span><span class="b">3:47 Implication ⊘</span><span class="b">5:49 Gemini 4 Neon Is A Glimpse…</span></div>
+        </div>
+      </div>
+      <div>
+        <div class="col-label new">Proposed</div>
+        <div class="yt">
+          <div class="r"><span class="b">◀</span><span class="b w">2/22 · Gemini 5 · 🎯 Focus 1.0x</span><span class="b">▶</span><span class="sp1"></span><span class="b">🔥 Peak 19:20</span><span class="b">⚡ 1.5x ▾</span><span class="b g">Suggestions on</span><span class="b">⋯</span></div>
+          <div class="toastp"><span>Maybe skip: matches "image models" (5:00)</span><span class="b w">Skip ⏭</span><span class="b">Keep</span></div>
+          <div class="toastp"><span>Skipped sponsor (1:12)</span><span class="b">↩ Undo <span style="opacity:.6">Alt+Z</span></span></div>
+        </div>
+      </div>
+      <div class="notes">
+        <h3>What changed and why</h3>
+        <ol>
+          <li><b>Up to fifteen controls become five plus an overflow.</b> The top row appends Prev, Next, four pace modes, Crisp, Auto-Skip, Filters, the panel button and Hide after the SB / Peak / Undo buttons (<code>youtube-content.ts:1386</code>, <code>:1170-1261</code>), duplicating the side panel's whole pace popover. It wraps to several lines on narrow players. Proposed: prev / current / next, Peak, one speed menu, one state pill, "⋯". <span class="why"><code>docs/youtube-player-preview.png</code> predates the pace buttons, so the real strip is busier than that screenshot.</span></li>
+          <li><b>Chapter chips row goes away by default.</b> The horizontally scrolling chip row duplicates YouTube's own chapter list and the side panel. Proposed: show current and next only; the full list opens from "⋯".</li>
+          <li><b>Suggest, then undo.</b> A "Skip ⏭" prompt (<code>youtube-content.ts:479</code>) and an Undo toast (<code>:362-367</code>, <code>:1378</code>) already exist; the proposal makes suggestion the default path with the reason spelled out, matching spec <code>v0.4-spec.md:68</code>, and keeps "Auto-Skip ON" (<code>:1243</code>) as an opt-in inside "⋯". The two existing toasts are anchored 8px apart and overlap (<code>:326-330</code> vs <code>:408-412</code>); use one stacked container.</li>
+          <li><b>Follow YouTube's theme and label the button honestly.</b> The strip is hard-coded <code>#0f0f0f</code> (<code>youtube-content.ts:949</code>), a dark slab on light YouTube. "✨ AI Chapters / KB" only opens the panel (<code>:1220-1223</code>) although the empty state says it generates chapters (<code>:1506</code>).</li>
+        </ol>
+      </div>
+    </div>
+  </section>
+
+  <section class="screen">
+    <h2>Applies to every screen</h2>
+    <div class="notes" style="max-width:820px">
+      <ol>
+        <li><b>Tab semantics.</b> The nav has <code>role="tablist"</code> but its buttons have no <code>role="tab"</code>, <code>aria-selected</code> or <code>aria-controls</code>, and the sections are not <code>tabpanel</code>s (<code>sidepanel.html:36-41</code>, <code>:46</code>). Add them plus arrow-key movement.</li>
+        <li><b>Visible keyboard focus.</b> <code>sidepanel.css</code> contains no <code>:focus-visible</code> rule and no <code>prefers-reduced-motion</code> block (grep returns nothing). Add a 2px accent outline token used by every interactive class.</li>
+        <li><b>Contrast.</b> <code>--subtle #71717a</code> on <code>--bg #09090b</code> is 4.11:1 (<code>sidepanel.css:2</code>, <code>:10</code>) and is used for inactive tabs at 11.5px (<code>:107-114</code>). Proposed value <code>#8e8e99</code> is about 5.9:1. Twelve rules set text at 9–10px; raise the floor to 11px.</li>
+        <li><b>Icons.</b> The UI mixes one inline SVG (<code>sidepanel.html:28-31</code>) with emoji as icons (✂ 🆕 ⚡ 🌊 📑 🔇 🎙 ✨ 🏷 ☑ 🗑 ☁). Emoji render differently per OS and are read aloud by screen readers. Keep emoji only where it carries meaning in running text; use one SVG icon set with <code>aria-hidden</code> and text labels elsewhere.</li>
+        <li><b>Clickable <code>div</code>s.</b> Chapter cards, cue rows, Library cards and the timeline are click-only elements with no keyboard path (<code>main.ts:1337-1342</code>, <code>:1600-1601</code>, <code>:2217-2221</code>, <code>:3165-3171</code>); glyph-only buttons (★ ⊘ ✕ ⏭ 🗑) have no accessible name (<code>main.ts:1371</code>, <code>:608</code>, <code>:1490</code>, <code>:2199</code>). Use real buttons and <code>aria-label</code>.</li>
+        <li><b>One vocabulary.</b> "Library" / "Knowledge Base" / "KB" and "Trash" / "Recycle Bin" are used interchangeably (<code>sidepanel.html:39</code>, <code>main.ts:2133</code>, <code>:2034</code>, <code>:2044</code>). The proposal uses Library, Trash, Skip topics, Plan.</li>
+        <li><b>Dark only.</b> There is a single <code>:root</code> palette (<code>sidepanel.css:1-16</code>) and no <code>prefers-color-scheme</code> handling. A light palette is a token-only change once hard-coded colours are routed through tokens.</li>
+      </ol>
+    </div>
+  </section>
+</div>
+</body>
+</html>

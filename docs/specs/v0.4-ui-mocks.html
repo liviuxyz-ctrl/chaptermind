@@ -1,0 +1,1294 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ChapterMind — Full Interactive Side-by-Side (OLD vs NEW)</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    .sp-scroll::-webkit-scrollbar { width: 5px; height: 5px; }
+    .sp-scroll::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.28); border-radius: 999px; }
+    .sp-frame { height: 700px; display: flex; flex-direction: column; }
+    .sp-body { flex: 1; overflow-y: auto; }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-4 sm:p-5">
+  <div class="max-w-[1140px] mx-auto space-y-4">
+
+    <!-- Top Toolbar -->
+    <header class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--card-border)]">
+      <div>
+        <h1 class="text-base font-semibold tracking-tight">ChapterMind — Full Interactive Side-by-Side (OLD vs NEW)</h1>
+        <p class="text-xs text-[var(--muted-foreground)] mt-0.5">
+          Both 380×700 Side Panels are 100% clickable &amp; scrollable. Click tabs, drawers, search, filters, Pace, Cuts, What’s New, and Settings in either panel to compare the real UX.
+        </p>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 text-xs">
+        <div class="inline-flex rounded-lg border border-[var(--card-border)] bg-[var(--card)] p-1 gap-1">
+          <button data-mode="compare" class="mode-btn px-2.5 py-1 rounded-md font-semibold">Old vs New (Side-by-Side)</button>
+          <button data-mode="proto" class="mode-btn px-2.5 py-1 rounded-md font-semibold">New + YouTube Player</button>
+        </div>
+        <div class="inline-flex rounded-lg border border-[var(--card-border)] bg-[var(--card)] p-1 gap-1">
+          <button data-sync-tab="now" class="sync-tab-btn px-2.5 py-1 rounded-md font-semibold">Now</button>
+          <button data-sync-tab="transcript" class="sync-tab-btn px-2.5 py-1 rounded-md font-semibold">Transcript</button>
+          <button data-sync-tab="library" class="sync-tab-btn px-2.5 py-1 rounded-md font-semibold">Library</button>
+          <button data-sync-tab="settings" class="sync-tab-btn px-2.5 py-1 rounded-md font-semibold">Settings</button>
+        </div>
+        <label class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--card-border)] bg-[var(--card)] font-semibold cursor-pointer">
+          <input id="lock-tabs" type="checkbox" checked class="accent-[var(--primary)]" />
+          <span>Sync Tabs</span>
+        </label>
+        <label id="hl-wrap" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--card-border)] bg-[var(--card)] font-semibold cursor-pointer">
+          <input id="hl-toggle" type="checkbox" class="accent-[var(--primary)]" />
+          <span>Callouts</span>
+        </label>
+      </div>
+    </header>
+
+    <!-- Main Stage -->
+    <main id="stage" class="grid gap-6 items-start"></main>
+  </div>
+
+  <script>
+    // =========================================================================
+    // SHARED REALISTIC DATASET
+    // =========================================================================
+    const VIDEO = {
+      title: 'Odoo Debugging & Live ORM Profiler Walkthrough',
+      channel: 'Odoo Dev',
+      durationSec: 1800,
+      cuesCount: 312,
+    };
+
+    const BASE_CHAPTERS = [
+      { id: 'c1', title: 'Intro & Basic Setup', start: 0, end: 360, source: 'ai', score: 18, summary: 'Installing CLI, setting .env API key, and creating a fresh database.', reason: 'Already known (“I know the setup”)', repeat: 'Covered in “Weekly AI Roundup #14”', keepRate: 1.0, fastRate: 1.75, peak: false, diff: { thisTs: '00:45', thisQuote: '“Today we install the CLI from scratch and configure your .env API key...”', kbTitle: 'Weekly AI Roundup #14', kbTs: '02:10', kbQuote: '“Full CLI install, .env API key setup, and initial project bootstrap.”', verdict: '95% overlap — safe to skip' } },
+      { id: 'c2', title: 'Odoo Debugging Live Demo', start: 360, end: 780, source: 'ai', score: 98, summary: 'Live SQL profiler showing prefetch cutting 140 ORM queries down to 8.', reason: 'Core match: Odoo debugging + live demo', repeat: null, keepRate: 1.0, fastRate: 1.65, peak: true, novelty: '🔥 New Demo', diff: { thisTs: '06:12', thisQuote: '“Watch the live SQL profiler — turning on prefetch drops 140 ORM queries down to 8.”', kbTitle: 'Your Library (41 kept videos)', kbTs: null, kbQuote: 'No previous kept video demonstrates live Odoo ORM prefetch profiling.', verdict: '100% new live demo' } },
+      { id: 'c3', title: 'ORM Architecture Overview', start: 780, end: 1140, source: 'ai', score: 62, summary: 'How recordset caching and environment batching work internally.', reason: 'Helpful background — sped up to fit budget', repeat: null, keepRate: 1.1, fastRate: 1.8, peak: false },
+      { id: 'c4', title: 'Live Demo: Fixing Slow SQL', start: 1140, end: 1500, source: 'ai', score: 92, summary: 'Real monorepo benchmark showing 2.1× retry token overhead.', reason: 'Core match: live demo + benchmark', repeat: null, keepRate: 1.15, fastRate: 1.75, peak: true, novelty: '⚡ Contradicts KB', diff: { thisTs: '19:20', thisQuote: '“On real monorepos, agent retry loops actually cost 2.1× more tokens than the headline benchmark.”', kbTitle: 'Weekly AI Roundup #14', kbTs: '04:18', kbQuote: '“Headline benchmark claims 94% fewer tokens with zero retry overhead.”', verdict: 'Contradicts kept benchmark' } },
+      { id: 'c5', title: 'Q&A and Channel Outro', start: 1500, end: 1800, source: 'ai', score: 25, summary: 'Audience questions, newsletter plug, and wrap-up.', reason: 'Low relevance to goal', repeat: 'Standard channel outro', keepRate: 1.0, fastRate: 1.8, peak: false },
+    ];
+
+    const SKIP_SEGMENTS = [
+      { id: 's1', start: 0, end: 14, cat: 'Sponsor', color: '#22c55e', quote: '“This video is sponsored by CloudHost — use code ODOO20 for 20% off...”', disabled: false },
+      { id: 's2', start: 14, end: 28, cat: 'Interaction', color: '#c084fc', quote: '“Make sure to smash like, subscribe, and hit the notification bell...”', disabled: false },
+      { id: 's3', start: 295, end: 342, cat: 'Filler / Tangent', color: '#a855f7', quote: '“Over-explaining Docker install steps already shown in the previous video...”', disabled: false },
+      { id: 's4', start: 1110, end: 1138, cat: 'Filler / Tangent', color: '#a855f7', quote: '“Quick story about my flight delay in Brussels before we run the SQL query...”', disabled: false },
+      { id: 's5', start: 1745, end: 1800, cat: 'Self-Promo', color: '#eab308', quote: '“Check out my paid Odoo mastery course and weekly newsletter linked below...”', disabled: false },
+    ];
+
+    const TRANSCRIPT_CUES = [
+      { sec: 4, text: 'This video is sponsored by CloudHost — use code ODOO20 for 20% off.', sponsor: true, peak: false, chId: 'c1' },
+      { sec: 22, text: 'Welcome back everyone, today we install the Odoo CLI and set up .env from scratch.', sponsor: false, peak: false, chId: 'c1' },
+      { sec: 140, text: 'Let’s configure postgres credentials and initialize an empty module template.', sponsor: false, peak: false, chId: 'c1' },
+      { sec: 372, text: 'Watch the live SQL profiler — turning on prefetch drops 140 ORM queries down to 8 in real time.', sponsor: false, peak: true, chId: 'c2' },
+      { sec: 510, text: 'Here is how you attach pdb inside an Odoo HTTP controller without restarting workers.', sponsor: false, peak: true, chId: 'c2' },
+      { sec: 815, text: 'Under the hood, the recordset cache batches foreign-key lookups across environments.', sponsor: false, peak: false, chId: 'c3' },
+      { sec: 1160, text: 'On real monorepos, agent retry loops actually cost 2.1× more tokens than the headline benchmark.', sponsor: false, peak: true, chId: 'c4' },
+      { sec: 1310, text: 'Let’s add a partial index on state and re-run EXPLAIN ANALYZE live: 480ms down to 6ms.', sponsor: false, peak: true, chId: 'c4' },
+      { sec: 1755, text: 'Check out my paid Odoo mastery course and newsletter linked in the description.', sponsor: true, peak: false, chId: 'c5' },
+    ];
+
+    const PEAKS = [
+      { sec: 372, dur: 38, pct: 96 },
+      { sec: 1160, dur: 38, pct: 100 },
+      { sec: 1310, dur: 38, pct: 84 },
+    ];
+
+    const INITIAL_KB = [
+      { id: 'k1', title: 'Qwen 4 35B Local AI Model Review', channel: 'WorldofAI', chCount: 18, cat: 'AI & Tech', tags: ['local-llms', 'benchmarks', 'moe'], clips: ['35B MoE matches 70B dense on LiveCodeBench @ 08:14'], tldr: 'Hands-on local coding benchmarks for Qwen 4 35B MoE on 24GB VRAM.', trashed: false },
+      { id: 'k2', title: 'Weekly AI Roundup #14', channel: 'AI Explained', chCount: 12, cat: 'AI & Tech', tags: ['coding-agents', 'claude', 'cli'], clips: ['Headline 94% token savings benchmark @ 04:18', 'Basic CLI install & .env setup @ 02:10'], tldr: 'Covers new coding agent releases, CLI setup, and headline token reduction benchmarks.', trashed: false },
+      { id: 'k3', title: 'Odoo 18 Performance & SQL Profiling', channel: 'Odoo Dev', chCount: 9, cat: 'Work', tags: ['odoo', 'postgres', 'debugging'], clips: ['EXPLAIN ANALYZE on ir_model_data @ 11:05'], tldr: 'Production PostgreSQL tuning and query bottlenecks for Odoo 18 deployments.', trashed: false },
+      { id: 'k4', title: '12-Factor Agents — Dex Horthy', channel: 'HumanLayer', chCount: 14, cat: 'AI & Tech', tags: ['context-engineering', 'agents'], clips: ['Own your context window @ 09:30'], tldr: 'Practical reliability patterns for production LLM agent loops.', trashed: false },
+      { id: 'k5', title: 'Old Deleted Demo Video', channel: 'Test', chCount: 4, cat: 'Work', tags: ['misc'], clips: [], tldr: 'Trashed item kept for 30 days.', trashed: true },
+    ];
+
+    // =========================================================================
+    // INDEPENDENT STATE FOR OLD PANEL (LEFT) AND NEW PANEL (RIGHT)
+    // =========================================================================
+    const ui = {
+      viewMode: 'compare', // 'compare' | 'proto'
+      lockTabs: true,
+      showCallouts: false,
+    };
+
+    const oldState = {
+      tab: 'now',
+      currentSec: 372,
+      banner: null,
+      pasteOpen: false,
+      paceMode: 'window', // auto | window | chapter | silence
+      winSec: 60,
+      silRate: 2.5,
+      silDb: -38,
+      crisp: true,
+      speed: 1.5,
+      gapsOpen: false,
+      filterDrawerOpen: false,
+      autoSkip: true,
+      hideIgnored: false,
+      ignoreTopics: ['basic setup', 'image models', 'small models'],
+      careTopics: ['odoo', 'debugging'],
+      chMode: 'ai',
+      chSearch: '',
+      sbDrawerOpen: false,
+      autoFluff: false,
+      segs: SKIP_SEGMENTS.map((s) => ({ ...s })),
+      // Transcript
+      trHideSponsors: true,
+      trSearch: '',
+      // Library
+      kbEntries: INITIAL_KB.map((e) => ({ ...e, tags: [...e.tags], clips: [...e.clips] })),
+      kbSearch: '',
+      kbCat: 'All',
+      kbTag: 'all',
+      kbTrash: false,
+      kbBulk: false,
+      kbSelected: new Set(),
+      kbExpandedId: null,
+      askOpen: false,
+      askQ: '',
+      askAns: null,
+      queueOpen: false,
+      logsOpen: false,
+      // Settings
+      provider: 'openrouter',
+      openAcc: new Set(['ai']),
+      targetWpm: 185,
+      theater: true,
+      sbEnabled: true,
+    };
+
+    const newState = {
+      tab: 'now',
+      currentSec: 372,
+      banner: null,
+      // Now
+      speedOpen: false,
+      webAiOpen: false,
+      pasteOpen: false,
+      paceMode: 'Auto',
+      winSec: 60,
+      silRate: 2.5,
+      silDb: -38,
+      crisp: true,
+      speed: 1.5,
+      gapsOpen: false,
+      mismatch: false,
+      goalText: 'Show the Odoo debugging and live demos. I know the setup.',
+      budgetMin: 12,
+      cutPlanned: true,
+      cutApplied: false,
+      focusSlowdown: true,
+      showNovelty: false,
+      expandedDiffId: null,
+      // Frame -> Artifact state
+      snapOpen: false,
+      snapKind: 'code', // 'code' | 'table' | 'diagram'
+      indexedArtifacts: new Set(),
+      visionEngine: 'CF Workers AI (Free)',
+      autoSnapPeaks: true,
+      autoSnapCues: true,
+      protectedIds: new Set(['c2', 'c4']),
+      actions: { c1: 'suggest_skip', c2: 'focus', c3: 'normal', c4: 'focus', c5: 'suggest_skip' },
+      skipHistory: [],
+      sbDrawerOpen: false,
+      autoFluff: false,
+      segs: SKIP_SEGMENTS.map((s) => ({ ...s })),
+      // Transcript
+      trHideSponsors: true,
+      trPeaksOnly: false,
+      trSearch: '',
+      savedCueClips: new Set(),
+      // Library
+      kbEntries: INITIAL_KB.map((e) => ({ ...e, tags: [...e.tags], clips: [...e.clips] })),
+      kbQuery: '',
+      kbAskAns: null,
+      kbCat: 'All',
+      kbSyncOpen: false,
+      kbOrgOpen: false,
+      kbTrash: false,
+      kbBulk: false,
+      kbSelected: new Set(),
+      kbExpandedId: null,
+      kbDrawer: null, // 'queue' | 'logs' | null
+      // Settings
+      provider: 'openrouter',
+      openAcc: new Set(['ai']),
+      targetWpm: 185,
+      theater: true,
+      sbEnabled: true,
+    };
+
+    const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
+    const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+    function solveNewBudget(min) {
+      newState.budgetMin = min;
+      newState.cutPlanned = true;
+      const budget = min * 60;
+      const baseRate = Math.max(1.0, newState.speed || 1.35);
+      let used = 0;
+
+      // 1. Important / protected spans auto-slow to 1.0x (Focus Speed) so you never miss details
+      for (const c of BASE_CHAPTERS) {
+        if (newState.protectedIds.has(c.id) || c.score >= 85) {
+          newState.actions[c.id] = 'focus';
+          used += (c.end - c.start) / 1.0;
+        } else {
+          newState.actions[c.id] = 'suggest_skip';
+        }
+      }
+
+      // 2. Normal spans stay at your base speed if they fit; otherwise optional Skip? suggestion (NO forced 1.75x!)
+      const rest = BASE_CHAPTERS.filter((c) => newState.actions[c.id] !== 'focus').sort((a, b) => b.score - a.score);
+      for (const c of rest) {
+        if (c.score < 35) {
+          newState.actions[c.id] = 'suggest_skip';
+          continue;
+        }
+        const d = c.end - c.start;
+        if (used + d / baseRate <= budget) {
+          newState.actions[c.id] = 'normal';
+          used += d / baseRate;
+        } else {
+          newState.actions[c.id] = 'suggest_skip';
+        }
+      }
+    }
+
+    function newWatchTotals() {
+      const baseRate = Math.max(1.0, newState.speed || 1.35);
+      let w = 0;
+      for (const c of BASE_CHAPTERS) {
+        const a = newState.cutPlanned ? newState.actions[c.id] : 'normal';
+        if (a === 'focus') w += (c.end - c.start) / 1.0;
+        else if (a === 'normal') w += (c.end - c.start) / baseRate;
+      }
+      return { watchSec: Math.round(w), savedMin: Math.max(0, Math.round((VIDEO.durationSec - w) / 60)) };
+    }
+
+    function flashBanner(targetState, msg) {
+      targetState.banner = msg;
+      render();
+    }
+
+    // =========================================================================
+    // RENDER OLD PANEL (LEFT — FAITHFUL, 100% CLICKABLE)
+    // =========================================================================
+    function buildOldPanelHtml() {
+      const s = oldState;
+      const callout = (t) => ui.showCallouts ? `<div class="text-rose-400 font-medium pt-1">↑ ${t}</div>` : '';
+      const hlOld = ui.showCallouts ? 'border-rose-500/45 bg-rose-500/5' : 'border-[var(--card-border)] bg-[var(--content)]';
+      const tabs = [['now', 'Now'], ['transcript', 'Transcript'], ['library', 'Library'], ['settings', 'Settings']];
+
+      let body = '';
+      if (s.tab === 'now') {
+        const filteredChs = BASE_CHAPTERS.filter((c) => {
+          if (s.chSearch && !c.title.toLowerCase().includes(s.chSearch.toLowerCase())) return false;
+          const isIgnored = s.ignoreTopics.some((t) => c.title.toLowerCase().includes(t));
+          if (s.hideIgnored && isIgnored) return false;
+          return true;
+        });
+
+        body = `
+          <div class="p-3 space-y-2.5">
+            ${s.banner ? `<div class="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 flex justify-between items-center text-emerald-300"><span>${esc(s.banner)}</span><button data-old="clear-banner" class="ml-2">✕</button></div>` : ''}
+            <div>
+              <div class="font-semibold truncate">${VIDEO.title}</div>
+              <div class="text-[var(--muted-foreground)] mt-0.5">${VIDEO.channel} · 30:00 · ${VIDEO.cuesCount} cues · <span class="text-emerald-400">SB: ${s.segs.filter(x=>!x.disabled).length} (2:05)</span></div>
+            </div>
+            <!-- Scrubber -->
+            <div class="flex items-center gap-2 font-mono text-[var(--muted-foreground)]">
+              <span>${fmt(s.currentSec)}</span>
+              <div class="flex-1 h-2 rounded-full bg-[var(--content)] relative overflow-hidden">
+                <div style="width:${(s.currentSec / VIDEO.durationSec) * 100}%" class="h-full bg-emerald-500/70"></div>
+              </div>
+              <span>30:00</span>
+            </div>
+            <!-- AI Bar -->
+            <div class="flex items-center gap-1 flex-wrap">
+              <button data-old="analyze" class="px-2.5 py-1 rounded-md bg-emerald-600 text-white font-semibold hover:opacity-90">Analyze</button>
+              <button data-old="bridge:Claude" class="px-2 py-1 rounded-md bg-[var(--content)] border border-[var(--card-border)] hover:border-[var(--primary)]">Claude</button>
+              <button data-old="bridge:ChatGPT" class="px-2 py-1 rounded-md bg-[var(--content)] border border-[var(--card-border)] hover:border-[var(--primary)]">ChatGPT</button>
+              <button data-old="bridge:Gemini" class="px-2 py-1 rounded-md bg-[var(--content)] border border-[var(--card-border)] hover:border-[var(--primary)]">Gemini</button>
+              <button data-old="toggle-paste" class="px-2 py-1 rounded-md border border-[var(--card-border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]">Paste</button>
+            </div>
+            ${s.pasteOpen ? `<div class="rounded-lg border border-[var(--card-border)] bg-[var(--content)] p-2 space-y-1.5"><textarea rows="2" placeholder="Paste JSON reply..." class="w-full bg-[var(--card)] border border-[var(--card-border)] rounded p-1.5 text-[var(--foreground)]"></textarea><div class="flex justify-end gap-1"><button data-old="toggle-paste" class="px-2 py-0.5 rounded border border-[var(--card-border)]">Close</button><button data-old="import-paste" class="px-2 py-0.5 rounded bg-emerald-600 text-white font-semibold">Import</button></div></div>` : ''}
+
+            <!-- OLD 3-Row Pace Cockpit -->
+            <div class="rounded-lg border p-2 space-y-1.5 ${hlOld}">
+              <div class="flex items-center justify-between gap-1 flex-wrap">
+                <button data-old="toggle-gaps" class="font-semibold text-amber-300 hover:underline">🐢 124 WPM · 79% talk (6m silent)</button>
+                <div class="inline-flex items-center border border-[var(--card-border)] rounded bg-[var(--card)] font-mono">
+                  <button data-old="spd-dec" class="px-1.5 py-0.5">−</button>
+                  <span class="px-1 font-semibold">${s.speed.toFixed(2)}x</span>
+                  <button data-old="spd-inc" class="px-1.5 py-0.5">+</button>
+                  <button data-old="spd-1x" class="px-1.5 py-0.5 border-l border-[var(--card-border)]">1x</button>
+                </div>
+              </div>
+              <div class="flex flex-wrap gap-1">
+                ${[['auto', '⚡ Auto 1.50x'], ['window', `🌊 ${s.winSec}s 1.55x`], ['chapter', '📑 Ch 1.40x'], ['silence', `🔇 Sil ${s.silRate}x`]].map(([m, lbl]) => `
+                  <button data-old="pm:${m}" class="px-1.5 py-0.5 rounded border font-semibold ${s.paceMode === m ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300' : 'border-[var(--card-border)] bg-[var(--card)] text-[var(--muted-foreground)]'}">${lbl}</button>
+                `).join('')}
+                <button data-old="toggle-crisp" class="px-1.5 py-0.5 rounded border font-semibold ${s.crisp ? 'border-sky-500/50 bg-sky-500/15 text-sky-300' : 'border-[var(--card-border)] bg-[var(--card)] text-[var(--muted-foreground)]'}">🎙 Crisp ${s.crisp ? 'ON' : ''}</button>
+              </div>
+              ${s.paceMode === 'window' ? `
+                <div class="flex items-center gap-1 pt-1 border-t border-dashed border-[var(--card-border)]">
+                  <span class="text-[var(--muted-foreground)]">Window:</span>
+                  ${[30, 60, 90, 120].map((w) => `<button data-old="win:${w}" class="px-1.5 py-0.5 rounded-full border ${s.winSec === w ? 'border-violet-400 bg-violet-500/15 text-violet-300 font-semibold' : 'border-[var(--card-border)] text-[var(--muted-foreground)]'}">${w}s</button>`).join('')}
+                </div>` : ''}
+              ${s.paceMode === 'silence' ? `
+                <div class="flex items-center gap-1 pt-1 border-t border-dashed border-[var(--card-border)] flex-wrap">
+                  <span class="text-[var(--muted-foreground)]">Boost:</span>
+                  ${[2, 2.5, 3].map((r) => `<button data-old="silr:${r}" class="px-1.5 py-0.5 rounded-full border ${s.silRate === r ? 'border-rose-400 bg-rose-500/15 text-rose-300 font-semibold' : 'border-[var(--card-border)] text-[var(--muted-foreground)]'}">${r}x</button>`).join('')}
+                  <span class="text-[var(--muted-foreground)] ml-1">Thresh:</span>
+                  ${[-45, -38, -32].map((d) => `<button data-old="sildb:${d}" class="px-1.5 py-0.5 rounded-full border ${s.silDb === d ? 'border-rose-400 bg-rose-500/15 text-rose-300 font-semibold' : 'border-[var(--card-border)] text-[var(--muted-foreground)]'}">${d}dB</button>`).join('')}
+                </div>` : ''}
+              ${s.gapsOpen ? `<div class="flex flex-wrap gap-1 pt-1 border-t border-dashed border-[var(--card-border)]"><button data-old="seek:355" class="px-1.5 py-0.5 rounded-full border border-[var(--card-border)] font-mono">🔇 5:55 (12s)</button><button data-old="seek:1120" class="px-1.5 py-0.5 rounded-full border border-[var(--card-border)] font-mono">🔇 18:40 (18s)</button></div>` : ''}
+              ${callout('Always expanded at top — eats 130px+ before you even see chapters')}
+            </div>
+
+            <!-- Most Replayed -->
+            <div class="rounded-lg border border-orange-500/30 bg-orange-500/5 p-2 flex flex-wrap items-center gap-1">
+              <span class="text-orange-300 font-medium">🔥 Most Replayed:</span>
+              ${PEAKS.map((p) => `<button data-old="seek:${p.sec}" class="px-1.5 py-0.5 rounded-full border border-orange-500/35 bg-orange-500/10 text-orange-200 font-mono hover:bg-orange-500/20">${fmt(p.sec)} (${p.dur}s) · ${p.pct}%</button>`).join('')}
+            </div>
+
+            <!-- Auto-Skip Filter Drawer -->
+            <div class="rounded-lg border border-[var(--card-border)] bg-[var(--content)] overflow-hidden">
+              <div class="px-2.5 py-1.5 flex items-center justify-between">
+                <button data-old="toggle-filter-drawer" class="font-medium">${s.filterDrawerOpen ? '▾' : '▸'} Auto-Skip Filter (${s.ignoreTopics.length})</button>
+                <div class="flex items-center gap-2">
+                  <label class="inline-flex items-center gap-1 cursor-pointer"><input data-old-chk="autoSkip" type="checkbox" ${s.autoSkip ? 'checked' : ''} class="accent-[var(--primary)]" />Skip</label>
+                  <label class="inline-flex items-center gap-1 cursor-pointer"><input data-old-chk="hideIgnored" type="checkbox" ${s.hideIgnored ? 'checked' : ''} class="accent-[var(--primary)]" />Hide</label>
+                </div>
+              </div>
+              ${s.filterDrawerOpen ? `
+                <div class="px-2.5 pb-2 pt-1 border-t border-[var(--card-border)] space-y-1.5">
+                  <div class="flex flex-wrap gap-1">
+                    ${s.ignoreTopics.map((t) => `<button data-old="rm-ignore:${esc(t)}" class="px-2 py-0.5 rounded-full border border-rose-500/35 bg-rose-500/10 text-rose-300">${esc(t)} ×</button>`).join('')}
+                  </div>
+                </div>` : ''}
+            </div>
+
+            <!-- Chapters -->
+            <div class="space-y-1.5">
+              <div class="flex items-center gap-1">
+                <div class="inline-flex rounded border border-[var(--card-border)] bg-[var(--content)] p-0.5">
+                  ${['best', 'ai', 'yt', 'sb'].map((m) => `<button data-old="chmode:${m}" class="px-1.5 py-0.5 rounded uppercase ${s.chMode === m ? 'bg-[var(--card)] font-semibold' : 'text-[var(--muted-foreground)]'}">${m}</button>`).join('')}
+                </div>
+                <input id="old-ch-search" type="search" value="${esc(s.chSearch)}" placeholder="Filter chapters..." class="flex-1 min-w-0 px-2 py-1 rounded border border-[var(--card-border)] bg-[var(--content)] text-[var(--foreground)]" />
+              </div>
+              ${filteredChs.map((c) => {
+                const ignored = s.ignoreTopics.some((t) => c.title.toLowerCase().includes(t));
+                const cared = s.careTopics.some((t) => c.title.toLowerCase().includes(t));
+                const active = s.currentSec >= c.start && s.currentSec < c.end;
+                return `
+                  <div data-old="seek:${c.start}" class="cursor-pointer rounded-lg border p-2 transition ${active ? 'border-emerald-500/50 bg-emerald-500/10' : 'border-[var(--card-border)] bg-[var(--content)]'} ${ignored ? 'opacity-50' : ''}">
+                    <div class="flex items-center justify-between gap-1">
+                      <span class="truncate font-semibold"><span class="font-mono text-[var(--muted-foreground)] mr-1.5">${fmt(c.start)}</span>${c.title}</span>
+                      <div class="flex gap-1 shrink-0">
+                        <button data-old="toggle-care:${c.id}" class="px-1 rounded ${cared ? 'text-emerald-400 font-bold' : 'text-[var(--muted-foreground)]'}">★</button>
+                        <button data-old="toggle-ign:${c.id}" class="px-1 rounded ${ignored ? 'text-rose-400 font-bold' : 'text-[var(--muted-foreground)]'}">${ignored ? '↩' : '⊘'}</button>
+                      </div>
+                    </div>
+                    <div class="text-[var(--muted-foreground)] truncate mt-0.5">${c.summary}</div>
+                  </div>`;
+              }).join('')}
+            </div>
+
+            <!-- Skip & Fluff Drawer -->
+            <div class="rounded-lg border border-[var(--card-border)] bg-[var(--content)] overflow-hidden">
+              <div class="px-2.5 py-1.5 flex items-center justify-between gap-1">
+                <button data-old="toggle-sb-drawer" class="font-medium">${s.sbDrawerOpen ? '▾' : '▸'} Skip &amp; Fluff (${s.segs.length})</button>
+                <div class="flex items-center gap-1.5">
+                  <label class="inline-flex items-center gap-1 cursor-pointer"><input data-old-chk="autoFluff" type="checkbox" ${s.autoFluff ? 'checked' : ''} class="accent-[var(--primary)]" />Auto-Fluff</label>
+                  <button data-old="deep-scan" class="px-1.5 py-0.5 rounded border border-[var(--card-border)] bg-[var(--card)]">✂ Scan</button>
+                </div>
+              </div>
+              ${s.sbDrawerOpen ? `
+                <div class="p-2 border-t border-[var(--card-border)] space-y-1.5">
+                  ${s.segs.map((seg) => `
+                    <div class="rounded border border-[var(--card-border)] bg-[var(--card)] p-1.5 space-y-0.5 ${seg.disabled ? 'opacity-45' : ''}">
+                      <div class="flex items-center justify-between gap-1">
+                        <span class="font-semibold"><span class="inline-block w-2 h-2 rounded-full mr-1" style="background:${seg.color}"></span><span class="font-mono text-[var(--muted-foreground)] mr-1">${fmt(seg.start)}–${fmt(seg.end)}</span>${seg.cat}</span>
+                        <div class="flex gap-1">
+                          <button data-old="seek:${seg.end}" class="px-1 rounded border border-[var(--card-border)]">⏭</button>
+                          <button data-old="toggle-seg:${seg.id}" class="px-1.5 rounded border border-[var(--card-border)]">${seg.disabled ? 'Enable' : 'Skip'}</button>
+                        </div>
+                      </div>
+                      <div class="text-[var(--muted-foreground)]">${seg.quote}</div>
+                    </div>`).join('')}
+                </div>` : ''}
+            </div>
+          </div>`;
+      } else if (s.tab === 'transcript') {
+        const cues = TRANSCRIPT_CUES.filter((c) => {
+          if (s.trHideSponsors && c.sponsor) return false;
+          if (s.trSearch && !c.text.toLowerCase().includes(s.trSearch.toLowerCase())) return false;
+          return true;
+        });
+        body = `
+          <div class="p-3 space-y-2">
+            ${s.banner ? `<div class="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 flex justify-between text-emerald-300"><span>${esc(s.banner)}</span><button data-old="clear-banner">✕</button></div>` : ''}
+            <div class="flex items-center justify-between">
+              <label class="inline-flex items-center gap-1.5 cursor-pointer"><input data-old-chk="trHideSponsors" type="checkbox" ${s.trHideSponsors ? 'checked' : ''} class="accent-[var(--primary)]" />Hide sponsors</label>
+              <button data-old="copy-tr" class="px-2 py-0.5 rounded border border-[var(--card-border)] bg-[var(--content)]">Copy Clean</button>
+            </div>
+            <input id="old-tr-search" type="search" value="${esc(s.trSearch)}" placeholder="Search transcript..." class="w-full px-2.5 py-1.5 rounded border border-[var(--card-border)] bg-[var(--content)] text-[var(--foreground)]" />
+            <div class="text-[var(--muted-foreground)]">${cues.length} lines shown · 2 sponsor cues ${s.trHideSponsors ? 'hidden' : 'marked'}</div>
+            <div class="space-y-1.5">
+              ${cues.map((c) => `
+                <div data-old="seek:${c.sec}" class="cursor-pointer rounded border border-[var(--card-border)] bg-[var(--content)] p-2 ${c.sponsor ? 'opacity-50' : ''}">
+                  <span class="font-mono text-[var(--muted-foreground)] mr-2">${fmt(c.sec)}</span>${c.text}
+                </div>`).join('')}
+              ${callout('No ✓ Verified trust badge, no 🔥 Peaks filter, no ☆ Clip save')}
+            </div>
+          </div>`;
+      } else if (s.tab === 'library') {
+        const list = s.kbEntries.filter((e) => {
+          if (Boolean(e.trashed) !== s.kbTrash) return false;
+          if (!s.kbTrash && s.kbCat !== 'All' && e.cat !== s.kbCat) return false;
+          if (s.kbTag !== 'all' && !e.tags.includes(s.kbTag)) return false;
+          if (s.kbSearch && !`${e.title} ${e.tldr} ${e.tags.join(' ')}`.toLowerCase().includes(s.kbSearch.toLowerCase())) return false;
+          return true;
+        });
+        body = `
+          <div class="p-3 space-y-2">
+            ${s.banner ? `<div class="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 flex justify-between text-emerald-300"><span>${esc(s.banner)}</span><button data-old="clear-banner">✕</button></div>` : ''}
+            <div class="flex items-center justify-between">
+              <span><strong>${s.kbEntries.filter(e=>!e.trashed).length}</strong> videos · <strong>595</strong> entities · 25m saved</span>
+              <span class="px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400">✓ Synced</span>
+            </div>
+            <!-- Always-expanded toolbar -->
+            <div class="rounded-lg border p-1.5 flex flex-wrap gap-1 ${hlOld}">
+              <button data-old="kb-msg:Pushed to Cloudflare D1 + RAG!" class="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">☁ CF ↑ Push</button>
+              <button data-old="kb-msg:Pulled from Cloudflare D1!" class="px-1.5 py-0.5 rounded bg-[var(--card)] border border-[var(--card-border)]">↓ Pull</button>
+              <button data-old="kb-msg:Pushed delta to GitHub!" class="px-1.5 py-0.5 rounded bg-[var(--card)] border border-[var(--card-border)]">Git ↑ ↓ ↗</button>
+              <button data-old="kb-msg:Exported Markdown!" class="px-1.5 py-0.5 rounded bg-[var(--card)] border border-[var(--card-border)]">.md</button>
+              <button data-old="kb-msg:Exported JSON!" class="px-1.5 py-0.5 rounded bg-[var(--card)] border border-[var(--card-border)]">JSON</button>
+              ${callout('Dense toolbar + 3 drawers stacked above your videos')}
+            </div>
+
+            <!-- 3 Stacked Drawers -->
+            <div class="rounded border border-[var(--card-border)] bg-[var(--content)]">
+              <button data-old="toggle-ask" class="w-full px-2 py-1.5 text-left flex justify-between"><span>${s.askOpen ? '▾' : '▸'} Ask Your Library</span><span class="text-[var(--muted-foreground)]">AI search</span></button>
+              ${s.askOpen ? `<div class="p-2 border-t border-[var(--card-border)] space-y-1.5"><input id="old-ask-q" value="${esc(s.askQ)}" placeholder="Ask across your kept videos..." class="w-full px-2 py-1 rounded bg-[var(--card)] border border-[var(--card-border)]" /><button data-old="run-ask" class="px-2.5 py-1 rounded bg-emerald-600 text-white font-semibold">Ask AI</button>${s.askAns ? `<div class="p-2 rounded bg-[var(--card)] text-emerald-300">${s.askAns}</div>` : ''}</div>` : ''}
+            </div>
+            <div class="rounded border border-[var(--card-border)] bg-[var(--content)]">
+              <button data-old="toggle-queue" class="w-full px-2 py-1.5 text-left flex justify-between"><span>${s.queueOpen ? '▾' : '▸'} Headless Queue</span><span class="text-[var(--muted-foreground)]">0</span></button>
+              ${s.queueOpen ? `<div class="p-2 border-t border-[var(--card-border)] text-[var(--muted-foreground)]">Queue empty — paste YouTube URLs to batch analyze.</div>` : ''}
+            </div>
+            <div class="rounded border border-[var(--card-border)] bg-[var(--content)]">
+              <button data-old="toggle-logs" class="w-full px-2 py-1.5 text-left flex justify-between"><span>${s.logsOpen ? '▾' : '▸'} Activity Logs</span><span class="text-[var(--muted-foreground)]">12</span></button>
+              ${s.logsOpen ? `<div class="p-2 border-t border-[var(--card-border)] font-mono text-[var(--muted-foreground)] space-y-0.5"><div>22:10 [ai] Saved 12 ch, 8 ent</div><div>21:55 [github] Auto-push done</div></div>` : ''}
+            </div>
+
+            <input id="old-kb-search" type="search" value="${esc(s.kbSearch)}" placeholder="Search models, repos, topics..." class="w-full px-2.5 py-1.5 rounded border border-[var(--card-border)] bg-[var(--content)]" />
+            <div class="flex flex-wrap gap-1">
+              ${['All', 'AI & Tech', 'Work'].map((c) => `<button data-old="kb-cat:${c}" class="px-2 py-0.5 rounded-full border ${!s.kbTrash && s.kbCat === c ? 'border-[var(--primary)] bg-[var(--primary)]/15 font-semibold' : 'border-[var(--card-border)] bg-[var(--content)]'}">${c}</button>`).join('')}
+              <button data-old="kb-msg:AI Auto-Categorized all videos!" class="px-2 py-0.5 rounded-full border border-[var(--card-border)] bg-[var(--content)]">✨ Auto-Cat</button>
+              <button data-old="kb-msg:AI Cleaned & standardized tags!" class="px-2 py-0.5 rounded-full border border-[var(--card-border)] bg-[var(--content)]">🏷 Auto-Tags</button>
+              <button data-old="kb-toggle-bulk" class="px-2 py-0.5 rounded-full border ${s.kbBulk ? 'border-[var(--primary)] bg-[var(--primary)]/15' : 'border-[var(--card-border)] bg-[var(--content)]'}">☑ Select</button>
+              <button data-old="kb-toggle-trash" class="px-2 py-0.5 rounded-full border ${s.kbTrash ? 'border-rose-400 bg-rose-500/15 text-rose-300' : 'border-[var(--card-border)] bg-[var(--content)]'}">🗑 Trash (${s.kbEntries.filter(e=>e.trashed).length})</button>
+            </div>
+            ${s.kbBulk ? `<div class="rounded border border-[var(--card-border)] bg-[var(--content)] p-1.5 flex items-center justify-between"><span>${s.kbSelected.size} selected</span><button data-old="kb-msg:Moved selected videos to Work!" class="px-2 py-0.5 rounded bg-emerald-600 text-white font-semibold">Apply</button></div>` : ''}
+
+            <div class="space-y-1.5">
+              ${list.map((e) => `
+                <div data-old="kb-exp:${e.id}" class="cursor-pointer rounded-lg border border-[var(--card-border)] bg-[var(--content)] p-2 space-y-1">
+                  <div class="flex justify-between gap-2"><span class="font-semibold truncate">${e.title}</span><span class="text-sky-400 font-mono shrink-0">${e.chCount} CH</span></div>
+                  <div class="text-[var(--muted-foreground)] truncate">${e.channel} · ${e.tldr}</div>
+                  ${s.kbExpandedId === e.id ? `<div class="pt-1 border-t border-[var(--card-border)] space-y-1"><div class="flex flex-wrap gap-1">${e.tags.map(t => `<span class="px-1.5 py-0.5 rounded-full bg-[var(--card)] border border-[var(--card-border)]">#${t}</span>`).join('')}</div>${e.clips.map(cl => `<div class="text-amber-300">★ ${cl}</div>`).join('')}</div>` : ''}
+                </div>`).join('')}
+            </div>
+          </div>`;
+      } else {
+        const accs = [
+          ['ai', 'AI Provider & OpenRouter', `<div class="flex flex-wrap gap-1">${['openrouter', 'deepseek', 'gemini', 'openai'].map(p => `<button data-old="prov:${p}" class="px-2 py-1 rounded border ${s.provider === p ? 'border-emerald-400 bg-emerald-500/15 text-emerald-300 font-semibold' : 'border-[var(--card-border)]'}">${p}</button>`).join('')}</div>`],
+          ['sub', 'AI Subscription Bridge', `<div class="text-[var(--muted-foreground)]">Preferred: Gemini · Floating Bridge Pill ON</div>`],
+          ['sb', 'SponsorBlock & Player Rules', `<div class="space-y-1.5"><label class="flex items-center gap-2"><input data-old-chk="sbEnabled" type="checkbox" ${s.sbEnabled ? 'checked' : ''} class="accent-[var(--primary)]" />Enable SponsorBlock</label><label class="flex items-center gap-2"><input data-old-chk="theater" type="checkbox" ${s.theater ? 'checked' : ''} class="accent-[var(--primary)]" />Default Theater Mode</label><div class="flex items-center justify-between"><span>Target WPM:</span><span class="font-mono">${s.targetWpm}</span></div></div>`],
+          ['gh', 'GitHub Knowledge Base Sync', `<div class="text-[var(--muted-foreground)]">liviuxyz-ctrl/chaptermind · Auto-push ON</div>`],
+          ['cf', 'Cloudflare Hybrid RAG & Sync', `<div class="text-[var(--muted-foreground)]">chaptermind-rag-best.workers.dev · Service Token active</div>`],
+          ['bak', 'Settings Backup (JSON)', `<div class="flex gap-1"><button data-old="kb-msg:Exported safe settings JSON!" class="px-2 py-1 rounded border border-[var(--card-border)]">Export Safe</button><button data-old="kb-msg:Exported secrets JSON!" class="px-2 py-1 rounded border border-[var(--card-border)]">Export Secrets</button></div>`],
+        ];
+        body = `
+          <div class="p-3 space-y-2">
+            ${s.banner ? `<div class="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 flex justify-between text-emerald-300"><span>${esc(s.banner)}</span><button data-old="clear-banner">✕</button></div>` : ''}
+            ${accs.map(([id, title, content]) => {
+              const open = s.openAcc.has(id);
+              return `
+                <div class="rounded-lg border border-[var(--card-border)] bg-[var(--content)] overflow-hidden">
+                  <button data-old="acc:${id}" class="w-full px-2.5 py-2 text-left font-semibold flex items-center gap-1.5">${open ? '▾' : '▸'} ${title}</button>
+                  ${open ? `<div class="px-2.5 pb-2.5 pt-1 border-t border-[var(--card-border)]">${content}</div>` : ''}
+                </div>`;
+            }).join('')}
+            ${callout('All accordions look identical when closed — zero status summary at a glance')}
+          </div>`;
+      }
+
+      return `
+        <div class="px-3 py-2 border-b border-[var(--card-border)] flex items-center justify-between shrink-0">
+          <span class="font-semibold">ChapterMind</span>
+          <span class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 font-mono">Free auto · 12/50</span>
+        </div>
+        <div class="grid grid-cols-4 border-b border-[var(--card-border)] text-center shrink-0">
+          ${tabs.map(([id, lbl]) => `<button data-old="tab:${id}" class="py-1.5 ${s.tab === id ? 'font-semibold text-[var(--foreground)] border-b-2 border-[var(--primary)]' : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'}">${lbl}</button>`).join('')}
+        </div>
+        <div class="sp-body sp-scroll">${body}</div>`;
+    }
+
+    // =========================================================================
+    // RENDER NEW PANEL (RIGHT — CALM, LOVABLE, 100% CLICKABLE)
+    // =========================================================================
+    function buildNewPanelHtml() {
+      const s = newState;
+      const callout = (t) => ui.showCallouts ? `<div class="text-emerald-400 font-medium pt-1">✓ ${t}</div>` : '';
+      const hlNew = ui.showCallouts ? 'border-emerald-500/45 bg-emerald-500/5' : 'border-transparent';
+      const tabs = [['now', 'Now'], ['transcript', 'Transcript'], ['library', 'Library'], ['settings', 'Settings']];
+      const { watchSec, savedMin } = newWatchTotals();
+
+      let body = '';
+      if (s.tab === 'now') {
+        const modeIco = s.paceMode === '60s' ? '🌊' : s.paceMode === 'Ch' ? '📑' : s.paceMode === 'Silence' ? '🔇' : '⚡';
+        body = `
+          <div class="p-3.5 space-y-3">
+            ${s.banner ? `<div class="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 flex justify-between items-center text-emerald-300"><span>${esc(s.banner)}</span><button data-new="clear-banner" class="ml-2">✕</button></div>` : ''}
+
+            <!-- Compact Header + Silent Trust Pill + Collapsible Speed Pill -->
+            <div class="rounded-xl border p-1.5 -m-1.5 ${hlNew}">
+              <div class="flex items-start justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="font-semibold text-sm leading-snug truncate">${VIDEO.title}</div>
+                  <div class="flex items-center gap-1.5 text-[var(--muted-foreground)] mt-0.5">
+                    <span>${VIDEO.channel} · 30:00</span>
+                    <span>·</span>
+                    <button data-new="toggle-mismatch" title="Click to test Yegge/Dex mismatch guard" class="font-semibold hover:underline ${s.mismatch ? 'text-amber-400' : 'text-emerald-400'}">
+                      ${s.mismatch ? '⚠ Mismatch' : '✓ Verified'}
+                    </button>
+                  </div>
+                </div>
+                <button data-new="toggle-speed" class="shrink-0 px-2.5 py-1 rounded-full border font-mono font-semibold transition ${s.speedOpen ? 'border-[var(--primary)] bg-emerald-500/15 text-emerald-300' : 'border-emerald-500/35 bg-[var(--content)] text-emerald-300 hover:border-[var(--primary)]'}">
+                  ${modeIco} ${s.speed.toFixed(2)}x${s.crisp ? ' · 🎙' : ''}
+                </button>
+              </div>
+              ${callout('3-row Pace cockpit tucked into 1 clickable pill + quiet ✓ Verified guard')}
+            </div>
+
+            ${s.mismatch ? `
+              <div class="rounded-xl border border-amber-500/45 bg-amber-500/10 p-2.5 space-y-1">
+                <div class="font-semibold text-amber-400">⚠ Transcript guard: mismatch detected</div>
+                <div class="text-[var(--muted-foreground)]">Captions belong to <span class="text-[var(--foreground)] font-medium">Steve Yegge — Gas Town</span> (46:40 &gt; 30:00). Auto-cuts paused.</div>
+                <button data-new="toggle-mismatch" class="px-2 py-0.5 rounded bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold">↻ Re-verify Captions</button>
+              </div>` : ''}
+
+            ${s.speedOpen ? `
+              <div class="rounded-xl border border-[var(--card-border)] bg-[var(--content)] p-3 space-y-2.5">
+                <div class="flex items-center justify-between gap-1">
+                  <button data-new="toggle-gaps" class="font-semibold text-amber-300 hover:underline">🐢 124 WPM · 79% talk (6m silent)</button>
+                  <div class="inline-flex items-center border border-[var(--card-border)] rounded bg-[var(--card)] font-mono">
+                    <button data-new="spd-dec" class="px-1.5 py-0.5">−</button>
+                    <span class="px-1 font-semibold">${s.speed.toFixed(2)}x</span>
+                    <button data-new="spd-inc" class="px-1.5 py-0.5">+</button>
+                    <button data-new="spd-1x" class="px-1.5 py-0.5 border-l border-[var(--card-border)]">1x</button>
+                  </div>
+                </div>
+                <div class="grid grid-cols-4 gap-1">
+                  ${['Auto', '60s', 'Ch', 'Silence'].map((m) => `<button data-new="pm:${m}" class="py-1 rounded-md border font-semibold ${s.paceMode === m ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300' : 'border-[var(--card-border)] text-[var(--muted-foreground)]'}">${m}</button>`).join('')}
+                </div>
+                ${s.paceMode === '60s' ? `<div class="flex items-center gap-1 text-[var(--muted-foreground)]"><span>Window:</span>${[30, 60, 90, 120].map(w => `<button data-new="win:${w}" class="px-1.5 py-0.5 rounded-full border ${s.winSec === w ? 'border-violet-400 bg-violet-500/15 text-violet-300 font-semibold' : 'border-[var(--card-border)]'}">${w}s</button>`).join('')}</div>` : ''}
+                ${s.paceMode === 'Silence' ? `<div class="flex items-center gap-1 text-[var(--muted-foreground)] flex-wrap"><span>Boost:</span>${[2, 2.5, 3].map(r => `<button data-new="silr:${r}" class="px-1.5 py-0.5 rounded-full border ${s.silRate === r ? 'border-rose-400 bg-rose-500/15 text-rose-300 font-semibold' : 'border-[var(--card-border)]'}">${r}x</button>`).join('')}</div>` : ''}
+                ${s.gapsOpen ? `<div class="flex flex-wrap gap-1 pt-1 border-t border-dashed border-[var(--card-border)]"><button data-new="seek:355" class="px-1.5 py-0.5 rounded-full border border-[var(--card-border)] font-mono">🔇 5:55 (12s)</button><button data-new="seek:1120" class="px-1.5 py-0.5 rounded-full border border-[var(--card-border)] font-mono">🔇 18:40 (18s)</button></div>` : ''}
+                <div class="flex items-center justify-between pt-1.5 border-t border-[var(--card-border)]">
+                  <button data-new="toggle-crisp" class="font-semibold ${s.crisp ? 'text-sky-400' : 'text-[var(--muted-foreground)]'}">🎙 Crisp Voice (EQ + Comp): ${s.crisp ? 'ON' : 'OFF'}</button>
+                  <button data-new="toggle-speed" class="text-[var(--muted-foreground)] hover:text-[var(--foreground)]">Done</button>
+                </div>
+              </div>` : ''}
+
+            <!-- Unified Color-Coded Timeline -->
+            <div class="space-y-1">
+              <div class="h-2.5 w-full rounded-full overflow-hidden flex gap-0.5 bg-[var(--content)] relative">
+                ${BASE_CHAPTERS.map((c) => {
+                  const a = s.cutPlanned ? s.actions[c.id] : 'normal';
+                  const cls = a === 'focus' ? 'bg-emerald-500' : a === 'normal' ? 'bg-sky-500/65' : 'bg-zinc-600/35';
+                  const lbl = a === 'focus' ? 'Focus 1.0x (auto slow-down)' : a === 'normal' ? `Normal (${s.speed.toFixed(2)}x)` : 'Skip? (optional suggestion)';
+                  return `<button data-new="seek:${c.start}" style="width:${((c.end - c.start) / VIDEO.durationSec) * 100}%" title="${c.title} · ${lbl}" class="h-full ${cls} hover:opacity-80"></button>`;
+                }).join('')}
+              </div>
+              <div class="flex justify-between font-mono text-[var(--muted-foreground)]">
+                <span>${fmt(s.currentSec)}</span>
+                <span class="font-sans font-semibold text-emerald-400">🎯 Auto-slow 1.0x on key parts · ~${fmt(watchSec)}</span>
+                <span>30:00</span>
+              </div>
+            </div>
+
+            <!-- Hero Goal Prompt Box + Slim Analyze / Web AI -->
+            <div class="rounded-xl border p-2.5 space-y-2 ${ui.showCallouts ? 'border-emerald-500/50 bg-[var(--content)]' : 'border-[var(--border)] bg-[var(--content)]'}">
+              <textarea id="new-goal-input" rows="2" placeholder="Tell me what to prioritize..." class="w-full bg-transparent text-[var(--foreground)] resize-none focus:outline-none leading-snug">${esc(s.goalText)}</textarea>
+              <div class="flex items-center justify-between gap-1 pt-1.5 border-t border-[var(--card-border)] flex-wrap">
+                <div class="flex items-center gap-1 font-mono" title="Optional target watch time (marks lower-priority sections as Skip? suggestions)">
+                  <span class="font-sans text-[var(--muted-foreground)]">Target:</span>
+                  ${[8, 12, 18].map((m) => `<button data-new="budget:${m}" title="Suggest skipping lower-priority sections to watch in ~${m} minutes" class="px-1.5 py-0.5 rounded border ${s.budgetMin === m && s.cutPlanned ? 'border-[var(--primary)] bg-[var(--primary)]/15 text-[var(--foreground)] font-semibold' : 'border-[var(--card-border)] text-[var(--muted-foreground)]'}">${m}m</button>`).join('')}
+                </div>
+                <div class="flex items-center gap-1">
+                  <button data-new="plan-cut" class="px-2 py-1 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold hover:opacity-90">🎯 Prioritize</button>
+                  <button data-new="toggle-novelty" class="px-2 py-1 rounded-md border font-semibold ${s.showNovelty ? 'border-sky-400 bg-sky-500/20 text-sky-300' : 'border-[var(--card-border)] text-sky-400'}">🆕 New?</button>
+                  <button data-new="toggle-snap" title="Capture current video frame → extract Code / Table / Diagram artifact &amp; index to Cloudflare D1" class="px-2 py-1 rounded-md border font-semibold ${s.snapOpen ? 'border-violet-400 bg-violet-500/20 text-violet-300' : 'border-[var(--card-border)] text-violet-300'}">📸 Snap</button>
+                  <button data-new="toggle-webai" class="px-1.5 py-1 rounded-md border border-[var(--card-border)] text-[var(--muted-foreground)]" title="Analyze / Claude / ChatGPT / Gemini">AI ${s.webAiOpen ? '▴' : '▾'}</button>
+                </div>
+              </div>
+              ${s.webAiOpen ? `
+                <div class="flex items-center gap-1 pt-1.5 border-t border-dashed border-[var(--card-border)] flex-wrap">
+                  <button data-new="msg:Analyzed & saved chapters to Library!" class="px-2 py-0.5 rounded bg-emerald-600 text-white font-semibold">Save KB</button>
+                  <button data-new="msg:Sent prompt to Claude Web Bridge!" class="px-2 py-0.5 rounded border border-[var(--card-border)] bg-[var(--card)]">Claude</button>
+                  <button data-new="msg:Sent prompt to ChatGPT Web Bridge!" class="px-2 py-0.5 rounded border border-[var(--card-border)] bg-[var(--card)]">ChatGPT</button>
+                  <button data-new="msg:Sent prompt to Gemini Web Bridge!" class="px-2 py-0.5 rounded border border-[var(--card-border)] bg-[var(--card)]">Gemini</button>
+                </div>` : ''}
+              ${callout('Front-and-center Goal Box — type what to prioritize, pick 8m/12m/18m, or compare against KB')}
+            </div>
+
+            ${s.snapOpen ? (() => {
+              const artifacts = {
+                code: {
+                  ts: '06:12',
+                  title: 'Extracted Code · Odoo ORM Prefetch',
+                  meta: '54 KB WebP → CF Worker Vision · 410ms',
+                  body: `<pre class="rounded-lg bg-[var(--card)] border border-[var(--card-border)] p-2 font-mono text-[11px] overflow-x-auto text-emerald-300 leading-relaxed"># Before: 140 SQL queries (N+1)
+for line in order.order_line:
+    total += line.product_id.standard_price
+
+# After: 8 SQL queries (prefetched)
+order.order_line.mapped('product_id.standard_price')</pre>`,
+                },
+                table: {
+                  ts: '19:20',
+                  title: 'Extracted Table · Monorepo Retry Cost',
+                  meta: '48 KB WebP → CF Worker Vision · 380ms',
+                  body: `<table class="w-full text-[11px] border-collapse">
+                    <thead><tr class="border-b border-[var(--card-border)] text-[var(--muted-foreground)] text-left"><th class="py-1">Benchmark</th><th class="py-1">Claimed</th><th class="py-1 text-rose-300">Real Repo</th></tr></thead>
+                    <tbody class="font-mono">
+                      <tr class="border-b border-[var(--card-border)]/50"><td class="py-1 font-sans">Avg Tokens</td><td class="py-1">1,400</td><td class="py-1 text-rose-300">2,940 (2.1×)</td></tr>
+                      <tr><td class="py-1 font-sans">Retries / PR</td><td class="py-1">0.0</td><td class="py-1 text-rose-300">2.4</td></tr>
+                    </tbody></table>`,
+                },
+                diagram: {
+                  ts: '13:45',
+                  title: 'Extracted Diagram · Frame → D1 RAG Flow',
+                  meta: '61 KB WebP → Mermaid Artifact · 460ms',
+                  body: `<div class="rounded-lg bg-[var(--card)] border border-[var(--card-border)] p-2.5 flex items-center justify-between gap-1 text-[10.5px] font-mono text-center">
+                    <span class="px-1.5 py-1 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">&lt;video&gt;</span>
+                    <span class="text-[var(--muted-foreground)]">→</span>
+                    <span class="px-1.5 py-1 rounded bg-violet-500/15 text-violet-300 border border-violet-500/30">50KB JPEG</span>
+                    <span class="text-[var(--muted-foreground)]">→</span>
+                    <span class="px-1.5 py-1 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">CF Vision</span>
+                    <span class="text-[var(--muted-foreground)]">→</span>
+                    <span class="px-1.5 py-1 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">D1 RAG</span>
+                  </div>`,
+                },
+              };
+              const cur = artifacts[s.snapKind];
+              const isIdx = s.indexedArtifacts.has(s.snapKind);
+              return `
+                <div class="rounded-xl border border-violet-500/40 bg-violet-500/5 p-2.5 space-y-2">
+                  <div class="flex items-center justify-between gap-1">
+                    <span class="font-semibold text-violet-300">📸 Frame → Artifact (${cur.ts})</span>
+                    <button data-new="toggle-snap" class="text-[var(--muted-foreground)] hover:text-[var(--foreground)]">✕</button>
+                  </div>
+                  <div class="grid grid-cols-3 gap-1">
+                    ${[['code', '💻 Code'], ['table', '📊 Table'], ['diagram', '🗺 Diagram']].map(([k, lbl]) => `
+                      <button data-new="snap-kind:${k}" class="py-1 rounded border font-semibold ${s.snapKind === k ? 'border-violet-400 bg-violet-500/20 text-violet-200' : 'border-[var(--card-border)] bg-[var(--content)] text-[var(--muted-foreground)]'}">${lbl}</button>
+                    `).join('')}
+                  </div>
+                  <div class="space-y-1">
+                    <div class="flex items-center justify-between text-[11px]">
+                      <span class="font-semibold">${cur.title}</span>
+                      <span class="text-[var(--muted-foreground)]">${cur.meta}</span>
+                    </div>
+                    ${cur.body}
+                  </div>
+                  <div class="flex items-center justify-between pt-1 border-t border-[var(--card-border)]">
+                    <button data-new="msg:Copied ${cur.title} to clipboard!" class="px-2 py-0.5 rounded border border-[var(--card-border)] bg-[var(--content)]">Copy</button>
+                    <button data-new="index-artifact:${s.snapKind}" class="px-2.5 py-0.5 rounded font-semibold ${isIdx ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40' : 'bg-violet-500 text-white'}">${isIdx ? '✓ Indexed in D1 RAG' : '☁ Save &amp; Index to D1'}</button>
+                  </div>
+                </div>`;
+            })() : ''}
+
+            ${s.showNovelty ? `
+              <div class="rounded-xl border border-sky-500/35 bg-sky-500/10 px-2.5 py-2 flex items-center justify-between gap-2">
+                <span class="font-semibold text-sky-300">🆕 64% New vs ${s.kbEntries.filter(e=>!e.trashed).length} kept videos</span>
+                <div class="flex gap-1">
+                  <button data-new="skip-repeats" class="px-2 py-0.5 rounded border border-amber-500/40 bg-amber-500/15 text-amber-300 font-semibold">⏭ Skip Repeats</button>
+                  <button data-new="wide-diff:all" class="px-2 py-0.5 rounded border border-sky-500/40 bg-sky-500/15 text-sky-300 font-semibold">⤢ Diff</button>
+                </div>
+              </div>` : ''}
+
+            <!-- Unified Chapter + Focus Slow-Down + Optional Skip? Suggestion Feed -->
+            <div class="space-y-1.5">
+              ${BASE_CHAPTERS.map((c) => {
+                const prot = s.protectedIds.has(c.id);
+                const act = s.cutPlanned ? s.actions[c.id] : 'normal';
+                const isSugSkip = s.cutPlanned && act === 'suggest_skip';
+                const activeNow = s.currentSec >= c.start && s.currentSec < c.end;
+                const diffOpen = c.diff && s.expandedDiffId === c.id;
+                const saved = s.savedCueClips.has('ch-' + c.id);
+                const cardCls = isSugSkip
+                  ? 'border-[var(--card-border)] bg-[var(--content)]/45 opacity-70 hover:opacity-100'
+                  : activeNow
+                    ? 'border-emerald-500/50 bg-emerald-500/10'
+                    : act === 'focus'
+                      ? 'border-emerald-500/35 bg-emerald-500/5'
+                      : c.novelty === '⚡ Contradicts KB' && s.showNovelty
+                        ? 'border-rose-500/40 bg-rose-500/5'
+                        : 'border-[var(--card-border)] bg-[var(--content)]';
+                const pillCls = act === 'focus'
+                  ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
+                  : act === 'normal'
+                    ? 'border-sky-500/35 bg-sky-500/10 text-sky-300'
+                    : 'border-amber-500/35 bg-amber-500/10 text-amber-300';
+                const pillTxt = act === 'focus'
+                  ? '🎯 Slow 1.0x'
+                  : act === 'normal'
+                    ? `Normal ${s.speed.toFixed(2)}x`
+                    : 'Skip? ⏭';
+                const subTxt = s.showNovelty && c.repeat ? `♻ ${c.repeat}` : s.showNovelty && c.novelty ? `${c.novelty} · ${c.reason}` : c.reason;
+                return `
+                  <div class="rounded-xl border p-2 space-y-1 transition ${cardCls}">
+                    <div class="flex items-center justify-between gap-1.5">
+                      <button data-new="seek:${c.start}" class="text-left truncate font-semibold">
+                        <span class="font-mono text-[var(--muted-foreground)] mr-1.5">${fmt(c.start)}</span>${c.title}${c.peak ? ' 🔥' : ''}
+                      </button>
+                      <button data-new="cycle:${c.id}" class="shrink-0 px-2 py-0.5 rounded-full border font-semibold ${pillCls}" title="Click to cycle: 🎯 Slow 1.0x → Normal → Skip? (suggestion)">${pillTxt}</button>
+                    </div>
+                    <div class="flex items-center justify-between gap-2 text-[var(--muted-foreground)]">
+                      <span class="truncate">${subTxt}</span>
+                      <div class="flex items-center gap-2 shrink-0">
+                        ${isSugSkip ? `<button data-new="skip-now:${c.id}" class="text-amber-300 font-semibold hover:underline">Jump past ⏭</button>` : ''}
+                        ${c.diff ? `<button data-new="diff:${c.id}" class="text-sky-400 font-medium hover:underline">${diffOpen ? 'Hide ▴' : 'Diff ▾'}</button>` : ''}
+                        <button data-new="pin:${c.id}" class="hover:text-[var(--foreground)] ${prot ? 'text-emerald-400 font-semibold' : ''}" title="Protect &amp; auto-slow to 1.0x">${prot ? '📌 Focus' : '📌'}</button>
+                      </div>
+                    </div>
+                    ${diffOpen ? `
+                      <div class="pt-1.5 mt-1 border-t border-[var(--card-border)] space-y-1.5">
+                        <div class="rounded-lg border-l-2 border-emerald-500 bg-emerald-500/5 px-2.5 py-1.5">
+                          <div class="flex justify-between font-semibold text-emerald-400"><span>This Video</span><span class="font-mono">${c.diff.thisTs}</span></div>
+                          <div class="text-[var(--foreground)] mt-0.5">${c.diff.thisQuote}</div>
+                        </div>
+                        <div class="rounded-lg border-l-2 border-slate-500 bg-[var(--card)] px-2.5 py-1.5">
+                          <div class="flex justify-between font-semibold text-[var(--muted-foreground)]"><span class="truncate">${c.diff.kbTitle}</span>${c.diff.kbTs ? `<span class="font-mono">@ ${c.diff.kbTs}</span>` : ''}</div>
+                          <div class="text-[var(--muted-foreground)] mt-0.5">${c.diff.kbQuote}</div>
+                        </div>
+                        <div class="flex items-center justify-between gap-1">
+                          <span class="text-[var(--muted-foreground)]">${c.diff.verdict}</span>
+                          <div class="flex gap-1">
+                            <button data-new="wide-diff:${c.id}" class="px-2 py-0.5 rounded border border-sky-500/40 bg-sky-500/15 text-sky-300 font-semibold">⤢ Side-by-Side</button>
+                            <button data-new="save-ch-clip:${c.id}" class="px-2 py-0.5 rounded border font-semibold ${saved ? 'border-amber-400/50 bg-amber-400/20 text-amber-300' : 'border-[var(--card-border)] text-[var(--muted-foreground)]'}">${saved ? '★ Saved' : '☆ Clip'}</button>
+                          </div>
+                        </div>
+                      </div>` : ''}
+                  </div>`;
+              }).join('')}
+            </div>
+
+            <!-- Slim Skip & Fluff Drawer -->
+            <div class="rounded-xl border border-[var(--card-border)] bg-[var(--content)] overflow-hidden">
+              <div class="px-2.5 py-1.5 flex items-center justify-between gap-1">
+                <button data-new="toggle-sb" class="font-medium">${s.sbDrawerOpen ? '▾' : '▸'} Skip &amp; Fluff (${s.segs.length})</button>
+                <div class="flex items-center gap-1.5">
+                  <label class="inline-flex items-center gap-1 cursor-pointer"><input data-new-chk="autoFluff" type="checkbox" ${s.autoFluff ? 'checked' : ''} class="accent-[var(--primary)]" />Auto-Fluff</label>
+                  <button data-new="msg:Deep Skip Scan found 2 filler + 1 self-promo segments!" class="px-1.5 py-0.5 rounded border border-[var(--card-border)] bg-[var(--card)]">✂ Scan</button>
+                </div>
+              </div>
+              ${s.sbDrawerOpen ? `
+                <div class="p-2 border-t border-[var(--card-border)] space-y-1.5">
+                  ${s.segs.map((seg) => `
+                    <div class="rounded border border-[var(--card-border)] bg-[var(--card)] p-1.5 space-y-0.5 ${seg.disabled ? 'opacity-45' : ''}">
+                      <div class="flex items-center justify-between gap-1">
+                        <span class="font-semibold"><span class="inline-block w-2 h-2 rounded-full mr-1" style="background:${seg.color}"></span><span class="font-mono text-[var(--muted-foreground)] mr-1">${fmt(seg.start)}–${fmt(seg.end)}</span>${seg.cat}</span>
+                        <div class="flex gap-1">
+                          <button data-new="seek:${seg.end}" class="px-1 rounded border border-[var(--card-border)]">⏭</button>
+                          <button data-new="toggle-seg:${seg.id}" class="px-1.5 rounded border border-[var(--card-border)]">${seg.disabled ? 'Enable' : 'Suggest'}</button>
+                        </div>
+                      </div>
+                      <div class="text-[var(--muted-foreground)]">${seg.quote}</div>
+                    </div>`).join('')}
+                </div>` : ''}
+            </div>
+          </div>`;
+      } else if (s.tab === 'transcript') {
+        const cues = TRANSCRIPT_CUES.filter((c) => {
+          if (s.trHideSponsors && c.sponsor) return false;
+          if (s.trPeaksOnly && !c.peak) return false;
+          if (s.trSearch && !c.text.toLowerCase().includes(s.trSearch.toLowerCase())) return false;
+          return true;
+        });
+        body = `
+          <div class="p-3.5 space-y-2.5">
+            ${s.banner ? `<div class="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 flex justify-between text-emerald-300"><span>${esc(s.banner)}</span><button data-new="clear-banner">✕</button></div>` : ''}
+            <div class="rounded-xl border p-2 flex items-center justify-between gap-1 flex-wrap ${hlNew}">
+              <span class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 font-semibold">✓ Verified (94%)</span>
+              <div class="flex items-center gap-1.5">
+                <label class="inline-flex items-center gap-1 cursor-pointer"><input data-new-chk="trHideSponsors" type="checkbox" ${s.trHideSponsors ? 'checked' : ''} class="accent-[var(--primary)]" />No Ads</label>
+                <button data-new="toggle-peaks" class="px-2 py-0.5 rounded border font-semibold ${s.trPeaksOnly ? 'border-orange-400/50 bg-orange-500/20 text-orange-300' : 'border-[var(--card-border)] bg-[var(--content)]'}">🔥 Peaks</button>
+                <button data-new="msg:Copied ${cues.length} clean transcript lines!" class="px-2 py-0.5 rounded border border-[var(--card-border)] bg-[var(--content)]">Copy</button>
+              </div>
+            </div>
+            <input id="new-tr-search" type="search" value="${esc(s.trSearch)}" placeholder="Search transcript..." class="w-full px-2.5 py-1.5 rounded-lg border border-[var(--card-border)] bg-[var(--content)] text-[var(--foreground)]" />
+            <div class="space-y-1.5">
+              ${cues.map((c) => {
+                const cutSkip = s.cutPlanned && s.actions[c.chId] === 'skip';
+                const saved = s.savedCueClips.has('cue-' + c.sec);
+                return `
+                  <div class="rounded-lg border border-[var(--card-border)] bg-[var(--content)] p-2 flex items-start justify-between gap-2 ${cutSkip ? 'opacity-50' : ''}">
+                    <button data-new="seek:${c.sec}" class="text-left ${cutSkip ? 'line-through' : ''}">
+                      <span class="font-mono text-emerald-400 mr-1.5">${fmt(c.sec)}</span>${c.text}${c.peak ? ' 🔥' : ''}
+                    </button>
+                    <button data-new="save-cue:${c.sec}" class="shrink-0 px-1.5 py-0.5 rounded border font-semibold ${saved ? 'border-amber-400/50 bg-amber-400/20 text-amber-300' : 'border-[var(--card-border)] text-amber-300'}">${saved ? '★' : '☆ Clip'}</button>
+                  </div>`;
+              }).join('')}
+              ${callout('Verified badge, 🔥 Peaks filter, dimmed Cut-Skip lines, and 1-click ☆ Clip save')}
+            </div>
+          </div>`;
+      } else if (s.tab === 'library') {
+        const list = s.kbEntries.filter((e) => {
+          if (Boolean(e.trashed) !== s.kbTrash) return false;
+          if (!s.kbTrash && s.kbCat !== 'All' && e.cat !== s.kbCat) return false;
+          if (s.kbQuery && !`${e.title} ${e.tldr} ${e.tags.join(' ')} ${e.clips.join(' ')}`.toLowerCase().includes(s.kbQuery.toLowerCase())) return false;
+          return true;
+        });
+        body = `
+          <div class="p-3.5 space-y-2.5">
+            ${s.banner ? `<div class="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 flex justify-between text-emerald-300"><span>${esc(s.banner)}</span><button data-new="clear-banner">✕</button></div>` : ''}
+            <div class="flex items-center justify-between gap-1">
+              <span><strong>${s.kbEntries.filter(e=>!e.trashed).length}</strong> kept · <strong>595</strong> entities</span>
+              <div class="flex items-center gap-1">
+                <span class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 font-semibold">☁ Synced</span>
+                <button data-new="toggle-sync" class="px-2 py-0.5 rounded-full border border-[var(--card-border)] bg-[var(--content)] font-medium">Sync ${s.kbSyncOpen ? '▴' : '▾'}</button>
+              </div>
+            </div>
+            ${s.kbSyncOpen ? `
+              <div class="rounded-xl border border-[var(--card-border)] bg-[var(--content)] p-2 flex flex-wrap gap-1.5">
+                <button data-new="msg:Pushed to Cloudflare D1 + Hybrid RAG!" class="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/35 font-semibold">☁ CF ↑ Push</button>
+                <button data-new="msg:Pulled latest Library from Cloudflare D1!" class="px-2 py-0.5 rounded border border-[var(--card-border)] bg-[var(--card)]">↓ Pull</button>
+                <button data-new="msg:Pushed delta to GitHub!" class="px-2 py-0.5 rounded border border-[var(--card-border)] bg-[var(--card)]">Git ↑ ↓ ↗</button>
+                <button data-new="msg:Exported Library JSON!" class="px-2 py-0.5 rounded border border-[var(--card-border)] bg-[var(--card)]">.md · JSON</button>
+              </div>` : ''}
+
+            <!-- Unified Search + Ask AI Bar -->
+            <div class="rounded-xl border border-[var(--border)] bg-[var(--content)] p-1.5 flex items-center gap-1.5">
+              <input id="new-kb-query" type="search" value="${esc(s.kbQuery)}" placeholder="Filter Library or ask AI across kept videos…" class="flex-1 min-w-0 bg-transparent px-1.5 text-[var(--foreground)] focus:outline-none" />
+              <button data-new="kb-ask" class="px-2.5 py-1 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] font-semibold shrink-0">Ask AI</button>
+            </div>
+            ${s.kbAskAns ? `<div class="rounded-xl border border-sky-500/35 bg-sky-500/10 p-2.5 space-y-1"><div class="flex justify-between font-semibold text-sky-300"><span>AI Hybrid RAG Answer</span><button data-new="clear-kb-ask">✕</button></div><p class="leading-relaxed">${s.kbAskAns}</p></div>` : ''}
+
+            <div class="flex items-center justify-between gap-1">
+              <div class="flex gap-1">
+                ${['All', 'AI & Tech', 'Work'].map((c) => `<button data-new="kb-cat:${c}" class="px-2.5 py-0.5 rounded-full border font-semibold ${!s.kbTrash && s.kbCat === c ? 'border-[var(--primary)] bg-[var(--primary)]/15' : 'border-[var(--card-border)] bg-[var(--content)] text-[var(--muted-foreground)]'}">${c}</button>`).join('')}
+              </div>
+              <button data-new="toggle-org" class="px-2 py-0.5 rounded-full border border-[var(--card-border)] bg-[var(--content)] font-medium">Organize ${s.kbOrgOpen ? '▴' : '▾'}</button>
+            </div>
+            ${s.kbOrgOpen ? `
+              <div class="rounded-xl border border-[var(--card-border)] bg-[var(--content)] p-2 flex flex-wrap gap-1.5">
+                <button data-new="msg:AI Auto-Categorized uncategorized videos!" class="px-2 py-0.5 rounded border border-[var(--card-border)] bg-[var(--card)]">✨ Auto-Cat</button>
+                <button data-new="msg:AI Standardized & cleaned Library tags!" class="px-2 py-0.5 rounded border border-[var(--card-border)] bg-[var(--card)]">🏷 Auto-Tags</button>
+                <button data-new="kb-toggle-bulk" class="px-2 py-0.5 rounded border ${s.kbBulk ? 'border-[var(--primary)] bg-[var(--primary)]/15' : 'border-[var(--card-border)] bg-[var(--card)]'}">☑ Select</button>
+                <button data-new="kb-toggle-trash" class="px-2 py-0.5 rounded border ${s.kbTrash ? 'border-rose-400 bg-rose-500/15 text-rose-300' : 'border-[var(--card-border)] bg-[var(--card)]'}">🗑 Trash (${s.kbEntries.filter(e=>e.trashed).length})</button>
+                <button data-new="kb-drawer:logs" class="px-2 py-0.5 rounded border border-[var(--card-border)] bg-[var(--card)]">Logs (12)</button>
+              </div>` : ''}
+            ${s.kbDrawer === 'logs' ? `<div class="rounded-lg border border-[var(--card-border)] bg-[var(--content)] p-2 font-mono text-[var(--muted-foreground)] flex justify-between"><div>22:10 [ai] Saved 12 ch · 21:55 [cf] Synced</div><button data-new="kb-drawer:none">✕</button></div>` : ''}
+
+            <div class="space-y-1.5">
+              ${list.map((e) => `
+                <div data-new="kb-exp:${e.id}" class="cursor-pointer rounded-xl border border-[var(--card-border)] bg-[var(--content)] p-2.5 space-y-1 hover:border-[var(--border)]">
+                  <div class="flex justify-between gap-2"><span class="font-semibold truncate">${e.title}</span><span class="text-sky-400 font-mono shrink-0">${e.chCount} CH</span></div>
+                  <div class="text-[var(--muted-foreground)] truncate">${e.tldr}</div>
+                  <div class="text-amber-300/90">★ ${e.clips.length} clips · <span class="text-[var(--muted-foreground)]">${e.tags.map(t => '#' + t).join(' ')}</span></div>
+                  ${s.kbExpandedId === e.id ? `<div class="pt-1.5 mt-1 border-t border-[var(--card-border)] space-y-1">${e.clips.map(cl => `<div class="text-emerald-300">★ ${cl}</div>`).join('')}<div class="flex flex-wrap gap-1 pt-0.5">${e.tags.map(t => `<button data-new="kb-rm-tag:${e.id}:${t}" class="px-1.5 py-0.5 rounded-full bg-[var(--card)] border border-[var(--card-border)]">#${t} ×</button>`).join('')}</div></div>` : ''}
+                </div>`).join('')}
+              ${callout('Unified Search+Ask bar + collapsible Sync & Organize menus — videos start high above the fold')}
+            </div>
+          </div>`;
+      } else {
+        const rows = [
+          { id: 'ai', title: 'AI Engine', status: `● ${s.provider}`, cls: 'text-emerald-400', body: `<div class="flex flex-wrap gap-1">${['openrouter', 'deepseek', 'gemini', 'openai'].map(p => `<button data-new="prov:${p}" class="px-2 py-1 rounded border ${s.provider === p ? 'border-emerald-400 bg-emerald-500/15 text-emerald-300 font-semibold' : 'border-[var(--card-border)]'}">${p}</button>`).join('')}</div><div class="text-[var(--muted-foreground)] mt-1.5">Auto-free strict JSON failover (3 models) · 12/50 today</div>` },
+          { id: 'vision', title: 'Frame → Artifact Vision', status: `📸 ${s.visionEngine}`, cls: 'text-violet-300', body: `<div class="space-y-2"><div class="flex flex-wrap gap-1">${['CF Workers AI (Free)', 'Gemini Vision', 'OpenRouter Vision', 'Local PaddleOCR'].map(v => `<button data-new="veng:${v}" class="px-2 py-1 rounded border ${s.visionEngine === v ? 'border-violet-400 bg-violet-500/15 text-violet-300 font-semibold' : 'border-[var(--card-border)]'}">${v}</button>`).join('')}</div><label class="flex items-center gap-2 cursor-pointer"><input data-new-chk="autoSnapPeaks" type="checkbox" ${s.autoSnapPeaks ? 'checked' : ''} class="accent-[var(--primary)]" />Suggest frame snap at 🔥 Most Replayed peaks</label><label class="flex items-center gap-2 cursor-pointer"><input data-new-chk="autoSnapCues" type="checkbox" ${s.autoSnapCues ? 'checked' : ''} class="accent-[var(--primary)]" />Detect visual cues (“look at this benchmark / diagram”)</label></div>` },
+          { id: 'cloud', title: 'Cloud Sync & Hybrid RAG', status: '● Cloudflare D1 (41)', cls: 'text-emerald-400', body: `<div class="text-[var(--muted-foreground)]">chaptermind-rag-best · 11.24 MB / 500 MB (2.2%) · Service Token auth · GitHub delta backup ON</div>` },
+          { id: 'player', title: 'Player & Smart Pace', status: `${s.targetWpm} WPM · Theater ${s.theater ? 'ON' : 'OFF'}`, cls: 'text-[var(--muted-foreground)]', body: `<div class="space-y-1.5"><label class="flex items-center gap-2 cursor-pointer"><input data-new-chk="sbEnabled" type="checkbox" ${s.sbEnabled ? 'checked' : ''} class="accent-[var(--primary)]" />SponsorBlock &amp; Maybe-Skip toast</label><label class="flex items-center gap-2 cursor-pointer"><input data-new-chk="theater" type="checkbox" ${s.theater ? 'checked' : ''} class="accent-[var(--primary)]" />Default YouTube Theater Mode</label><div class="flex items-center gap-2"><span>Target WPM:</span><input id="new-wpm-range" type="range" min="130" max="240" step="5" value="${s.targetWpm}" class="flex-1 accent-[var(--primary)]" /><span class="font-mono">${s.targetWpm}</span></div></div>` },
+          { id: 'lib', title: 'Library & Backup', status: '5 folders · 30d trash', cls: 'text-[var(--muted-foreground)]', body: `<div class="flex gap-1.5"><button data-new="msg:Exported non-sensitive JSON!" class="px-2 py-1 rounded border border-[var(--card-border)]">Export Safe JSON</button><button data-new="msg:Exported secrets JSON!" class="px-2 py-1 rounded border border-[var(--card-border)]">Export Secrets</button></div>` },
+        ];
+        body = `
+          <div class="p-3.5 space-y-2">
+            ${s.banner ? `<div class="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 flex justify-between text-emerald-300"><span>${esc(s.banner)}</span><button data-new="clear-banner">✕</button></div>` : ''}
+            ${rows.map((r) => {
+              const open = s.openAcc.has(r.id);
+              return `
+                <div class="rounded-xl border border-[var(--card-border)] bg-[var(--content)] overflow-hidden">
+                  <button data-new="acc:${r.id}" class="w-full px-3 py-2.5 flex items-center justify-between text-left hover:bg-[var(--card)]/40">
+                    <span class="font-semibold">${open ? '▾' : '▸'} ${r.title}</span>
+                    <span class="font-semibold ${r.cls}">${r.status}</span>
+                  </button>
+                  ${open ? `<div class="px-3 pb-3 pt-2 border-t border-[var(--card-border)]">${r.body}</div>` : ''}
+                </div>`;
+            }).join('')}
+            ${callout('Live status summary on every row — change WPM or provider above and watch the pill update')}
+          </div>`;
+      }
+
+      const footer = s.tab === 'now' ? `
+        <div class="px-3.5 py-2 border-t border-[var(--card-border)] bg-[var(--content)]/60 flex items-center justify-between shrink-0">
+          <button data-new="apply-cut" class="px-3 py-1 rounded-lg font-semibold ${s.cutApplied ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40' : 'bg-emerald-500 text-zinc-950'}">
+            ${s.cutApplied ? '⏹ Stop Focus Mode' : '🎯 Enable Focus 1.0x + Suggestions'}
+          </button>
+          <button data-new="undo-skip" ${s.skipHistory.length === 0 ? 'disabled' : ''} class="px-2.5 py-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-400 font-semibold disabled:opacity-40">
+            ↩ Undo Skip
+          </button>
+        </div>` : '';
+
+      return `
+        <div class="px-3.5 py-2.5 border-b border-[var(--card-border)] flex items-center justify-between shrink-0">
+          <span class="font-semibold flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-emerald-400"></span>ChapterMind</span>
+          <span class="px-2 py-0.5 rounded-full bg-[var(--content)] border border-[var(--card-border)] font-mono text-[var(--muted-foreground)]">Free · 12/50</span>
+        </div>
+        <div class="grid grid-cols-4 border-b border-[var(--card-border)] text-center shrink-0">
+          ${tabs.map(([id, lbl]) => `<button data-new="tab:${id}" class="py-2 transition ${s.tab === id ? 'font-semibold text-[var(--foreground)] border-b-2 border-[var(--primary)]' : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'}">${lbl}</button>`).join('')}
+        </div>
+        <div class="sp-body sp-scroll">${body}</div>
+        ${footer}`;
+    }
+
+    // =========================================================================
+    // SIMULATED YOUTUBE PLAYER + WIDE SIDE-BY-SIDE DIFF MODAL
+    // =========================================================================
+    function buildPlayerHtml() {
+      const s = newState;
+      const curCh = BASE_CHAPTERS.find((c) => s.currentSec >= c.start && s.currentSec < c.end) ?? BASE_CHAPTERS[0];
+      const latestSkip = s.skipHistory[s.skipHistory.length - 1];
+      const { watchSec } = newWatchTotals();
+      return `
+        <div class="rounded-2xl border border-[var(--card-border)] bg-[var(--card)] overflow-hidden shadow-xl">
+          <div class="aspect-video bg-[var(--content)] p-5 flex flex-col justify-between border-b border-[var(--card-border)]">
+            <div class="flex items-center justify-between text-xs">
+              <span class="px-2.5 py-1 rounded-md bg-[var(--card)] border border-[var(--card-border)] font-mono text-[var(--muted-foreground)]">YouTube Theater Mode</span>
+              <span class="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/35 font-mono font-semibold">
+                ${s.speed.toFixed(2)}x${s.crisp ? ' · 🎙 Crisp' : ''}${s.cutApplied ? ` · ✂ ${fmt(watchSec)} Cut` : ''}
+              </span>
+            </div>
+            <div class="text-center space-y-1">
+              <div class="text-base font-semibold">${VIDEO.title}</div>
+              <div class="text-xs text-[var(--muted-foreground)]">${fmt(s.currentSec)} · Playing “${curCh.title}”${s.protectedIds.has(curCh.id) ? ' (📌 Protected)' : ''}</div>
+            </div>
+            <div class="flex items-end justify-between gap-2 text-xs">
+              <span class="font-mono text-[var(--muted-foreground)]">${fmt(s.currentSec)} / 30:00</span>
+              ${latestSkip ? `
+                <div class="rounded-xl border border-amber-500/40 bg-[var(--card)] px-3 py-2 flex items-center gap-2.5 shadow-lg">
+                  <span class="font-medium">⏭ ${latestSkip.reason}</span>
+                  <button data-new="undo-skip" class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-semibold">↩ Undo (Alt+Z)</button>
+                </div>` : '<span class="text-emerald-400 font-medium">✓ No active skips</span>'}
+            </div>
+          </div>
+          <div class="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-semibold">ChapterMind</span>
+              <span class="truncate font-medium">${curCh.title}</span>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <button data-new="toggle-snap" class="px-2 py-0.5 rounded-full bg-violet-500/15 text-violet-300 border border-violet-500/35 font-medium">📸 Snap Frame</button>
+              <button data-new="seek:1160" class="px-2 py-0.5 rounded-full bg-[var(--content)] border border-[var(--card-border)]">🔥 Peak 19:20</button>
+              <button data-new="undo-skip" class="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-medium">↩ Undo Skip</button>
+              <button data-new="toggle-crisp" class="px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-400 border border-sky-500/30 font-medium">🎙 Crisp ${s.crisp ? 'ON' : 'OFF'}</button>
+            </div>
+          </div>
+        </div>`;
+    }
+
+    function openWideDiffModal(id) {
+      let modal = document.getElementById('wide-diff-modal');
+      if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'wide-diff-modal';
+        modal.className = 'fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4';
+        modal.addEventListener('click', (e) => { if (e.target === modal) modal.remove(); });
+        document.body.appendChild(modal);
+      }
+      const items = id === 'all' ? BASE_CHAPTERS.filter((c) => c.diff) : BASE_CHAPTERS.filter((c) => c.id === id && c.diff);
+      modal.innerHTML = `
+        <div class="w-full max-w-4xl max-h-[85vh] overflow-y-auto sp-scroll rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-5 space-y-4 shadow-2xl">
+          <div class="flex items-center justify-between pb-3 border-b border-[var(--card-border)]">
+            <div>
+              <div class="text-sm font-semibold">Wide Side-by-Side Novelty Diff · ${VIDEO.title}</div>
+              <div class="text-xs text-[var(--muted-foreground)]">64% New to You · Compared against your kept Library</div>
+            </div>
+            <button id="close-wide-modal" class="px-2.5 py-1 rounded-lg border border-[var(--card-border)] text-xs font-semibold">✕ Close</button>
+          </div>
+          ${items.map((c) => `
+            <div class="rounded-xl border border-[var(--card-border)] bg-[var(--content)]/50 p-3.5 space-y-2.5">
+              <div class="flex items-center justify-between text-xs"><span class="font-semibold">${c.novelty || '♻ Repeat'} · ${c.title}</span><span class="text-[var(--muted-foreground)]">${c.diff.verdict}</span></div>
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                <div class="rounded-lg border-l-2 border-emerald-500 bg-emerald-500/5 p-3 space-y-1">
+                  <div class="flex justify-between font-semibold text-emerald-400"><span>THIS VIDEO</span><span class="font-mono">${c.diff.thisTs}</span></div>
+                  <p class="leading-relaxed">${c.diff.thisQuote}</p>
+                </div>
+                <div class="rounded-lg border-l-2 border-slate-500 bg-[var(--card)] p-3 space-y-1">
+                  <div class="flex justify-between font-semibold text-[var(--muted-foreground)]"><span>${c.diff.kbTitle}</span>${c.diff.kbTs ? `<span class="font-mono text-sky-400">@ ${c.diff.kbTs}</span>` : ''}</div>
+                  <p class="text-[var(--muted-foreground)] leading-relaxed">${c.diff.kbQuote}</p>
+                </div>
+              </div>
+            </div>`).join('')}
+        </div>`;
+      modal.querySelector('#close-wide-modal')?.addEventListener('click', () => modal.remove());
+    }
+
+    // =========================================================================
+    // EVENT DELEGATION (BOTH PANELS 100% ALIVE)
+    // =========================================================================
+    function handleOldAction(act) {
+      const [cmd, a, b] = act.split(':');
+      if (cmd === 'tab') {
+        oldState.tab = a;
+        if (ui.lockTabs) newState.tab = a;
+      } else if (cmd === 'clear-banner') oldState.banner = null;
+      else if (cmd === 'analyze') oldState.banner = 'Analyzed via OpenRouter Auto-Free (12 chapters saved)!';
+      else if (cmd === 'bridge') oldState.banner = `Opened ${a} Web Bridge & copied sponsor-free prompt!`;
+      else if (cmd === 'toggle-paste') oldState.pasteOpen = !oldState.pasteOpen;
+      else if (cmd === 'import-paste') { oldState.pasteOpen = false; oldState.banner = 'Imported pasted JSON chapters!'; }
+      else if (cmd === 'toggle-gaps') oldState.gapsOpen = !oldState.gapsOpen;
+      else if (cmd === 'spd-dec') oldState.speed = Math.max(0.5, +(oldState.speed - 0.1).toFixed(2));
+      else if (cmd === 'spd-inc') oldState.speed = Math.min(3.0, +(oldState.speed + 0.1).toFixed(2));
+      else if (cmd === 'spd-1x') oldState.speed = 1.0;
+      else if (cmd === 'pm') oldState.paceMode = a;
+      else if (cmd === 'win') oldState.winSec = Number(a);
+      else if (cmd === 'silr') oldState.silRate = Number(a);
+      else if (cmd === 'sildb') oldState.silDb = Number(a);
+      else if (cmd === 'toggle-crisp') oldState.crisp = !oldState.crisp;
+      else if (cmd === 'seek') oldState.currentSec = Number(a);
+      else if (cmd === 'toggle-filter-drawer') oldState.filterDrawerOpen = !oldState.filterDrawerOpen;
+      else if (cmd === 'rm-ignore') oldState.ignoreTopics = oldState.ignoreTopics.filter((x) => x !== a);
+      else if (cmd === 'chmode') oldState.chMode = a;
+      else if (cmd === 'toggle-care') {
+        const ch = BASE_CHAPTERS.find((c) => c.id === a);
+        const key = ch?.title.split(' ')[0].toLowerCase() || '';
+        if (oldState.careTopics.includes(key)) oldState.careTopics = oldState.careTopics.filter((x) => x !== key);
+        else oldState.careTopics.push(key);
+      } else if (cmd === 'toggle-ign') {
+        const ch = BASE_CHAPTERS.find((c) => c.id === a);
+        const key = ch?.title.split(' ').slice(0, 2).join(' ').toLowerCase() || '';
+        if (oldState.ignoreTopics.includes(key)) oldState.ignoreTopics = oldState.ignoreTopics.filter((x) => x !== key);
+        else oldState.ignoreTopics.push(key);
+      } else if (cmd === 'toggle-sb-drawer') oldState.sbDrawerOpen = !oldState.sbDrawerOpen;
+      else if (cmd === 'deep-scan') { oldState.sbDrawerOpen = true; oldState.banner = 'Deep Scan found 5 skip/fluff segments!'; }
+      else if (cmd === 'toggle-seg') {
+        const seg = oldState.segs.find((x) => x.id === a);
+        if (seg) seg.disabled = !seg.disabled;
+      } else if (cmd === 'copy-tr') oldState.banner = 'Copied clean sponsor-free transcript!';
+      else if (cmd === 'kb-msg') oldState.banner = act.slice(7);
+      else if (cmd === 'toggle-ask') oldState.askOpen = !oldState.askOpen;
+      else if (cmd === 'run-ask') oldState.askAns = 'Found 2 matching clips: [Weekly AI Roundup #14 @ 04:18] and [Odoo 18 SQL Profiling @ 11:05].';
+      else if (cmd === 'toggle-queue') oldState.queueOpen = !oldState.queueOpen;
+      else if (cmd === 'toggle-logs') oldState.logsOpen = !oldState.logsOpen;
+      else if (cmd === 'kb-cat') { oldState.kbTrash = false; oldState.kbCat = a; }
+      else if (cmd === 'kb-toggle-bulk') oldState.kbBulk = !oldState.kbBulk;
+      else if (cmd === 'kb-toggle-trash') oldState.kbTrash = !oldState.kbTrash;
+      else if (cmd === 'kb-exp') oldState.kbExpandedId = oldState.kbExpandedId === a ? null : a;
+      else if (cmd === 'acc') {
+        if (oldState.openAcc.has(a)) oldState.openAcc.delete(a);
+        else oldState.openAcc.add(a);
+      } else if (cmd === 'prov') oldState.provider = a;
+      render();
+    }
+
+    function handleNewAction(act) {
+      const [cmd, a, b] = act.split(':');
+      if (cmd === 'tab') {
+        newState.tab = a;
+        if (ui.lockTabs) oldState.tab = a;
+      } else if (cmd === 'clear-banner') newState.banner = null;
+      else if (cmd === 'msg') newState.banner = act.slice(4);
+      else if (cmd === 'toggle-mismatch') newState.mismatch = !newState.mismatch;
+      else if (cmd === 'toggle-speed') newState.speedOpen = !newState.speedOpen;
+      else if (cmd === 'toggle-gaps') newState.gapsOpen = !newState.gapsOpen;
+      else if (cmd === 'spd-dec') newState.speed = Math.max(0.5, +(newState.speed - 0.1).toFixed(2));
+      else if (cmd === 'spd-inc') newState.speed = Math.min(3.0, +(newState.speed + 0.1).toFixed(2));
+      else if (cmd === 'spd-1x') newState.speed = 1.0;
+      else if (cmd === 'pm') newState.paceMode = a;
+      else if (cmd === 'win') newState.winSec = Number(a);
+      else if (cmd === 'silr') newState.silRate = Number(a);
+      else if (cmd === 'toggle-crisp') newState.crisp = !newState.crisp;
+      else if (cmd === 'seek') newState.currentSec = Number(a);
+      else if (cmd === 'budget') solveNewBudget(Number(a));
+      else if (cmd === 'plan-cut') {
+        solveNewBudget(newState.budgetMin);
+        newState.banner = `Planned ${newState.budgetMin}m cut — deterministic budget enforced!`;
+      } else if (cmd === 'toggle-novelty') newState.showNovelty = !newState.showNovelty;
+      else if (cmd === 'toggle-snap') newState.snapOpen = !newState.snapOpen;
+      else if (cmd === 'snap-kind') newState.snapKind = a;
+      else if (cmd === 'index-artifact') {
+        newState.indexedArtifacts.add(a);
+        const label = a === 'code' ? 'Code: ORM Prefetch (140→8 SQL) @ 06:12' : a === 'table' ? 'Table: Monorepo Retry Cost 2.1× @ 19:20' : 'Diagram: Frame → CF Vision → D1 RAG @ 13:45';
+        if (!newState.kbEntries[2].clips.includes('📸 ' + label)) {
+          newState.kbEntries[2].clips.push('📸 ' + label);
+        }
+        newState.banner = `☁ Indexed visual artifact into Cloudflare D1 Hybrid RAG!`;
+      } else if (cmd === 'veng') newState.visionEngine = act.slice(5);
+      else if (cmd === 'toggle-webai') newState.webAiOpen = !newState.webAiOpen;
+      else if (cmd === 'skip-repeats') {
+        for (const c of BASE_CHAPTERS) {
+          if (c.repeat && !newState.protectedIds.has(c.id)) newState.actions[c.id] = 'suggest_skip';
+        }
+        newState.cutPlanned = true;
+        newState.banner = 'Marked 2 repeat sections as optional Skip? suggestions!';
+      } else if (cmd === 'skip-now') {
+        const ch = BASE_CHAPTERS.find((c) => c.id === a);
+        if (ch) {
+          newState.skipHistory.push({ from: newState.currentSec, to: ch.end, reason: `Skipped “${ch.title}”` });
+          newState.currentSec = ch.end;
+          newState.banner = `Skipped past “${ch.title}” → ${fmt(ch.end)} (click ↩ Undo anytime).`;
+        }
+      } else if (cmd === 'cycle') {
+        if (newState.protectedIds.has(a)) return;
+        const cur = newState.actions[a];
+        newState.actions[a] = cur === 'focus' ? 'normal' : cur === 'normal' ? 'suggest_skip' : 'focus';
+        newState.cutPlanned = true;
+      } else if (cmd === 'pin') {
+        if (newState.protectedIds.has(a)) newState.protectedIds.delete(a);
+        else {
+          newState.protectedIds.add(a);
+          newState.actions[a] = 'focus';
+        }
+      } else if (cmd === 'diff') newState.expandedDiffId = newState.expandedDiffId === a ? null : a;
+      else if (cmd === 'wide-diff') { openWideDiffModal(a); return; }
+      else if (cmd === 'save-ch-clip') {
+        newState.savedCueClips.add('ch-' + a);
+        const ch = BASE_CHAPTERS.find((c) => c.id === a);
+        if (ch) newState.kbEntries[2].clips.push(`${ch.title} @ ${fmt(ch.start)}`);
+        newState.banner = `Saved clip highlight to Library!`;
+      } else if (cmd === 'apply-cut') {
+        newState.cutApplied = !newState.cutApplied;
+        newState.banner = newState.cutApplied
+          ? '🎯 Focus 1.0x ON — auto-slows to 1.0x on important spans & shows gentle Skip? suggestions on low-value spans (no forced 1.75x!).'
+          : 'Stopped Focus & Suggestions mode.';
+      } else if (cmd === 'undo-skip') {
+        const last = newState.skipHistory.pop();
+        if (last) {
+          newState.currentSec = last.from;
+          newState.banner = `↩ Undid skip — restored ${fmt(last.from)} (won’t re-skip).`;
+        }
+      } else if (cmd === 'toggle-sb') newState.sbDrawerOpen = !newState.sbDrawerOpen;
+      else if (cmd === 'toggle-seg') {
+        const seg = newState.segs.find((x) => x.id === a);
+        if (seg) seg.disabled = !seg.disabled;
+      } else if (cmd === 'toggle-peaks') newState.trPeaksOnly = !newState.trPeaksOnly;
+      else if (cmd === 'save-cue') {
+        newState.savedCueClips.add('cue-' + a);
+        const cue = TRANSCRIPT_CUES.find((c) => c.sec === Number(a));
+        if (cue) newState.kbEntries[2].clips.push(`${cue.text.slice(0, 52)}… @ ${fmt(cue.sec)}`);
+        newState.banner = `Saved quote @ ${fmt(Number(a))} into Library!`;
+      } else if (cmd === 'toggle-sync') newState.kbSyncOpen = !newState.kbSyncOpen;
+      else if (cmd === 'toggle-org') newState.kbOrgOpen = !newState.kbOrgOpen;
+      else if (cmd === 'kb-ask') newState.kbAskAns = 'Matched 2 clips via Hybrid RAG: [Weekly AI Roundup #14 @ 04:18] claimed 94% savings, while [Odoo 18 SQL Profiling @ 11:05] covers query prefetch.';
+      else if (cmd === 'clear-kb-ask') newState.kbAskAns = null;
+      else if (cmd === 'kb-cat') { newState.kbTrash = false; newState.kbCat = a; }
+      else if (cmd === 'kb-toggle-bulk') newState.kbBulk = !newState.kbBulk;
+      else if (cmd === 'kb-toggle-trash') newState.kbTrash = !newState.kbTrash;
+      else if (cmd === 'kb-drawer') newState.kbDrawer = a === 'none' ? null : (newState.kbDrawer === a ? null : a);
+      else if (cmd === 'kb-exp') newState.kbExpandedId = newState.kbExpandedId === a ? null : a;
+      else if (cmd === 'kb-rm-tag') {
+        const entry = newState.kbEntries.find((e) => e.id === a);
+        if (entry) entry.tags = entry.tags.filter((t) => t !== b);
+      } else if (cmd === 'acc') {
+        if (newState.openAcc.has(a)) newState.openAcc.delete(a);
+        else newState.openAcc.add(a);
+      } else if (cmd === 'prov') newState.provider = a;
+      render();
+    }
+
+    function render() {
+      // Preserve scroll positions inside both side panel frames
+      const oldScroll = document.querySelector('#old-frame .sp-body')?.scrollTop ?? 0;
+      const newScroll = document.querySelector('#new-frame .sp-body')?.scrollTop ?? 0;
+
+      document.querySelectorAll('.mode-btn').forEach((b) => {
+        const on = b.dataset.mode === ui.viewMode;
+        b.className = 'mode-btn px-2.5 py-1 rounded-md font-semibold transition ' +
+          (on ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]');
+      });
+      document.querySelectorAll('.sync-tab-btn').forEach((b) => {
+        const on = b.dataset.syncTab === newState.tab;
+        b.className = 'sync-tab-btn px-2.5 py-1 rounded-md font-semibold transition ' +
+          (on ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]');
+      });
+      document.getElementById('hl-wrap').classList.toggle('hidden', ui.viewMode !== 'compare');
+
+      const stage = document.getElementById('stage');
+      if (ui.viewMode === 'compare') {
+        stage.className = 'grid grid-cols-1 md:grid-cols-2 gap-6 items-start justify-items-center';
+        stage.innerHTML = `
+          <div class="w-full max-w-[388px] space-y-2">
+            <div class="flex justify-between text-xs px-1">
+              <span class="font-semibold text-rose-400">BEFORE · Old UI (100% Interactive)</span>
+              <span class="font-mono text-[var(--muted-foreground)]">380×700</span>
+            </div>
+            <aside id="old-frame" class="sp-frame rounded-2xl border border-[var(--card-border)] bg-[var(--card)] overflow-hidden text-xs shadow-lg">${buildOldPanelHtml()}</aside>
+          </div>
+          <div class="w-full max-w-[388px] space-y-2">
+            <div class="flex justify-between text-xs px-1">
+              <span class="font-semibold text-emerald-400">AFTER · Clean Redesign (100% Interactive)</span>
+              <span class="font-mono text-[var(--muted-foreground)]">380×700</span>
+            </div>
+            <aside id="new-frame" class="sp-frame rounded-2xl border border-[var(--card-border)] bg-[var(--card)] overflow-hidden text-xs shadow-2xl">${buildNewPanelHtml()}</aside>
+          </div>`;
+      } else {
+        stage.className = 'grid grid-cols-1 lg:grid-cols-[1fr_388px] gap-6 items-start';
+        stage.innerHTML = `
+          <div>${buildPlayerHtml()}</div>
+          <aside id="new-frame" class="sp-frame w-full max-w-[388px] mx-auto rounded-2xl border border-[var(--card-border)] bg-[var(--card)] overflow-hidden text-xs shadow-2xl">${buildNewPanelHtml()}</aside>`;
+      }
+
+      // Restore scroll
+      const oldBody = document.querySelector('#old-frame .sp-body');
+      const newBody = document.querySelector('#new-frame .sp-body');
+      if (oldBody) oldBody.scrollTop = oldScroll;
+      if (newBody) newBody.scrollTop = newScroll;
+
+      // Bind live inputs
+      document.getElementById('old-ch-search')?.addEventListener('input', (e) => { oldState.chSearch = e.target.value; render(); document.getElementById('old-ch-search')?.focus(); });
+      document.getElementById('old-tr-search')?.addEventListener('input', (e) => { oldState.trSearch = e.target.value; render(); document.getElementById('old-tr-search')?.focus(); });
+      document.getElementById('old-kb-search')?.addEventListener('input', (e) => { oldState.kbSearch = e.target.value; render(); document.getElementById('old-kb-search')?.focus(); });
+      document.getElementById('old-ask-q')?.addEventListener('input', (e) => { oldState.askQ = e.target.value; });
+
+      document.getElementById('new-goal-input')?.addEventListener('input', (e) => { newState.goalText = e.target.value; });
+      document.getElementById('new-tr-search')?.addEventListener('input', (e) => { newState.trSearch = e.target.value; render(); document.getElementById('new-tr-search')?.focus(); });
+      document.getElementById('new-kb-query')?.addEventListener('input', (e) => { newState.kbQuery = e.target.value; render(); document.getElementById('new-kb-query')?.focus(); });
+      document.getElementById('new-wpm-range')?.addEventListener('input', (e) => { newState.targetWpm = Number(e.target.value); render(); });
+    }
+
+    // Single delegated click & change listeners on stage
+    document.getElementById('stage').addEventListener('click', (e) => {
+      const oldEl = e.target.closest('[data-old]');
+      if (oldEl) { e.stopPropagation(); handleOldAction(oldEl.dataset.old); return; }
+      const newEl = e.target.closest('[data-new]');
+      if (newEl) { e.stopPropagation(); handleNewAction(newEl.dataset.new); return; }
+    });
+    document.getElementById('stage').addEventListener('change', (e) => {
+      const t = e.target;
+      if (t.dataset.oldChk) { oldState[t.dataset.oldChk] = t.checked; render(); }
+      if (t.dataset.newChk) { newState[t.dataset.newChk] = t.checked; render(); }
+    });
+
+    document.querySelectorAll('.mode-btn').forEach((b) =>
+      b.addEventListener('click', () => { ui.viewMode = b.dataset.mode; render(); })
+    );
+    document.querySelectorAll('.sync-tab-btn').forEach((b) =>
+      b.addEventListener('click', () => {
+        oldState.tab = b.dataset.syncTab;
+        newState.tab = b.dataset.syncTab;
+        render();
+      })
+    );
+    document.getElementById('lock-tabs').addEventListener('change', (e) => { ui.lockTabs = e.target.checked; });
+    document.getElementById('hl-toggle').addEventListener('change', (e) => { ui.showCallouts = e.target.checked; render(); });
+
+    solveNewBudget(12);
+    render();
+  </script>
+</body>
+</html>
