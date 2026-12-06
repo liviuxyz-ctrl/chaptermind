@@ -19,6 +19,22 @@ export function resolveYouTubeTheme(
 
 // ---------------------------------------------------------------- top row
 
+export type SnapMode = 'note' | 'ocr' | 'diagram';
+
+export interface SnapModeMenuItem {
+  mode: SnapMode;
+  label: string;
+}
+
+/** 3-mode visual capture picker shown on the YouTube player strip Snap menu. */
+export function buildSnapModeMenu(ragConfigured: boolean): SnapModeMenuItem[] {
+  return [
+    { mode: 'note', label: 'Photo Note (0 AI · Instant local)' },
+    { mode: 'ocr', label: ragConfigured ? 'Photo + OCR (Vision)' : 'Photo + OCR (needs Search index)' },
+    { mode: 'diagram', label: 'Vector Diagram / Mermaid (SVG route)' },
+  ];
+}
+
 export type StripControlId = 'prev' | 'title' | 'next' | 'peak' | 'snap' | 'undo' | 'speed' | 'autoskip' | 'more';
 export type OverflowItemId = 'highlight' | 'filters' | 'panel' | 'collapse';
 

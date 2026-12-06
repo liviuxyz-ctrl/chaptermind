@@ -202,9 +202,16 @@
 
             <div class="action-row">
               <button id="analyze-api-btn" type="button" class="btn btn-primary btn-md">Analyze</button>
-              <button id="now-quick-snap-btn" type="button" class="btn btn-ghost btn-md" hidden title="Snap current slide (Alt+V)" aria-label="Snap current slide">
-                <span data-icon="camera" data-icon-size="14"></span><span class="btn-label">Snap</span>
-              </button>
+              <span id="now-snap-menu-wrap" class="menu-wrap" hidden>
+                <button id="now-quick-snap-btn" type="button" class="btn btn-ghost btn-md menu-trigger" aria-controls="now-snap-menu" title="Snap current slide (Alt+V)">
+                  <span data-icon="camera" data-icon-size="14"></span><span class="btn-label">Snap</span><span data-icon="chevron-down" data-icon-size="14"></span>
+                </button>
+                <div id="now-snap-menu" class="menu" role="menu" aria-label="Snap frame capture modes" hidden>
+                  <button type="button" role="menuitem" class="menu-item" id="snap-mode-note-item"><span data-icon="camera"></span><span class="menu-label">Photo Note (0 AI · Local)</span></button>
+                  <button type="button" role="menuitem" class="menu-item" id="snap-mode-ocr-item"><span data-icon="logs"></span><span class="menu-label">Photo + OCR (Vision)</span></button>
+                  <button type="button" role="menuitem" class="menu-item" id="snap-mode-diagram-item"><span data-icon="sparkle"></span><span class="menu-label">Vector Diagram / Mermaid</span></button>
+                </div>
+              </span>
               <span class="menu-wrap">
                 <button id="now-more-btn" type="button" class="btn btn-ghost btn-md menu-trigger" aria-controls="now-more-menu">
                   <span class="btn-label">More</span><span data-icon="chevron-down" data-icon-size="14"></span>
