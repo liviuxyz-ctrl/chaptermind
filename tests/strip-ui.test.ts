@@ -200,8 +200,11 @@ describe('suggestion toasts (review fix 7)', () => {
   });
 
   it('the content script looks suggestion toasts up per kind, never through one shared id', () => {
-    const src = readFileSync(new URL('../src/content/youtube-content.ts', import.meta.url), 'utf8') as string;
-    expect(src).not.toMatch(/['"#]chaptermind-suggest-toast['"\[]/);
-    expect(src).toContain('document.getElementById(suggestToastId(opts.kind))');
+    const read = (rel: string) => readFileSync(new URL(`../src/content/${rel}`, import.meta.url), 'utf8') as string;
+    // Every isolated-world module that touches toasts (architecture change 8 split the content script).
+    for (const rel of ['youtube-content.ts', 'runtime-messages.ts', 'playback/plan.ts', 'playback/tick.ts', 'hud/toasts.ts']) {
+      expect(read(rel)).not.toMatch(/['"#]chaptermind-suggest-toast['"\[]/);
+    }
+    expect(read('hud/toasts.ts')).toContain('document.getElementById(suggestToastId(opts.kind))');
   });
 });

@@ -1,0 +1,208 @@
+import type { RuntimeMessage } from '../shared/types';
+import { normalizePlaybackRate } from '../shared/pace';
+import { migrateWatchPlan } from '../shared/watch-plan';
+import { resetPlanSuggestions } from '../shared/plan-playback';
+import { syncCrispVoice } from './voice-enhancer';
+import { suggestToastId } from './strip-ui';
+import {
+  IS_HEADLESS_TAB,
+  currentVideoId,
+  getEffectivePaceMode,
+  planState,
+  protectedSpans,
+  setActiveWatchPlan,
+  setPlanState,
+  setProtectedSpans,
+  setSettings,
+  settings,
+  state,
+  undonePlanSegmentIds,
+} from './state';
+import { getVideoElement, getWatchVideoId } from './page';
+import { broadcastStateToPanel } from './runtime';
+import { performSkip, seekTo, undoLastSkip } from './playback/skip';
+import { setPlaybackRate } from './playback/rates';
+import { syncSilenceBoostLoop } from './playback/silence-boost';
+import { maybeApplyDynamicPace } from './playback/pace';
+import { runPlanPlayback } from './playback/plan';
+import { renderInPageStrip } from './hud/strip';
+import { renderTimelineOverlay } from './hud/timeline';
+import { queueJobsById, refreshAllThumbnailQueueButtons, setKbVideoIds } from './hud/thumbnails';
+import { ensureTheaterMode, loadVideoContext } from './capture/video-context';
+
+/** chrome.runtime.onMessage listener (registered by youtube-content.ts). */
+
+export function handleRuntimeMessage(
+  msg: RuntimeMessage,
+  _sender: chrome.runtime.MessageSender,
+  sendResponse: (response?: unknown) => void
+): boolean {
+  if (msg.type === 'GET_ACTIVE_VIDEO_STATE') {
+    const vid = getWatchVideoId();
+    if (vid && vid !== currentVideoId) {
+      void loadVideoContext(vid);
+      sendResponse({
+        state: {
+          ...state,
+          meta: null,
+          youtubeChapters: [],
+          sponsorSegments: [],
+          aiSponsors: [],
+          transcript: [],
+          transcriptStatus: 'loading',
+          kbEntry: null,
+        },
+      });
+      return false;
+    }
+    const video = getVideoElement();
+    if (video) {
+      state.currentTimeSec = video.currentTime;
+      state.paused = video.paused;
+      state.playbackRate = normalizePlaybackRate(video.playbackRate || 1);
+    }
+    sendResponse({ state });
+    return false;
+  }
+
+  if (msg.type === 'SET_WATCH_PLAN') {
+    // Older panels may still send keep / fast / skip plans: read them into the current model.
+    const plan = msg.plan ? migrateWatchPlan(msg.plan) : null;
+    setActiveWatchPlan(plan);
+    state.activeWatchPlan = plan;
+    undonePlanSegmentIds.clear();
+    setPlanState(resetPlanSuggestions(planState));
+    document.getElementById(suggestToastId('plan'))?.remove();
+    // Applies at once (also while paused): entering Focus, or giving the speed back when cleared.
+    runPlanPlayback(getVideoElement());
+    renderInPageStrip();
+    broadcastStateToPanel(true);
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (msg.type === 'PROTECTED_SPANS_UPDATED') {
+    if (msg.videoId === currentVideoId && Array.isArray(msg.spans)) {
+      setProtectedSpans(msg.spans);
+      state.protectedSpans = protectedSpans;
+      runPlanPlayback(getVideoElement());
+      broadcastStateToPanel(true);
+    }
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (msg.type === 'UNDO_LAST_SKIP') {
+    const undone = undoLastSkip();
+    sendResponse({ ok: undone });
+    return false;
+  }
+
+  if (msg.type === 'SET_PLAYBACK_RATE') {
+    setPlaybackRate(msg.rate);
+    sendResponse({ ok: true, playbackRate: state.playbackRate });
+    return false;
+  }
+
+  if (msg.type === 'SEEK_TO') {
+    if (typeof msg.skipReason === 'string' && msg.skipReason) {
+      // Panel "Jump past" and other skips: record in the shared undo stack.
+      performSkip(
+        getVideoElement()?.currentTime ?? state.currentTimeSec,
+        msg.seconds,
+        msg.skipReason.slice(0, 200),
+        msg.skipSegmentUuid ? 'segment' : 'manual',
+        msg.skipSegmentUuid ?? ''
+      );
+    } else {
+      seekTo(msg.seconds);
+    }
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (msg.type === 'REFRESH_VIDEO') {
+    const vid = getWatchVideoId();
+    if (vid) {
+      void loadVideoContext(vid, true).then(() => sendResponse({ ok: true }));
+      return true;
+    }
+    sendResponse({ ok: false });
+    return false;
+  }
+
+  if (msg.type === 'APPLY_ANALYSIS') {
+    if (msg.entry.videoId === currentVideoId) {
+      state.kbEntry = msg.entry;
+      state.aiSponsors = msg.entry.aiSponsors ?? [];
+      renderTimelineOverlay();
+      renderInPageStrip();
+      broadcastStateToPanel(true);
+    }
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (msg.type === 'APPLY_AI_SPONSORS') {
+    if (msg.videoId === currentVideoId) {
+      state.aiSponsors = msg.segments ?? [];
+      renderTimelineOverlay();
+      renderInPageStrip();
+      broadcastStateToPanel(true);
+    }
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (msg.type === 'TOGGLE_SEGMENT_DISABLED') {
+    for (const seg of state.sponsorSegments) {
+      if (seg.uuid === msg.uuid) seg.disabled = msg.disabled;
+    }
+    for (const seg of state.aiSponsors) {
+      if (seg.uuid === msg.uuid) seg.disabled = msg.disabled;
+    }
+    renderTimelineOverlay();
+    renderInPageStrip();
+    broadcastStateToPanel(true);
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (msg.type === 'SETTINGS_UPDATED') {
+    const prevMode = getEffectivePaceMode();
+    setSettings(msg.settings);
+    const nextMode = getEffectivePaceMode();
+    if (!IS_HEADLESS_TAB) {
+      const video = getVideoElement();
+      syncCrispVoice(video, Boolean(settings.crispVoiceEnabled), video?.playbackRate ?? state.playbackRate ?? 1);
+      syncSilenceBoostLoop();
+      if ((nextMode === 'window' || nextMode === 'chapter') && nextMode !== prevMode) {
+        maybeApplyDynamicPace(video, true);
+      }
+      if (settings.defaultTheaterMode) {
+        ensureTheaterMode(0);
+      }
+      renderTimelineOverlay();
+      renderInPageStrip();
+    }
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (msg.type === 'QUEUE_UPDATED') {
+    queueJobsById.clear();
+    for (const job of msg.jobs) {
+      queueJobsById.set(job.videoId, job);
+    }
+    if (msg.kbVideoIds) {
+      setKbVideoIds(new Set(msg.kbVideoIds));
+    }
+    if (!IS_HEADLESS_TAB) {
+      refreshAllThumbnailQueueButtons();
+    }
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  return false;
+}

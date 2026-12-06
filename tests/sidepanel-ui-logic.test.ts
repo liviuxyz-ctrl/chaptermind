@@ -231,7 +231,7 @@ describe('confirm dialog focus trap (review fix 8)', () => {
   });
 
   it('the dialog is focusable, listens at document level and makes the panel inert while open', () => {
-    const main = readText('../src/sidepanel/main.ts');
+    const main = readText('../src/sidepanel/components/confirm-dialog.ts');
     const fn = main.slice(main.indexOf('function confirmDialog('), main.indexOf('class PanelWaitTimeout'));
     expect(fn).toContain('dialog.tabIndex = -1');
     expect(fn).toContain("document.addEventListener('keydown', onKeydown, true)");

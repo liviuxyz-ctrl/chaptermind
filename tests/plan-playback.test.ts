@@ -334,12 +334,24 @@ describe('automation writes vs viewer choices (review fixes 2 and 3)', () => {
   });
 
   it('the content script routes every pace write through writeAutomationRate', () => {
-    const src = readFileSync(new URL('../src/content/youtube-content.ts', import.meta.url), 'utf8') as string;
+    const read = (rel: string) => readFileSync(new URL(`../src/content/${rel}`, import.meta.url), 'utf8') as string;
+    // The isolated-world content script, split into modules (architecture change 8).
+    const src = [
+      'youtube-content.ts', 'state.ts', 'page.ts', 'runtime.ts', 'runtime-messages.ts', 'shortcuts.ts',
+      'playback/skip.ts', 'playback/rates.ts', 'playback/silence-boost.ts', 'playback/pace.ts',
+      'playback/protected.ts', 'playback/plan.ts', 'playback/tick.ts',
+      'hud/toasts.ts', 'hud/timeline.ts', 'hud/mount.ts', 'hud/strip-menu.ts', 'hud/speed-menu.ts',
+      'hud/strip.ts', 'hud/thumbnails.ts',
+      'capture/transcript.ts', 'capture/headless.ts', 'capture/bridge.ts',
+      'capture/main-world-messages.ts', 'capture/video-context.ts',
+    ].map(read).join('\n');
     // Only writeAutomationRate (automation) and setPlaybackRate (explicit viewer choice) assign the rate.
     expect(src.match(/video\.playbackRate = /g)).toHaveLength(2);
-    const dyn = src.slice(src.indexOf('function maybeApplyDynamicPace'), src.indexOf('function seekTo'));
+    const pace = read('playback/pace.ts');
+    const dyn = pace.slice(pace.indexOf('function maybeApplyDynamicPace'));
     expect(dyn).toContain('writePaceRate(video, nextRate)');
-    const onTranscript = src.slice(src.indexOf("data.type === 'CHAPTERMIND_TRANSCRIPT_RESULT'"));
+    const messages = read('capture/main-world-messages.ts');
+    const onTranscript = messages.slice(messages.indexOf("data.type === 'CHAPTERMIND_TRANSCRIPT_RESULT'"));
     expect(onTranscript.slice(0, 1500)).toContain('writePaceRate(video, pace.recommendedRate)');
     expect(onTranscript.slice(0, 1500)).not.toContain('setPlaybackRate(pace.recommendedRate)');
   });

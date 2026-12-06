@@ -173,7 +173,7 @@ describe('settings save: keep or clear secrets for a new server (review fix 5)',
   });
 
   it('every settings-form save in the panel asks first and reports clearedSecrets', () => {
-    const src = readFileSync(new URL('../src/sidepanel/main.ts', import.meta.url), 'utf8') as string;
+    const src = readFileSync(new URL('../src/sidepanel/tabs/settings.ts', import.meta.url), 'utf8') as string;
     for (const id of ['save-rag-settings-btn', 'save-settings-btn', 'save-gh-settings-btn', 'test-gh-btn']) {
       const start = src.indexOf(`getElementById('${id}')?.addEventListener('click'`);
       expect(start, id).toBeGreaterThan(0);
