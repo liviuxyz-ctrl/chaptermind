@@ -153,14 +153,226 @@ export function openPhotoLightbox(dataUrl: string, caption: string): void {
   foot.className = 'frame-lightbox-foot';
   const cap = document.createElement('span');
   cap.textContent = caption;
+  const btns = document.createElement('div');
+  btns.className = 'btn-row';
+  const openTabBtn = document.createElement('button');
+  openTabBtn.type = 'button';
+  openTabBtn.className = 'btn btn-secondary btn-sm';
+  openTabBtn.textContent = 'Open full size';
+  openTabBtn.addEventListener('click', () => {
+    try {
+      const [header, b64] = dataUrl.split(',');
+      const mime = header?.match(/data:([^;]+)/)?.[1] || 'image/webp';
+      const bin = atob(b64 || '');
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+      window.open(url, '_blank', 'noopener');
+    } catch {
+      window.open(dataUrl, '_blank', 'noopener');
+    }
+  });
   const closeBtn = document.createElement('button');
   closeBtn.type = 'button';
   closeBtn.className = 'btn btn-secondary btn-sm';
   closeBtn.textContent = 'Close';
   closeBtn.addEventListener('click', close);
-  foot.append(cap, closeBtn);
+  btns.append(openTabBtn, closeBtn);
+  foot.append(cap, btns);
   inner.append(img, foot);
   overlay.append(inner);
   document.body.appendChild(overlay);
   closeBtn.focus();
+}
+
+export interface StoryboardPreviewItem {
+  timeSec: number;
+  endSec?: number;
+  caption: string;
+  quote?: string;
+}
+
+/**
+ * Click-to-enlarge storyboard frame modal (zero seeking!):
+ * Shows a large 16:9 frame preview with -5s / +5s stepping, Prev/Next item paging,
+ * spoken quote, Jump here, and optional Snap HD + Read.
+ */
+export function openStoryboardModal(opts: {
+  spec: string | undefined;
+  durationSec: number;
+  items: StoryboardPreviewItem[];
+  startIndex?: number;
+  onJump: (timeSec: number) => void;
+  onSnap?: (startSec: number, endSec: number) => void;
+}): void {
+  const track = resolveTrack(opts.spec, opts.durationSec);
+  if (!track || opts.items.length === 0) return;
+
+  hideFramePreview();
+  document.getElementById(LIGHTBOX_ID)?.remove();
+
+  let itemIdx = Math.max(0, Math.min(opts.items.length - 1, opts.startIndex ?? 0));
+  let curSec = opts.items[itemIdx]!.timeSec;
+
+  const overlay = document.createElement('div');
+  overlay.id = LIGHTBOX_ID;
+  overlay.className = 'frame-lightbox';
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-label', 'Frame preview');
+
+  const close = () => {
+    overlay.remove();
+    document.removeEventListener('keydown', onKey);
+  };
+
+  const inner = document.createElement('div');
+  inner.className = 'frame-lightbox-inner frame-sb-modal';
+
+  const head = document.createElement('div');
+  head.className = 'frame-sb-head';
+  const titleEl = document.createElement('span');
+  titleEl.className = 'frame-sb-title';
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'btn btn-ghost btn-sm';
+  closeBtn.textContent = 'Close';
+  closeBtn.addEventListener('click', close);
+  head.append(titleEl, closeBtn);
+
+  const stage = document.createElement('div');
+  stage.className = 'frame-sb-stage';
+  const sprite = document.createElement('div');
+  sprite.className = 'frame-sb-sprite';
+  stage.appendChild(sprite);
+
+  const quoteEl = document.createElement('p');
+  quoteEl.className = 'frame-sb-quote';
+
+  const stepRow = document.createElement('div');
+  stepRow.className = 'frame-sb-controls';
+
+  const prevItemBtn = document.createElement('button');
+  prevItemBtn.type = 'button';
+  prevItemBtn.className = 'btn btn-secondary btn-sm';
+  prevItemBtn.textContent = 'Prev';
+  const back5Btn = document.createElement('button');
+  back5Btn.type = 'button';
+  back5Btn.className = 'btn btn-ghost btn-sm mono';
+  back5Btn.textContent = '-5s';
+  const tsBadge = document.createElement('span');
+  tsBadge.className = 'ts-badge mono';
+  const fwd5Btn = document.createElement('button');
+  fwd5Btn.type = 'button';
+  fwd5Btn.className = 'btn btn-ghost btn-sm mono';
+  fwd5Btn.textContent = '+5s';
+  const nextItemBtn = document.createElement('button');
+  nextItemBtn.type = 'button';
+  nextItemBtn.className = 'btn btn-secondary btn-sm';
+  nextItemBtn.textContent = 'Next';
+
+  if (opts.items.length > 1) {
+    stepRow.append(prevItemBtn, back5Btn, tsBadge, fwd5Btn, nextItemBtn);
+  } else {
+    stepRow.append(back5Btn, tsBadge, fwd5Btn);
+  }
+
+  const actionRow = document.createElement('div');
+  actionRow.className = 'frame-sb-actions';
+  const jumpBtn = document.createElement('button');
+  jumpBtn.type = 'button';
+  jumpBtn.className = 'btn btn-primary btn-sm';
+  jumpBtn.textContent = 'Jump here';
+  jumpBtn.addEventListener('click', () => {
+    const t = curSec;
+    close();
+    opts.onJump(t);
+  });
+  actionRow.append(jumpBtn);
+
+  if (opts.onSnap) {
+    const snapBtn = document.createElement('button');
+    snapBtn.type = 'button';
+    snapBtn.className = 'btn btn-secondary btn-sm';
+    snapBtn.textContent = 'Snap HD + Read';
+    snapBtn.addEventListener('click', () => {
+      const item = opts.items[itemIdx]!;
+      const s = curSec;
+      const e = Math.max(s + 2, item.endSec ?? s + 8);
+      close();
+      opts.onSnap!(s, e);
+    });
+    actionRow.append(snapBtn);
+  }
+
+  const renderFrame = () => {
+    const item = opts.items[itemIdx]!;
+    const frame = getStoryboardFrameAt(track, curSec);
+    const maxW = Math.min(560, Math.max(280, (window.innerWidth || 380) - 48));
+    const displayH = Math.round((frame.height / frame.width) * maxW) || Math.round((maxW * 9) / 16);
+    sprite.style.width = `${maxW}px`;
+    sprite.style.height = `${displayH}px`;
+    sprite.style.backgroundImage = `url("${frame.url}")`;
+    sprite.style.backgroundSize = `${frame.cols * maxW}px ${frame.rows * displayH}px`;
+    sprite.style.backgroundPosition = `-${frame.col * maxW}px -${frame.row * displayH}px`;
+
+    const counter = opts.items.length > 1 ? `(${itemIdx + 1}/${opts.items.length}) ` : '';
+    titleEl.textContent = `${counter}${item.caption}`;
+    tsBadge.textContent = formatTimestamp(curSec);
+    if (item.quote) {
+      quoteEl.textContent = `“${item.quote}”`;
+      quoteEl.classList.remove('hidden');
+    } else {
+      quoteEl.textContent = '';
+      quoteEl.classList.add('hidden');
+    }
+    prevItemBtn.disabled = itemIdx <= 0;
+    nextItemBtn.disabled = itemIdx >= opts.items.length - 1;
+  };
+
+  prevItemBtn.addEventListener('click', () => {
+    if (itemIdx > 0) {
+      itemIdx -= 1;
+      curSec = opts.items[itemIdx]!.timeSec;
+      renderFrame();
+    }
+  });
+  nextItemBtn.addEventListener('click', () => {
+    if (itemIdx < opts.items.length - 1) {
+      itemIdx += 1;
+      curSec = opts.items[itemIdx]!.timeSec;
+      renderFrame();
+    }
+  });
+  back5Btn.addEventListener('click', () => {
+    curSec = Math.max(0, curSec - 5);
+    renderFrame();
+  });
+  fwd5Btn.addEventListener('click', () => {
+    const cap = opts.durationSec > 0 ? opts.durationSec : curSec + 5;
+    curSec = Math.min(cap, curSec + 5);
+    renderFrame();
+  });
+
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') close();
+    else if (e.key === 'ArrowLeft') {
+      curSec = Math.max(0, curSec - 5);
+      renderFrame();
+    } else if (e.key === 'ArrowRight') {
+      const cap = opts.durationSec > 0 ? opts.durationSec : curSec + 5;
+      curSec = Math.min(cap, curSec + 5);
+      renderFrame();
+    }
+  };
+  document.addEventListener('keydown', onKey);
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay) close();
+  });
+
+  inner.append(head, stage, quoteEl, stepRow, actionRow);
+  overlay.append(inner);
+  document.body.appendChild(overlay);
+  renderFrame();
+  jumpBtn.focus();
 }

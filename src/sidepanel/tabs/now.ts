@@ -100,6 +100,7 @@ import {
 import {
   bindHoverFramePreview,
   hideFramePreview,
+  openStoryboardModal,
   showFramePreview,
 } from '../components/frame-preview';
 import {
@@ -1590,6 +1591,43 @@ function renderPeaks(
     controls.appendChild(backBtn);
   }
 
+  const annotated = annotateHeatmapPeaks(peaks, videoState?.transcript ?? [], chapters, 110);
+  const previewItems = annotated.map((a) => ({
+    timeSec: a.peak.startSec + Math.min(2, Math.floor(a.durationSec / 2)),
+    endSec: a.peak.endSec,
+    caption: a.chapterTitle ? `${a.pct}% peak · ${a.chapterTitle}` : `${a.pct}% Most replayed`,
+    quote: a.quote,
+  }));
+  const openPeakPreview = (startIndex: number) => {
+    openStoryboardModal({
+      spec: videoState?.storyboardSpec,
+      durationSec: videoState?.meta?.durationSec ?? 0,
+      items: previewItems,
+      startIndex,
+      onJump: (sec) => {
+        const target = Math.max(0, sec - 2);
+        rememberReturnSpot(target);
+        void seekVideo(target);
+        renderPeaks(peaks, chapters);
+      },
+      ...(settings.frameArtifactsEnabled === true
+        ? { onSnap: (s: number, e: number) => void snapFrameAtPeak(s, e) }
+        : {}),
+    });
+  };
+
+  if (videoState?.storyboardSpec) {
+    const previewAllBtn = document.createElement('button');
+    previewAllBtn.type = 'button';
+    previewAllBtn.className = 'chip chip-sm peaks-action-chip';
+    previewAllBtn.dataset.focusKey = 'peaks:preview-all';
+    previewAllBtn.appendChild(icon('eye', 11));
+    previewAllBtn.appendChild(document.createTextNode(S.peakPreviewAllLabel));
+    previewAllBtn.title = S.peakPreviewAllTitle;
+    previewAllBtn.addEventListener('click', () => openPeakPreview(0));
+    controls.appendChild(previewAllBtn);
+  }
+
   controls.append(reelBtn, focusBtn);
   head.append(trigger, controls);
 
@@ -1598,7 +1636,6 @@ function renderPeaks(
   body.className = `peaks-list${peaksOpen ? '' : ' hidden'}`;
   trigger.setAttribute('aria-controls', body.id);
 
-  const annotated = annotateHeatmapPeaks(peaks, videoState?.transcript ?? [], chapters, 110);
   annotated.forEach((item, idx) => {
     const { peak, durationSec, pct, chapterTitle, quote } = item;
     const isReelCurrent = Boolean(reelActive && reel && reel.index === idx);
@@ -1648,6 +1685,21 @@ function renderPeaks(
     }
 
     row.appendChild(mainBtn);
+
+    if (videoState?.storyboardSpec) {
+      const eyeBtn = document.createElement('button');
+      eyeBtn.type = 'button';
+      eyeBtn.className = 'icon-btn peak-snap-btn';
+      const ts = formatTimestamp(peak.startSec);
+      eyeBtn.title = S.peakPreviewBigTitle(ts);
+      eyeBtn.setAttribute('aria-label', S.peakPreviewBigTitle(ts));
+      eyeBtn.appendChild(icon('eye', 13));
+      eyeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openPeakPreview(idx);
+      });
+      row.appendChild(eyeBtn);
+    }
 
     if (settings.frameArtifactsEnabled === true) {
       const snapBtn = document.createElement('button');
