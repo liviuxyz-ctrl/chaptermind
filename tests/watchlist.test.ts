@@ -9,6 +9,7 @@ import {
   normalizeForMatch,
   sanitizeWatchlistRequest,
   scoreVideoForWatchlist,
+  toPageSafeWatchlistView,
   toWatchlistScoreView,
   type WatchlistOptions,
 } from '../src/shared/watchlist';
@@ -325,6 +326,26 @@ describe('views, badges and request sanitising', () => {
       describeWatchlistBadge({ ...base, level: 'match', matchedTopics: ['a very long topic name indeed'], reason: 'x' })!.label
         .length
     ).toBeLessThanOrEqual(20);
+  });
+
+  it('toPageSafeWatchlistView strips topics, titles and Library detail; the badge still reads right', () => {
+    const topicMatch = toWatchlistScoreView(scoreVideoForWatchlist({ title: 'coding agents GLM 5.4' }, opts()));
+    expect(topicMatch.level).toBe('match');
+    const safe = toPageSafeWatchlistView(topicMatch);
+    expect(safe.matchedTopics).toEqual([]);
+    expect(safe.relatedTitles).toEqual([]);
+    expect(safe.reason).toMatch(/^(Matches your topics|May update something in your Library)$/);
+    expect(JSON.stringify(safe)).not.toContain('GLM 5.4 Release');
+    const base = { level: 'match' as const, matchedTopics: ['secret'], reason: 'Matches: secret', relatedTitles: ['T'] };
+    expect(describeWatchlistBadge(toPageSafeWatchlistView({ ...base, mayUpdate: false }))).toEqual({
+      label: '★ Your topic',
+      tone: 'match',
+      title: 'ChapterMind: Matches your topics',
+    });
+    expect(describeWatchlistBadge(toPageSafeWatchlistView({ ...base, mayUpdate: true }))?.label).toBe('May update');
+    expect(toPageSafeWatchlistView({ ...base, level: 'ignored', mayUpdate: false }).reason).toBe('Skip topic');
+    expect(toPageSafeWatchlistView({ ...base, level: 'maybe', mayUpdate: false }).reason).toBe('Related to your Library');
+    expect(toPageSafeWatchlistView({ ...base, level: 'none', reason: '', mayUpdate: false }).reason).toBe('');
   });
 
   it('sanitizeWatchlistRequest validates ids, dedupes, trims and caps at 50', () => {

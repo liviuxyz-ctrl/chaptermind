@@ -149,6 +149,25 @@ describe('CHECK_VIDEO_NOVELTY via the search index', () => {
     expect(res.usedAi).toBe(false);
   });
 
+  it('falls back to the local check when an older Worker sends hits without similarity', async () => {
+    h.searchRag.mockImplementation(async () => {
+      const { similarity: _s, ...noSim } = hit('k1', 0.95, 10);
+      void _s;
+      return [noSim];
+    });
+    const res = await send(novelty);
+    expect(res.ok).toBe(true);
+    expect(res.method).toBe('local');
+    expect(res.fallbackReason).toBe('worker-too-old');
+    expect((res.report as { method: string }).method).toBe('local');
+  });
+
+  it('still uses the search index when there are no hits at all (empty index)', async () => {
+    h.searchRag.mockResolvedValue([]);
+    const res = await send(novelty);
+    expect(res.method).toBe('search-index');
+  });
+
   it('uses the local check without searching when RAG is off', async () => {
     h.local.chaptermind_settings = { ragEnabled: false, ragEndpointUrl: 'https://rag.example.workers.dev' };
     const res = await send(novelty);

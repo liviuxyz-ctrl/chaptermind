@@ -48,8 +48,16 @@ function entry(over: Partial<KnowledgeEntry>): KnowledgeEntry {
   };
 }
 
-function score(videos: unknown) {
-  return watchlistHandlers.WATCHLIST_SCORE({ type: 'WATCHLIST_SCORE', videos } as never);
+const EXTENSION_CTX = { sender: {}, senderContext: { kind: 'extension' }, fromExtensionPage: true, bridgeProvider: undefined };
+const YOUTUBE_CTX = {
+  sender: { tab: { id: 7 }, url: 'https://www.youtube.com/' },
+  senderContext: { kind: 'youtube' },
+  fromExtensionPage: false,
+  bridgeProvider: undefined,
+};
+
+function score(videos: unknown, ctx: unknown = EXTENSION_CTX) {
+  return watchlistHandlers.WATCHLIST_SCORE({ type: 'WATCHLIST_SCORE', videos } as never, ctx as never);
 }
 
 beforeEach(() => {
@@ -90,6 +98,51 @@ describe('WATCHLIST_SCORE handler', () => {
     for (const leak of ['SECRET TRANSCRIPT', 'TLDR TEXT', 'ghp_secret', 'sk-secret', 'glm00000001']) {
       expect(json).not.toContain(leak);
     }
+  });
+
+  it('gives the YouTube content script only generic, non-identifying reasons', async () => {
+    h.settings = { ...h.settings, topicsIgnore: ['secret hobby'] };
+    const videos = [
+      { videoId: 'aaaaaaaaaaa', title: 'Top coding agents', channelName: 'x' },
+      { videoId: 'bbbbbbbbbbb', title: 'secret hobby coding agents' },
+      { videoId: 'ccccccccccc', title: 'GLM 5.4 is wrong?' },
+      { videoId: 'ddddddddddd', title: 'Pasta' },
+    ];
+    const res = await score(videos, YOUTUBE_CTX);
+    expect(res.scores.aaaaaaaaaaa).toEqual({
+      level: 'match',
+      matchedTopics: [],
+      reason: 'Matches your topics',
+      relatedTitles: [],
+      mayUpdate: false,
+    });
+    expect(res.scores.bbbbbbbbbbb).toEqual({
+      level: 'ignored',
+      matchedTopics: [],
+      reason: 'Skip topic',
+      relatedTitles: [],
+      mayUpdate: false,
+    });
+    expect(res.scores.ccccccccccc).toEqual({
+      level: 'match',
+      matchedTopics: [],
+      reason: 'May update something in your Library',
+      relatedTitles: [],
+      mayUpdate: true,
+    });
+    expect(res.scores.ddddddddddd!.level).toBe('none');
+    const json = JSON.stringify(res);
+    for (const leak of ['GLM 5.4 Release', 'coding agents', 'secret hobby', 'You saved']) {
+      expect(json).not.toContain(leak);
+    }
+    // Missing context is treated as untrusted too.
+    const noCtx = await watchlistHandlers.WATCHLIST_SCORE({ type: 'WATCHLIST_SCORE', videos } as never, undefined as never);
+    expect(JSON.stringify(noCtx)).not.toContain('GLM 5.4 Release');
+
+    // Extension pages keep the full detail.
+    const full = await score(videos);
+    expect(full.scores.ccccccccccc!.reason).toBe('May update what you saved: GLM 5.4 Release');
+    expect(full.scores.aaaaaaaaaaa!.matchedTopics).toEqual(['coding agents']);
   });
 
   it('caps the batch at 50 and drops invalid items', async () => {

@@ -150,6 +150,22 @@ function hitSimilarity(hit: RagSearchHit): number {
   return typeof s === 'number' && Number.isFinite(s) ? s : 0;
 }
 
+/**
+ * True when the searches returned hits but none of them carries a numeric `similarity` (a Worker
+ * older than the dense-similarity field). Without it every window would look "new", so the caller
+ * must treat the search-index check as failed and run the local check instead.
+ */
+export function hitsLackSimilarity(hitLists: ReadonlyArray<RagSearchHit[] | undefined>): boolean {
+  let anyHit = false;
+  for (const list of hitLists) {
+    for (const hit of list ?? []) {
+      anyHit = true;
+      if (typeof hit.similarity === 'number' && Number.isFinite(hit.similarity)) return false;
+    }
+  }
+  return anyHit;
+}
+
 /** Best hit from another video: highest similarity, then exact-timestamp kinds first, then score, then id. */
 export function bestForeignHit(hits: RagSearchHit[] | undefined, currentVideoId: string): RagSearchHit | null {
   let best: RagSearchHit | null = null;

@@ -9,7 +9,9 @@ import {
   selectRelevantWindows,
 } from '../../shared/ask-video';
 import { markEphemeral, unmarkEphemeral } from '../../shared/ephemeral-analysis';
+import { getEntry } from '../../shared/kb-storage';
 import type { ExtensionSettings } from '../../shared/types';
+import { extractYouTubeVideoId } from '../../shared/youtube-url';
 import { addActivityLog } from '../services/logs';
 import { loadSettings } from '../services/settings-store';
 import { runAi } from '../services/ai';
@@ -24,6 +26,23 @@ export const NO_AI_ENGINE_ERROR =
 export function hasAiEngine(settings: ExtensionSettings): boolean {
   if (settings.apiProvider === 'custom') return Boolean(settings.customBaseUrl?.trim());
   return Boolean(settings.apiKey?.trim() || settings.providerKeys?.[settings.apiProvider]?.trim());
+}
+
+/** Sends REFRESH_VIDEO to each YouTube tab whose URL is this video. Never throws. */
+export async function refreshYouTubeTabsForVideo(videoId: string): Promise<number> {
+  let tabs: chrome.tabs.Tab[] = [];
+  try {
+    tabs = await chrome.tabs.query({ url: 'https://www.youtube.com/*' });
+  } catch {
+    return 0;
+  }
+  let sent = 0;
+  for (const t of tabs ?? []) {
+    if (!t.id || !t.url || extractYouTubeVideoId(t.url) !== videoId) continue;
+    chrome.tabs.sendMessage(t.id, { type: 'REFRESH_VIDEO' }).catch(() => {});
+    sent++;
+  }
+  return sent;
 }
 
 export const featuresAnalysisHandlers = {
@@ -65,14 +84,23 @@ export const featuresAnalysisHandlers = {
       return { ok: false as const, error: 'This unsaved analysis has expired — analyze the video again.' };
     }
     const settings = await loadSettings();
-    const entry = unmarkEphemeral(held);
+    // The held entry carries analysis-time stamps. Saving it now is a fresh write: updatedAt is
+    // now (so a sync does not treat it as older than a remote copy or a tombstone), and savedAt
+    // is the Library's existing value for this video, else now (so the digest files it this week).
+    const now = Date.now();
+    const existing = await getEntry(msg.videoId).catch(() => null);
+    const entry = { ...unmarkEphemeral(held), savedAt: existing?.savedAt ?? now, updatedAt: now };
     await persistAnalyzedEntry(settings, entry, { logScope: 'ai' });
     await deleteEphemeralEntry(msg.videoId);
     return { ok: true as const, entry };
   },
 
   DISCARD_EPHEMERAL: async (msg) => {
-    return { ok: true as const, discarded: await deleteEphemeralEntry(msg.videoId) };
+    const discarded = await deleteEphemeralEntry(msg.videoId);
+    // The player still shows the discarded chapters and AI sponsor segments: have every YouTube
+    // tab on this video reload its context, which re-reads the Library (KB_GET).
+    if (discarded) await refreshYouTubeTabsForVideo(msg.videoId);
+    return { ok: true as const, discarded };
   },
 
   ASK_VIDEO: async (msg) => {

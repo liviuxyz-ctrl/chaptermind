@@ -77,6 +77,15 @@ describe('isMessageAllowed (S-9)', () => {
     expect(isMessageAllowed(yt, 'HEADLESS_TRANSCRIPT_CAPTURED')).toBe(true);
   });
 
+  it('keeps unsaved analyses (full entry with transcript) extension-page only', () => {
+    expect(YOUTUBE_ALLOWED.has('GET_EPHEMERAL')).toBe(false);
+    expect(isMessageAllowed({ kind: 'youtube' }, 'GET_EPHEMERAL')).toBe(false);
+    expect(isMessageAllowed({ kind: 'extension' }, 'GET_EPHEMERAL')).toBe(true);
+    for (const t of ['KEEP_EPHEMERAL', 'DISCARD_EPHEMERAL', 'ANALYZE_EPHEMERAL'] as const) {
+      expect(isMessageAllowed({ kind: 'youtube' }, t)).toBe(false);
+    }
+  });
+
   it('allow-lists are disjoint and unknown senders get nothing', () => {
     for (const t of AI_BRIDGE_ALLOWED) expect(YOUTUBE_ALLOWED.has(t)).toBe(false);
     expect(isMessageAllowed({ kind: 'unknown' }, 'SETTINGS_GET')).toBe(false);

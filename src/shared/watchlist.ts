@@ -347,6 +347,20 @@ export function toWatchlistScoreView(score: WatchlistScore): WatchlistScoreView 
   };
 }
 
+/**
+ * The view sent to the YouTube content script. The badge's title/aria-label live in youtube.com's
+ * DOM, where page scripts can read them, so nothing from the Library or the user's topic lists may
+ * appear: saved titles, topic names and counts are replaced by a generic label chosen from the
+ * level (and the mayUpdate flag, so the badge keeps its "May update" wording).
+ */
+export function toPageSafeWatchlistView(view: WatchlistScoreView): WatchlistScoreView {
+  let reason = '';
+  if (view.level === 'ignored') reason = 'Skip topic';
+  else if (view.level === 'match') reason = view.mayUpdate ? 'May update something in your Library' : 'Matches your topics';
+  else if (view.level === 'maybe') reason = 'Related to your Library';
+  return { level: view.level, matchedTopics: [], reason, relatedTitles: [], mayUpdate: view.mayUpdate };
+}
+
 export interface WatchlistBadgeModel {
   /** Short visible text. */
   label: string;
@@ -371,7 +385,9 @@ export function describeWatchlistBadge(score: WatchlistScoreView | null | undefi
     if (score.matchedTopics.length > 0) {
       return { label: `★ ${shortLabel(score.matchedTopics[0]!)}`, tone: 'match', title: `ChapterMind: ${reason}` };
     }
-    return { label: 'May update', tone: 'update', title: `ChapterMind: ${reason}` };
+    if (score.mayUpdate) return { label: 'May update', tone: 'update', title: `ChapterMind: ${reason}` };
+    // A topic match whose topic names were withheld (page-safe view).
+    return { label: '★ Your topic', tone: 'match', title: `ChapterMind: ${reason || 'Matches your topics'}` };
   }
   return { label: 'Related', tone: 'maybe', title: `ChapterMind: ${reason || 'Related to your Library'}` };
 }

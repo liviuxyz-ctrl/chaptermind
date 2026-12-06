@@ -35,8 +35,8 @@ export const YOUTUBE_ALLOWED: ReadonlySet<MessageType> = new Set<MessageType>([
   // #21: pinned spans ("Keep watching" / "Watch Anyway" in the player pin the span).
   'PROTECTED_SPANS_GET',
   'PROTECTED_SPAN_SET',
-  // F4: the player may re-read this session's unsaved analysis (read-only; Keep/Discard stay panel-only).
-  'GET_EPHEMERAL',
+  // GET_EPHEMERAL is not here: it returns a full entry with transcript and nothing in the content
+  // script sends it (the player gets unsaved analyses pushed via APPLY_ANALYSIS).
   // F2: topic watchlist badges on thumbnails (titles in, level/reason out; no transcripts).
   'WATCHLIST_SCORE',
 ]);

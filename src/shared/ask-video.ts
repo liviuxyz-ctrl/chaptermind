@@ -155,8 +155,19 @@ RULES:
 
 const CITE_RE = /\[\s*((?:\d{1,2}:)?\d{1,2}:\d{2})(?:\s*[-–]\s*(?:\d{1,2}:)?\d{1,2}:\d{2})?\s*\]/g;
 
+/**
+ * True when a whole-second citation falls inside a supplied window. Cue lines are shown to the
+ * model with floored timestamps (12.64 s is shown as [0:12]), so the bounds are compared at
+ * whole-second resolution: floor(start) .. ceil(end). A citation equal to the floored start of
+ * any supplied cue is always accepted.
+ */
 export function isWithinWindows(sec: number, windows: TranscriptWindow[]): boolean {
-  return windows.some((w) => sec >= w.startSec && sec <= w.endSec);
+  if (!Number.isFinite(sec)) return false;
+  return windows.some(
+    (w) =>
+      (sec >= Math.floor(w.startSec) && sec <= Math.ceil(w.endSec)) ||
+      w.cues.some((c) => Math.floor(c.startSec) === sec)
+  );
 }
 
 /**

@@ -125,6 +125,30 @@ describe('parseAskVideoAnswer', () => {
     expect(r.text).toBe('See [1:05] and [3:00].');
   });
 
+  it('accepts citations of fractional cue starts as shown to the model (floored)', () => {
+    const frac: TranscriptCue[] = [
+      { startSec: 12.64, durationSec: 3.2, text: 'gemini benchmark intro' },
+      { startSec: 30.9, durationSec: 2.5, text: 'gemini benchmark details' },
+      { startSec: 100.5, durationSec: 2, text: 'unrelated pricing' },
+    ];
+    const w = selectRelevantWindows(frac, 'gemini benchmark', { charBudget: 10_000 });
+    expect(w.map((x) => x.startSec)).toEqual([12.64]);
+    expect(w[0]!.text).toContain('[0:12] gemini benchmark intro');
+    const r = parseAskVideoAnswer('Intro [0:12], details [0:30], price [1:40], before [0:11].', w);
+    expect(r.citations).toEqual([
+      { sec: 12, label: '0:12' },
+      { sec: 30, label: '0:30' },
+    ]);
+    expect(r.droppedCitations).toEqual(['[1:40]', '[0:11]']);
+  });
+
+  it('accepts a single fractional cue window cited at its floored start', () => {
+    const w = buildTranscriptWindows([{ startSec: 75.99, durationSec: 0, text: 'only line' }]);
+    const r = parseAskVideoAnswer('Here [1:15].', w);
+    expect(r.citations).toEqual([{ sec: 75, label: '1:15' }]);
+    expect(r.droppedCitations).toEqual([]);
+  });
+
   it('splits into text and citation segments for rendering', () => {
     const r = parseAskVideoAnswer('A [1:20] b [9:99].', windows);
     expect(splitAnswerSegments(r)).toEqual([

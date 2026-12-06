@@ -7,6 +7,11 @@ import type { ExtensionSettings, KnowledgeEntry } from './types';
 
 export const EPHEMERAL_SESSION_KEY = 'chaptermind_ephemeral_v1';
 export const EPHEMERAL_CAP = 20;
+/**
+ * Approximate byte budget for the whole session store. chrome.storage.session allows about 10 MB
+ * per extension (shared with other session keys), and entries carry full transcripts.
+ */
+export const EPHEMERAL_MAX_BYTES = 6 * 1024 * 1024;
 
 /** An analysis result that has not been saved to the Library. */
 export type EphemeralEntry = KnowledgeEntry & { ephemeral: true };
@@ -59,23 +64,68 @@ export function normalizeEphemeralStore(raw: unknown, cap = EPHEMERAL_CAP): Ephe
   return { records: records.slice(Math.max(0, records.length - Math.max(1, cap))) };
 }
 
+/** Approximate serialized size in bytes (UTF-8 length of the JSON), as storage quotas count it. */
+export function approxSerializedBytes(value: unknown): number {
+  let json: string;
+  try {
+    json = JSON.stringify(value) ?? '';
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+  let bytes = 0;
+  for (let i = 0; i < json.length; i++) {
+    const c = json.charCodeAt(i);
+    if (c < 0x80) bytes += 1;
+    else if (c < 0x800) bytes += 2;
+    else if (c >= 0xd800 && c <= 0xdbff) {
+      bytes += 4;
+      i++;
+    } else bytes += 3;
+  }
+  return bytes;
+}
+
+/**
+ * Evicts the oldest records until the store fits in `maxBytes`. The newest record is always kept,
+ * even when it alone is over the budget (the write may still succeed; the caller handles a quota error).
+ */
+export function capEphemeralBytes(
+  store: EphemeralStore,
+  maxBytes = EPHEMERAL_MAX_BYTES
+): { store: EphemeralStore; evicted: string[] } {
+  const sizes = store.records.map((r) => approxSerializedBytes(r) + 1);
+  let total = sizes.reduce((a, b) => a + b, 2);
+  let drop = 0;
+  while (drop < store.records.length - 1 && total > maxBytes) {
+    total -= sizes[drop]!;
+    drop++;
+  }
+  return {
+    store: { records: store.records.slice(drop) },
+    evicted: store.records.slice(0, drop).map((r) => r.videoId),
+  };
+}
+
 /**
  * Stores (or replaces) the entry for its videoId as the newest record and evicts the oldest
- * records beyond `cap`. Returns the new store and the evicted videoIds.
+ * records beyond `cap`, then the oldest until the store fits in `maxBytes`.
+ * Returns the new store and the evicted videoIds.
  */
 export function putEphemeral(
   store: EphemeralStore,
   entry: EphemeralEntry,
   now: number,
-  cap = EPHEMERAL_CAP
+  cap = EPHEMERAL_CAP,
+  maxBytes = EPHEMERAL_MAX_BYTES
 ): { store: EphemeralStore; evicted: string[] } {
   const limit = Math.max(1, Math.floor(cap));
   const rest = store.records.filter((r) => r.videoId !== entry.videoId);
   const records = [...rest, { videoId: entry.videoId, storedAt: now, entry }];
   const overflow = Math.max(0, records.length - limit);
+  const bySize = capEphemeralBytes({ records: records.slice(overflow) }, maxBytes);
   return {
-    store: { records: records.slice(overflow) },
-    evicted: records.slice(0, overflow).map((r) => r.videoId),
+    store: bySize.store,
+    evicted: [...records.slice(0, overflow).map((r) => r.videoId), ...bySize.evicted],
   };
 }
 

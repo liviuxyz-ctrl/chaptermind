@@ -9,6 +9,7 @@ import {
   buildNoveltyWindows,
   buildRagNoveltyReport,
   classifyNoveltyWindows,
+  hitsLackSimilarity,
   mergeNoveltySpans,
   runBoundedSearches,
   searchableWindows,
@@ -26,7 +27,9 @@ export type NoveltyFallbackReason =
   | 'rag-permission'
   | 'no-transcript'
   | 'timeout'
-  | 'search-error';
+  | 'search-error'
+  /** The Worker answered but sends no `similarity` on hits (too old for this check). */
+  | 'worker-too-old';
 
 export type SearchIndexNoveltyResult =
   | { ok: true; report: NoveltyReport }
@@ -63,6 +66,14 @@ export async function runSearchIndexNovelty(
       ok: false,
       reason: err instanceof NoveltyDeadlineError ? 'timeout' : 'search-error',
       detail: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  if (hitsLackSimilarity(hitLists)) {
+    return {
+      ok: false,
+      reason: 'worker-too-old',
+      detail: 'The search Worker returned hits without similarity scores (an older Worker?); redeploy it to use this check.',
     };
   }
 

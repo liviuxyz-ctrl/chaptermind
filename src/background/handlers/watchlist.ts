@@ -5,6 +5,7 @@ import {
   buildWatchlistLibraryIndex,
   sanitizeWatchlistRequest,
   scoreVideoForWatchlist,
+  toPageSafeWatchlistView,
   toWatchlistScoreView,
   type WatchlistLibraryIndex,
   type WatchlistScoreView,
@@ -44,7 +45,10 @@ export function resetWatchlistIndexCache(): void {
 }
 
 export const watchlistHandlers = {
-  WATCHLIST_SCORE: async (msg) => {
+  WATCHLIST_SCORE: async (msg, ctx) => {
+    // Only extension pages get the detailed reason, topic names and saved titles; anything sent
+    // to a content script can end up in youtube.com's DOM.
+    const detailed = ctx?.fromExtensionPage === true;
     const videos = sanitizeWatchlistRequest(msg.videos);
     const settings = await loadSettings();
     const enabled = settings.watchlistBadges !== false;
@@ -62,7 +66,8 @@ export const watchlistHandlers = {
           now,
         }
       );
-      scores[v.videoId] = toWatchlistScoreView(score);
+      const view = toWatchlistScoreView(score);
+      scores[v.videoId] = detailed ? view : toPageSafeWatchlistView(view);
     }
     return { ok: true as const, enabled, scores };
   },

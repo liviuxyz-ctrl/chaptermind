@@ -9,6 +9,7 @@ import {
   buildRagNoveltyReport,
   capQuery,
   classifyNoveltyWindows,
+  hitsLackSimilarity,
   mergeNoveltySpans,
   runBoundedSearches,
   searchableWindows,
@@ -126,6 +127,21 @@ describe('classifyNoveltyWindows', () => {
       'cur'
     );
     expect(best?.chunk.startSec).toBe(77);
+  });
+});
+
+describe('hitsLackSimilarity (older Worker detection)', () => {
+  it('is true when there are hits but none has a numeric similarity', () => {
+    const { similarity: _s, ...noField } = hit('a', 0.9);
+    void _s;
+    expect(hitsLackSimilarity([[noField as RagSearchHit], undefined, []])).toBe(true);
+    expect(hitsLackSimilarity([[hit('a', null)], [noField as RagSearchHit]])).toBe(true);
+  });
+
+  it('is false when any hit has a numeric similarity, or when there are no hits', () => {
+    expect(hitsLackSimilarity([[hit('a', null)], [hit('b', 0.2)]])).toBe(false);
+    expect(hitsLackSimilarity([[], undefined])).toBe(false);
+    expect(hitsLackSimilarity([])).toBe(false);
   });
 });
 

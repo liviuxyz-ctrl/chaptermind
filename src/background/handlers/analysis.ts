@@ -36,7 +36,12 @@ export const analysisHandlers = {
       return { ok: true, report: viaIndex.report, usedAi: false, method: 'search-index' as const };
     }
     const fallbackReason = viaIndex.reason;
-    if (viaIndex.reason === 'timeout' || viaIndex.reason === 'search-error' || viaIndex.reason === 'rag-permission') {
+    if (
+      viaIndex.reason === 'timeout' ||
+      viaIndex.reason === 'search-error' ||
+      viaIndex.reason === 'worker-too-old' ||
+      viaIndex.reason === 'rag-permission'
+    ) {
       addActivityLog(
         'ai',
         'warn',
