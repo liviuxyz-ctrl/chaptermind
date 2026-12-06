@@ -1409,6 +1409,136 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts }) {
     clean();
   });
 
+  await step('Snap frame (preview): hidden by default; without a picture or permission it explains and sends nothing; a stubbed Worker reply is stored, listed and removed (#31)', async () => {
+    const clean = noNewPanelProblems();
+    const frameVideoId = 'cmFrameFix01';
+    const before = (await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'SETTINGS_GET' })))?.settings;
+    assert.ok(before, 'settings readable');
+    assert.equal(before.frameArtifactsEnabled, false, 'the preview is off by default');
+    await seedEntries([fixtureEntry(frameVideoId, 'Frame fixture video', Date.now())]);
+    // The service worker cannot be route-mocked: wrap its fetch (same seam as the Cancel step).
+    // Only POST /frame-artifact on the made-up e2e endpoint is answered; it is counted either way.
+    await sw.evaluate(() => {
+      self.__cmFrameCalls = [];
+      if (!self.__cmFrameWrapped) {
+        const prev = self.fetch;
+        self.fetch = (input, init) => {
+          const url = String(input?.url ?? input);
+          if (url.startsWith('https://rag.e2e.test/')) {
+            self.__cmFrameCalls.push({ url, body: String(init?.body ?? '') });
+            if (url === 'https://rag.e2e.test/frame-artifact') {
+              const reply = { ok: true, kind: 'code', text: 'fn main() {\n  println!("hi");\n}', summary: 'A Rust main function', model: 'stub' };
+              return Promise.resolve(new Response(JSON.stringify(reply), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+            }
+          }
+          return prev(input, init);
+        };
+        self.__cmFrameWrapped = true;
+      }
+    });
+    const frameCalls = () => sw.evaluate(() => self.__cmFrameCalls.length);
+    const bannerText = async () => (await panel.textContent('#banner .banner-text'))?.trim() ?? '';
+    const saveSettings = (s) => panel.evaluate((x) => chrome.runtime.sendMessage({ type: 'SETTINGS_SAVE', settings: x }), s);
+    const openMore = async () => {
+      await panel.click('#now-more-btn');
+      await panel.waitForSelector('#now-more-menu:not([hidden])', { timeout: 3000 });
+    };
+    const webp = 'data:image/webp;base64,' + Buffer.from([0x52, 0x49, 0x46, 0x46, 0x10, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0, 0, 0, 0]).toString('base64');
+    const create = () =>
+      panel.evaluate(
+        ({ id, img }) => chrome.runtime.sendMessage({ type: 'FRAME_ARTIFACT_CREATE', videoId: id, timeSec: 75.2, dataUrl: img, title: 'Frame fixture video' }),
+        { id: frameVideoId, img: webp }
+      );
+    try {
+      await panel.bringToFront();
+      await panel.click('.tab[data-tab="watching"]');
+      await openMore();
+      assert.equal(await panel.$eval('#snap-frame-menu-item', (el) => el.hidden), true, 'no Snap frame item while the setting is off');
+      await panel.keyboard.press('Escape');
+      assert.equal((await create())?.code, 'disabled', 'the service worker refuses while the setting is off');
+
+      // On, but no search index: guidance with a way to the settings; nothing captured or sent.
+      assert.equal((await saveSettings({ frameArtifactsEnabled: true }))?.settings?.frameArtifactsEnabled, true);
+      await panel.waitForFunction(() => document.getElementById('snap-frame-menu-item')?.hidden === false, null, { timeout: 3000 });
+      await openMore();
+      await panel.click('#snap-frame-menu-item');
+      await panel.waitForSelector('#banner.error', { timeout: 3000 });
+      assert.match(await bannerText(), /needs the search index/);
+      assert.equal((await panel.textContent('#banner .banner-action'))?.trim(), 'Search index settings');
+
+      // Search index on: the fixture <video> plays a silent WAV, so there is no picture to capture.
+      await saveSettings({ ragEnabled: true, ragEndpointUrl: 'https://rag.e2e.test', ragAutoIndex: false });
+      await panel.waitForTimeout(300); // let SETTINGS_UPDATED reach the panel store
+      await panel.evaluate(() => document.getElementById('banner')?.classList.add('hidden'));
+      await openMore();
+      await panel.click('#snap-frame-menu-item');
+      await panel.waitForFunction(() => /no picture to capture/.test(document.querySelector('#banner .banner-text')?.textContent ?? ''), null, { timeout: 5000 });
+      assert.equal(await panel.$eval('#frame-artifact-box', (b) => b.classList.contains('hidden')), true, 'no result card');
+
+      // The e2e endpoint has no granted host permission: refused before any request.
+      const denied = await create();
+      assert.equal(denied?.code, 'permission', JSON.stringify(denied));
+      assert.equal(await frameCalls(), 0, 'no request without permission or picture');
+
+      // Grant it inside the service worker only (a real grant needs a user gesture), then the
+      // stubbed Worker reply is stored on the entry as text only.
+      const granted = await sw.evaluate(async () => {
+        self.__cmOrigContains = chrome.permissions.contains;
+        try {
+          chrome.permissions.contains = async () => true;
+        } catch {}
+        return chrome.permissions.contains({ origins: ['https://rag.e2e.test/*'] });
+      });
+      assert.equal(granted, true, 'permission check stubbed in the service worker');
+      const ok = await create();
+      assert.equal(ok?.ok, true, JSON.stringify(ok));
+      assert.equal(ok.artifact.kind, 'code');
+      const sent = await sw.evaluate(() => self.__cmFrameCalls);
+      assert.equal(sent.length, 1, 'one POST /frame-artifact');
+      assert.deepEqual(JSON.parse(sent[0].body), { videoId: frameVideoId, timeSec: 75.2, dataUrl: webp, title: 'Frame fixture video' });
+      const stored = (await panel.evaluate((id) => chrome.runtime.sendMessage({ type: 'KB_GET', videoId: id }), frameVideoId))?.entry;
+      assert.equal(stored?.frameArtifacts?.length, 1);
+      assert.ok(!JSON.stringify(stored).includes('data:image'), 'the image is not stored');
+
+      // Library: the expanded card lists the frame with a seek link; Remove deletes it.
+      await openLibrary();
+      const card = panel.locator(`#kb-list .lib-card[data-video-id="${frameVideoId}"]`);
+      await card.waitFor({ timeout: 5000 });
+      const toggle = card.locator('.lib-card-toggle');
+      if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click();
+      const row = card.locator('.frame-row');
+      await row.waitFor({ timeout: 3000 });
+      assert.equal((await row.locator('.frame-seek').textContent())?.trim(), '1:15');
+      assert.match((await row.locator('.frame-text').textContent()) ?? '', /println!/);
+      await row.scrollIntoViewIfNeeded();
+      await shot(panel, '25-library-frame-artifact.png');
+      await row.locator('.frame-remove-btn').click();
+      await card.locator('.frame-row').waitFor({ state: 'detached', timeout: 3000 });
+      const after = (await panel.evaluate((id) => chrome.runtime.sendMessage({ type: 'KB_GET', videoId: id }), frameVideoId))?.entry;
+      assert.equal(after?.frameArtifacts?.length ?? 0, 0, 'removed from the entry');
+    } finally {
+      await sw.evaluate(() => {
+        if (self.__cmOrigContains) {
+          try {
+            chrome.permissions.contains = self.__cmOrigContains;
+          } catch {}
+        }
+      });
+      await saveSettings({
+        frameArtifactsEnabled: false,
+        ragEnabled: before.ragEnabled,
+        ragEndpointUrl: before.ragEndpointUrl,
+        ragAutoIndex: before.ragAutoIndex,
+      });
+      await panel.evaluate((id) => chrome.runtime.sendMessage({ type: 'KB_DELETE', videoId: id }), frameVideoId);
+      await panel.click('.tab[data-tab="watching"]');
+    }
+    const restored = (await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'SETTINGS_GET' })))?.settings;
+    assert.equal(restored?.frameArtifactsEnabled, false, 'preview off again');
+    assert.equal(restored?.ragEndpointUrl ?? '', before.ragEndpointUrl ?? '', 'endpoint restored');
+    clean();
+  });
+
   await step('glyph-only buttons have accessible names and focus is visible (U-6, U-17)', async () => {
     await panel.click('.tab[data-tab="watching"]');
     const unnamed = await panel.$$eval('button', (els) =>
