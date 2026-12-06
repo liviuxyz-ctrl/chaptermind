@@ -285,6 +285,8 @@ describe('worker: payload validation (S-5, R-5)', () => {
       () => validateIndexRequest({ ...base, chunks: [chunk(0, { tags: Array.from({ length: 101 }, () => 't') })] }, spec),
       413
     );
+    // A colon in the videoId would let its chunk ids collide with another video's.
+    expectHttpError(() => validateIndexRequest({ ...base, videoId: 'abc:x', chunks: [] }, spec), 400);
   });
 
   it('validates search payloads: query required, truncated, topK clamped, queryVector dims checked', () => {

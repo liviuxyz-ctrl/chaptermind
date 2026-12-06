@@ -8,6 +8,8 @@ A zero-ops, always-on **Hybrid Semantic + Exact Keyword RAG** backend for Chapte
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/liviuxyz-ctrl/chaptermind/tree/main/cloudflare-rag)
 
+Diagrams drawn from the current code: [architecture and trust boundaries](../docs/rag-architecture.svg) (who calls the Worker, with which credential, where each secret lives) and [index and query pipeline](../docs/rag-pipeline.svg) (chunking, `/index` with vector reuse, `/search` with dense + BM25 and weighted RRF).
+
 ## Quick Deploy (CLI — 2 minutes)
 
 ```bash
@@ -125,3 +127,33 @@ Environment (unchanged by this release):
 | `GITHUB_REPO`, `GITHUB_BRANCH`, `GITHUB_FOLDER` | vars | only for server-side GitHub backup (defaults `main`, `knowledge-base`) |
 
 After the upgrade, chunks indexed before `0002` have no `embed_key`; each video is embedded once more the next time it is re-indexed, and vectors are reused from then on.
+
+## One-command deploy
+
+`scripts/deploy.mjs` runs the whole release from the repo root, printing each step and stopping at the first failure:
+
+```bash
+npx wrangler login                     # once; the script never logs in for you
+node cloudflare-rag/scripts/deploy.mjs --smoke-config .local-cf-rag-import.json   # add --yes to skip the prompt
+```
+
+1. `wrangler whoami` must show a logged-in account (otherwise it prints `run: npx wrangler login`).
+2. With `--smoke-config`: `/health` and one `/search` before the deploy (counts remembered).
+3. Backup into `cloudflare-rag/backups/<timestamp>.sql` (gitignored), plus `<timestamp>.restore.sql`. A plain `wrangler d1 export` refuses databases that contain an FTS5 table, so the script exports the real tables with `--table` and rebuilds `chunks_fts`, the indexes and the triggers in the restore script.
+4. `wrangler d1 migrations list --remote`.
+5. Confirmation prompt (unless `--yes`).
+6. Records `0001_init.sql` as applied if the database came from the old `schema.sql` (no `d1_migrations` table), then `wrangler d1 migrations apply --remote`.
+7. `wrangler deploy`.
+8. With `--smoke-config`: `/health` counts must equal the "before" counts and report `expectedDims`, `/search` must return hits, a wrong key must get 401. It prints `SMOKE TEST: PASS` or `FAIL` with the restore commands (`wrangler d1 time-travel restore ... --timestamp=<before>`, or `wrangler d1 execute --remote --file=backups/<timestamp>.restore.sql`, and `wrangler rollback`).
+
+The smoke config is a JSON file with `ragEndpointUrl`, `ragApiKey`, and `ragCfAccessClientId` / `ragCfAccessClientSecret` if the Worker is behind Cloudflare Access. Add `smokeQuery` with a phrase from your library if the default query finds nothing. The script never prints the URL, key or headers. `--dry-run` prints the wrangler commands without running them (no login needed).
+
+Rotating the API key:
+
+```bash
+node cloudflare-rag/scripts/rotate-rag-key.mjs .local-cf-rag-import.json   # --dry-run to check first
+```
+
+It generates a new 32-byte key, sets it with `wrangler secret put RAG_API_KEY` (key piped on stdin, never shown) and writes it into the file's `ragApiKey` field, leaving the other fields alone. The file must be gitignored. Then paste the new key from that file into the extension's Search index settings. The Cloudflare Access service token is not rotated by the script: create a new one in the Zero Trust dashboard (Access → Service Auth), paste its client id and secret into the same file and the same settings, then revoke the old token.
+
+Local checks (no Cloudflare account needed): `node cloudflare-rag/test-local/verify-local.mjs` runs the migrations and the Worker on wrangler's local runtime (workerd + local D1), and `node cloudflare-rag/test-local/deploy-dry-run.mjs` tests both scripts against a local stub.

@@ -162,9 +162,13 @@ Covers Gemini 5 rumors following Gemini 4 Neon, Z.ai's GLM 5.4 coding release, a
 
 Power **"Ask Your Library"** with hybrid **Dense `int8` Cosine + D1 FTS5 BM25 (Reciprocal Rank Fusion)** across verbatim sponsor-free transcripts, chapters, and summaries — running 100% on Cloudflare's free tier (D1 + Workers AI `@cf/baai/bge-base-en-v1.5`):
 
-![ChapterMind Hybrid RAG Architecture](docs/rag-architecture.svg)
+![ChapterMind architecture: the extension's service worker calls the Cloudflare Worker (Bearer key, optional Access headers, credentials 'include'); the Worker uses D1 and Workers AI; GitHub and AI providers are separate trust zones](docs/rag-architecture.svg)
 
-![ChapterMind Contextual Chunking & RRF Retrieval Pipeline](docs/rag-pipeline.svg)
+*Architecture and trust boundaries.* All network calls start in the extension's service worker. The Worker is reached over HTTPS with `Authorization: Bearer RAG_API_KEY`, the Cloudflare Access service-token headers when you set them, and `credentials: 'include'` (so an Access session cookie is reused). The Worker talks to D1 and Workers AI through bindings. Secrets stay in `chrome.storage.local` in the browser, in Worker secrets (`RAG_API_KEY`, optional `GITHUB_TOKEN`) on Cloudflare, and in repo secrets for the optional GitHub Action.
+
+![ChapterMind RAG pipeline: Library save, outbox, chunking, POST /index, embedding with vector reuse, D1; question, POST /search, dense and BM25 search, weighted RRF, fenced prompt, answer with timestamps](docs/rag-pipeline.svg)
+
+*Index and query path.* Each save goes to IndexedDB and a persisted outbox (retried with backoff). At send time the entry is cut into overview, chapter and transcript chunks (windows of up to 75 s / 1400 characters, 15 s overlap) and posted to `/index`. The Worker reuses the stored vector of every unchanged chunk, embeds the rest with `bge-base-en-v1.5` (768-d, stored as int8) and swaps the video's chunks in one D1 transaction. A question goes to `/search`. The Worker embeds it with the bge query prefix and runs dense cosine (floor 0.4, top 32) and FTS5 BM25 (top 32) at the same time. It fuses them with weighted RRF (0.65 / 0.35, k = 60), keeps at most 3 chunks per video and returns `topK` passages (default 10). There is no reranker. The extension fences each passage as untrusted data in the prompt and turns `[Title @ MM:SS]` citations in the answer into seek links.
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/liviuxyz-ctrl/chaptermind/tree/main/cloudflare-rag)
 

@@ -440,6 +440,9 @@ export function validateIndexRequest(raw: unknown, spec: EmbeddingModelSpec): Va
     throw new HttpError(400, 'Missing videoId, contentHash, or chunks.');
   }
   const videoId = reqString(b.videoId, 'videoId', LIMITS.maxIdChars);
+  // Chunk ids are "<videoId>:<suffix>"; a colon inside the videoId would let one video's ids
+  // collide with another's (e.g. "abc" and "abc:x").
+  if (videoId.includes(':')) throw new HttpError(400, 'videoId must not contain ":".');
   const contentHash = reqString(b.contentHash, 'contentHash', LIMITS.maxIdChars);
   if (b.embeddingModel != null && b.embeddingModel !== '' && b.embeddingModel !== spec.id) {
     throw new HttpError(

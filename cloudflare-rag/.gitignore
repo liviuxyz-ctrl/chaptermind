@@ -1,0 +1,10 @@
+# Local Wrangler / workerd state, local D1 sqlite files, verification runs and D1 backups.
+.wrangler/
+.wrangler-verify/
+.dev.vars
+.dev.vars.*
+backups/
+*.sqlite
+*.sqlite3
+*.sqlite-shm
+*.sqlite-wal
