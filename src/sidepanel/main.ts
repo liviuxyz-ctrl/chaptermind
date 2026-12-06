@@ -41,6 +41,7 @@ import {
   renderWatchingTab,
   bindNowEvents,
   filterIncomingState,
+  showFrameSnapReply,
 } from './tabs/now';
 import { renderTranscriptTab, bindTranscriptEvents, updateTranscriptPlayback } from './tabs/transcript';
 import { initTheme } from './theme';
@@ -112,6 +113,11 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, sender) => {
   } else if (sender.tab) {
     // Everything below is a broadcast from the service worker; content scripts may not send it (S-11).
     return;
+  } else if (msg.type === 'FRAME_SNAP_RESULT') {
+    // Snap frame (screenshot) picked from the right-click menu on the YouTube page.
+    if (settings.frameArtifactsEnabled === true && msg.reply && typeof msg.reply === 'object') {
+      showFrameSnapReply(msg.reply);
+    }
   } else if (msg.type === 'PROTECTED_SPANS_UPDATED') {
     if (videoState?.meta?.videoId === msg.videoId && Array.isArray(msg.spans)) {
       videoState.protectedSpans = msg.spans;

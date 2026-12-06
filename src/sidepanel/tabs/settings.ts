@@ -196,6 +196,9 @@ export function renderSettingsTab() {
   if (analyzeSaves) analyzeSaves.checked = settings.analyzeSavesByDefault !== false;
   const watchlistBadges = document.getElementById('set-watchlist-badges') as HTMLInputElement | null;
   if (watchlistBadges) watchlistBadges.checked = settings.watchlistBadges !== false;
+  // Preview (v0.4 Phase 5): off unless the user turned it on.
+  const frameArtifacts = document.getElementById('set-frame-artifacts') as HTMLInputElement | null;
+  if (frameArtifacts) frameArtifacts.checked = settings.frameArtifactsEnabled === true;
   (document.getElementById('set-rag-enabled') as HTMLInputElement).checked = Boolean(
     settings.ragEnabled
   );

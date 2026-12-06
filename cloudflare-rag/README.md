@@ -29,7 +29,7 @@ npx wrangler secret put RAG_API_KEY
 npm run deploy
 ```
 
-Then open **ChapterMind → Settings → Semantic RAG (Cloudflare / Remote)**, paste your Worker URL (`https://chaptermind-rag.<your-subdomain>.workers.dev`) and `RAG_API_KEY`, click **Test RAG**, and hit **Index Library**.
+Then open **ChapterMind → Settings → Search index**, paste your Worker URL (`https://chaptermind-rag.<your-subdomain>.workers.dev`) and `RAG_API_KEY`, click **Test**, and hit **Index Library**.
 
 ## Zero-Click GitHub Action (Auto-Sync on Push)
 Copy [`kb-repo-sync.yml`](kb-repo-sync.yml) into `.github/workflows/sync-rag.yml` inside your GitHub Knowledge Base repo and add `RAG_ENDPOINT_URL` + `RAG_API_KEY` as repo secrets. Every push (including Obsidian edits) automatically updates your D1 index.
@@ -43,6 +43,7 @@ Optional `vars` in `wrangler.jsonc`:
 | `EMBEDDING_MODEL` | `@cf/baai/bge-base-en-v1.5` (768 d) | Must be one of `@cf/baai/bge-small-en-v1.5` (384), `bge-base-en-v1.5` (768), `bge-large-en-v1.5` (1024). Anything else returns 500. Changing it requires a re-index: search only reads rows whose `dims` match the model (see `staleDimChunkCount` in `/health`). |
 | `ALLOWED_ORIGINS` | empty | Comma-separated exact origins that get CORS headers in addition to `chrome-extension://<id>`. `*` is ignored. Requests from any other `Origin` get 403. Requests without an `Origin` (curl, GitHub Actions) are unaffected. |
 | `MIN_DENSE_SIMILARITY` | `0.4` | Dense candidates below this cosine are dropped, so off-topic questions return no hits and the extension falls back to local search. Calibrate against your library. |
+| `VISION_MODEL` | `@cf/meta/llama-4-scout-17b-16e-instruct` | Workers AI vision model for `POST /frame-artifact` (preview). Must look like `@cf/<org>/<model>`; anything else returns 500. The call is written for chat models that take `messages` with an `image_url` data-URL part (the shape `@cloudflare/workers-types` gives Llama 4 Scout and Llama 3.2 11B Vision). |
 
 Behaviour:
 - Queries are embedded with the bge retrieval prefix (`Represent this sentence for searching relevant passages: `); indexed passages are not.
@@ -101,6 +102,12 @@ How it works:
 
 Not verified against the real service (there is no local Vectorize emulation; the tests use an in-memory fake with exact cosine and an optional score offset): the per-call limits assumed above (1000 vectors per upsert, 64-byte ids), how far the approximate cosine `score` can be from the exact one (it is only used to decide when to fall back; final scores come from D1), and approximate-search recall. The `topK` limits are documented by Cloudflare: at most 100 without values and metadata, 50 with them; the Worker asks for 64 or 100 with `returnValues: false` and `returnMetadata: 'none'`. The write lag was measured (about four minutes, see above); the 10-minute default window leaves a margin, and the lag checks cover a longer one.
 
+### `POST /frame-artifact` (preview)
+
+Used by the extension's Snap frame preview, which is off by default (Settings, Search index). Body: `{ videoId, timeSec, dataUrl, title? }`, where `dataUrl` is a base64 `image/webp`, `image/png` or `image/jpeg` data URL whose bytes must match that type. Limits: 2 MB body, 1.5 MB decoded image (413 above that, 415 for anything that is not one of those images). The Worker sends the image and a fenced copy of the title to `VISION_MODEL` through the `AI` binding, asks for one JSON object and reads it strictly (code fences stripped, unknown `kind` becomes `other`, text capped at 6000 and summary at 400 characters). Reply: `{ ok: true, kind: 'code' | 'table' | 'diagram' | 'slide' | 'other', text, summary, model }`. No `AI` binding: 503. Model error or an unreadable reply: 502. The image is not written to D1, logs or anywhere else; the extension keeps only the returned text on the video's Library entry, where it is indexed as a `frame` chunk at the frame's second.
+
+The request shape has only been checked against the type definitions and with a fake binding in `tests/worker-frame-artifact.test.ts`, not against the live Workers AI service.
+
 Tests for the Worker live in the repo root (`tests/worker-*.test.ts`) and run with `npx vitest run`. The handler tests apply every file in `migrations/` in order to an in-memory SQLite (`node:sqlite`).
 
 ## Schema migrations
@@ -111,6 +118,7 @@ The schema lives in numbered files under [`migrations/`](migrations/), configure
 |---|---|
 | `0001_init.sql` | The original schema (what `schema.sql` used to create). |
 | `0002_chunk_seq_embed_key_fts_triggers.sql` | Rebuilds `chunks` with a stable `seq INTEGER PRIMARY KEY` and an `embed_key` column; replaces `chunks_fts` with a contentless FTS5 table keyed by `seq` and kept in sync by triggers; repopulates it from `chunks`. Existing chunks are kept. |
+| `0003_ai_usage_daily.sql` | Adds `ai_usage_daily` (UTC day, call count), the per-day counter of Workers AI calls shown in the extension's Limits tab. |
 | `0004_worker_state.sql` | Adds `worker_state` (key / integer value), used for the time of the last Vectorize write (settling window). Empty without a `VECTORIZE` binding. |
 
 Commands (run from `cloudflare-rag/`):
