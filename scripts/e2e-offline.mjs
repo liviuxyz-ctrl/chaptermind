@@ -1556,6 +1556,7 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts }) {
           workerRequests: 1234,
           d1RowsRead: 812345,
           d1RowsWritten: 4321,
+          neuronsAvailable: true,
           neurons: 8340,
         };
       });
@@ -1595,9 +1596,20 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts }) {
       await panel.$eval('.limit-row[data-limit-id="cf-ai-neurons"]', (e) => e.scrollIntoView({ block: 'center' }));
       await shot(panel, '25c-limits-cloudflare-usage.png');
 
-      // Analytics failed upstream: the three rows say so, the rest still render.
+      // The requests / D1 query failed upstream: those rows say so; the neurons meter and the rest still render.
       await sw.evaluate(() => {
-        self.__cmLimitsUsage = { configured: true, available: false, day: new Date().toISOString().slice(0, 10), measuredAt: Date.now(), error: 'Cloudflare analytics answered HTTP 429' };
+        self.__cmLimitsUsage = {
+          configured: true,
+          day: new Date().toISOString().slice(0, 10),
+          measuredAt: Date.now(),
+          available: false,
+          error: 'Cloudflare analytics answered HTTP 429',
+          workerRequests: null,
+          d1RowsRead: null,
+          d1RowsWritten: null,
+          neuronsAvailable: true,
+          neurons: 8340,
+        };
       });
       await panel.click('#limits-refresh-btn');
       await panel.waitForSelector('#limits-list .limit-row[data-limit-id="cf-requests"][data-state="error"]', { timeout: 8000 });
@@ -1608,6 +1620,11 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts }) {
       assert.equal(down.label, 'Analytics unavailable');
       assert.match(down.note, /Cloudflare analytics unavailable \(Cloudflare analytics answered HTTP 429\)/);
       assert.ok(await panel.$('#limits-list .limit-row[data-limit-id="cf-d1-size"]'), 'other Worker rows still shown');
+      assert.equal(
+        await panel.$eval('#limits-list .limit-row[data-limit-id="cf-ai-neurons"]', (e) => e.dataset.state),
+        'close',
+        'the neurons meter does not depend on the other query'
+      );
       await sw.evaluate(() => {
         self.__cmLimitsUsage = null;
       });
