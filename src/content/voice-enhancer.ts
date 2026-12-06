@@ -25,18 +25,28 @@ interface VoiceChain {
 }
 
 const chains = new WeakMap<HTMLVideoElement, VoiceChain>();
+/**
+ * Videos whose audio graph could not be built. Never retried: callers run every ~250 ms
+ * (timeupdate, Crisp Voice) and every 80 ms (Silence Boost), and each retry used to create a new
+ * AudioContext that was never closed. A running AudioContext is not garbage-collected, so a video
+ * whose audio another script already routes (createMediaElementSource throws InvalidStateError
+ * for a second source) piled up hundreds of live audio contexts per minute.
+ */
+const failedVideos = new WeakSet<HTMLVideoElement>();
 
 function ensureChain(video: HTMLVideoElement): VoiceChain | null {
   const existing = chains.get(video);
   if (existing) return existing;
+  if (failedVideos.has(video)) return null;
 
   const AudioCtx =
     window.AudioContext ||
     (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!AudioCtx) return null;
 
+  let ctx: AudioContext | null = null;
   try {
-    const ctx = new AudioCtx();
+    ctx = new AudioCtx();
     const source = ctx.createMediaElementSource(video);
 
     // Lightweight time-domain analyser for live RMS silence detection
@@ -115,6 +125,12 @@ function ensureChain(video: HTMLVideoElement): VoiceChain | null {
     chains.set(video, chain);
     return chain;
   } catch {
+    failedVideos.add(video);
+    try {
+      void ctx?.close().catch(() => {});
+    } catch {
+      /* already closed */
+    }
     return null;
   }
 }

@@ -10,6 +10,57 @@ import { JobCancelledError } from './jobs';
 
 const pendingHeadlessCaptures = getPendingHeadlessCaptures();
 
+/** Query marker of the silent capture tabs (the content script mutes and pauses those). */
+export const HEADLESS_URL_PARAM = 'cm_headless';
+
+/**
+ * Capture tabs this worker opened and has not closed yet. The pending map, its 45 s timer and this
+ * set live only as long as the worker: when it stops mid-capture (extension reload, worker killed)
+ * nothing is left to close the tab, so the next worker start closes it (closeOrphanedHeadlessTabs).
+ */
+const ownedHeadlessTabIds = new Set<number>();
+
+function closeHeadlessTab(tabId: number): void {
+  ownedHeadlessTabIds.delete(tabId);
+  chrome.tabs.remove(tabId).catch(() => {});
+}
+
+/** True for a youtube.com URL opened as a silent capture tab (`cm_headless=1`). */
+export function isHeadlessCaptureUrl(url: string | undefined): boolean {
+  if (!url) return false;
+  try {
+    const u = new URL(url);
+    return u.hostname === 'www.youtube.com' && u.searchParams.get(HEADLESS_URL_PARAM) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Closes capture tabs no capture of this worker owns: left over by an earlier worker (extension
+ * reload or worker stop during a capture) or brought back by session restore. Each is a full
+ * YouTube page that nothing would ever close, and the re-queued job opens a new one, so without
+ * this every reload during a queue run added up to MAX_CONCURRENT_QUEUE_JOBS tabs. Call on worker
+ * start, before the queue runs. Returns the number of tabs closed.
+ */
+export async function closeOrphanedHeadlessTabs(
+  tabs: Pick<typeof chrome.tabs, 'query' | 'remove'> = chrome.tabs
+): Promise<number> {
+  const list = await tabs.query({ url: 'https://www.youtube.com/*' }).catch(() => [] as chrome.tabs.Tab[]);
+  let closed = 0;
+  for (const tab of list) {
+    if (tab.id === undefined || ownedHeadlessTabIds.has(tab.id)) continue;
+    if (!isHeadlessCaptureUrl(tab.url) && !isHeadlessCaptureUrl(tab.pendingUrl)) continue;
+    await tabs.remove(tab.id).then(
+      () => {
+        closed += 1;
+      },
+      () => {}
+    );
+  }
+  return closed;
+}
+
 export function extractBalancedJsonAfter(text: string, marker: string): unknown | null {
   const idx = text.indexOf(marker);
   if (idx === -1) return null;
@@ -139,7 +190,7 @@ export function resolvePendingHeadlessCapture(
   if (!pending || !isExpectedHeadlessSender(pending.tabId, senderTabId)) return false;
   pendingHeadlessCaptures.delete(videoId);
   clearTimeout(pending.timer);
-  chrome.tabs.remove(pending.tabId).catch(() => {});
+  closeHeadlessTab(pending.tabId);
   pending.resolve(result);
   return true;
 }
@@ -154,11 +205,11 @@ export async function captureViaHeadlessTab(
   if (existing) {
     clearTimeout(existing.timer);
     pendingHeadlessCaptures.delete(videoId);
-    chrome.tabs.remove(existing.tabId).catch(() => {});
+    closeHeadlessTab(existing.tabId);
   }
 
   const tab = await chrome.tabs.create({
-    url: `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}&cm_headless=1`,
+    url: `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}&${HEADLESS_URL_PARAM}=1`,
     active: false,
   });
 
@@ -166,16 +217,17 @@ export async function captureViaHeadlessTab(
     throw new Error('Could not open background capture tab.');
   }
   const tabId = tab.id;
+  ownedHeadlessTabIds.add(tabId);
   await chrome.tabs.update(tabId, { muted: true }).catch(() => {});
   if (signal?.aborted) {
-    chrome.tabs.remove(tabId).catch(() => {});
+    closeHeadlessTab(tabId);
     throw new JobCancelledError();
   }
 
   return await new Promise<HeadlessCaptureResult>((resolve, reject) => {
     const timer = setTimeout(() => {
       pendingHeadlessCaptures.delete(videoId);
-      chrome.tabs.remove(tabId).catch(() => {});
+      closeHeadlessTab(tabId);
       reject(new Error('Timed out waiting for headless YouTube transcript extraction.'));
     }, 45_000);
 
@@ -187,7 +239,7 @@ export async function captureViaHeadlessTab(
         if (pendingHeadlessCaptures.get(videoId) !== pending) return; // settled or replaced
         pendingHeadlessCaptures.delete(videoId);
         clearTimeout(timer);
-        chrome.tabs.remove(tabId).catch(() => {});
+        closeHeadlessTab(tabId);
         reject(new JobCancelledError());
       },
       { once: true }

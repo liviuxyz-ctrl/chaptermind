@@ -17,6 +17,7 @@ import { createKbRagSync } from '../../shared/kb-rag-sync';
 import { createRagOutbox, type OutboxState } from '../../shared/rag-outbox';
 import { addActivityLog } from './logs';
 import { loadSettings } from './settings-store';
+import { noteLibraryWrite } from './library-ids';
 
 export const RAG_OUTBOX_KEY = 'chaptermind_rag_outbox_v1';
 export const RAG_OUTBOX_ALARM = 'chaptermind-rag-outbox';
@@ -39,8 +40,21 @@ export const ragOutbox = createRagOutbox({
 });
 
 export const kbSync = createKbRagSync<ExtensionSettings>({
-  putEntry,
-  deleteEntry,
+  // Every Library write passes here: drop the cached active-id list (library-ids.ts).
+  putEntry: async (entry) => {
+    try {
+      await putEntry(entry);
+    } finally {
+      noteLibraryWrite();
+    }
+  },
+  deleteEntry: async (videoId) => {
+    try {
+      await deleteEntry(videoId);
+    } finally {
+      noteLibraryWrite();
+    }
+  },
   getEntry,
   loadSettings,
   indexEntry: (settings, entry) => indexEntryToRag(settings.ragEndpointUrl, ragAuthFrom(settings), entry),

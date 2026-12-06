@@ -14,6 +14,7 @@ import { loadSettings } from '../services/settings-store';
 import { maybeAutoPushGithub } from '../services/github';
 import { kbSync, saveEntry, removeEntry, purgeExpiredTrash } from '../services/kb-sync';
 import { broadcastQueueUpdated } from '../services/queue';
+import { getActiveVideoIds } from '../services/library-ids';
 import { runJobAndWait } from '../services/bulk-jobs';
 import type { PartialHandlerRegistry } from '../router';
 
@@ -215,8 +216,6 @@ export const libraryHandlers = {
     return { ok: true };
   },
 
-  KB_IDS_GET: async () => {
-    const entries = getActiveEntries(await getAllEntries());
-    return { ids: entries.map((e) => e.videoId) };
-  },
+  // Asked on every YouTube page load: served from the cached id list, not a full Library read.
+  KB_IDS_GET: async () => ({ ids: await getActiveVideoIds() }),
 } satisfies PartialHandlerRegistry;

@@ -3,7 +3,6 @@
 import type { QueueJob } from '../../shared/types';
 import { fetchSponsorBlockSegments } from '../../shared/sponsorblock';
 import { extractYouTubeVideoId } from '../../shared/youtube-url';
-import { getActiveEntries, getAllEntries } from '../../shared/kb-storage';
 import { addActivityLog } from './logs';
 import { loadSettings } from './settings-store';
 import { analyzeAndSave } from './analysis';
@@ -13,6 +12,7 @@ import {
   tryCaptureFromExistingYouTubeTab,
 } from './capture';
 import { getInFlightQueueVideoIds } from '../state';
+import { getActiveVideoIds } from './library-ids';
 import { beginJob, endJob, queueJobKey, throwIfCancelled } from './jobs';
 
 const inFlightQueueVideoIds = getInFlightQueueVideoIds();
@@ -73,7 +73,7 @@ export function mutateQueueJobs<T = undefined>(
 
 export async function broadcastQueueUpdated(jobs?: QueueJob[]): Promise<void> {
   const nextJobs = jobs ?? (await loadQueueJobs());
-  const kbVideoIds = getActiveEntries(await getAllEntries()).map((e) => e.videoId);
+  const kbVideoIds = await getActiveVideoIds();
   chrome.runtime
     .sendMessage({ type: 'QUEUE_UPDATED', jobs: nextJobs, kbVideoIds })
     .catch(() => {});
