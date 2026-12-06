@@ -26,6 +26,7 @@ export type FriendlyErrorKind =
   | 'network'
   | 'invalid-json'
   | 'lost-tab'
+  | 'search-not-set-up'
   | 'unknown';
 
 export interface FriendlyError {
@@ -77,6 +78,14 @@ export function friendlyError(
       'no-key',
       `No ${label} API key yet. Add one in Settings, AI engine, or analyze in a Claude, ChatGPT or Gemini web tab (More, on the Now tab).`,
       'open-ai-settings'
+    );
+  }
+
+  if (/needs the search index|search index is not set up/i.test(raw)) {
+    return out(
+      'search-not-set-up',
+      'This needs the search index. Set up your Worker in Settings, Search index.',
+      'open-search-settings'
     );
   }
 

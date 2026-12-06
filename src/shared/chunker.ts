@@ -1,9 +1,11 @@
 import { formatTimestamp } from './chapters';
 import type { Chapter, KnowledgeEntry, TranscriptCue } from './types';
+import { sanitizeFrameArtifacts } from './frame-artifact';
 
 export const CHUNKER_VERSION = 1;
 
-export type ChunkKind = 'overview' | 'chapter' | 'transcript';
+/** 'frame': text read from a snapped video frame (v0.4 Phase 5 preview), at the frame's time. */
+export type ChunkKind = 'overview' | 'chapter' | 'transcript' | 'frame';
 
 export interface DerivedChunk {
   id: string;
@@ -24,6 +26,7 @@ export interface DerivedChunk {
 
 /** Deterministic SHA-256 hex digest of the canonical KnowledgeEntry fields. */
 export async function computeEntryContentHash(entry: KnowledgeEntry): Promise<string> {
+  const frames = sanitizeFrameArtifacts(entry.frameArtifacts);
   const canonical = JSON.stringify({
     v: CHUNKER_VERSION,
     videoId: entry.videoId,
@@ -46,6 +49,10 @@ export async function computeEntryContentHash(entry: KnowledgeEntry): Promise<st
       .filter((_, idx) => idx % 5 === 0)
       .map((c) => `${Math.round(c.startSec)}:${c.text}`)
       .join('|'),
+    // Only present when the entry has frame artifacts, so every other entry keeps its hash.
+    ...(frames.length > 0
+      ? { frameArtifacts: frames.map((a) => [a.id, Math.floor(a.timeSec), a.kind, a.summary, a.text]) }
+      : {}),
   });
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical));
   return Array.from(new Uint8Array(digest))
@@ -245,6 +252,30 @@ export function buildEntryChunks(entry: KnowledgeEntry): DerivedChunk[] {
       }
     }
   }
+
+  // Layer C (preview): text read from snapped frames, one chunk each, at the frame's exact second
+  // so answers can cite [Title @ MM:SS]. They live on the entry, so every re-index rebuilds them.
+  sanitizeFrameArtifacts(entry.frameArtifacts).forEach((art, idx) => {
+    const startSec = Math.floor(art.timeSec);
+    const chTitle = findChapterForSec(chapters, startSec)?.title ?? 'On screen';
+    const lead = `On screen (${art.kind}) @ ${formatTimestamp(startSec)}${art.summary ? `: ${art.summary}` : ''}`;
+    const body = [lead, art.text].filter(Boolean).join('\n');
+    const hdr = buildContextHeader(entry, chTitle, startSec);
+    chunks.push({
+      id: `${entry.videoId}:fa:${idx}`,
+      videoId: entry.videoId,
+      title: entry.title,
+      channelName: entry.channelName,
+      kind: 'frame',
+      startSec,
+      endSec: startSec + 1,
+      category,
+      tags,
+      entityTypes,
+      text: body,
+      embedText: `${hdr}\n${body}`,
+    });
+  });
 
   return chunks;
 }

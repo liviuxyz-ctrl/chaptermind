@@ -11,7 +11,8 @@
     "identity",
     "clipboardWrite",
     "contextMenus",
-    "alarms"
+    "alarms",
+    "activeTab"
   ],
   "host_permissions": [
     "https://www.youtube.com/*",

@@ -89,6 +89,15 @@ import { chip, pill, removableChip, setChipPressed, setPill } from '../component
 import { bindMenu, createMenu, setMenuItemChecked, type MenuEntry } from '../components/menu';
 import { bindDisclosure, type DisclosureController } from '../components/disclosure';
 import { emptyState } from '../components/empty-state';
+import { renderFrameFailure, renderFrameResult, renderPasteZone } from '../components/frame-artifact';
+import {
+  frameCaptureMessage,
+  isFrameCaptureErrorCode,
+  type FrameCaptureErrorCode,
+  type FrameCaptureResult,
+} from '../../shared/frame-artifact';
+import { frameRecoveryActions, type FrameRecoveryAction, type FrameSnapReply } from '../../shared/frame-recovery';
+import { encodePastedImage } from '../frame-image';
 import { renderTranscriptTab } from './transcript';
 import { loadKb, renderQueueCard } from './library';
 import { renderSettingsInterestChips, loadOpenRouterStatus, engineName } from './settings';
@@ -173,6 +182,181 @@ function prepareForVideo(videoId: string | null) {
   preparedForVideoId = videoId;
   askHandle?.reset();
   void ephemeralBar?.refresh(videoId);
+  closeFrameBox(false);
+}
+
+// ---- Snap frame (preview, v0.4 Phase 5) ---------------------------------------------------------
+
+/** The More menu items exist only while the `frameArtifactsEnabled` preview setting is on. */
+function syncSnapFrameMenuItem() {
+  for (const id of ['snap-frame-menu-item', 'paste-frame-menu-item']) {
+    const item = document.getElementById(id);
+    if (item) item.hidden = settings.frameArtifactsEnabled !== true;
+  }
+  if (settings.frameArtifactsEnabled !== true) closeFrameBox(false);
+}
+
+function closeFrameBox(restoreFocus: boolean) {
+  const box = document.getElementById('frame-artifact-box');
+  if (!box || box.classList.contains('hidden')) return;
+  box.classList.add('hidden');
+  box.classList.remove('frame-failure');
+  box.textContent = '';
+  if (restoreFocus) document.getElementById('now-more-btn')?.focus();
+}
+
+/** Preview on and a search index set up; otherwise explains (nothing is captured or sent). */
+function frameReady(): boolean {
+  if (settings.frameArtifactsEnabled !== true) return false;
+  if (!settings.ragEnabled || !settings.ragEndpointUrl.trim()) {
+    showErrorBanner(new Error(S.frameNeedsIndex), S.frameFailed);
+    return false;
+  }
+  return true;
+}
+
+function frameActionHandler(action: FrameRecoveryAction): () => void {
+  switch (action) {
+    case 'retry':
+      return () => void snapFrame();
+    case 'screenshot':
+      return () => void snapScreenshot();
+    case 'paste':
+      return () => openPasteZone();
+  }
+}
+
+/** Failure card: what happened in plain words and each next step as a button. */
+export function showFrameFailure(code: FrameCaptureErrorCode) {
+  const box = document.getElementById('frame-artifact-box');
+  if (!box) return;
+  const actions = frameRecoveryActions(code).map((a) => ({ label: S.frameActionLabels[a], onClick: frameActionHandler(a) }));
+  renderFrameFailure(box, { message: frameCaptureMessage(code), actions }, () => closeFrameBox(true));
+}
+
+/**
+ * Shared ending of every way in (page capture, screenshot, paste, right-click menu): a capture
+ * failure becomes the failure card, any other failure the usual friendly error banner, success the
+ * result card.
+ */
+export function showFrameSnapReply(reply: FrameSnapReply, retry: () => void = () => void snapFrame()) {
+  if (!reply.ok) {
+    if (isFrameCaptureErrorCode(reply.code)) {
+      showFrameFailure(reply.code);
+      return;
+    }
+    const msg = reply.code === 'not-configured' ? S.frameNeedsIndex : reply.error || S.frameFailed;
+    showErrorBanner(new Error(msg), S.frameFailed, { retry });
+    return;
+  }
+  applyEntryToStates(reply.entry, reply.entry.videoId);
+  const box = document.getElementById('frame-artifact-box');
+  if (box) {
+    box.classList.remove('frame-failure');
+    renderFrameResult(box, reply.artifact, {
+      onSeek: (sec) => void seekVideo(sec),
+      onCopy: (text) => {
+        navigator.clipboard
+          .writeText(text)
+          .then(() => showBanner(S.frameCopied, 'success'))
+          .catch(() => showBanner(S.copyFailed, 'error'));
+      },
+      onClose: () => closeFrameBox(true),
+    });
+  }
+  void loadKb();
+  showBanner(
+    S.frameSaved((S.frameKind[reply.artifact.kind] ?? S.frameKind.other!).toLowerCase(), formatTimestamp(reply.artifact.timeSec)),
+    'success'
+  );
+}
+
+/**
+ * "Screenshot the player": the service worker screenshots the visible YouTube tab and crops it to
+ * the player. Chrome allows that only with an activeTab grant, so this may come back as
+ * `needs-permission`, whose card explains the right-click menu item.
+ */
+async function snapScreenshot() {
+  const meta = videoState?.meta;
+  if (!meta || !frameReady()) return;
+  const tabId = await resolveTargetYouTubeTabId();
+  if (!tabId) {
+    showBanner(S.noYouTubeTab, 'error');
+    return;
+  }
+  try {
+    const reply = await runLongJob({ label: S.frameScreenshotting, timeoutMs: 90_000 }, () =>
+      sendMessageRaw<FrameSnapReply>({ type: 'FRAME_SCREENSHOT_CREATE', tabId, title: meta.title, meta })
+    );
+    showFrameSnapReply(reply, () => void snapScreenshot());
+  } catch (err) {
+    showErrorBanner(err, S.frameFailed, { retry: () => void snapScreenshot() });
+  }
+}
+
+/** "Paste image": a focused paste / drop zone in the result slot. */
+function openPasteZone() {
+  const box = document.getElementById('frame-artifact-box');
+  if (!box || !videoState?.meta || settings.frameArtifactsEnabled !== true) return;
+  renderPasteZone(box, {
+    timeLabel: formatTimestamp(videoState.currentTimeSec ?? 0),
+    onFile: (file) => void snapPastedImage(file),
+    onClose: () => closeFrameBox(true),
+  });
+}
+
+/** A pasted, dropped or picked image, saved at the current video time of the current video. */
+async function snapPastedImage(file: File | null) {
+  const meta = videoState?.meta;
+  if (!meta || !frameReady()) return;
+  const timeSec = videoState?.currentTimeSec ?? 0;
+  try {
+    const reply = await runLongJob({ label: S.frameReading, timeoutMs: 90_000 }, async (): Promise<FrameSnapReply> => {
+      const frame = await encodePastedImage(file, { timeSec, videoId: meta.videoId });
+      if (!frame.ok) return { ok: false, code: frame.code, error: frame.error };
+      return sendMessageRaw<FrameSnapReply>({
+        type: 'FRAME_ARTIFACT_CREATE',
+        videoId: meta.videoId,
+        timeSec: frame.frame.timeSec,
+        dataUrl: frame.frame.dataUrl,
+        title: meta.title,
+        meta,
+      });
+    });
+    showFrameSnapReply(reply, () => openPasteZone());
+  } catch (err) {
+    showErrorBanner(err, S.frameFailed, { retry: () => openPasteZone() });
+  }
+}
+
+/** More, "Snap frame": capture in the YouTube tab, read it via the Worker, show and store the text. */
+async function snapFrame() {
+  const meta = videoState?.meta;
+  if (!meta || !frameReady()) return;
+  const tabId = await resolveTargetYouTubeTabId();
+  if (!tabId) {
+    showBanner(S.noYouTubeTab, 'error');
+    return;
+  }
+  const trigger = document.getElementById('now-more-btn') as HTMLButtonElement | null;
+  try {
+    const reply = await runLongJob({ label: S.frameReading, trigger, timeoutMs: 90_000 }, async () => {
+      const capture = await sendTabMessage<FrameCaptureResult | undefined>(tabId, { type: 'CAPTURE_FRAME' });
+      if (!capture) throw new Error(S.reconnect);
+      if (!capture.ok) return { ok: false as const, code: capture.code, error: capture.error };
+      return sendMessageRaw<FrameSnapReply>({
+        type: 'FRAME_ARTIFACT_CREATE',
+        videoId: capture.frame.videoId,
+        timeSec: capture.frame.timeSec,
+        dataUrl: capture.frame.dataUrl,
+        title: meta.title,
+        ...(capture.frame.videoId === meta.videoId ? { meta } : {}),
+      });
+    });
+    showFrameSnapReply(reply, () => void snapFrame());
+  } catch (err) {
+    showErrorBanner(err, S.frameFailed, { retry: () => void snapFrame() });
+  }
 }
 
 function openAskBox() {
@@ -205,6 +389,13 @@ function mountNowFeatures() {
     });
   }
   document.getElementById('ask-video-menu-item')?.addEventListener('click', () => openAskBox());
+  document.getElementById('snap-frame-menu-item')?.addEventListener('click', () => void snapFrame());
+  document.getElementById('paste-frame-menu-item')?.addEventListener('click', () => openPasteZone());
+  document.getElementById('frame-artifact-box')?.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    e.preventDefault();
+    closeFrameBox(true);
+  });
 
   const slot = document.getElementById('ephemeral-bar-slot');
   if (slot && !ephemeralBar) {
@@ -1316,6 +1507,7 @@ export function renderWatchingTab() {
 
   updateAnalyzeButtonState();
   renderSetupCard();
+  syncSnapFrameMenuItem();
 
   if (!videoState?.meta) {
     setLastWatchingRenderSig('none');

@@ -4,6 +4,7 @@ import { DEFAULT_SETTINGS, redactSecrets, type ExtensionSettings } from '../../s
 import { applyOriginSecretPolicy } from '../../shared/settings-security';
 import { addActivityLog } from './logs';
 import { setKeyInfoCache } from '../state';
+import { syncSnapFrameMenu } from './context-menus';
 
 export const SETTINGS_STORAGE_KEY = 'chaptermind_settings';
 
@@ -123,6 +124,10 @@ export async function saveSettings(
     setKeyInfoCache(null);
   }
   await chrome.storage.local.set({ [SETTINGS_STORAGE_KEY]: next });
+  if (current.frameArtifactsEnabled !== next.frameArtifactsEnabled) {
+    // The Snap frame right-click item exists only while the preview is on.
+    syncSnapFrameMenu(next.frameArtifactsEnabled === true);
+  }
 
   // Notify Side Panel (full) and open YouTube tabs (secrets redacted).
   chrome.runtime.sendMessage({ type: 'SETTINGS_UPDATED', settings: next }).catch(() => {});

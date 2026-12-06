@@ -281,6 +281,20 @@ export function searchKnowledgeBase(
       }
     }
 
+    // Text read from snapped frames (preview): code, tables and diagrams nobody said aloud.
+    for (const art of Array.isArray(entry.frameArtifacts) ? entry.frameArtifacts : []) {
+      const summaryText = typeof art?.summary === 'string' ? art.summary : '';
+      const bodyText = typeof art?.text === 'string' ? art.text : '';
+      const hay = `${summaryText} ${bodyText}`.toLowerCase();
+      const snippet = summaryText || bodyText.slice(0, 160);
+      if (hay.includes(trimmed)) {
+        considerMatch(10, Math.floor(Number(art.timeSec) || 0), snippet);
+      } else {
+        const hits = tokens.filter((t) => hay.includes(t)).length;
+        if (hits > 0) considerMatch(hits * 4, Math.floor(Number(art.timeSec) || 0), snippet);
+      }
+    }
+
     if (entry.tldr.toLowerCase().includes(trimmed)) {
       considerMatch(8, 0, entry.tldr);
     }

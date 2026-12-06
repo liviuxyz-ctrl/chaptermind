@@ -30,6 +30,7 @@ import {
   type VectorRow,
 } from './lib';
 import { analyticsConfigured, getCloudflareUsage } from './cf-analytics';
+import { FRAME_LIMITS, extractFrameArtifactFromBody, type VisionAiLike } from './frame-artifact';
 
 /*
  * Minimal structural types for the bindings this Worker uses. They are satisfied by the real
@@ -49,7 +50,8 @@ export interface D1Like {
 }
 
 export interface AiLike {
-  run(model: string, inputs: { text: string[] }): Promise<unknown>;
+  /** Embeddings take { text }; the /frame-artifact vision call passes { messages, ... } (frame-artifact.ts). */
+  run(model: string, inputs: { text: string[] } | Record<string, unknown>): Promise<unknown>;
 }
 
 export interface ExecutionContextLike {
@@ -62,6 +64,8 @@ export interface Env {
   RAG_API_KEY: string;
   /** Optional: must be one of SUPPORTED_EMBEDDING_MODELS (lib.ts). Defaults to bge-base-en-v1.5. */
   EMBEDDING_MODEL?: string;
+  /** Optional Workers AI vision model for POST /frame-artifact (default in frame-artifact.ts). */
+  VISION_MODEL?: string;
   /** Optional comma-separated exact origins allowed in addition to chrome-extension://<id>. */
   ALLOWED_ORIGINS?: string;
   /** Optional dense cosine floor (default 0.4). */
@@ -82,7 +86,7 @@ interface IncomingChunk {
   videoId?: string;
   title?: string;
   channelName?: string;
-  kind: 'overview' | 'chapter' | 'transcript';
+  kind: 'overview' | 'chapter' | 'transcript' | 'frame';
   startSec: number;
   endSec: number;
   category?: string;
@@ -885,6 +889,8 @@ export async function recordAiCalls(env: Pick<Env, 'DB'>, calls: number, now = D
 
 /** Wraps the AI binding so every env.AI.run call of one request is counted. */
 function countingEnv(env: Env, usage: { aiCalls: number }): Env {
+  // No binding: leave it missing so routes can answer 503 instead of failing inside the wrapper.
+  if (!env.AI) return env;
   return {
     ...env,
     AI: {
@@ -987,6 +993,13 @@ function newRequestId(): string {
   }
 }
 
+/** Preview (v0.4 Phase 5): the image is only passed to env.AI; nothing is stored. */
+async function handleFrameArtifact(request: Request, env: Env): Promise<Response> {
+  const body = await readJsonBody(request, FRAME_LIMITS.maxBodyBytes);
+  const result = await extractFrameArtifactFromBody(body, env.AI as VisionAiLike | undefined, env.VISION_MODEL);
+  return jsonResponse({ ok: true, ...result });
+}
+
 async function route(request: Request, env: Env, ctx: ExecutionContextLike, url: URL): Promise<Response> {
   if (request.method === 'GET' && url.pathname === '/health') {
     return handleHealth(env);
@@ -1005,6 +1018,9 @@ async function route(request: Request, env: Env, ctx: ExecutionContextLike, url:
   }
   if (request.method === 'POST' && url.pathname === '/search') {
     return handleSearch(request, env);
+  }
+  if (request.method === 'POST' && url.pathname === '/frame-artifact') {
+    return handleFrameArtifact(request, env);
   }
   const delMatch = url.pathname.match(/^\/video\/([^/]+)$/);
   if (request.method === 'DELETE' && delMatch?.[1] && VIDEO_ID_RE.test(delMatch[1])) {

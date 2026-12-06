@@ -495,6 +495,44 @@ export const S = {
     `Known from "${trim(title, 48)}" at ${ts}` + (similarityPct !== undefined ? ` · ${similarityPct}% similar` : ''),
   knownFromTitle: (title: string, ts: string) => `Open "${title}" at ${ts}`,
   askVideoMenu: 'Ask this video…',
+
+  // ---- Snap frame (preview, v0.4 Phase 5) ---------------------------------------
+  frameReading: 'Reading the frame',
+  frameNeedsIndex: 'Snap frame needs the search index. Set up your Worker in Settings, Search index.',
+  frameFailed: 'Could not read the frame',
+  frameSaved: (kind: string, ts: string) => `Saved the ${kind} at ${ts} to the Library. Ask the Library can now find it.`,
+  frameHeading: (ts: string) => `Frame at ${ts}`,
+  frameKind: {
+    code: 'Code',
+    table: 'Table',
+    diagram: 'Diagram',
+    slide: 'Slide',
+    other: 'On screen',
+  } as Record<string, string>,
+  frameText: 'Text read from the frame',
+  frameCopy: 'Copy',
+  frameCopied: 'Copied the frame text.',
+  frameClose: 'Close',
+  framesInLibrary: 'On screen',
+  frameRemove: (ts: string) => `Remove the frame at ${ts}`,
+  frameRemoved: (ts: string) => `Removed the frame at ${ts}.`,
+  frameRemoveFailed: 'Could not remove the frame',
+  // Snap frame: failure card and the two other ways in (screenshot, paste)
+  frameCaptureFailed: 'Could not capture this frame',
+  frameActionLabels: {
+    retry: 'Try again',
+    screenshot: 'Screenshot the player',
+    paste: 'Paste image',
+  } as Record<'retry' | 'screenshot' | 'paste', string>,
+  frameScreenshotting: 'Taking a screenshot of the player',
+  framePasteTitle: 'Paste a screenshot of the video',
+  framePasteHint:
+    'Take a screenshot of the video (Windows: Win+Shift+S; Mac: Cmd+Ctrl+Shift+4), click the box below and press Ctrl+V (Cmd+V on a Mac). You can also drop an image file on it or choose one. Only the text read from it is saved, never the picture.',
+  framePasteZone: 'Click here, then paste (Ctrl+V)',
+  framePasteZoneLabel: 'Paste or drop a screenshot of the video here',
+  framePasteChoose: 'Choose image…',
+  framePasteTime: (ts: string) => `It is saved at the current video time, ${ts}.`,
+  frameMenuPaste: 'Paste frame image…',
 } as const;
 
 export type Strings = typeof S;

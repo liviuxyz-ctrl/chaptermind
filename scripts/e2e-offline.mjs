@@ -1453,6 +1453,311 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts }) {
     clean();
   });
 
+  await step('Snap frame (preview): hidden by default; without a picture or permission it explains and sends nothing; a failed capture offers a screenshot and a pasted image; a stubbed Worker reply is stored, listed and removed (#31)', async () => {
+    const clean = noNewPanelProblems();
+    const frameVideoId = 'cmFrameFix01';
+    const before = (await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'SETTINGS_GET' })))?.settings;
+    assert.ok(before, 'settings readable');
+    assert.equal(before.frameArtifactsEnabled, false, 'the preview is off by default');
+    await seedEntries([fixtureEntry(frameVideoId, 'Frame fixture video', Date.now())]);
+    // The service worker cannot be route-mocked: wrap its fetch (same seam as the Cancel step).
+    // Only POST /frame-artifact on the made-up e2e endpoint is answered; it is counted either way.
+    await sw.evaluate(() => {
+      self.__cmFrameCalls = [];
+      if (!self.__cmFrameWrapped) {
+        const prev = self.fetch;
+        self.fetch = (input, init) => {
+          const url = String(input?.url ?? input);
+          if (url.startsWith('https://rag.e2e.test/')) {
+            self.__cmFrameCalls.push({ url, body: String(init?.body ?? '') });
+            if (url === 'https://rag.e2e.test/frame-artifact') {
+              const reply = { ok: true, kind: 'code', text: 'fn main() {\n  println!("hi");\n}', summary: 'A Rust main function', model: 'stub' };
+              return Promise.resolve(new Response(JSON.stringify(reply), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+            }
+          }
+          return prev(input, init);
+        };
+        self.__cmFrameWrapped = true;
+      }
+    });
+    const frameCalls = () => sw.evaluate(() => self.__cmFrameCalls.length);
+    const bannerText = async () => (await panel.textContent('#banner .banner-text'))?.trim() ?? '';
+    const saveSettings = (s) => panel.evaluate((x) => chrome.runtime.sendMessage({ type: 'SETTINGS_SAVE', settings: x }), s);
+    const openMore = async () => {
+      await panel.click('#now-more-btn');
+      await panel.waitForSelector('#now-more-menu:not([hidden])', { timeout: 3000 });
+    };
+    const webp = 'data:image/webp;base64,' + Buffer.from([0x52, 0x49, 0x46, 0x46, 0x10, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0, 0, 0, 0]).toString('base64');
+    const failureText = () => panel.evaluate(() => document.querySelector('#frame-artifact-box.frame-failure .frame-failure-text')?.textContent ?? '');
+    const failureActions = () =>
+      panel.$$eval('#frame-artifact-box.frame-failure .frame-failure-action', (els) => els.map((e) => e.textContent?.trim() ?? ''));
+    const waitFailure = (re) =>
+      panel.waitForFunction(
+        (src) => new RegExp(src).test(document.querySelector('#frame-artifact-box.frame-failure .frame-failure-text')?.textContent ?? ''),
+        re.source,
+        { timeout: 5000 }
+      );
+    const ytTab = () => panel.evaluate(async () => (await chrome.tabs.query({ url: 'https://www.youtube.com/watch*' }))[0]?.id);
+    /** Decoded size and top-left colour of a data URL image (in the panel). */
+    const imageInfo = (dataUrl) =>
+      panel.evaluate(async (d) => {
+        const bm = await createImageBitmap(await (await fetch(d)).blob());
+        const c = new OffscreenCanvas(bm.width, bm.height);
+        const ctx = c.getContext('2d');
+        ctx.drawImage(bm, 0, 0);
+        const px = [...ctx.getImageData(4, 4, 1, 1).data].slice(0, 3);
+        return { width: bm.width, height: bm.height, px };
+      }, dataUrl);
+    const fixtureBefore = (await panel.evaluate((id) => chrome.runtime.sendMessage({ type: 'KB_GET', videoId: id }), VIDEO_ID))?.entry ?? null;
+    const create = () =>
+      panel.evaluate(
+        ({ id, img }) => chrome.runtime.sendMessage({ type: 'FRAME_ARTIFACT_CREATE', videoId: id, timeSec: 75.2, dataUrl: img, title: 'Frame fixture video' }),
+        { id: frameVideoId, img: webp }
+      );
+    try {
+      await panel.bringToFront();
+      await panel.click('.tab[data-tab="watching"]');
+      await openMore();
+      assert.equal(await panel.$eval('#snap-frame-menu-item', (el) => el.hidden), true, 'no Snap frame item while the setting is off');
+      await panel.keyboard.press('Escape');
+      assert.equal((await create())?.code, 'disabled', 'the service worker refuses while the setting is off');
+
+      // On, but no search index: guidance with a way to the settings; nothing captured or sent.
+      assert.equal((await saveSettings({ frameArtifactsEnabled: true }))?.settings?.frameArtifactsEnabled, true);
+      await panel.waitForFunction(() => document.getElementById('snap-frame-menu-item')?.hidden === false, null, { timeout: 3000 });
+      await openMore();
+      await panel.click('#snap-frame-menu-item');
+      await panel.waitForSelector('#banner.error', { timeout: 3000 });
+      assert.match(await bannerText(), /needs the search index/);
+      assert.equal((await panel.textContent('#banner .banner-action'))?.trim(), 'Search index settings');
+
+      // Search index on: the fixture <video> plays a silent WAV, so there is no picture to capture.
+      await saveSettings({ ragEnabled: true, ragEndpointUrl: 'https://rag.e2e.test', ragAutoIndex: false });
+      await panel.waitForTimeout(300); // let SETTINGS_UPDATED reach the panel store
+      await panel.evaluate(() => document.getElementById('banner')?.classList.add('hidden'));
+      await openMore();
+      await panel.click('#snap-frame-menu-item');
+      // not-ready: the failure card says what happened, and "Try again" is the next step.
+      await waitFailure(/no picture to capture/);
+      assert.deepEqual(await failureActions(), ['Try again'], 'not-ready offers Try again');
+      assert.equal(await panel.$eval('#frame-artifact-box', (b) => Boolean(b.querySelector('.frame-text'))), false, 'no result card');
+      assert.equal(await panel.$eval('#paste-frame-menu-item', (el) => el.hidden), false, 'Paste frame image is in More while the preview is on');
+
+      // A protected video (black frame), simulated in the panel: the YouTube tab is asked for
+      // CAPTURE_FRAME and answers "blank". The card explains it and offers both alternatives.
+      await panel.evaluate(() => {
+        self.__cmOrigTabSend = chrome.tabs.sendMessage;
+        chrome.tabs.sendMessage = function (tabId, msg, ...rest) {
+          if (msg?.type === 'CAPTURE_FRAME') {
+            const reply = { ok: false, code: 'blank', error: 'stub' };
+            const cb = rest.find((a) => typeof a === 'function');
+            if (cb) return void cb(reply);
+            return Promise.resolve(reply);
+          }
+          return self.__cmOrigTabSend.call(chrome.tabs, tabId, msg, ...rest);
+        };
+      });
+      await openMore();
+      await panel.click('#snap-frame-menu-item');
+      await waitFailure(/protected \(DRM\)/);
+      assert.deepEqual(await failureActions(), ['Screenshot the player', 'Paste image'], 'a black frame offers both alternatives');
+      assert.equal(await panel.evaluate(() => document.activeElement?.textContent?.trim()), 'Screenshot the player', 'focus moves to the first action');
+      await panel.locator('#frame-artifact-box').scrollIntoViewIfNeeded();
+      await shot(panel, '25a-snap-frame-failure.png');
+      assert.equal(await frameCalls(), 0, 'nothing sent for a failed capture');
+
+      // The e2e endpoint has no granted host permission: refused before any request.
+      const denied = await create();
+      assert.equal(denied?.code, 'permission', JSON.stringify(denied));
+      assert.equal(await frameCalls(), 0, 'no request without permission or picture');
+
+      // Grant it inside the service worker only (a real grant needs a user gesture), then the
+      // stubbed Worker reply is stored on the entry as text only.
+      const granted = await sw.evaluate(async () => {
+        self.__cmOrigContains = chrome.permissions.contains;
+        try {
+          chrome.permissions.contains = async () => true;
+        } catch {}
+        return chrome.permissions.contains({ origins: ['https://rag.e2e.test/*'] });
+      });
+      assert.equal(granted, true, 'permission check stubbed in the service worker');
+      const ok = await create();
+      assert.equal(ok?.ok, true, JSON.stringify(ok));
+      assert.equal(ok.artifact.kind, 'code');
+      const sent = await sw.evaluate(() => self.__cmFrameCalls);
+      assert.equal(sent.length, 1, 'one POST /frame-artifact');
+      assert.deepEqual(JSON.parse(sent[0].body), { videoId: frameVideoId, timeSec: 75.2, dataUrl: webp, title: 'Frame fixture video' });
+      const stored = (await panel.evaluate((id) => chrome.runtime.sendMessage({ type: 'KB_GET', videoId: id }), frameVideoId))?.entry;
+      assert.equal(stored?.frameArtifacts?.length, 1);
+      assert.ok(!JSON.stringify(stored).includes('data:image'), 'the image is not stored');
+
+      // Library: the expanded card lists the frame with a seek link; Remove deletes it.
+      await openLibrary();
+      const card = panel.locator(`#kb-list .lib-card[data-video-id="${frameVideoId}"]`);
+      await card.waitFor({ timeout: 5000 });
+      const toggle = card.locator('.lib-card-toggle');
+      if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click();
+      const row = card.locator('.frame-row');
+      await row.waitFor({ timeout: 3000 });
+      assert.equal((await row.locator('.frame-seek').textContent())?.trim(), '1:15');
+      assert.match((await row.locator('.frame-text').textContent()) ?? '', /println!/);
+      await row.scrollIntoViewIfNeeded();
+      await shot(panel, '25-library-frame-artifact.png');
+      await row.locator('.frame-remove-btn').click();
+      await card.locator('.frame-row').waitFor({ state: 'detached', timeout: 3000 });
+      const after = (await panel.evaluate((id) => chrome.runtime.sendMessage({ type: 'KB_GET', videoId: id }), frameVideoId))?.entry;
+      assert.equal(after?.frameArtifacts?.length ?? 0, 0, 'removed from the entry');
+
+      // ---- Screenshot of the tab, cropped to the player (service worker, real OffscreenCanvas).
+      await panel.click('.tab[data-tab="watching"]');
+      const tabId = await ytTab();
+      assert.ok(tabId, 'YouTube tab found');
+      await yt.bringToFront();
+      // Real chrome.tabs.captureVisibleTab with no right-click (no activeTab grant): recorded, not
+      // asserted; Chrome documents that it needs activeTab or <all_urls>.
+      const real = await panel.evaluate((id) => chrome.runtime.sendMessage({ type: 'FRAME_SCREENSHOT_CREATE', tabId: id }), tabId);
+      console.log(`       real captureVisibleTab without a context-menu grant: ${real?.ok ? 'captured' : real?.code}`);
+      const geo = await yt.evaluate(() => {
+        const r = document.querySelector('video').getBoundingClientRect();
+        return { x: r.left, y: r.top, w: r.width, h: r.height, vw: innerWidth, vh: innerHeight, dpr: devicePixelRatio, t: document.querySelector('video').currentTime };
+      });
+      // captureVisibleTab itself is stubbed with a synthetic PNG of the viewport: a white page with
+      // a dark-blue "player" (or a black one), at devicePixelRatio. Everything after it is real.
+      const stubShot = (black) =>
+        sw.evaluate(
+          ({ g, black }) => {
+            self.__cmOrigCapture ??= chrome.tabs.captureVisibleTab;
+            chrome.tabs.captureVisibleTab = async () => {
+              const w = Math.round(g.vw * g.dpr);
+              const h = Math.round(g.vh * g.dpr);
+              const c = new OffscreenCanvas(w, h);
+              const ctx = c.getContext('2d');
+              ctx.fillStyle = '#ffffff';
+              ctx.fillRect(0, 0, w, h);
+              ctx.fillStyle = black ? '#000000' : '#123456';
+              ctx.fillRect(g.x * g.dpr, g.y * g.dpr, g.w * g.dpr, g.h * g.dpr);
+              if (!black) {
+                ctx.fillStyle = '#ffffff';
+                ctx.font = `${Math.round(40 * g.dpr)}px monospace`;
+                ctx.fillText('fn main() {}', (g.x + 40) * g.dpr, (g.y + 120) * g.dpr);
+              }
+              const bytes = new Uint8Array(await (await c.convertToBlob({ type: 'image/png' })).arrayBuffer());
+              let bin = '';
+              for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+              return `data:image/png;base64,${btoa(bin)}`;
+            };
+          },
+          { g: geo, black }
+        );
+      await stubShot(true);
+      const blackShot = await panel.evaluate((id) => chrome.runtime.sendMessage({ type: 'FRAME_SCREENSHOT_CREATE', tabId: id }), tabId);
+      assert.equal(blackShot?.code, 'screenshot-blank', `a black player is reported, not sent: ${JSON.stringify(blackShot)}`);
+      const callsBeforeShot = await frameCalls();
+      await stubShot(false);
+      const goodShot = await panel.evaluate((id) => chrome.runtime.sendMessage({ type: 'FRAME_SCREENSHOT_CREATE', tabId: id }), tabId);
+      assert.equal(goodShot?.ok, true, `screenshot path stores the artifact: ${JSON.stringify(goodShot)?.slice(0, 300)}`);
+      const shotCall = (await sw.evaluate(() => self.__cmFrameCalls)).at(-1);
+      assert.equal(await frameCalls(), callsBeforeShot + 1, 'one POST for the screenshot');
+      const shotBody = JSON.parse(shotCall.body);
+      assert.equal(shotBody.videoId, VIDEO_ID);
+      assert.match(shotBody.dataUrl, /^data:image\/webp;base64,/);
+      assert.ok(Math.abs(shotBody.timeSec - geo.t) < 2, `screenshot time ${shotBody.timeSec} ~ video time ${geo.t}`);
+      const shotImg = await imageInfo(shotBody.dataUrl);
+      assert.equal(shotImg.width, Math.min(1280, Math.round(geo.w * geo.dpr)), `cropped to the player width: ${JSON.stringify(shotImg)}`);
+      assert.ok(shotImg.px.every((v, i) => Math.abs(v - [0x12, 0x34, 0x56][i]) < 24), `crop starts inside the player, not on the white page: ${shotImg.px}`);
+      console.log(`       screenshot crop: ${shotImg.width}x${shotImg.height} WebP from a ${Math.round(geo.vw * geo.dpr)}x${Math.round(geo.vh * geo.dpr)} screenshot (dpr ${geo.dpr})`);
+
+      // ---- Paste image: from the failure card, a text-only paste explains, an image paste is read.
+      await panel.bringToFront();
+      await openMore();
+      await panel.click('#snap-frame-menu-item');
+      await waitFailure(/protected \(DRM\)/);
+      await panel.click('#frame-artifact-box .frame-failure-action:has-text("Paste image")');
+      await panel.waitForSelector('#frame-paste-zone', { timeout: 3000 });
+      assert.equal(await panel.evaluate(() => document.activeElement?.id), 'frame-paste-zone', 'the paste box has focus');
+      await panel.locator('#frame-artifact-box').scrollIntoViewIfNeeded();
+      await shot(panel, '25b-snap-frame-paste.png');
+      await panel.evaluate(() => {
+        const dt = new DataTransfer();
+        dt.setData('text/plain', 'not a picture');
+        document.getElementById('frame-paste-zone').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+      });
+      await waitFailure(/no picture to paste/);
+      assert.deepEqual(await failureActions(), ['Paste image']);
+      await panel.click('#frame-artifact-box .frame-failure-action');
+      await panel.waitForSelector('#frame-paste-zone', { timeout: 3000 });
+      const callsBeforePaste = await frameCalls();
+      await panel.evaluate(async () => {
+        const c = document.createElement('canvas');
+        c.width = 1600;
+        c.height = 900;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#123456';
+        ctx.fillRect(0, 0, c.width, c.height);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '64px monospace';
+        ctx.fillText('println!("hi");', 80, 200);
+        const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+        const dt = new DataTransfer();
+        dt.items.add(new File([blob], 'screenshot.png', { type: 'image/png' }));
+        document.getElementById('frame-paste-zone').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+      });
+      await panel.waitForFunction(() => /println!/.test(document.querySelector('#frame-artifact-box .frame-text')?.textContent ?? ''), null, { timeout: 8000 });
+      assert.match(await bannerText(), /Saved the code at/);
+      assert.equal(await frameCalls(), callsBeforePaste + 1, 'one POST for the pasted image');
+      const pasteBody = JSON.parse((await sw.evaluate(() => self.__cmFrameCalls)).at(-1).body);
+      assert.equal(pasteBody.videoId, VIDEO_ID, 'the current video');
+      const ytTime = await videoTime(yt);
+      assert.ok(Math.abs(pasteBody.timeSec - ytTime) < 3, `pasted at the current time: ${pasteBody.timeSec} vs ${ytTime}`);
+      const pasteImg = await imageInfo(pasteBody.dataUrl);
+      assert.deepEqual([pasteImg.width, pasteImg.height], [1280, 720], 'downsized to FRAME_MAX_WIDTH, WebP');
+      assert.match(pasteBody.dataUrl, /^data:image\/webp;base64,/);
+      const fixtureAfter = (await panel.evaluate((id) => chrome.runtime.sendMessage({ type: 'KB_GET', videoId: id }), VIDEO_ID))?.entry;
+      const ids = (fixtureAfter?.frameArtifacts ?? []).map((a) => a.id);
+      assert.ok(ids.includes(goodShot.artifact.id), 'screenshot artifact stored');
+      assert.ok(ids.length >= 2, 'pasted artifact stored');
+      assert.ok(!JSON.stringify(fixtureAfter).includes('data:image'), 'no image stored');
+      await shot(panel, '25c-snap-frame-pasted.png');
+    } finally {
+      await panel.evaluate(() => {
+        if (self.__cmOrigTabSend) chrome.tabs.sendMessage = self.__cmOrigTabSend;
+        document.querySelector('#frame-artifact-box .frame-close-btn')?.click();
+      });
+      await sw.evaluate(() => {
+        if (self.__cmOrigCapture) chrome.tabs.captureVisibleTab = self.__cmOrigCapture;
+      });
+      // Leave the fixture video as it was: drop it if Snap frame created it, else drop the new frames.
+      const fixtureNow = (await panel.evaluate((id) => chrome.runtime.sendMessage({ type: 'KB_GET', videoId: id }), VIDEO_ID))?.entry;
+      if (fixtureNow && !fixtureBefore) {
+        await panel.evaluate((id) => chrome.runtime.sendMessage({ type: 'KB_DELETE', videoId: id }), VIDEO_ID);
+      } else if (fixtureNow) {
+        const keep = new Set((fixtureBefore.frameArtifacts ?? []).map((a) => a.id));
+        for (const a of fixtureNow.frameArtifacts ?? []) {
+          if (!keep.has(a.id)) await panel.evaluate(({ id, aid }) => chrome.runtime.sendMessage({ type: 'FRAME_ARTIFACT_DELETE', videoId: id, artifactId: aid }), { id: VIDEO_ID, aid: a.id });
+        }
+      }
+      await sw.evaluate(() => {
+        if (self.__cmOrigContains) {
+          try {
+            chrome.permissions.contains = self.__cmOrigContains;
+          } catch {}
+        }
+      });
+      await saveSettings({
+        frameArtifactsEnabled: false,
+        ragEnabled: before.ragEnabled,
+        ragEndpointUrl: before.ragEndpointUrl,
+        ragAutoIndex: before.ragAutoIndex,
+      });
+      await panel.evaluate((id) => chrome.runtime.sendMessage({ type: 'KB_DELETE', videoId: id }), frameVideoId);
+      await panel.click('.tab[data-tab="watching"]');
+    }
+    const restored = (await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'SETTINGS_GET' })))?.settings;
+    assert.equal(restored?.frameArtifactsEnabled, false, 'preview off again');
+    assert.equal(restored?.ragEndpointUrl ?? '', before.ragEndpointUrl ?? '', 'endpoint restored');
+    clean();
+  });
+
   await step('Limits tab: rows render from a stubbed Worker reply; an old Worker asks for a redeploy', async () => {
     const clean = noNewPanelProblems();
     const WORKER = 'https://cm-limits.example.workers.dev';
