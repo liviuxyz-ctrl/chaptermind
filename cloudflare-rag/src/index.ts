@@ -29,6 +29,7 @@ import {
   type ValidIndexRequest,
   type VectorRow,
 } from './lib';
+import { analyticsConfigured, getCloudflareUsage } from './cf-analytics';
 
 /*
  * Minimal structural types for the bindings this Worker uses. They are satisfied by the real
@@ -70,6 +71,10 @@ export interface Env {
   GITHUB_REPO?: string;
   GITHUB_BRANCH?: string;
   GITHUB_FOLDER?: string;
+  /** Optional secret: account API token with Account Analytics Read, for today's usage in GET /limits. */
+  CF_ANALYTICS_TOKEN?: string;
+  /** Optional var: the Cloudflare account ID the analytics query is scoped to. */
+  CF_ACCOUNT_ID?: string;
 }
 
 interface IncomingChunk {
@@ -930,12 +935,14 @@ async function fetchGithubRateLimit(token: string): Promise<{ core?: GithubCoreL
 
 /**
  * GET /limits: only what the Worker can truly know. Database size comes from D1's own `meta.size_after`;
- * Workers AI usage is this Worker's call counter (neurons are not reported to the binding);
- * daily request and row quotas are account-wide and not visible from inside the Worker.
+ * Workers AI usage is this Worker's call counter (neurons are not reported to the binding).
+ * Daily request and row quotas are account-wide and not visible to a binding; when CF_ANALYTICS_TOKEN
+ * and CF_ACCOUNT_ID are set they come from the GraphQL Analytics API (cf-analytics.ts) as
+ * `cloudflareUsage`. Without them the reply is unchanged (no `cloudflareUsage` field).
  */
 async function handleLimits(env: Env): Promise<Response> {
   const day = utcDay();
-  const [counts, ai, github] = await Promise.all([
+  const [counts, ai, github, cloudflareUsage] = await Promise.all([
     env.DB.prepare(
       `SELECT (SELECT COUNT(*) FROM video_meta) AS videoCount,
               (SELECT COUNT(*) FROM chunks) AS chunkCount,
@@ -947,6 +954,7 @@ async function handleLimits(env: Env): Promise<Response> {
       .then((row) => ({ available: true, calls: Number(row?.calls ?? 0) }))
       .catch(() => ({ available: false, calls: null as number | null })),
     env.GITHUB_TOKEN && env.GITHUB_REPO ? fetchGithubRateLimit(env.GITHUB_TOKEN) : Promise.resolve(null),
+    analyticsConfigured(env) ? getCloudflareUsage(env) : Promise.resolve(null),
   ]);
   const row = counts.results?.[0];
   const size = counts.meta?.size_after;
@@ -967,6 +975,7 @@ async function handleLimits(env: Env): Promise<Response> {
       neuronsReported: false,
     },
     github: github ? { configured: true, ...github } : { configured: false },
+    ...(cloudflareUsage ? { cloudflareUsage } : {}),
   });
 }
 
