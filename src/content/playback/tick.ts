@@ -22,7 +22,7 @@ import {
   undoneUuids,
 } from '../state';
 import { getVideoElement } from '../page';
-import { broadcastStateToPanel } from '../runtime';
+import { broadcastStateToPanel, sendRuntimeMessage } from '../runtime';
 import { performSkip } from './skip';
 import { maybeApplyDynamicPace } from './pace';
 import { runPlanPlayback } from './plan';
@@ -34,6 +34,8 @@ import { offerPlaybackTick } from './tick-port';
 
 let lastBroadcastTime = 0;
 let lastBroadcastSig: string | null = null;
+let lastWatchProgressPingAt = 0;
+let lastWatchProgressVideoId = '';
 
 /** Auto-Fluff toggle (categoryRules.filler = skip) is the explicit opt-in for auto-skipping AI-detected segments. */
 export function aiAutoSkipOptIn(): boolean {
@@ -216,6 +218,33 @@ export function handlePlaybackTick() {
   renderInPageStripActiveOnly();
 
   const now = Date.now();
+  // Silently track watch progress for saved Library videos (throttled to once per 15s)
+  if (
+    settings.autoTrackWatchProgress !== false &&
+    state.kbEntry &&
+    state.meta?.videoId &&
+    state.kbEntry.videoId === state.meta.videoId &&
+    !video.paused &&
+    video.currentTime >= 10 &&
+    (lastWatchProgressVideoId !== state.meta.videoId || now - lastWatchProgressPingAt >= 15_000)
+  ) {
+    const vid = state.meta.videoId;
+    lastWatchProgressVideoId = vid;
+    lastWatchProgressPingAt = now;
+    void sendRuntimeMessage<{ changed?: boolean; entry?: typeof state.kbEntry }>({
+      type: 'KB_UPDATE_WATCH_PROGRESS',
+      videoId: vid,
+      currentTimeSec: video.currentTime,
+      durationSec: state.meta.durationSec || Math.round(video.duration || 0),
+    })
+      .then((res) => {
+        if (res?.changed && res.entry && state.meta?.videoId === vid) {
+          state.kbEntry = res.entry;
+          broadcastStateToPanel(true);
+        }
+      })
+      .catch(() => {});
+  }
   // #26: ticks go over every open cm-playback port; only while one of them is the side panel page
   // do pure time advances skip the full broadcast (non-tick changes and the safety net still send).
   // With no side-panel port this is exactly the legacy 900 ms broadcast.

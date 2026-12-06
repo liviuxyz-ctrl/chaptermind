@@ -8,7 +8,9 @@ import {
   getTrashedEntries,
   normalizeCategoryPath,
   normalizeTag,
+  putEntry,
 } from '../../shared/kb-storage';
+import { computeWatchProgressUpdate, normalizeWatchStatus } from '../../shared/watch-status';
 import { addActivityLog } from '../services/logs';
 import { loadSettings } from '../services/settings-store';
 import { maybeAutoPushGithub } from '../services/github';
@@ -48,6 +50,41 @@ export const libraryHandlers = {
     };
     await saveEntry(updated);
     return { ok: true, entry: updated };
+  },
+
+  KB_SET_WATCH_STATUS: async (msg) => {
+    const entry = await getEntry(msg.videoId);
+    if (!entry) return { ok: false, error: 'Library entry not found.' };
+    const watchStatus = normalizeWatchStatus(msg.watchStatus);
+    const updated: KnowledgeEntry = {
+      ...entry,
+      watchStatus,
+      ...(watchStatus === 'watched' && (!entry.watchedPercent || entry.watchedPercent < 100)
+        ? { watchedPercent: 100, watchedSec: entry.durationSec || entry.watchedSec }
+        : watchStatus === 'unwatched'
+          ? { watchedPercent: 0, watchedSec: 0 }
+          : {}),
+      updatedAt: Date.now(),
+    };
+    await putEntry(updated);
+    return { ok: true, entry: updated };
+  },
+
+  KB_UPDATE_WATCH_PROGRESS: async (msg) => {
+    const settings = await loadSettings();
+    if (settings.autoTrackWatchProgress === false) return { ok: true, changed: false };
+    const entry = await getEntry(msg.videoId);
+    if (!entry || entry.trashedAt) return { ok: true, changed: false };
+    const update = computeWatchProgressUpdate(entry, msg.currentTimeSec, msg.durationSec);
+    if (!update.changed) return { ok: true, changed: false };
+    const updated: KnowledgeEntry = {
+      ...entry,
+      watchedSec: update.watchedSec,
+      watchedPercent: update.watchedPercent,
+      watchStatus: update.watchStatus,
+    };
+    await putEntry(updated);
+    return { ok: true, changed: true, entry: updated };
   },
 
   KB_SET_TAGS: async (msg) => {

@@ -49,6 +49,7 @@ import { initTheme } from './theme';
 import { hydrateIcons } from './icons';
 import {
   renderKbAnswer,
+  renderKbTab,
   loadKb,
   renderQueueCard,
   loadQueue,
@@ -133,6 +134,7 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, sender) => {
     setSettings(msg.settings);
     renderWatchingTab();
     renderTranscriptTab();
+    renderKbTab();
     renderSettingsInterestChips();
     // Settings can change outside the form (import, another panel); keep the header chip in step.
     renderEngineChip();
@@ -259,6 +261,10 @@ async function init() {
   setSettings(res.settings);
   renderSettingsTab();
   updateAnalyzeButtonState();
+  const initialTab = new URLSearchParams(window.location.search).get('tab');
+  if (initialTab) {
+    document.querySelector<HTMLButtonElement>(`.tab[data-tab="${CSS.escape(initialTab)}"]`)?.click();
+  }
   void refreshPermissionBanner();
   chrome.permissions?.onAdded?.addListener(() => void refreshPermissionBanner());
   chrome.permissions?.onRemoved?.addListener(() => void refreshPermissionBanner());

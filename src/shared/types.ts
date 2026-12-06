@@ -106,6 +106,8 @@ export interface AiAnalysisResult {
   tags: string[];
 }
 
+export type WatchStatus = 'unwatched' | 'want' | 'watched' | 'tldr_only';
+
 export interface KnowledgeEntry {
   videoId: string;
   url: string;
@@ -118,6 +120,12 @@ export interface KnowledgeEntry {
   aiProviderUsed: string;
   category?: string;
   trashedAt?: number;
+  /** Viewer triage state: unwatched (default), want (important), watched, or tldr_only. */
+  watchStatus?: WatchStatus;
+  /** Furthest watched timestamp in seconds (auto-tracked when enabled). */
+  watchedSec?: number;
+  /** Furthest watched percentage 0..100. */
+  watchedPercent?: number;
   tldr: string;
   chapters: Chapter[];
   aiSponsors: SponsorSegment[];
@@ -225,6 +233,12 @@ export interface ExtensionSettings {
   focusSlowOnPeaks: boolean;
   /** Suggestion-only sponsor hints derived from promo phrases right before sharp Most Replayed peaks. */
   heatmapSponsorHintsEnabled: boolean;
+  /** Show video thumbnails & duration badges on Library cards. */
+  libraryShowThumbnails: boolean;
+  /** Show a 2-line TL;DR preview directly on collapsed Library cards. */
+  libraryShowTldrPreview: boolean;
+  /** Silently record watch progress on saved videos and auto-mark Watched at >= 80%. */
+  autoTrackWatchProgress: boolean;
 }
 
 export const DEFAULT_CATEGORY_RULES: Record<SponsorCategory, CategoryRule> = {
@@ -315,6 +329,9 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   frameArtifactsEnabled: false,
   focusSlowOnPeaks: false,
   heatmapSponsorHintsEnabled: true,
+  libraryShowThumbnails: true,
+  libraryShowTldrPreview: true,
+  autoTrackWatchProgress: true,
 };
 
 export interface BridgeTask {
@@ -586,6 +603,8 @@ export type RuntimeMessage =
   // Topic watchlist (F2): batch-score open / listed videos against care topics and the Library.
   | { type: 'WATCHLIST_SCORE'; videos: Array<{ videoId: string; title: string; channelName?: string }> }
   | { type: 'KB_SET_CATEGORY'; videoId: string; category: string }
+  | { type: 'KB_SET_WATCH_STATUS'; videoId: string; watchStatus: WatchStatus }
+  | { type: 'KB_UPDATE_WATCH_PROGRESS'; videoId: string; currentTimeSec: number; durationSec: number }
   | { type: 'KB_SET_TAGS'; videoId: string; tags: string[] }
   | { type: 'KB_BULK_SET_CATEGORY'; videoIds: string[]; category: string }
   | { type: 'KB_TRASH'; videoId: string }

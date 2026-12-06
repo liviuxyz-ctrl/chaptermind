@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "ChapterMind — YouTube SponsorBlock, AI Chapters & KB",
   "short_name": "ChapterMind",
-  "version": "1.4.0",
-  "version_name": "1.4.0-alpha",
+  "version": "1.5.0",
+  "version_name": "1.5.0-alpha",
   "description": "Skip YouTube sponsors with SponsorBlock, jump chapters visually & via AI transcripts, and build a searchable AI video knowledge base.",
   "permissions": [
     "storage",
