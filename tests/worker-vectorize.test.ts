@@ -389,6 +389,7 @@ describe.skipIf(!DatabaseSync)('worker with an optional Vectorize binding', () =
       expect(health.json).not.toHaveProperty('vectorize');
       const search = await call(env, '/search', { body: { query: 'rust borrow' } });
       expect(search.json.hits).toHaveLength(1);
+      expect(search.json.dense).toEqual({ source: 'd1-scan', reason: 'no-binding' });
       expect(db.sqlLog.some(isFullScan)).toBe(true);
       const del = await call(env, '/video/na01', { method: 'DELETE' });
       expect(del.json).toEqual({ ok: true, deletedVideoId: 'na01' });
@@ -408,7 +409,9 @@ describe.skipIf(!DatabaseSync)('worker with an optional Vectorize binding', () =
       const small: Env = { ...env, EMBEDDING_MODEL: '@cf/baai/bge-small-en-v1.5' };
       const idx = await indexVideo(small, 'sm01', [chunk('sm01', 0, 'tiny model text')]);
       expect(idx.json).not.toHaveProperty('vectorize');
-      expect((await call(small, '/search', { body: { query: 'tiny model' } })).json.hits).toHaveLength(1);
+      const search = await call(small, '/search', { body: { query: 'tiny model' } });
+      expect(search.json.hits).toHaveLength(1);
+      expect(search.json.dense).toEqual({ source: 'd1-scan', reason: 'model-dims' });
       expect(vz.calls).toEqual([]);
       expect(db.sqlLog.some(isFullScan)).toBe(true);
       const health = await call(small, '/health');
@@ -430,7 +433,9 @@ describe.skipIf(!DatabaseSync)('worker with an optional Vectorize binding', () =
         const a = await call(d1.env, '/search', { body: q });
         const b = await call(vx.env, '/search', { body: q });
         expect(b.res.status).toBe(200);
-        expect(b.json, JSON.stringify(q)).toEqual(a.json);
+        expect(b.json.hits, JSON.stringify(q)).toEqual(a.json.hits);
+        expect(a.json.dense).toEqual({ source: 'd1-scan', reason: 'no-binding' });
+        expect(b.json.dense, JSON.stringify(q)).toEqual({ source: 'vectorize' });
         if (a.json.hits.length > 0) nonEmpty += 1;
       }
       expect(nonEmpty).toBeGreaterThanOrEqual(QUERIES.length - 2);
@@ -529,7 +534,8 @@ describe.skipIf(!DatabaseSync)('worker with an optional Vectorize binding', () =
       const q = { query: 'kubernetes cluster', filters: { category: 'Tech' } };
       const a = await call(d1.env, '/search', { body: q });
       const b = await call(vx.env, '/search', { body: q });
-      expect(b.json).toEqual(a.json);
+      expect(b.json.hits).toEqual(a.json.hits);
+      expect(b.json.dense).toEqual({ source: 'd1-scan', reason: 'window-exhausted' });
       expect(b.json.hits.map((h: any) => h.chunk.id)).toEqual(['tech1:tx:0']);
       expect(b.json.hits[0].vectorRank).toBe(1);
       expect(vx.db.sqlLog.some(isVectorizeLookup)).toBe(true);
@@ -546,6 +552,7 @@ describe.skipIf(!DatabaseSync)('worker with an optional Vectorize binding', () =
       db.sqlLog = [];
       const r = await call(env, '/search', { body: { query: 'graphql schema', filters: { category: 'Tech' } } });
       expect(r.json.hits.map((h: any) => h.chunk.id)).toEqual(['nft1:tx:0']);
+      expect(r.json.dense).toEqual({ source: 'vectorize' });
       expect(db.sqlLog.some(isFullScan)).toBe(false);
     });
   });
@@ -561,7 +568,8 @@ describe.skipIf(!DatabaseSync)('worker with an optional Vectorize binding', () =
         const a = await call(d1.env, '/search', { body: q });
         const b = await call(vx.env, '/search', { body: q });
         expect(b.res.status).toBe(200);
-        expect(b.json).toEqual(a.json);
+        expect(b.json.hits).toEqual(a.json.hits);
+        expect(b.json.dense).toEqual({ source: 'd1-scan', reason: 'query-error' });
       }
       expect(vx.db.sqlLog.some(isFullScan)).toBe(true);
       expect(errorSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n')).toContain('Vectorize query failed');
@@ -573,6 +581,7 @@ describe.skipIf(!DatabaseSync)('worker with an optional Vectorize binding', () =
       vz.store.clear();
       const r = await call(env, '/search', { body: { query: 'elixir genservers' } });
       expect(r.json.hits.map((h: any) => h.chunk.id)).toEqual(['em01:tx:0']);
+      expect(r.json.dense).toEqual({ source: 'd1-scan', reason: 'no-matches' });
       expect(db.sqlLog.some(isFullScan)).toBe(true);
     });
 
@@ -585,6 +594,7 @@ describe.skipIf(!DatabaseSync)('worker with an optional Vectorize binding', () =
       ]);
       const r = await call(env, '/search', { body: { query: 'erlang beam scheduler' } });
       expect(r.json.hits.map((h: any) => h.chunk.id)).toEqual(['st01:tx:0']);
+      expect(r.json.dense).toEqual({ source: 'vectorize' });
     });
 
     it('an upsert failure keeps the D1 write, reports it, and the next identical /index retries it', async () => {
@@ -654,7 +664,9 @@ describe.skipIf(!DatabaseSync)('worker with an optional Vectorize binding', () =
       expect(del.json).toEqual({ ok: true, deletedVideoId: 'sh01' });
       await indexVideo(env, 'sh01', [chunk('sh01', 0, 'erlang supervision trees'), chunk('sh01', 1, 'erlang hot code reload')]);
       const q = { query: 'erlang supervision' };
-      expect((await call(env, '/search', { body: q })).json).toEqual((await call(plain, '/search', { body: q })).json);
+      const inactive = (await call(env, '/search', { body: q })).json;
+      expect(inactive.hits).toEqual((await call(plain, '/search', { body: q })).json.hits);
+      expect(inactive.dense).toEqual({ source: 'd1-scan', reason: 'index-shape' });
       expect(Number(db.raw.prepare('SELECT COUNT(*) AS n FROM chunks').get()!.n)).toBe(2);
       expect(Number(plainDb.raw.prepare('SELECT COUNT(*) AS n FROM chunks').get()!.n)).toBe(2);
       // Nothing written to or read from the mismatched index; describe() ran once for the isolate.
@@ -754,7 +766,9 @@ describe.skipIf(!DatabaseSync)('worker with an optional Vectorize binding', () =
 
       // Search now goes through Vectorize and matches the D1-only answers.
       for (const q of QUERIES.slice(0, 3)) {
-        expect((await call(env, '/search', { body: q })).json).toEqual((await call(plain, '/search', { body: q })).json);
+        const viaIndex = (await call(env, '/search', { body: q })).json;
+        expect(viaIndex.hits).toEqual((await call(plain, '/search', { body: q })).json.hits);
+        expect(viaIndex.dense).toEqual({ source: 'vectorize' });
       }
       expect(vz.count('query')).toBe(3);
     });
@@ -787,6 +801,8 @@ describe.skipIf(!DatabaseSync)('worker with an optional Vectorize binding', () =
       vi.useRealTimers();
     });
 
+    const SETTLING = { source: 'd1-scan', reason: 'settling' };
+    const VIA_INDEX = { source: 'vectorize' };
     const warnings = () => warnSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n');
     /** Query text without keyword overlap; only the (client-supplied) query vector can match. */
     const semanticOnly = (text: string) => ({ query: 'zzqv', queryVector: fakeEmbed(text) });
@@ -800,11 +816,14 @@ describe.skipIf(!DatabaseSync)('worker with an optional Vectorize binding', () =
         await fn(d1.env);
         await fn(vx.env);
       };
-      const expectSameAsD1 = async (body: unknown) => {
+      /** Same hits as the D1-only twin; `dense` is the expected dense report of the Vectorize env. */
+      const expectSameAsD1 = async (body: unknown, dense?: Record<string, string>) => {
         const a = await call(d1.env, '/search', { body });
         const b = await call(vx.env, '/search', { body });
         expect(b.res.status).toBe(200);
-        expect(b.json, JSON.stringify(body)).toEqual(a.json);
+        expect(b.json.hits, JSON.stringify(body)).toEqual(a.json.hits);
+        expect(a.json.dense).toEqual({ source: 'd1-scan', reason: 'no-binding' });
+        if (dense) expect(b.json.dense, JSON.stringify(body)).toEqual(dense);
         return b.json.hits as any[];
       };
       return { d1, vx, both, expectSameAsD1 };
@@ -823,9 +842,9 @@ describe.skipIf(!DatabaseSync)('worker with an optional Vectorize binding', () =
       expect(vx.vz.store.size).toBe(0);
       expect(vx.vz.queued).toHaveLength(3);
 
-      const kw = await expectSameAsD1({ query: 'sourdough levain' });
+      const kw = await expectSameAsD1({ query: 'sourdough levain' }, SETTLING);
       expect(kw[0].chunk.videoId).toBe(Y);
-      const sem = await expectSameAsD1(semanticOnly(TEXT[Z]));
+      const sem = await expectSameAsD1(semanticOnly(TEXT[Z]), SETTLING);
       expect(sem.map((h) => h.chunk.videoId)).toEqual([Z]);
       expect(sem[0]).toMatchObject({ vectorRank: 1, keywordRank: null });
       // Inside the settling window the index is not queried at all.
@@ -856,11 +875,12 @@ describe.skipIf(!DatabaseSync)('worker with an optional Vectorize binding', () =
       vx.vz.advance(1);
       expect([...vx.vz.store.keys()]).toHaveLength(1); // only X, whose D1 row is gone
 
-      const sem = await expectSameAsD1(semanticOnly(TEXT[Y]));
+      const lagging = settle === '0' ? { source: 'd1-scan', reason: 'stale-ids' } : SETTLING;
+      const sem = await expectSameAsD1(semanticOnly(TEXT[Y]), lagging);
       expect(sem.map((h) => h.chunk.videoId)).toEqual([Y, Y]);
       expect(sem[0].vectorRank).toBe(1);
       expect(sem[0].similarity).toBeGreaterThan(0.9);
-      const kw = await expectSameAsD1({ query: 'sourdough autolyse' });
+      const kw = await expectSameAsD1({ query: 'sourdough autolyse' }, lagging);
       expect(kw.every((h) => h.vectorRank !== null && h.similarity > 0)).toBe(true);
       expect(vx.db.sqlLog.some(isFullScan)).toBe(true);
       if (settle === '0') {
@@ -886,7 +906,7 @@ describe.skipIf(!DatabaseSync)('worker with an optional Vectorize binding', () =
       });
       expect(vx.vz.store.size).toBe(2); // Y still queued
 
-      const sem = await expectSameAsD1(semanticOnly(TEXT[Y]));
+      const sem = await expectSameAsD1(semanticOnly(TEXT[Y]), settle === '0' ? { source: 'd1-scan', reason: 'out-of-sync' } : SETTLING);
       expect(sem.map((h) => h.chunk.videoId)).toEqual([Y]);
       expect(sem[0]).toMatchObject({ vectorRank: 1, keywordRank: null });
       if (settle === '0') {
@@ -902,7 +922,7 @@ describe.skipIf(!DatabaseSync)('worker with an optional Vectorize binding', () =
       vx.vz.advance();
       vi.setSystemTime(T0 + TEN_MIN + 1);
       vx.db.sqlLog = [];
-      await expectSameAsD1(semanticOnly(TEXT[Y]));
+      await expectSameAsD1(semanticOnly(TEXT[Y]), VIA_INDEX);
       expect(vx.db.sqlLog.some(isFullScan)).toBe(false);
       expect(vx.db.sqlLog.some(isVectorizeLookup)).toBe(true);
     });
@@ -914,7 +934,7 @@ describe.skipIf(!DatabaseSync)('worker with an optional Vectorize binding', () =
       });
       vx.vz.advance();
       vi.setSystemTime(T0 + TEN_MIN - 1000);
-      await expectSameAsD1({ query: 'haskell monads' });
+      await expectSameAsD1({ query: 'haskell monads' }, SETTLING);
       expect(vx.vz.count('query')).toBe(0);
       expect((await call(vx.env, '/health')).json.vectorize).toMatchObject({
         settlingUntil: new Date(T0 + TEN_MIN).toISOString(),
@@ -923,7 +943,7 @@ describe.skipIf(!DatabaseSync)('worker with an optional Vectorize binding', () =
 
       vi.setSystemTime(T0 + TEN_MIN);
       vx.db.sqlLog = [];
-      await expectSameAsD1({ query: 'haskell monads' });
+      await expectSameAsD1({ query: 'haskell monads' }, VIA_INDEX);
       expect(vx.vz.count('query')).toBe(1);
       expect(vx.db.sqlLog.some(isFullScan)).toBe(false);
       expect((await call(vx.env, '/health')).json.vectorize).toMatchObject({
@@ -948,10 +968,10 @@ describe.skipIf(!DatabaseSync)('worker with an optional Vectorize binding', () =
       });
       vx.vz.advance();
       vi.setSystemTime(T0 + 59_000);
-      await expectSameAsD1({ query: 'haskell' });
+      await expectSameAsD1({ query: 'haskell' }, SETTLING);
       expect(vx.vz.count('query')).toBe(0);
       vi.setSystemTime(T0 + 60_000);
-      await expectSameAsD1({ query: 'haskell' });
+      await expectSameAsD1({ query: 'haskell' }, VIA_INDEX);
       expect(vx.vz.count('query')).toBe(1);
     });
 
@@ -961,6 +981,7 @@ describe.skipIf(!DatabaseSync)('worker with an optional Vectorize binding', () =
       db.sqlLog = [];
       const r = await call(env, '/search', { body: { query: 'haskell monads' } });
       expect(r.json.hits.map((h: any) => h.chunk.videoId)).toEqual([X]);
+      expect(r.json.dense).toEqual(VIA_INDEX);
       expect(vz.count('query')).toBe(1);
       expect(db.sqlLog.some((s) => s.includes('worker_state'))).toBe(false);
       expect(db.sqlLog.some(isFullScan)).toBe(false);
@@ -978,7 +999,7 @@ describe.skipIf(!DatabaseSync)('worker with an optional Vectorize binding', () =
       const ySeq = seqsOf(vx.db, Y)[1]!;
       vx.vz.store.delete(vectorIdForSeq(ySeq));
       vx.db.sqlLog = [];
-      const hits = await expectSameAsD1(semanticOnly(TEXT[X]));
+      const hits = await expectSameAsD1(semanticOnly(TEXT[X]), { source: 'd1-scan', reason: 'out-of-sync' });
       expect(hits.map((h) => h.chunk.videoId)).toEqual([X]);
       expect(vx.db.sqlLog.some(isEligibleCount)).toBe(true);
       expect(vx.db.sqlLog.some(isFullScan)).toBe(true);
@@ -1005,7 +1026,9 @@ describe.skipIf(!DatabaseSync)('worker with an optional Vectorize binding', () =
         settlingUntil: new Date(T0 + 5000 + TEN_MIN).toISOString(),
         inSync: false,
       });
-      expect((await call(env, '/search', { body: semanticOnly(TEXT[X]) })).json.hits.map((h: any) => h.chunk.videoId)).toEqual([X]);
+      const during = (await call(env, '/search', { body: semanticOnly(TEXT[X]) })).json;
+      expect(during.hits.map((h: any) => h.chunk.videoId)).toEqual([X]);
+      expect(during.dense).toEqual(SETTLING);
       expect(vz.count('query')).toBe(0);
       vz.advance();
       vi.setSystemTime(T0 + 5000 + TEN_MIN);
@@ -1021,7 +1044,7 @@ describe.skipIf(!DatabaseSync)('worker with an optional Vectorize binding', () =
         expect(r.json.ok).toBe(true);
       });
       expect(vx.vz.store.size).toBe(1);
-      await expectSameAsD1({ query: 'haskell monads' });
+      await expectSameAsD1({ query: 'haskell monads' }, { source: 'd1-scan', reason: 'write-time-unknown' });
       expect(vx.vz.count('query')).toBe(0);
       expect(errorSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n')).toContain('migration 0004');
       expect((await call(vx.env, '/health')).json.vectorize).toMatchObject({ settlingUntil: null, inSync: false });

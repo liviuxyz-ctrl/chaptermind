@@ -46,6 +46,8 @@ import {
   seqFromVectorId,
   upsertSeqVectors,
   vectorizeShapeProblem,
+  type DenseFallbackReason,
+  type DenseReport,
   type SeqVector,
   type VectorizeLike,
   type VectorizeWriteReport,
@@ -149,8 +151,18 @@ const VECTORIZE_UNFILTERED_TOP_K = CANDIDATE_POOL * 2;
  * isolate, see vectorizeShapeProblem). Null means every path uses D1 only.
  */
 async function activeVectorize(env: Env, spec: EmbeddingModelSpec): Promise<VectorizeLike | null> {
-  if (!env.VECTORIZE || spec.dims !== VECTORIZE_DIMS) return null;
-  return (await vectorizeShapeProblem(env.VECTORIZE)) === null ? env.VECTORIZE : null;
+  const state = await vectorizeState(env, spec);
+  return 'index' in state ? state.index : null;
+}
+
+/** The usable binding, or why there is none (reported as `dense.reason` on /search). */
+async function vectorizeState(
+  env: Env,
+  spec: EmbeddingModelSpec
+): Promise<{ index: VectorizeLike } | { reason: DenseFallbackReason }> {
+  if (!env.VECTORIZE) return { reason: 'no-binding' };
+  if (spec.dims !== VECTORIZE_DIMS) return { reason: 'model-dims' };
+  return (await vectorizeShapeProblem(env.VECTORIZE)) === null ? { index: env.VECTORIZE } : { reason: 'index-shape' };
 }
 
 async function selectVideoSeqs(env: Env, videoId: string): Promise<number[]> {
@@ -601,19 +613,22 @@ async function handleSearch(request: Request, env: Env): Promise<Response> {
     return ranked;
   };
 
-  const vectorIndex = await activeVectorize(env, spec);
+  const vectorState = await vectorizeState(env, spec);
 
   /**
    * Dense candidates from Vectorize, re-scored against the int8 vectors in D1 so similarity,
    * floor and order are the same as the D1 scan. Category / tag / entity filters are not pushed
    * into Vectorize (hierarchical category prefixes and JSON-array membership have no clean
    * metadata-filter form); filtered queries over-fetch and the D1 lookup applies the same filter
-   * SQL. Returns null when the D1 scan must be used instead: Vectorize threw, returned nothing
+   * SQL. Returns the reason when the D1 scan must be used instead: Vectorize threw, returned nothing
    * (empty or not backfilled), its candidates match no D1 row (the index is behind: stale ids
    * only), it returned its whole content but that does not cover every D1 chunk (out of sync), or
    * the over-fetched window may have cut off qualifying candidates.
    */
-  const vectorizeDense = async (index: VectorizeLike, queryVec: Int8Array): Promise<RankedCandidate[] | null> => {
+  const vectorizeDense = async (
+    index: VectorizeLike,
+    queryVec: Int8Array
+  ): Promise<{ ranked: RankedCandidate[] } | { fallback: DenseFallbackReason }> => {
     const topK = filter.sql ? VECTORIZE_MAX_TOP_K : VECTORIZE_UNFILTERED_TOP_K;
     let matches: Array<{ id: string; score: number }>;
     try {
@@ -621,12 +636,12 @@ async function handleSearch(request: Request, env: Env): Promise<Response> {
       matches = Array.isArray(res?.matches) ? res.matches : [];
     } catch (err) {
       console.error('[chaptermind-rag] Vectorize query failed; falling back to the D1 dense scan', err);
-      return null;
+      return { fallback: 'query-error' };
     }
     const seqs = [...new Set(matches.map((m) => seqFromVectorId(m.id)).filter((s): s is number => s !== null))];
     if (seqs.length === 0) {
       console.warn('[chaptermind-rag] Vectorize returned no usable matches; falling back to the D1 dense scan');
-      return null;
+      return { fallback: 'no-matches' };
     }
     // seqs are integers parsed by seqFromVectorId, inlined to stay clear of D1's bound-parameter cap.
     // Every candidate row of the model's dimension is returned; the filter only decides whether its
@@ -650,13 +665,13 @@ async function handleSearch(request: Request, env: Env): Promise<Response> {
     const candidates = res.results ?? [];
     if (candidates.length === 0) {
       console.warn('[chaptermind-rag] Vectorize candidates match no D1 rows (index behind D1); falling back to the D1 dense scan');
-      return null;
+      return { fallback: 'stale-ids' };
     }
     if (eligible && candidates.length !== Number(eligible.n)) {
       console.warn(
         `[chaptermind-rag] Vectorize returned its whole index but it covers ${candidates.length} of ${Number(eligible.n)} D1 chunks (index out of sync); falling back to the D1 dense scan`
       );
-      return null;
+      return { fallback: 'out-of-sync' };
     }
     const ranked = rankRows(
       queryVec,
@@ -667,48 +682,59 @@ async function handleSearch(request: Request, env: Env): Promise<Response> {
       // Every match was above the floor but filters / stale ids left the pool short: matches past
       // topK might qualify, so only the full scan gives the same candidates as the D1 path.
       console.warn('[chaptermind-rag] Vectorize candidate window exhausted; falling back to the D1 dense scan');
-      return null;
+      return { fallback: 'window-exhausted' };
     }
-    return ranked;
+    return { ranked };
   };
 
   let denseHits: RankedCandidate[];
   let keywordHits: RankedCandidate[];
-  if (!vectorIndex) {
+  /** Which dense path answered; sent as `dense` so a caller can tell Vectorize from the D1 scan. */
+  let dense: DenseReport;
+  if (!('index' in vectorState)) {
     // R-16: the three independent steps run concurrently.
     const [queryVec, vectorRows, kw] = await Promise.all([embedQuery(), loadVectors(), keywordSearch()]);
     denseHits = rankRows(queryVec, vectorRows);
     keywordHits = kw;
+    dense = { source: 'd1-scan', reason: vectorState.reason };
   } else {
+    const vectorIndex = vectorState.index;
     const settleMs = parseSettleMs(env.VECTORIZE_SETTLE_SECONDS);
     /** Why Vectorize must not be queried now (a recent write may still be pending), or null. */
-    const settleReason = async (): Promise<string | null> => {
+    const settleReason = async (): Promise<{ reason: DenseFallbackReason; log: string } | null> => {
       if (settleMs <= 0) return null;
       try {
         const until = settlingUntil(await readLastVectorizeWrite(env), settleMs, Date.now());
-        return until === null ? null : `a Vectorize write may still be pending (settling until ${new Date(until).toISOString()})`;
+        return until === null
+          ? null
+          : { reason: 'settling', log: `a Vectorize write may still be pending (settling until ${new Date(until).toISOString()})` };
       } catch (err) {
         console.error('[chaptermind-rag] could not read the Vectorize write time (is migration 0004 applied?)', err);
-        return 'the last Vectorize write time is unknown';
+        return { reason: 'write-time-unknown', log: 'the last Vectorize write time is unknown' };
       }
     };
-    const denseBranch = async (): Promise<RankedCandidate[]> => {
+    const denseBranch = async (): Promise<{ hits: RankedCandidate[]; report: DenseReport }> => {
       // The write-time read runs concurrently with the query embedding: no extra round trip.
       const [queryVec, settling] = await Promise.all([embedQuery(), settleReason()]);
       if (settling !== null) {
-        console.warn(`[chaptermind-rag] ${settling}; falling back to the D1 dense scan`);
-        return rankRows(queryVec, await loadVectors());
+        console.warn(`[chaptermind-rag] ${settling.log}; falling back to the D1 dense scan`);
+        return { hits: rankRows(queryVec, await loadVectors()), report: { source: 'd1-scan', reason: settling.reason } };
       }
-      return (await vectorizeDense(vectorIndex, queryVec)) ?? rankRows(queryVec, await loadVectors());
+      const viaIndex = await vectorizeDense(vectorIndex, queryVec);
+      if ('ranked' in viaIndex) return { hits: viaIndex.ranked, report: { source: 'vectorize' } };
+      return { hits: rankRows(queryVec, await loadVectors()), report: { source: 'd1-scan', reason: viaIndex.fallback } };
     };
-    [denseHits, keywordHits] = await Promise.all([denseBranch(), keywordSearch()]);
+    const [branch, kw] = await Promise.all([denseBranch(), keywordSearch()]);
+    denseHits = branch.hits;
+    dense = branch.report;
+    keywordHits = kw;
   }
 
   const fused = fuseRrf(denseHits, keywordHits, {
     topK: req.topK,
     maxPerVideo: MAX_CHUNKS_PER_VIDEO_RESULT,
   });
-  if (fused.length === 0) return jsonResponse({ ok: true, hits: [] });
+  if (fused.length === 0) return jsonResponse({ ok: true, hits: [], dense });
 
   const detailRes = await env.DB.prepare(
     `SELECT id, video_id, title, channel_name, kind, start_sec, end_sec, category, tags_json, text
@@ -743,7 +769,7 @@ async function handleSearch(request: Request, env: Env): Promise<Response> {
     ];
   });
 
-  return jsonResponse({ ok: true, hits });
+  return jsonResponse({ ok: true, hits, dense });
 }
 
 async function deleteVideo(videoId: string, env: Env): Promise<VectorizeWriteReport | undefined> {

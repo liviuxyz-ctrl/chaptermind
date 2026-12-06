@@ -133,6 +133,40 @@ export const VECTORIZE_DELETE_BATCH = 500;
  * filtered searches over-fetch up to this many candidates and post-filter in D1.
  */
 export const VECTORIZE_MAX_TOP_K = 100;
+/** Which dense path answered a /search; reported as `dense` in the reply. */
+export type DenseSource = 'vectorize' | 'd1-scan';
+
+/**
+ * Why the D1 scan answered instead of Vectorize:
+ * - no-binding: no VECTORIZE binding is configured.
+ * - model-dims: EMBEDDING_MODEL is not 768-d, so the binding is ignored.
+ * - index-shape: describe() reports dimensions or a metric other than 768 / cosine.
+ * - settling: a Vectorize write may still be pending (VECTORIZE_SETTLE_SECONDS window).
+ * - write-time-unknown: the last write time could not be read (migration 0004 missing?).
+ * - query-error: the Vectorize query threw.
+ * - no-matches: Vectorize returned no id this Worker wrote (empty or not backfilled).
+ * - stale-ids: no returned id resolves to a D1 row (the index is behind D1).
+ * - out-of-sync: Vectorize returned its whole index but it does not cover every D1 chunk.
+ * - window-exhausted: the over-fetched candidate window may have cut off qualifying chunks.
+ */
+export type DenseFallbackReason =
+  | 'no-binding'
+  | 'model-dims'
+  | 'index-shape'
+  | 'settling'
+  | 'write-time-unknown'
+  | 'query-error'
+  | 'no-matches'
+  | 'stale-ids'
+  | 'out-of-sync'
+  | 'window-exhausted';
+
+export interface DenseReport {
+  source: DenseSource;
+  /** Present when source is 'd1-scan'. */
+  reason?: DenseFallbackReason;
+}
+
 /** Default and maximum rows per /admin/vectorize-backfill call. */
 export const BACKFILL_DEFAULT_LIMIT = 500;
 export const BACKFILL_MAX_LIMIT = 1000;
