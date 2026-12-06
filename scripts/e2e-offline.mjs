@@ -417,6 +417,44 @@ async function run() {
       });
       assert.equal(swFetch, 'failed', 'service worker reached a real host');
     });
+
+    await step('a worker restart closes capture tabs the previous worker left open', async () => {
+      // A silent capture tab that an earlier worker opened and never closed.
+      const leftover = await context.newPage();
+      await leftover.goto(`${WATCH_URL}&cm_headless=1`, { waitUntil: 'domcontentloaded' });
+      // Stop the worker (as Chrome does when idle, or kills it mid-capture), then wake it the way
+      // a user would: the side panel asks it for settings.
+      const cdp = await context.newCDPSession(yt);
+      await cdp.send('ServiceWorker.enable');
+      await cdp.send('ServiceWorker.stopAllWorkers');
+      await cdp.detach().catch(() => {});
+      const reopened = await context.newPage();
+      await reopened.goto(`chrome-extension://${extensionId}/sidepanel.html`, { waitUntil: 'domcontentloaded' });
+      for (let i = 0; i < 40 && !leftover.isClosed(); i++) await yt.waitForTimeout(250);
+      await reopened.close().catch(() => {});
+      assert.ok(leftover.isClosed(), 'the restarted worker left a cm_headless=1 capture tab open');
+    });
+
+    // Last: reloading the extension closes the side panel page and the worker.
+    await step('an extension reload stops the old content script in an open tab', async () => {
+      // While the extension is alive, the page script puts its timeline overlay back when it goes.
+      await yt.evaluate(() => document.getElementById('chaptermind-timeline-overlay')?.remove());
+      await yt.waitForSelector('#chaptermind-timeline-overlay', { state: 'attached', timeout: 5000 });
+
+      const live = await context.serviceWorkers()[0];
+      await (live ?? sw).evaluate(() => chrome.runtime.reload()).catch(() => {});
+
+      // The orphaned script notices within its 1.5 s poll and takes its UI off the page...
+      await yt.waitForSelector('#chaptermind-inpage-host', { state: 'detached', timeout: 10000 });
+      // ...and no longer reacts to page changes.
+      await yt.evaluate(() => {
+        document.getElementById('chaptermind-timeline-overlay')?.remove();
+        document.body.appendChild(document.createElement('div'));
+      });
+      await yt.waitForTimeout(2500);
+      const overlayBack = await yt.evaluate(() => Boolean(document.getElementById('chaptermind-timeline-overlay')));
+      assert.equal(overlayBack, false, 'the orphaned content script is still working after the reload');
+    });
   } finally {
     await context.close().catch(() => {});
     fs.rmSync(userDataDir, { recursive: true, force: true });
