@@ -59,6 +59,7 @@ Behaviour:
 - `chunks_fts` is a contentless FTS5 table maintained by triggers on `chunks`, so deleting or replacing chunks (including by hand in the D1 console) always updates keyword search.
 - `GET /sync/pull` without parameters (or with `?since=`) returns every entry newest-first, as before. With `?limit=N` (1..500) it pages in ascending `(updated_at, video_id)` order and returns `nextCursor`; pass it back as `?cursor=` until it is `null`.
 - A failed server-side GitHub backup step is logged (`GitHub backup failed: ...`) instead of being dropped silently.
+- `GET /limits` (same Bearer auth) feeds the extension's Limits tab with what the Worker can measure: the D1 database size (`meta.size_after`), video / chunk / Library entry counts, today's number of Workers AI calls made by this Worker (table `ai_usage_daily`, migration `0003`; one upsert per request that called the model, never failing the request), and the GitHub `core` rate limit of `GITHUB_TOKEN` when it is set (the token is never returned). Workers AI does not report neurons to the binding, and daily request / row quotas are account-wide, so those are not reported. A Worker deployed before this route answers 404 and the extension asks for a redeploy.
 
 ## Vectorize (optional)
 
@@ -71,7 +72,7 @@ Setup (run from `cloudflare-rag/`):
 npx wrangler vectorize create chaptermind-rag-vectors --dimensions=768 --metric=cosine
 
 # 2. Uncomment the "vectorize" block in wrangler.jsonc (binding "VECTORIZE"), apply the migrations
-#    (0003 adds the worker_state table used by the settling window), then deploy.
+#    (0004 adds the worker_state table used by the settling window), then deploy.
 npm run db:init:remote
 npm run deploy
 
@@ -109,7 +110,7 @@ The schema lives in numbered files under [`migrations/`](migrations/), configure
 |---|---|
 | `0001_init.sql` | The original schema (what `schema.sql` used to create). |
 | `0002_chunk_seq_embed_key_fts_triggers.sql` | Rebuilds `chunks` with a stable `seq INTEGER PRIMARY KEY` and an `embed_key` column; replaces `chunks_fts` with a contentless FTS5 table keyed by `seq` and kept in sync by triggers; repopulates it from `chunks`. Existing chunks are kept. |
-| `0003_worker_state.sql` | Adds `worker_state` (key / integer value), used for the time of the last Vectorize write (settling window). Empty without a `VECTORIZE` binding. |
+| `0004_worker_state.sql` | Adds `worker_state` (key / integer value), used for the time of the last Vectorize write (settling window). Empty without a `VECTORIZE` binding. |
 
 Commands (run from `cloudflare-rag/`):
 
@@ -148,7 +149,7 @@ npm install
 
 # Existing database created from schema.sql: do the "Upgrading an existing database" step 1 first.
 
-npm run db:migrations:list:remote   # expect 0002_chunk_seq_embed_key_fts_triggers.sql and 0003_worker_state.sql pending
+npm run db:migrations:list:remote   # expect 0002_chunk_seq_embed_key_fts_triggers.sql and 0004_worker_state.sql pending
 npm run db:init:remote              # wrangler d1 migrations apply chaptermind-rag-db --remote
 npm run deploy                      # wrangler deploy
 

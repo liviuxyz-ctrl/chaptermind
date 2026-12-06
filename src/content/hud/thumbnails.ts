@@ -4,6 +4,7 @@ import { IS_HEADLESS_TAB } from '../state';
 import { sendRuntimeMessage } from '../runtime';
 import { queueAddOutcome } from '../strip-ui';
 import { attachWatchlistBadge } from './watchlist-badge';
+import { contentLifecycle } from '../lifecycle';
 
 export const queueJobsById = new Map<string, QueueJob>();
 export let kbVideoIds = new Set<string>();
@@ -225,6 +226,7 @@ export function scheduleScanThumbnailButtons() {
   if (IS_HEADLESS_TAB || thumbScanTimer !== null) return;
   thumbScanTimer = window.setTimeout(() => {
     thumbScanTimer = null;
+    if (contentLifecycle.stopped) return; // a scan queued just before the extension went away
     scanThumbnailQueueButtons();
   }, 350);
 }

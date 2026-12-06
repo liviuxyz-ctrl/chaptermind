@@ -2,6 +2,7 @@ import type { CategoryStyle, ExtensionSettings, KnowledgeEntry } from './types';
 import { exportEntryToMarkdown } from './kb-storage';
 import { computeEntryContentHash } from './chunker';
 import { FETCH_TIMEOUTS, fetchWithTimeout } from './fetch-timeout';
+import { parseGithubRateLimit, type GithubCoreRateLimit } from './limits';
 
 const GITHUB_API_BASE = 'https://api.github.com';
 
@@ -131,6 +132,27 @@ export async function testGithubConnection(
     canPush: Boolean(data.permissions?.push),
     defaultBranch: data.default_branch || 'main',
   };
+}
+
+/**
+ * GET /rate_limit with the user's token (the call itself is not counted against the limit).
+ * Returns the `core` bucket used by every Contents API call of the backup.
+ */
+export async function fetchGithubRateLimit(
+  token: string,
+  fetchFn: typeof fetch = fetch
+): Promise<GithubCoreRateLimit> {
+  const res = await fetchWithTimeout(
+    `${GITHUB_API_BASE}/rate_limit`,
+    { headers: buildHeaders(token), cache: 'no-store', credentials: 'omit' },
+    FETCH_TIMEOUTS.short,
+    fetchFn,
+    'GitHub request'
+  );
+  if (!res.ok) throw new Error(`GitHub answered HTTP ${res.status}`);
+  const core = parseGithubRateLimit(await res.json());
+  if (!core) throw new Error('GitHub reply had no core rate limit');
+  return core;
 }
 
 interface GithubContentItem {

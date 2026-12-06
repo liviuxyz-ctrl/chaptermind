@@ -24,6 +24,7 @@ import { addActivityLog } from './logs';
 import { loadSettings } from './settings-store';
 import { getKeyInfoCache, setKeyInfoCache } from '../state';
 import { throwIfCancelled } from './jobs';
+import { recordProviderRateLimit } from './limits';
 
 export const OR_USAGE_KEY = 'chaptermind_or_usage';
 export const OR_MODELS_KEY = 'chaptermind_or_free_models';
@@ -146,6 +147,8 @@ export async function runAi(
 ): Promise<{ text: string; label: string }> {
   if (settings.apiProvider !== 'openrouter') {
     const res = await callAiProviderDetailed(settings, prompt, expectJson, fetch, { signal });
+    // Limits tab: keep the provider's rate-limit headers from this normal call (never a paid probe).
+    void recordProviderRateLimit(res.headerLimits);
     return { text: res.text, label: `${settings.apiProvider}:${res.model}` };
   }
 

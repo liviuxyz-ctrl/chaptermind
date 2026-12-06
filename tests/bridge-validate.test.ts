@@ -150,3 +150,24 @@ describe('S-2 stopgap: isolated -> MAIN message validation', () => {
     expect(validateIsolatedWorldMessage({ source: 'chaptermind-isolated', type: 'CHAPTERMIND_EVAL' })).toBeNull();
   });
 });
+
+describe('transcript result source (strong vs weak binding)', () => {
+  const base = { source: 'chaptermind-main', type: 'CHAPTERMIND_TRANSCRIPT_RESULT' } as const;
+  const cues = [{ startSec: 1, durationSec: 2, text: 'ok' }];
+
+  it('passes a known source through', () => {
+    for (const src of ['caption-track', 'dom-panel', 'dom-panel-replaced']) {
+      const msg = validateMainWorldMessage({ ...base, payload: { videoId: 'dQw4w9WgXcQ', cues, source: src } });
+      expect(msg?.type === 'CHAPTERMIND_TRANSCRIPT_RESULT' && msg.payload.source).toBe(src);
+    }
+  });
+
+  it('drops a missing or unknown source (counts as weak)', () => {
+    for (const src of [undefined, 'strong', 42, { kind: 'caption-track' }]) {
+      const msg = validateMainWorldMessage({ ...base, payload: { videoId: 'dQw4w9WgXcQ', cues, source: src } });
+      expect(msg?.type).toBe('CHAPTERMIND_TRANSCRIPT_RESULT');
+      if (msg?.type !== 'CHAPTERMIND_TRANSCRIPT_RESULT') return;
+      expect('source' in msg.payload).toBe(false);
+    }
+  });
+});

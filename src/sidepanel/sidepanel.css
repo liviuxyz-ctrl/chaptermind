@@ -3054,3 +3054,58 @@ select.input {
     scroll-behavior: auto !important;
   }
 }
+
+/* ---------------------------------------------------------------- limits tab */
+
+.limits-top {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.limits-head {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+
+.limits-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.limits-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.limits-group .sub-head {
+  margin: 0;
+}
+
+.limit-row[data-state='close'] {
+  border-color: var(--warn-border);
+}
+
+.limit-row[data-state='nearly-out'],
+.limit-row[data-state='error'] {
+  border-color: var(--danger-border);
+}
+
+.limit-percent,
+.limit-reset,
+.limit-age {
+  color: var(--subtle);
+  font-size: var(--fs-sm);
+}
+
+.limit-note {
+  margin: 0;
+  color: var(--subtle);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}

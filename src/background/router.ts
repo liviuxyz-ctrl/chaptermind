@@ -20,6 +20,7 @@ import { youtubeHandlers } from './handlers/youtube';
 import { watchlistHandlers } from './handlers/watchlist';
 import { featuresLibraryHandlers } from './handlers/features-library';
 import { jobHandlers } from './handlers/jobs';
+import { limitsHandlers } from './handlers/limits';
 
 export type MessageType = RuntimeMessage['type'];
 export type MessageOf<K extends MessageType> = Extract<RuntimeMessage, { type: K }>;
@@ -93,6 +94,7 @@ const noDuplicateHandlers: NoDuplicateKeys<
     typeof watchlistHandlers,
     typeof featuresLibraryHandlers,
     typeof jobHandlers,
+    typeof limitsHandlers,
     typeof notForWorkerHandlers,
   ]
 > = true;
@@ -114,6 +116,7 @@ export const handlers = {
   ...watchlistHandlers,
   ...featuresLibraryHandlers,
   ...jobHandlers,
+  ...limitsHandlers,
   ...notForWorkerHandlers,
 } satisfies HandlerRegistry;
 

@@ -1012,7 +1012,7 @@ describe.skipIf(!DatabaseSync)('worker with an optional Vectorize binding', () =
       expect((await call(env, '/health')).json.vectorize).toMatchObject({ settlingUntil: null, inSync: true });
     });
 
-    it('without migration 0003 the write time is unknown: writes still succeed and search uses the D1 scan', async () => {
+    it('without migration 0004 the write time is unknown: writes still succeed and search uses the D1 scan', async () => {
       const { vx, both, expectSameAsD1 } = lagPair(null);
       vx.vz.lagging = false;
       vx.db.raw.exec('DROP TABLE worker_state');
@@ -1023,7 +1023,7 @@ describe.skipIf(!DatabaseSync)('worker with an optional Vectorize binding', () =
       expect(vx.vz.store.size).toBe(1);
       await expectSameAsD1({ query: 'haskell monads' });
       expect(vx.vz.count('query')).toBe(0);
-      expect(errorSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n')).toContain('migration 0003');
+      expect(errorSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n')).toContain('migration 0004');
       expect((await call(vx.env, '/health')).json.vectorize).toMatchObject({ settlingUntil: null, inSync: false });
     });
   });

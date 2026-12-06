@@ -215,7 +215,7 @@ export interface VectorizeWriteReport {
 }
 
 /**
- * worker_state key (migration 0003) holding the time, in ms, of the last upsert or delete this
+ * worker_state key (migration 0004) holding the time, in ms, of the last upsert or delete this
  * Worker sent to Vectorize.
  */
 export const VECTORIZE_LAST_WRITE_KEY = 'vectorize_last_write_at';

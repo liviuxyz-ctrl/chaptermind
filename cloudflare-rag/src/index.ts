@@ -61,7 +61,8 @@ export type { VectorizeLike } from './vectorize';
 export interface D1StatementLike {
   bind(...values: unknown[]): D1StatementLike;
   first<T = Record<string, unknown>>(): Promise<T | null>;
-  all<T = Record<string, unknown>>(): Promise<{ results?: T[] }>;
+  /** D1 also returns `meta`; `size_after` is the database size in bytes after the query. */
+  all<T = Record<string, unknown>>(): Promise<{ results?: T[]; meta?: { size_after?: number } }>;
 }
 
 export interface D1Like {
@@ -158,7 +159,7 @@ async function selectVideoSeqs(env: Env, videoId: string): Promise<number[]> {
 }
 
 /**
- * Record (in D1, migration 0003) that a Vectorize write is about to be sent, which opens the
+ * Record (in D1, migration 0004) that a Vectorize write is about to be sent, which opens the
  * settling window for every isolate. Called before the D1 write it accompanies, concurrently with a
  * query that path already runs. A failure is logged and does not block the write.
  */
@@ -171,7 +172,7 @@ async function markVectorizeWrite(env: Env): Promise<void> {
       ).bind(VECTORIZE_LAST_WRITE_KEY, Date.now()),
     ]);
   } catch (err) {
-    console.error('[chaptermind-rag] could not record the Vectorize write time (is migration 0003 applied?)', err);
+    console.error('[chaptermind-rag] could not record the Vectorize write time (is migration 0004 applied?)', err);
   }
 }
 
@@ -318,7 +319,7 @@ async function vectorizeHealth(
       ? readLastVectorizeWrite(env).then(
           (at) => ({ at }),
           (err: unknown) => {
-            console.error('[chaptermind-rag] could not read the Vectorize write time (is migration 0003 applied?)', err);
+            console.error('[chaptermind-rag] could not read the Vectorize write time (is migration 0004 applied?)', err);
             return null;
           }
         )
@@ -687,7 +688,7 @@ async function handleSearch(request: Request, env: Env): Promise<Response> {
         const until = settlingUntil(await readLastVectorizeWrite(env), settleMs, Date.now());
         return until === null ? null : `a Vectorize write may still be pending (settling until ${new Date(until).toISOString()})`;
       } catch (err) {
-        console.error('[chaptermind-rag] could not read the Vectorize write time (is migration 0003 applied?)', err);
+        console.error('[chaptermind-rag] could not read the Vectorize write time (is migration 0004 applied?)', err);
         return 'the last Vectorize write time is unknown';
       }
     };
@@ -1206,6 +1207,123 @@ async function handleSyncPull(url: URL, env: Env): Promise<Response> {
   });
 }
 
+/** UTC day key (YYYY-MM-DD); Workers AI's daily allocation resets at 00:00 UTC. */
+export function utcDay(now = Date.now()): string {
+  return new Date(now).toISOString().slice(0, 10);
+}
+
+/**
+ * Adds `calls` to today's Workers AI counter with one upsert. Never throws: the counter is
+ * informational and must not fail the request that made the calls (or a database without
+ * migration 0004).
+ */
+export async function recordAiCalls(env: Pick<Env, 'DB'>, calls: number, now = Date.now()): Promise<void> {
+  if (!(calls > 0)) return;
+  try {
+    await env.DB.prepare(
+      `INSERT INTO ai_usage_daily (day, calls, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(day) DO UPDATE SET calls = calls + excluded.calls, updated_at = excluded.updated_at
+       RETURNING calls`
+    )
+      .bind(utcDay(now), Math.floor(calls), now)
+      .first();
+  } catch (err) {
+    console.warn('[chaptermind-rag] Workers AI counter not updated:', err instanceof Error ? err.message : String(err));
+  }
+}
+
+/** Wraps the AI binding so every env.AI.run call of one request is counted. */
+function countingEnv(env: Env, usage: { aiCalls: number }): Env {
+  return {
+    ...env,
+    AI: {
+      run(model, inputs) {
+        usage.aiCalls += 1;
+        return env.AI.run(model, inputs);
+      },
+    },
+  };
+}
+
+interface GithubCoreLimit {
+  limit: number;
+  remaining: number;
+  used: number;
+  /** epoch seconds */
+  reset: number;
+}
+
+/** GET https://api.github.com/rate_limit does not count against the limit. The token never leaves the Worker. */
+async function fetchGithubRateLimit(token: string): Promise<{ core?: GithubCoreLimit; error?: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5_000);
+  try {
+    const res = await fetch('https://api.github.com/rate_limit', {
+      headers: {
+        Authorization: `Bearer ${token.trim()}`,
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': 'ChapterMind-Cloudflare-Sync',
+      },
+      signal: controller.signal,
+    });
+    if (!res.ok) return { error: `GitHub answered HTTP ${res.status}` };
+    const body = (await res.json()) as { resources?: { core?: Partial<GithubCoreLimit> } };
+    const c = body.resources?.core;
+    const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+    const limit = num(c?.limit);
+    const remaining = num(c?.remaining);
+    if (limit === null || remaining === null) return { error: 'GitHub reply had no core limit' };
+    return { core: { limit, remaining, used: num(c?.used) ?? limit - remaining, reset: num(c?.reset) ?? 0 } };
+  } catch (err) {
+    return { error: err instanceof Error && err.name === 'AbortError' ? 'GitHub did not answer in time' : 'GitHub request failed' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * GET /limits: only what the Worker can truly know. Database size comes from D1's own `meta.size_after`;
+ * Workers AI usage is this Worker's call counter (neurons are not reported to the binding);
+ * daily request and row quotas are account-wide and not visible from inside the Worker.
+ */
+async function handleLimits(env: Env): Promise<Response> {
+  const day = utcDay();
+  const [counts, ai, github] = await Promise.all([
+    env.DB.prepare(
+      `SELECT (SELECT COUNT(*) FROM video_meta) AS videoCount,
+              (SELECT COUNT(*) FROM chunks) AS chunkCount,
+              (SELECT COUNT(*) FROM kb_entries) AS kbEntryCount`
+    ).all<{ videoCount: number; chunkCount: number; kbEntryCount: number }>(),
+    env.DB.prepare('SELECT calls FROM ai_usage_daily WHERE day = ?')
+      .bind(day)
+      .first<{ calls: number }>()
+      .then((row) => ({ available: true, calls: Number(row?.calls ?? 0) }))
+      .catch(() => ({ available: false, calls: null as number | null })),
+    env.GITHUB_TOKEN && env.GITHUB_REPO ? fetchGithubRateLimit(env.GITHUB_TOKEN) : Promise.resolve(null),
+  ]);
+  const row = counts.results?.[0];
+  const size = counts.meta?.size_after;
+  return jsonResponse({
+    ok: true,
+    version: 1,
+    serverTime: Date.now(),
+    d1: {
+      sizeBytes: typeof size === 'number' && Number.isFinite(size) ? size : null,
+      videoCount: Number(row?.videoCount ?? 0),
+      chunkCount: Number(row?.chunkCount ?? 0),
+      kbEntryCount: Number(row?.kbEntryCount ?? 0),
+    },
+    workersAi: {
+      day,
+      calls: ai.calls,
+      counterAvailable: ai.available,
+      neuronsReported: false,
+    },
+    github: github ? { configured: true, ...github } : { configured: false },
+  });
+}
+
 function newRequestId(): string {
   try {
     return crypto.randomUUID();
@@ -1217,6 +1335,9 @@ function newRequestId(): string {
 async function route(request: Request, env: Env, ctx: ExecutionContextLike, url: URL): Promise<Response> {
   if (request.method === 'GET' && url.pathname === '/health') {
     return handleHealth(env);
+  }
+  if (request.method === 'GET' && url.pathname === '/limits') {
+    return handleLimits(env);
   }
   if (request.method === 'POST' && url.pathname === '/sync/push') {
     return handleSyncPush(request, env, ctx);
@@ -1265,8 +1386,9 @@ export async function handleRequest(request: Request, env: Env, ctx: ExecutionCo
   }
 
   const url = new URL(request.url);
+  const usage = { aiCalls: 0 };
   try {
-    return withCors(await route(request, env, ctx, url));
+    return withCors(await route(request, countingEnv(env, usage), ctx, url));
   } catch (err) {
     if (err instanceof HttpError && err.status < 500) {
       return withCors(jsonResponse({ ok: false, error: err.publicMessage }, err.status));
@@ -1277,6 +1399,9 @@ export async function handleRequest(request: Request, env: Env, ctx: ExecutionCo
     const status = err instanceof HttpError ? err.status : 500;
     const error = err instanceof HttpError ? err.publicMessage : 'Internal error';
     return withCors(jsonResponse({ ok: false, error, requestId }, status));
+  } finally {
+    // One upsert per request, after the response; it can never fail the request.
+    if (usage.aiCalls > 0) ctx.waitUntil(recordAiCalls(env, usage.aiCalls));
   }
 }
 

@@ -340,9 +340,11 @@ export interface ActiveVideoState {
   transcriptError?: string;
   transcriptVerification?: {
     ok: boolean;
+    /** 'low' with ok:true = not double-checked against the title; skips keep working, no banner. */
     confidence: 'verified' | 'low' | 'mismatch';
     reason?: string;
     overlapRatio: number;
+    basis?: 'video-id' | 'title';
   };
   activeWatchPlan?: import('./watch-plan').WatchPlan | null;
   /** The speed the viewer last chose themselves (Normal spans play at it; Focus restores it). */
@@ -451,6 +453,8 @@ export type RuntimeMessage =
       params?: { onlyUncategorized?: boolean };
     }
   | { type: 'JOBS_GET' }
+  /** Limits tab: every quota ChapterMind depends on, as display rows (extension pages only). */
+  | { type: 'LIMITS_GET' }
   | { type: 'JOB_UPDATED'; job: import('./job-store').JobView }
   | { type: 'PROTECTED_SPANS_GET'; videoId: string }
   | {

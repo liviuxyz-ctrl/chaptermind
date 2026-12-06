@@ -9,6 +9,7 @@ import {
   retryDelayMs,
   type RateLimitSnapshot,
 } from './openrouter';
+import { parseProviderRateLimitHeaders, type ProviderRateLimit } from './limits';
 
 export interface AiCallOptions {
   /** OpenRouter: ordered fallback chain (first = primary). Overrides settings.apiModel. */
@@ -26,6 +27,8 @@ export interface AiCallResult {
   /** model that actually answered (as reported by the API when available) */
   model: string;
   rateLimit: RateLimitSnapshot | null;
+  /** Provider rate-limit headers of this reply (OpenAI-style or Anthropic), for the Limits tab. */
+  headerLimits?: ProviderRateLimit | null;
 }
 
 /** Error carrying HTTP status & rate-limit info so callers can react (cooldowns, UI). */
@@ -170,7 +173,8 @@ export async function callAiProviderDetailed(
       };
       const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
       if (!text) throw new Error('Gemini returned an empty response.');
-      return { text, model: targetModel, rateLimit: null };
+      // Gemini replies carry no rate-limit headers.
+      return { text, model: targetModel, rateLimit: null, headerLimits: null };
     }
 
     if (provider === 'anthropic') {
@@ -204,7 +208,12 @@ export async function callAiProviderDetailed(
       const text =
         data.content?.filter((c) => c.type === 'text').map((c) => c.text ?? '').join('') ?? '';
       if (!text) throw new Error('Anthropic returned an empty response.');
-      return { text, model: targetModel, rateLimit: null };
+      return {
+        text,
+        model: targetModel,
+        rateLimit: null,
+        headerLimits: parseProviderRateLimitHeaders('anthropic', res.headers),
+      };
     }
 
     // OpenAI-compatible: OpenAI, OpenRouter, DeepSeek, Custom (Ollama, LM Studio, vLLM, ...)
@@ -380,7 +389,12 @@ export async function callAiProviderDetailed(
     if (!text.trim()) {
       throw new AiProviderError(`API returned an empty completion (${usedModel}).`, 502);
     }
-    return { text, model: usedModel, rateLimit: parseRateLimitHeaders(res.headers) };
+    return {
+      text,
+      model: usedModel,
+      rateLimit: parseRateLimitHeaders(res.headers),
+      headerLimits: parseProviderRateLimitHeaders(provider, res.headers),
+    };
   } catch (err) {
     if (options.signal?.aborted) throw cancelled();
     if (err instanceof Error && err.name === 'AbortError') {
