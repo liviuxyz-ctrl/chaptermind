@@ -728,7 +728,9 @@ export type RuntimeMessage =
   /** Panel -> YouTube tab (content script): Most Replayed highlight reel controls. */
   | { type: 'START_PEAK_REEL'; startIndex?: number }
   | { type: 'NEXT_PEAK_REEL' }
-  | { type: 'STOP_PEAK_REEL' };
+  | { type: 'STOP_PEAK_REEL' }
+  /** Studio / Settings -> Worker: live ping + /models discovery against a local or Tailscale AI node. */
+  | { type: 'NODE_PING'; baseUrl: string; apiKey?: string; nodeId?: string };
 
 /** Returns a copy of settings with every secret blanked — safe to hand to content scripts. */
 export function redactSecrets(settings: ExtensionSettings): ExtensionSettings {

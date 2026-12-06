@@ -6,7 +6,7 @@
  */
 
 import type { AiProvider, ExtensionSettings } from './types';
-import { validateBaseUrl } from './ai-client';
+import { isLocalOrTailscaleHost, scrubSecret, validateBaseUrl } from './ai-client';
 
 export type AiTaskSlot = 'chapters' | 'deepScan' | 'visionOcr' | 'diagramSvg' | 'ragSynthesis';
 
@@ -98,6 +98,130 @@ export function isVisionCapableModel(
   return VISION_CAPABLE_PATTERN.test(m);
 }
 
+export interface NodePingResult {
+  ok: boolean;
+  latencyMs: number;
+  models: string[];
+  error?: string;
+  needsPermission?: boolean;
+}
+
+/**
+ * Chrome optional-host-permission pattern for a Custom/Local/Tailscale node URL.
+ * Drops path, query, and port (Chrome match patterns without a port cover every port).
+ * Returns null for invalid URLs or public plaintext http:// hosts.
+ */
+export function nodeOriginPatternForUrl(raw: string): string | null {
+  let u: URL;
+  try {
+    u = new URL(raw.trim());
+  } catch {
+    return null;
+  }
+  if (u.username || u.password) return null;
+  if (u.protocol === 'https:') return `https://${u.hostname}/*`;
+  if (u.protocol === 'http:' && isLocalOrTailscaleHost(u.hostname)) return `http://${u.hostname}/*`;
+  return null;
+}
+
+/**
+ * Extracts discovered model IDs from either OpenAI-compatible (`/v1/models` -> `{ data: [{ id }] }`)
+ * or Ollama native (`/api/tags` -> `{ models: [{ name }] }`) responses.
+ */
+export function parseDiscoveredModels(payload: unknown): string[] {
+  if (!payload || typeof payload !== 'object') return [];
+  const obj = payload as Record<string, unknown>;
+  const out = new Set<string>();
+  const data = Array.isArray(obj.data) ? obj.data : [];
+  for (const item of data) {
+    if (item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string') {
+      const id = (item as { id: string }).id.trim();
+      if (id) out.add(id);
+    }
+  }
+  const models = Array.isArray(obj.models) ? obj.models : [];
+  for (const item of models) {
+    if (item && typeof item === 'object') {
+      const r = item as { id?: unknown; name?: unknown; model?: unknown };
+      const id =
+        (typeof r.id === 'string' && r.id.trim()) ||
+        (typeof r.name === 'string' && r.name.trim()) ||
+        (typeof r.model === 'string' && r.model.trim()) ||
+        '';
+      if (id) out.add(id);
+    }
+  }
+  return Array.from(out).sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * Live ping + model discovery against a local/Tailscale OpenAI-compatible AI node (`GET <baseUrl>/models`).
+ * Never throws; scrubs any API key from errors.
+ */
+export async function pingCustomNode(
+  baseUrl: string,
+  options: { apiKey?: string; timeoutMs?: number; fetchFn?: typeof fetch } = {}
+): Promise<NodePingResult> {
+  const startedAt = Date.now();
+  const apiKey = (options.apiKey ?? '').trim();
+  let cleanBase: string;
+  try {
+    cleanBase = validateBaseUrl(baseUrl);
+  } catch (err) {
+    return {
+      ok: false,
+      latencyMs: 0,
+      models: [],
+      error: err instanceof Error ? err.message : 'Invalid node URL',
+    };
+  }
+  const controller = new AbortController();
+  const timeoutMs = Math.max(200, options.timeoutMs ?? 1500);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const headers: Record<string, string> = {};
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+  try {
+    const res = await (options.fetchFn ?? fetch)(`${cleanBase}/models`, {
+      method: 'GET',
+      headers,
+      signal: controller.signal,
+    });
+    const latencyMs = Math.max(1, Date.now() - startedAt);
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      return {
+        ok: false,
+        latencyMs,
+        models: [],
+        error: scrubSecret(`HTTP ${res.status}${text ? `: ${text.slice(0, 120)}` : ''}`, apiKey),
+      };
+    }
+    const json = await res.json().catch(() => null);
+    return {
+      ok: true,
+      latencyMs,
+      models: parseDiscoveredModels(json),
+    };
+  } catch (err) {
+    const latencyMs = Math.max(1, Date.now() - startedAt);
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    const rawMsg = isAbort
+      ? `Timed out after ${timeoutMs}ms (node may be asleep)`
+      : err instanceof Error
+        ? err.message
+        : String(err);
+    return {
+      ok: false,
+      latencyMs,
+      models: [],
+      error: scrubSecret(rawMsg, apiKey),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Fast health-ping against a local/Tailscale OpenAI-compatible server (`GET <baseUrl>/models`).
  * Returns true on any 2xx reply within timeoutMs; never throws.
@@ -105,27 +229,11 @@ export function isVisionCapableModel(
 export async function probeLocalNodeHealth(
   baseUrl: string,
   timeoutMs = 800,
-  fetchFn: typeof fetch = fetch
+  fetchFn: typeof fetch = fetch,
+  apiKey?: string
 ): Promise<boolean> {
-  let cleanBase: string;
-  try {
-    cleanBase = validateBaseUrl(baseUrl);
-  } catch {
-    return false;
-  }
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), Math.max(100, timeoutMs));
-  try {
-    const res = await fetchFn(`${cleanBase}/models`, {
-      method: 'GET',
-      signal: controller.signal,
-    });
-    return res.ok;
-  } catch {
-    return false;
-  } finally {
-    clearTimeout(timer);
-  }
+  const res = await pingCustomNode(baseUrl, { timeoutMs, fetchFn, apiKey });
+  return res.ok;
 }
 
 export function sanitizeCustomNode(raw: unknown): CustomAiNode | null {
@@ -194,7 +302,7 @@ export async function resolveTaskSettings(
     }
     const probe = options.checkNodeHealth
       ? options.checkNodeHealth
-      : (url: string) => probeLocalNodeHealth(url, 800, options.fetchFn ?? fetch);
+      : (url: string) => probeLocalNodeHealth(url, 800, options.fetchFn ?? fetch, node.apiKey);
     const healthy = await probe(node.baseUrl).catch(() => false);
     if (!healthy) {
       return {
