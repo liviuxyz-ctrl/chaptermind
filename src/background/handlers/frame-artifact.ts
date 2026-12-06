@@ -18,11 +18,13 @@ import {
   removeFrameArtifact,
   roundTime,
   type FrameArtifact,
+  type FrameCaptureErrorCode,
 } from '../../shared/frame-artifact';
+import { captureScreenshotFrame } from '../services/frame-screenshot';
 import { addActivityLog } from '../services/logs';
 import { loadSettings } from '../services/settings-store';
 import { ragAuthFrom, saveEntry } from '../services/kb-sync';
-import type { PartialHandlerRegistry } from '../router';
+import type { MessageOf, PartialHandlerRegistry } from '../router';
 
 export type FrameArtifactErrorCode =
   | 'disabled'
@@ -76,58 +78,109 @@ function minimalEntry(msg: { videoId: string; title?: string; meta?: import('../
   };
 }
 
+type CreateInput = Omit<MessageOf<'FRAME_ARTIFACT_CREATE'>, 'type'>;
+type CreateReply = Failure | { ok: true; artifact: FrameArtifact; entry: KnowledgeEntry };
+
+/** Settings gate shared by every way in: `failure` is null when Snap frame may run. */
+async function frameGate(): Promise<{ failure: Failure | null; settings: Awaited<ReturnType<typeof loadSettings>> }> {
+  const settings = await loadSettings();
+  if (!settings.frameArtifactsEnabled) return { failure: fail('disabled', FRAME_MESSAGES.disabled), settings };
+  if (!isRagConfigured(settings)) return { failure: fail('not-configured', FRAME_MESSAGES.notConfigured), settings };
+  return { failure: null, settings };
+}
+
+/**
+ * Screenshot path (FRAME_SCREENSHOT_CREATE and the right-click menu): the settings gate first, so
+ * nothing is captured while the preview is off or no Worker is set up; then the capture, then the
+ * same create path as a page capture or a pasted image.
+ */
+export async function createFrameArtifactFromScreenshot(
+  tabId: number,
+  extra: { title?: string; meta?: import('../../shared/types').VideoMetadata } = {}
+): Promise<CreateReply | { ok: false; code: FrameCaptureErrorCode; error: string }> {
+  const gate = await frameGate();
+  if (gate.failure) return gate.failure;
+  const shot = await captureScreenshotFrame(tabId);
+  if (!shot.ok) {
+    addActivityLog('system', 'warn', `Snap frame screenshot: ${shot.code}`);
+    return shot.capture;
+  }
+  // The panel's title and meta only count when the tab still shows that video.
+  const samePanelVideo = extra.meta?.videoId === shot.frame.videoId;
+  const meta = samePanelVideo ? extra.meta : shot.meta;
+  const title = (samePanelVideo ? extra.title : undefined) || meta?.title;
+  return createFrameArtifact({
+    videoId: shot.frame.videoId,
+    timeSec: shot.frame.timeSec,
+    dataUrl: shot.frame.dataUrl,
+    ...(title ? { title } : {}),
+    ...(meta ? { meta } : {}),
+  });
+}
+
+export async function createFrameArtifact(msg: CreateInput): Promise<CreateReply> {
+  const { failure, settings } = await frameGate();
+  if (failure) return failure;
+
+  if (typeof msg.videoId !== 'string' || !VIDEO_ID_RE.test(msg.videoId)) {
+    return fail('invalid-request', 'The frame request has no valid video id.');
+  }
+  if (typeof msg.timeSec !== 'number' || !Number.isFinite(msg.timeSec) || msg.timeSec < 0 || msg.timeSec > MAX_TIME_SEC) {
+    return fail('invalid-request', 'The frame request has no valid video time.');
+  }
+  const image = parseImageDataUrl(msg.dataUrl);
+  if (!image.ok) return fail(image.code, image.error);
+
+  const existing = await getEntry(msg.videoId);
+  if (existing?.trashedAt) return fail('not-in-library', 'This video is in the Trash. Restore it first, then snap frames.');
+  if (!existing && !minimalEntry(msg, 0)) return fail('not-in-library', FRAME_MESSAGES.notInLibrary);
+
+  const timeSec = roundTime(msg.timeSec);
+  const title = (typeof msg.title === 'string' ? msg.title : existing?.title ?? msg.meta?.title ?? '').slice(0, 300);
+  let reply: unknown;
+  try {
+    reply = await extractFrameArtifact(settings.ragEndpointUrl, ragAuthFrom(settings), {
+      videoId: msg.videoId,
+      timeSec,
+      dataUrl: msg.dataUrl,
+      title,
+    });
+  } catch (err) {
+    if (err instanceof RagPermissionError) return fail('permission', err.message);
+    const text = err instanceof Error ? err.message : String(err);
+    addActivityLog('system', 'warn', `Snap frame failed: ${text.slice(0, 200)}`, msg.videoId);
+    return fail('worker-error', text);
+  }
+  const parsed = normalizeFrameArtifactReply(reply);
+  if (!parsed) return fail('bad-reply', FRAME_MESSAGES.badReply);
+
+  const now = Date.now();
+  const artifact: FrameArtifact = { id: newFrameArtifactId(now), timeSec, ...parsed, createdAt: now };
+  // Re-read: the entry may have changed while the vision model was working.
+  const base = (await getEntry(msg.videoId)) ?? minimalEntry(msg, now);
+  if (!base) return fail('not-in-library', FRAME_MESSAGES.notInLibrary);
+  const entry: KnowledgeEntry = {
+    ...base,
+    frameArtifacts: addFrameArtifact(base.frameArtifacts, artifact, FRAME_ARTIFACTS_PER_VIDEO),
+    updatedAt: now,
+  };
+  // saveEntry queues the re-index: the artifact becomes a 'frame' chunk (src/shared/chunker.ts).
+  await saveEntry(entry, settings);
+  addActivityLog('system', 'success', `Snapped frame @ ${Math.floor(timeSec)}s (${artifact.kind})`, msg.videoId);
+  return { ok: true, artifact, entry };
+}
+
 export const frameArtifactHandlers = {
-  FRAME_ARTIFACT_CREATE: async (msg): Promise<Failure | { ok: true; artifact: FrameArtifact; entry: KnowledgeEntry }> => {
-    const settings = await loadSettings();
-    if (!settings.frameArtifactsEnabled) return fail('disabled', FRAME_MESSAGES.disabled);
-    if (!isRagConfigured(settings)) return fail('not-configured', FRAME_MESSAGES.notConfigured);
+  FRAME_ARTIFACT_CREATE: async (msg): Promise<CreateReply> => createFrameArtifact(msg),
 
-    if (typeof msg.videoId !== 'string' || !VIDEO_ID_RE.test(msg.videoId)) {
-      return fail('invalid-request', 'The frame request has no valid video id.');
+  FRAME_SCREENSHOT_CREATE: async (msg) => {
+    if (typeof msg.tabId !== 'number' || !Number.isInteger(msg.tabId) || msg.tabId < 0) {
+      return fail('invalid-request', 'The screenshot request has no valid tab.');
     }
-    if (typeof msg.timeSec !== 'number' || !Number.isFinite(msg.timeSec) || msg.timeSec < 0 || msg.timeSec > MAX_TIME_SEC) {
-      return fail('invalid-request', 'The frame request has no valid video time.');
-    }
-    const image = parseImageDataUrl(msg.dataUrl);
-    if (!image.ok) return fail(image.code, image.error);
-
-    const existing = await getEntry(msg.videoId);
-    if (existing?.trashedAt) return fail('not-in-library', 'This video is in the Trash. Restore it first, then snap frames.');
-    if (!existing && !minimalEntry(msg, 0)) return fail('not-in-library', FRAME_MESSAGES.notInLibrary);
-
-    const timeSec = roundTime(msg.timeSec);
-    const title = (typeof msg.title === 'string' ? msg.title : existing?.title ?? msg.meta?.title ?? '').slice(0, 300);
-    let reply: unknown;
-    try {
-      reply = await extractFrameArtifact(settings.ragEndpointUrl, ragAuthFrom(settings), {
-        videoId: msg.videoId,
-        timeSec,
-        dataUrl: msg.dataUrl,
-        title,
-      });
-    } catch (err) {
-      if (err instanceof RagPermissionError) return fail('permission', err.message);
-      const text = err instanceof Error ? err.message : String(err);
-      addActivityLog('system', 'warn', `Snap frame failed: ${text.slice(0, 200)}`, msg.videoId);
-      return fail('worker-error', text);
-    }
-    const parsed = normalizeFrameArtifactReply(reply);
-    if (!parsed) return fail('bad-reply', FRAME_MESSAGES.badReply);
-
-    const now = Date.now();
-    const artifact: FrameArtifact = { id: newFrameArtifactId(now), timeSec, ...parsed, createdAt: now };
-    // Re-read: the entry may have changed while the vision model was working.
-    const base = (await getEntry(msg.videoId)) ?? minimalEntry(msg, now);
-    if (!base) return fail('not-in-library', FRAME_MESSAGES.notInLibrary);
-    const entry: KnowledgeEntry = {
-      ...base,
-      frameArtifacts: addFrameArtifact(base.frameArtifacts, artifact, FRAME_ARTIFACTS_PER_VIDEO),
-      updatedAt: now,
-    };
-    // saveEntry queues the re-index: the artifact becomes a 'frame' chunk (src/shared/chunker.ts).
-    await saveEntry(entry, settings);
-    addActivityLog('system', 'success', `Snapped frame @ ${Math.floor(timeSec)}s (${artifact.kind})`, msg.videoId);
-    return { ok: true, artifact, entry };
+    return createFrameArtifactFromScreenshot(msg.tabId, {
+      ...(typeof msg.title === 'string' ? { title: msg.title } : {}),
+      ...(msg.meta ? { meta: msg.meta } : {}),
+    });
   },
 
   FRAME_ARTIFACT_DELETE: async (msg): Promise<Failure | { ok: true; entry: KnowledgeEntry }> => {

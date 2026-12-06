@@ -36,7 +36,7 @@ import {
   snapshotWatchlistSettings,
 } from './hud/watchlist-badge';
 import { ensureTheaterMode, loadVideoContext } from './capture/video-context';
-import { captureCurrentVideoFrame } from './capture/frame';
+import { captureCurrentVideoFrame, readVideoGeometry } from './capture/frame';
 
 /** Library video ids from the last QUEUE_UPDATED (null until the first one arrives). */
 let lastLibraryIds: Set<string> | null = null;
@@ -112,6 +112,14 @@ export function handleRuntimeMessage(
   if (msg.type === 'CAPTURE_FRAME') {
     // Preview (v0.4 Phase 5): the side panel asks for the current frame; never throws.
     sendResponse(captureCurrentVideoFrame(getVideoElement(), getWatchVideoId()));
+    return false;
+  }
+
+  if (msg.type === 'FRAME_VIDEO_GEOMETRY') {
+    // Snap frame screenshot path: where the video is on screen (layout only, no pixels).
+    const geo = readVideoGeometry(getVideoElement(), getWatchVideoId());
+    const meta = geo.ok && state.meta?.videoId === geo.geometry.videoId ? state.meta : undefined;
+    sendResponse(geo.ok && meta ? { ...geo, meta } : geo);
     return false;
   }
 

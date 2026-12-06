@@ -21,6 +21,12 @@ const h = vi.hoisted(() => ({
   granted: true,
   calls: [] as Call[],
   frameReply: null as null | (() => Response),
+  // Screenshot path (FRAME_SCREENSHOT_CREATE)
+  tab: { id: 11, windowId: 3, active: true } as { id: number; windowId: number; active: boolean } | undefined,
+  geometry: undefined as unknown,
+  captureError: null as string | null,
+  captures: 0,
+  tabMessages: [] as unknown[],
 }));
 
 vi.mock('../src/shared/kb-storage', async (importOriginal) => {
@@ -92,7 +98,16 @@ beforeAll(async () => {
     storage: { local: makeStorageArea(h.local), session: makeStorageArea(h.session) },
     tabs: {
       query: async () => [],
-      sendMessage: async () => undefined,
+      sendMessage: async (_tabId: number, msg: unknown) => {
+        h.tabMessages.push(msg);
+        return (msg as { type?: string })?.type === 'FRAME_VIDEO_GEOMETRY' ? h.geometry : undefined;
+      },
+      get: async () => h.tab,
+      captureVisibleTab: async () => {
+        h.captures++;
+        if (h.captureError) throw new Error(h.captureError);
+        return 'data:image/png;base64,iVBORw0KGgo=';
+      },
       create: async () => ({ id: 1 }),
       update: async () => ({}),
       remove: async () => {},
@@ -172,6 +187,24 @@ beforeEach(() => {
     frameArtifactsEnabled: true,
   };
   h.db.set(VIDEO_ID, makeEntry());
+  h.tab = { id: 11, windowId: 3, active: true };
+  h.geometry = {
+    ok: true,
+    geometry: {
+      videoId: VIDEO_ID,
+      timeSec: 42,
+      rect: { x: 0, y: 0, width: 640, height: 360 },
+      viewportWidth: 1280,
+      viewportHeight: 720,
+      devicePixelRatio: 1,
+      videoWidth: 1280,
+      videoHeight: 720,
+      covered: false,
+    },
+  };
+  h.captureError = "Either the '<all_urls>' or 'activeTab' permission is required.";
+  h.captures = 0;
+  h.tabMessages.length = 0;
 });
 
 describe('FRAME_ARTIFACT_CREATE', () => {
@@ -318,6 +351,60 @@ describe('sender policy', () => {
 
   it('CAPTURE_FRAME is a content-script command the service worker does not act on', async () => {
     expect(await send({ type: 'CAPTURE_FRAME' })).toEqual({ ok: false });
+  });
+
+  it('FRAME_SCREENSHOT_CREATE is for extension pages only; FRAME_SNAP_RESULT is a panel broadcast; FRAME_VIDEO_GEOMETRY is for the tab', async () => {
+    for (const sender of [youtubeTab, bridgeTab]) {
+      expect(evaluateSenderPolicy({ type: 'FRAME_SCREENSHOT_CREATE' }, sender, RUNTIME_ID, EXT_ORIGIN)).toMatchObject({ action: 'reject' });
+    }
+    expect(evaluateSenderPolicy({ type: 'FRAME_SCREENSHOT_CREATE' }, panel, RUNTIME_ID, EXT_ORIGIN)).toMatchObject({ action: 'handle' });
+    for (const sender of [panel, youtubeTab]) {
+      expect(evaluateSenderPolicy({ type: 'FRAME_SNAP_RESULT', reply: { ok: false } }, sender, RUNTIME_ID, EXT_ORIGIN)).toEqual({ action: 'ignore' });
+    }
+    expect(evaluateSenderPolicy({ type: 'FRAME_VIDEO_GEOMETRY' }, youtubeTab, RUNTIME_ID, EXT_ORIGIN)).toMatchObject({ action: 'reject' });
+    expect(await send({ type: 'FRAME_VIDEO_GEOMETRY' })).toEqual({ ok: false });
+    const fromYoutube = await send({ type: 'FRAME_SCREENSHOT_CREATE', tabId: 11 }, youtubeTab);
+    expect(fromYoutube.error).toMatch(/not allowed/);
+    expect(h.captures).toBe(0);
+  });
+});
+
+describe('FRAME_SCREENSHOT_CREATE (screenshot of the tab, cropped to the player)', () => {
+  const shot = (o: Record<string, unknown> = {}) => send({ type: 'FRAME_SCREENSHOT_CREATE', tabId: 11, ...o });
+
+  it('without an activeTab grant Chrome refuses: needs-permission, nothing sent to the Worker', async () => {
+    const r = await shot();
+    expect(r).toMatchObject({ ok: false, code: 'needs-permission' });
+    expect(r.error).toMatch(/right-click/i);
+    expect(r.error).toContain('ChapterMind: Snap frame (screenshot)');
+    expect(h.captures).toBe(1);
+    expect(h.tabMessages).toEqual([{ type: 'FRAME_VIDEO_GEOMETRY' }]);
+    expect(frameCalls()).toHaveLength(0);
+  });
+
+  it('checks the settings before capturing anything', async () => {
+    h.local.chaptermind_settings = { ...(h.local.chaptermind_settings as object), frameArtifactsEnabled: false };
+    expect(await shot()).toMatchObject({ ok: false, code: 'disabled' });
+    h.local.chaptermind_settings = { frameArtifactsEnabled: true, ragEnabled: false, ragEndpointUrl: ENDPOINT };
+    expect(await shot()).toMatchObject({ ok: false, code: 'not-configured' });
+    expect(h.captures).toBe(0);
+    expect(h.tabMessages).toHaveLength(0);
+  });
+
+  it('a background tab, a covered or missing video are reported before any capture', async () => {
+    h.tab = { id: 11, windowId: 3, active: false };
+    expect(await shot()).toMatchObject({ ok: false, code: 'tab-hidden' });
+    h.tab = { id: 11, windowId: 3, active: true };
+    h.geometry = { ok: false, code: 'no-video', error: 'x' };
+    expect(await shot()).toMatchObject({ ok: false, code: 'no-video' });
+    h.geometry = undefined; // no content script answered
+    expect(await shot()).toMatchObject({ ok: false, code: 'no-video' });
+    expect(h.captures).toBe(0);
+  });
+
+  it('rejects a bad tab id', async () => {
+    expect(await shot({ tabId: 'x' })).toMatchObject({ ok: false, code: 'invalid-request' });
+    expect(h.captures).toBe(0);
   });
 });
 

@@ -66,6 +66,8 @@ const notForWorkerHandlers = {
   PROTECTED_SPANS_UPDATED: notForWorker,
   JOB_UPDATED: notForWorker,
   CAPTURE_FRAME: notForWorker,
+  FRAME_VIDEO_GEOMETRY: notForWorker,
+  FRAME_SNAP_RESULT: notForWorker,
 } satisfies PartialHandlerRegistry;
 
 /** Compile-time check that no message type is claimed by two handler modules. */

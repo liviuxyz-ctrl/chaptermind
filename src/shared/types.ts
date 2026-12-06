@@ -608,7 +608,21 @@ export type RuntimeMessage =
       /** Used to create a minimal Library entry when the video is not saved yet. */
       meta?: VideoMetadata;
     }
-  | { type: 'FRAME_ARTIFACT_DELETE'; videoId: string; artifactId: string };
+  | { type: 'FRAME_ARTIFACT_DELETE'; videoId: string; artifactId: string }
+  /** Service worker -> YouTube tab (content script): where the video is on screen. Never handled by the service worker. */
+  | { type: 'FRAME_VIDEO_GEOMETRY' }
+  | {
+      /**
+       * Extension pages only: screenshot the visible YouTube tab, crop it to the player and read it
+       * like FRAME_ARTIFACT_CREATE. Needs Chrome's activeTab grant for that tab (see frame-screenshot.ts).
+       */
+      type: 'FRAME_SCREENSHOT_CREATE';
+      tabId: number;
+      title?: string;
+      meta?: VideoMetadata;
+    }
+  /** Broadcast to the side panel: result of a Snap frame started from the right-click menu. */
+  | { type: 'FRAME_SNAP_RESULT'; reply: import('./frame-recovery').FrameSnapReply };
 
 /** Returns a copy of settings with every secret blanked — safe to hand to content scripts. */
 export function redactSecrets(settings: ExtensionSettings): ExtensionSettings {

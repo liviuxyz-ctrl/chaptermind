@@ -111,7 +111,44 @@ export function parseImageDataUrl(dataUrl: unknown, maxBytes = FRAME_MAX_IMAGE_B
   return { ok: true, mime, base64, bytes };
 }
 
-export type FrameCaptureErrorCode = 'no-video' | 'not-ready' | 'tainted' | 'blank' | 'encode-failed' | 'too-large';
+/**
+ * Why a frame could not be captured. The first six come from drawing the <video> in the page; the
+ * rest from the two other ways in: a screenshot of the tab cropped to the player
+ * (`needs-permission`, `tab-hidden`, `off-screen`, `screenshot-blank`) and a pasted image
+ * (`no-image`, `unreadable-image`).
+ */
+export type FrameCaptureErrorCode =
+  | 'no-video'
+  | 'not-ready'
+  | 'tainted'
+  | 'blank'
+  | 'encode-failed'
+  | 'too-large'
+  | 'needs-permission'
+  | 'tab-hidden'
+  | 'off-screen'
+  | 'screenshot-blank'
+  | 'no-image'
+  | 'unreadable-image';
+
+export const FRAME_CAPTURE_ERROR_CODES: readonly FrameCaptureErrorCode[] = [
+  'no-video',
+  'not-ready',
+  'tainted',
+  'blank',
+  'encode-failed',
+  'too-large',
+  'needs-permission',
+  'tab-hidden',
+  'off-screen',
+  'screenshot-blank',
+  'no-image',
+  'unreadable-image',
+];
+
+export function isFrameCaptureErrorCode(code: unknown): code is FrameCaptureErrorCode {
+  return typeof code === 'string' && (FRAME_CAPTURE_ERROR_CODES as readonly string[]).includes(code);
+}
 
 export interface CapturedFrame {
   dataUrl: string;
@@ -128,11 +165,30 @@ export type FrameCaptureResult =
 const CAPTURE_MESSAGES: Record<FrameCaptureErrorCode, string> = {
   'no-video': 'No playing YouTube video was found on this tab.',
   'not-ready': 'The video has no picture to capture yet. Let it play for a moment, then try again.',
-  tainted: 'This video does not allow its frames to be captured (the browser blocked reading the picture).',
-  blank: 'The captured frame is blank. Protected videos cannot be captured; otherwise pause on a visible frame and try again.',
-  'encode-failed': 'The browser could not encode the frame as an image.',
-  'too-large': 'The captured frame is too large to send. Try a smaller player size.',
+  tainted:
+    'The browser blocked reading this video’s picture, so the frame could not be captured directly. Take a screenshot of the player instead, or paste your own screenshot.',
+  blank:
+    'The frame came out black. This usually means the video is protected (DRM). Take a screenshot of the player instead, or paste your own screenshot.',
+  'encode-failed': 'The browser could not turn the frame into an image. Try again, or paste your own screenshot.',
+  'too-large':
+    'The frame is still too large to send, even after ChapterMind shrank it automatically. Make the player smaller and try again, or paste a cropped screenshot.',
+  'needs-permission':
+    'Chrome lets ChapterMind screenshot a tab only right after you use ChapterMind’s right-click menu on it. Right-click the page beside the video (not on the player) and choose “ChapterMind: Snap frame (screenshot)”. Or paste your own screenshot.',
+  'tab-hidden':
+    'A screenshot needs the YouTube tab to be the one showing in its window. Switch to that tab, then try again.',
+  'off-screen':
+    'Most of the video is off-screen or covered. Scroll so the whole player is visible and nothing is on top of it, then try again.',
+  'screenshot-blank':
+    'The screenshot of the player is black too: this video is protected (DRM), so Chrome cannot capture its picture. If your own screenshot shows the picture, paste it instead.',
+  'no-image':
+    'There is no picture to paste. Take a screenshot first (Windows: Win+Shift+S; Mac: Cmd+Ctrl+Shift+4), then paste it here.',
+  'unreadable-image': 'That is not a picture ChapterMind can read. Paste or choose a PNG, JPEG, WebP, GIF or BMP image.',
 };
+
+/** Plain message for a capture failure code (also used for the screenshot and paste paths). */
+export function frameCaptureMessage(code: FrameCaptureErrorCode): string {
+  return CAPTURE_MESSAGES[code];
+}
 
 export function frameCaptureError(code: FrameCaptureErrorCode): FrameCaptureResult {
   return { ok: false, code, error: CAPTURE_MESSAGES[code] };

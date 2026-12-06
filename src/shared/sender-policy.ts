@@ -60,6 +60,7 @@ export const BROADCAST_ONLY: ReadonlySet<MessageType> = new Set<MessageType>([
   'PROTECTED_SPANS_UPDATED',
   'CLIP_COLLECTIONS_UPDATED',
   'JOB_UPDATED',
+  'FRAME_SNAP_RESULT',
 ]);
 
 const YOUTUBE_ORIGINS = new Set(['https://www.youtube.com']);
