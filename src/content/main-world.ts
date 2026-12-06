@@ -418,7 +418,8 @@ function waitMs(ms: number): Promise<void> {
 
 async function fetchTranscriptViaYouTubePanel(
   requestedVideoId: string,
-  forceRefresh = false
+  forceRefresh = false,
+  expectedDurationSec = 0
 ): Promise<TranscriptCue[]> {
   if (getVideoIdFromLocation() !== requestedVideoId) return [];
 
@@ -491,7 +492,11 @@ async function fetchTranscriptViaYouTubePanel(
     if (getVideoIdFromLocation() !== requestedVideoId) return [];
     const cues = readTranscriptFromDom();
     const fp = computeTranscriptFingerprint(cues);
+    const lastCueStart = cues[cues.length - 1]?.startSec ?? 0;
+    const exceedsDuration =
+      expectedDurationSec > 30 && lastCueStart > expectedDurationSec * 1.15 + 30;
     if (
+      !exceedsDuration &&
       !isTranscriptFingerprintFromOtherVideo(
         fp,
         requestedVideoId,
@@ -625,7 +630,11 @@ async function fetchTranscriptForVideo(
   }
 
   // Fallback to YouTube's native transcript drawer (handles PoToken / exp=xpe tracks)
-  const panelCues = await fetchTranscriptViaYouTubePanel(requestedVideoId, forceRefresh);
+  const panelCues = await fetchTranscriptViaYouTubePanel(
+    requestedVideoId,
+    forceRefresh,
+    payload.meta?.durationSec ?? 0
+  );
   if (getVideoIdFromLocation() !== requestedVideoId) {
     return { videoId: requestedVideoId, cues: [] };
   }
