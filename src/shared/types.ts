@@ -137,6 +137,14 @@ export interface KnowledgeEntry {
   cleanedTranscript: TranscriptCue[];
   /** Preview (v0.4 Phase 5): text read from snapped video frames. Only the text is stored. */
   frameArtifacts?: import('./frame-artifact').FrameArtifact[];
+  /** Compartmentalized Space id (e.g. 'dev', 'finance', 'mindset'). Legacy entries default cleanly. */
+  spaceId?: string;
+  /** User opinion / stance controlling RAG weighting and Rulebook promotion. */
+  stance?: import('./spaces').VideoStance;
+  /** Optional 1-line user opinion note explaining why they agree or disagree. */
+  myTake?: string;
+  /** Structured knowledge cards (rules, notes, snippets, Mermaid) distilled from this video. */
+  knowledgeCards?: import('./spaces').KnowledgeCard[];
 }
 
 export type AiProvider = 'openrouter' | 'deepseek' | 'gemini' | 'openai' | 'anthropic' | 'custom';
@@ -562,6 +570,8 @@ export type RuntimeMessage =
       categoryFilter?: string;
       tagFilter?: string;
       entityTypeFilter?: string;
+      /** Optional isolated Space id ('all' or omitted searches all spaces). */
+      spaceId?: string;
     }
   | { type: 'TEST_API_CONNECTION'; settings?: ExtensionSettings }
   | { type: 'OPENROUTER_MODELS'; forceRefresh?: boolean }
@@ -605,6 +615,12 @@ export type RuntimeMessage =
   | { type: 'KB_SET_CATEGORY'; videoId: string; category: string }
   | { type: 'KB_SET_WATCH_STATUS'; videoId: string; watchStatus: WatchStatus }
   | { type: 'KB_UPDATE_WATCH_PROGRESS'; videoId: string; currentTimeSec: number; durationSec: number }
+  | { type: 'KB_SET_STANCE'; videoId: string; stance?: import('./spaces').VideoStance; myTake?: string }
+  | { type: 'KB_SET_SPACE'; videoId: string; spaceId: string }
+  | { type: 'KB_SAVE_CARD'; videoId: string; card: import('./spaces').KnowledgeCard }
+  | { type: 'KB_DELETE_CARD'; videoId: string; cardId: string }
+  | { type: 'SPACES_GET' }
+  | { type: 'SPACES_SAVE'; spaces: import('./spaces').Space[]; activeSpaceId?: string }
   | { type: 'KB_SET_TAGS'; videoId: string; tags: string[] }
   | { type: 'KB_BULK_SET_CATEGORY'; videoIds: string[]; category: string }
   | { type: 'KB_TRASH'; videoId: string }

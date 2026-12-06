@@ -39,6 +39,8 @@ export const YOUTUBE_ALLOWED: ReadonlySet<MessageType> = new Set<MessageType>([
   'DEEP_SCAN_GET',
   // Silent watch-progress tracking for saved Library videos.
   'KB_UPDATE_WATCH_PROGRESS',
+  // Compartmentalized Spaces list + active Space for Work/Learning Focus Mode.
+  'SPACES_GET',
   // GET_EPHEMERAL is not here: it returns a full entry with transcript and nothing in the content
   // script sends it (the player gets unsaved analyses pushed via APPLY_ANALYSIS).
   // F2: topic watchlist badges on thumbnails (titles in, level/reason out; no transcripts).
