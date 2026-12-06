@@ -133,6 +133,14 @@ export const VECTORIZE_DELETE_BATCH = 500;
  * filtered searches over-fetch up to this many candidates and post-filter in D1.
  */
 export const VECTORIZE_MAX_TOP_K = 100;
+/**
+ * Vectorize scores are approximate unless values are returned (they are not here), while the
+ * floor is applied to the exact int8 cosine computed from D1. When deciding whether matches past
+ * topK could still clear the floor, the lowest returned score is compared with the floor minus
+ * this margin, so a score that is slightly underestimated does not hide qualifying candidates.
+ */
+export const VECTORIZE_SCORE_MARGIN = 0.05;
+
 /** Which dense path answered a /search; reported as `dense` in the reply. */
 export type DenseSource = 'vectorize' | 'd1-scan';
 

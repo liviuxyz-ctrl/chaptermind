@@ -146,6 +146,11 @@ class FakeVectorize implements VectorizeLike {
   failing = new Set<Op>();
   /** When true, upserts and deletes are accepted but queued until advance() applies them. */
   lagging = false;
+  /**
+   * Added to every returned score. The real service returns approximate scores unless values are
+   * requested; a negative offset models a score that underestimates the exact cosine.
+   */
+  scoreOffset = 0;
   readonly queued: Array<() => void> = [];
   private mutation = 0;
 
@@ -186,7 +191,7 @@ class FakeVectorize implements VectorizeLike {
     const scored: VectorizeMatchLike[] = [];
     for (const [id, v] of this.store) scored.push({ id, score: cosine(q, v.values) });
     scored.sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : 1));
-    const matches = scored.slice(0, topK);
+    const matches = scored.slice(0, topK).map((m) => ({ ...m, score: m.score + this.scoreOffset }));
     return { matches, count: matches.length };
   }
 
@@ -541,6 +546,33 @@ describe.skipIf(!DatabaseSync)('worker with an optional Vectorize binding', () =
       expect(vx.db.sqlLog.some(isVectorizeLookup)).toBe(true);
       expect(vx.db.sqlLog.some(isFullScan)).toBe(true);
       expect(warnSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('\n')).toContain('candidate window exhausted');
+    });
+
+    it('falls back when approximate scores put the window end just under the floor', async () => {
+      // 100 "Cooking" chunks at an exact cosine of ~0.42 fill the filtered window; the one "Tech"
+      // chunk (~0.41, above the 0.4 floor) is past it. Vectorize underestimates every score by 0.03,
+      // so the lowest returned score (~0.39) is below the floor although the exact one is not.
+      const unit = (a: number, own: number) => {
+        const v = new Array<number>(DIMS).fill(0);
+        v[0] = a;
+        v[own] = Math.sqrt(1 - a * a);
+        return btoa(String.fromCharCode(...new Uint8Array(Int8Array.from(v, (x) => Math.round(x * 127)).buffer)));
+      };
+      const d1 = makeEnv(false);
+      const vx = makeEnv(true);
+      vx.vz.scoreOffset = -0.03;
+      for (const e of [d1.env, vx.env]) {
+        for (let v = 0; v < 20; v++) {
+          await indexVideo(e, `ap_${v}`, Array.from({ length: 5 }, (_, i) => chunk(`ap_${v}`, i, `filler ${v} ${i}`, { category: 'Cooking', vecInt8B64: unit(0.42, 1 + v * 5 + i) })));
+        }
+        await indexVideo(e, 'aptech', [chunk('aptech', 0, 'tech notes', { category: 'Tech', vecInt8B64: unit(0.41, 700) })]);
+      }
+      const q = { query: 'zzqv', queryVector: Array.from({ length: DIMS }, (_, j) => (j === 0 ? 1 : 0)), filters: { category: 'Tech' } };
+      const a = await call(d1.env, '/search', { body: q });
+      const b = await call(vx.env, '/search', { body: q });
+      expect(a.json.hits.map((h: any) => h.chunk.id)).toEqual(['aptech:tx:0']);
+      expect(b.json.hits).toEqual(a.json.hits);
+      expect(b.json.dense).toEqual({ source: 'd1-scan', reason: 'window-exhausted' });
     });
 
     it('does not fall back when the window ends below the similarity floor', async () => {

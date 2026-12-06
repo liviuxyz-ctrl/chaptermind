@@ -34,6 +34,7 @@ import {
   VECTORIZE_LAST_WRITE_KEY,
   VECTORIZE_MAX_TOP_K,
   VECTORIZE_PENDING_SUFFIX,
+  VECTORIZE_SCORE_MARGIN,
   deleteSeqVectors,
   dequantizeInt8,
   parseBackfillParams,
@@ -678,9 +679,10 @@ async function handleSearch(request: Request, env: Env): Promise<Response> {
       candidates.filter((r): r is VectorRow => r.vec_int8 != null)
     );
     const lowestScore = Math.min(...matches.map((m) => m.score));
-    if (matches.length >= topK && ranked.length < CANDIDATE_POOL && lowestScore >= minSimilarity) {
-      // Every match was above the floor but filters / stale ids left the pool short: matches past
-      // topK might qualify, so only the full scan gives the same candidates as the D1 path.
+    if (matches.length >= topK && ranked.length < CANDIDATE_POOL && lowestScore >= minSimilarity - VECTORIZE_SCORE_MARGIN) {
+      // Every match was (or, given approximate scores, may have been) above the floor but filters /
+      // stale ids left the pool short: matches past topK might qualify, so only the full scan gives
+      // the same candidates as the D1 path.
       console.warn('[chaptermind-rag] Vectorize candidate window exhausted; falling back to the D1 dense scan');
       return { fallback: 'window-exhausted' };
     }
