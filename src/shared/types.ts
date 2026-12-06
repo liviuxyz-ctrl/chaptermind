@@ -451,6 +451,8 @@ export type RuntimeMessage =
       params?: { onlyUncategorized?: boolean };
     }
   | { type: 'JOBS_GET' }
+  /** Limits tab: every quota ChapterMind depends on, as display rows (extension pages only). */
+  | { type: 'LIMITS_GET' }
   | { type: 'JOB_UPDATED'; job: import('./job-store').JobView }
   | { type: 'PROTECTED_SPANS_GET'; videoId: string }
   | {

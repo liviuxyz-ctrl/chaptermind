@@ -4,6 +4,7 @@ import { formatTimestamp } from './chapters';
 import { fenceUntrusted, UNTRUSTED_DATA_NOTICE } from './prompts';
 import { buildEntryChunks, computeEntryContentHash } from './chunker';
 import type { KnowledgeEntry } from './types';
+import type { WorkerLimitsReply } from './limits';
 
 export interface RagHealthResponse {
   ok: boolean;
@@ -200,6 +201,23 @@ export async function testRagConnection(
     throw new Error('RAG endpoint did not return ok: true.');
   }
   return data;
+}
+
+/**
+ * GET /limits. A Worker deployed before that route answers 404: that is reported as
+ * `{ outdated: true }` (the panel asks for a redeploy) instead of an error.
+ */
+export async function fetchRagLimits(
+  endpointUrl: string,
+  auth: string | RagAuthConfig,
+  fetchFn: typeof fetch = fetch
+): Promise<{ outdated: true } | { outdated: false; limits: WorkerLimitsReply }> {
+  const base = validateBaseUrl(endpointUrl);
+  const reply = await ragFetch(`${base}/limits`, { method: 'GET', headers: buildRagHeaders(auth) }, 8_000, fetchFn);
+  if (reply.res.status === 404) return { outdated: true };
+  const data = parseJsonOrAccessError<WorkerLimitsReply>(reply, '/limits', authApiKey(auth));
+  if (!data?.ok) throw new Error('RAG /limits did not return ok: true.');
+  return { outdated: false, limits: data };
 }
 
 export async function indexEntryToRag(
