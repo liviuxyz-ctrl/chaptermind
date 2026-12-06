@@ -44,7 +44,19 @@ export interface VectorizeLike {
   ): Promise<{ matches: VectorizeMatchLike[]; count: number }>;
   upsert(vectors: VectorizeVectorLike[]): Promise<{ mutationId: string }>;
   deleteByIds(ids: string[]): Promise<{ mutationId: string }>;
-  describe(): Promise<{ vectorCount: number; dimensions: number }>;
+  describe?(): Promise<VectorizeDescribeLike>;
+}
+
+/**
+ * What describe() may report. The v2 binding returns { vectorCount, dimensions, ... } at the top
+ * level; the v1 binding nests { dimensions, metric } under `config`. Every field is optional so
+ * either shape (or a partial one) is accepted.
+ */
+export interface VectorizeDescribeLike {
+  vectorCount?: number;
+  dimensions?: number;
+  metric?: string;
+  config?: { dimensions?: number; metric?: string; preset?: string };
 }
 
 /**
@@ -52,6 +64,66 @@ export interface VectorizeLike {
  * selects another dimension the binding is ignored and D1 serves dense search.
  */
 export const VECTORIZE_DIMS = 768;
+/** Distance metric the index must use; vectors are compared by cosine on the D1 side too. */
+export const VECTORIZE_METRIC = 'cosine';
+
+/** Dimensions and metric as reported by describe(); null when not reported. */
+export interface VectorizeIndexShape {
+  vectorCount: number | null;
+  dimensions: number | null;
+  metric: string | null;
+}
+
+export function readIndexShape(info: VectorizeDescribeLike | null | undefined): VectorizeIndexShape {
+  const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
+  return {
+    vectorCount: num(info?.vectorCount),
+    dimensions: num(info?.dimensions) ?? num(info?.config?.dimensions),
+    metric: str(info?.metric) ?? str(info?.config?.metric),
+  };
+}
+
+/** Why the index cannot be used, or null when every reported value matches (unreported ones pass). */
+export function indexShapeProblem(shape: VectorizeIndexShape): string | null {
+  if (shape.dimensions !== null && shape.dimensions !== VECTORIZE_DIMS) {
+    return `The Vectorize index has ${shape.dimensions} dimensions; ${VECTORIZE_DIMS} are required.`;
+  }
+  if (shape.metric !== null && shape.metric.toLowerCase() !== VECTORIZE_METRIC) {
+    return `The Vectorize index uses the ${shape.metric} metric; ${VECTORIZE_METRIC} is required.`;
+  }
+  return null;
+}
+
+/** Index shape problems per binding object, checked once per isolate. Failed describe calls are not cached. */
+const shapeChecks = new WeakMap<VectorizeLike, Promise<string | null>>();
+
+/**
+ * Checks (once per isolate and binding) that the index was created with 768 dimensions and the
+ * cosine metric, so nothing is written to or read from an index of the wrong shape. Returns the
+ * problem, or null when the index is usable. A binding without describe(), or a describe() call
+ * that fails, is treated as usable (the failure is logged and retried on the next request).
+ */
+export function vectorizeShapeProblem(index: VectorizeLike): Promise<string | null> {
+  const cached = shapeChecks.get(index);
+  if (cached) return cached;
+  if (typeof index.describe !== 'function') return Promise.resolve(null);
+  const check = index.describe().then(
+    (info) => indexShapeProblem(readIndexShape(info)),
+    (err: unknown) => {
+      shapeChecks.delete(index);
+      console.error('[chaptermind-rag] Vectorize describe failed; index shape not verified', err);
+      return null;
+    }
+  );
+  shapeChecks.set(index, check);
+  return check;
+}
+
+/** Record a fresh describe() result (from /health) so later requests use the latest shape. */
+export function rememberIndexShape(index: VectorizeLike, shape: VectorizeIndexShape): void {
+  shapeChecks.set(index, Promise.resolve(indexShapeProblem(shape)));
+}
 /** Vectors per upsert call. Kept below the documented per-call limit for Workers bindings (1000). */
 export const VECTORIZE_UPSERT_BATCH = 500;
 /** Ids per deleteByIds call. */

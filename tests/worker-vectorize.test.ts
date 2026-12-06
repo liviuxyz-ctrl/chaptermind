@@ -145,7 +145,11 @@ class FakeVectorize implements VectorizeLike {
   failing = new Set<Op>();
   private mutation = 0;
 
-  constructor(readonly dims = DIMS) {}
+  /** dims is the index dimension; metric, when given, is reported v1-style under describe().config. */
+  constructor(
+    readonly dims = DIMS,
+    readonly metric?: string
+  ) {}
 
   private enter(op: Op, size: number): void {
     this.calls.push({ op, size });
@@ -192,7 +196,11 @@ class FakeVectorize implements VectorizeLike {
 
   async describe() {
     this.enter('describe', 0);
-    return { vectorCount: this.store.size, dimensions: this.dims };
+    return {
+      vectorCount: this.store.size,
+      dimensions: this.dims,
+      ...(this.metric ? { config: { dimensions: this.dims, metric: this.metric } } : {}),
+    };
   }
 }
 
@@ -595,6 +603,64 @@ describe.skipIf(!DatabaseSync)('worker with an optional Vectorize binding', () =
       await indexVideo(env, 'df02', [chunk('df02', 0, 'scala implicits again')]);
       const hits = (await call(env, '/search', { body: { query: 'scala implicits' } })).json.hits;
       expect(hits.map((h: any) => h.chunk.videoId)).toEqual(['df02']);
+    });
+  });
+
+  describe('index shape check', () => {
+    async function expectInactive(vz: FakeVectorize, reason: string) {
+      const { env: plain, db: plainDb } = makeEnv(false);
+      const { env: base, db } = makeEnv(false);
+      const env: Env = { ...base, VECTORIZE: vz };
+      for (const e of [env, plain]) {
+        const r = await indexVideo(e, 'sh01', [chunk('sh01', 0, 'erlang supervision trees'), chunk('sh01', 1, 'erlang hot code reload')]);
+        expect(r.json).not.toHaveProperty('vectorize');
+      }
+      const del = await call(env, '/video/sh01', { method: 'DELETE' });
+      expect(del.json).toEqual({ ok: true, deletedVideoId: 'sh01' });
+      await indexVideo(env, 'sh01', [chunk('sh01', 0, 'erlang supervision trees'), chunk('sh01', 1, 'erlang hot code reload')]);
+      const q = { query: 'erlang supervision' };
+      expect((await call(env, '/search', { body: q })).json).toEqual((await call(plain, '/search', { body: q })).json);
+      expect(Number(db.raw.prepare('SELECT COUNT(*) AS n FROM chunks').get()!.n)).toBe(2);
+      expect(Number(plainDb.raw.prepare('SELECT COUNT(*) AS n FROM chunks').get()!.n)).toBe(2);
+      // Nothing written to or read from the mismatched index; describe() ran once for the isolate.
+      expect(vz.calls.map((c) => c.op)).toEqual(['describe']);
+      expect(vz.store.size).toBe(0);
+
+      const bf = await call(env, '/admin/vectorize-backfill', { method: 'POST' });
+      expect(bf.res.status).toBe(400);
+      expect(bf.json.error).toContain(reason);
+
+      const health = await call(env, '/health');
+      expect(health.json.vectorize).toMatchObject({ bound: true, active: false, expectedVectorCount: 0, indexDims: vz.dims });
+      expect(health.json.vectorize.inactiveReason).toContain(reason);
+    }
+
+    it('treats an index with the wrong dimensions as inactive and keeps D1 only', async () => {
+      await expectInactive(new FakeVectorize(384), '384 dimensions');
+    });
+
+    it('treats an index with a non-cosine metric as inactive and keeps D1 only', async () => {
+      await expectInactive(new FakeVectorize(DIMS, 'euclidean'), 'euclidean metric');
+    });
+
+    it('uses an index that reports 768 dimensions and the cosine metric', async () => {
+      const vz = new FakeVectorize(DIMS, 'cosine');
+      const { env: base, db } = makeEnv(false);
+      const env: Env = { ...base, VECTORIZE: vz };
+      const r = await indexVideo(env, 'sh02', [chunk('sh02', 0, 'elixir genservers')]);
+      expect(r.json.vectorize).toMatchObject({ updated: true, upserted: 1 });
+      expectStoreMirrorsD1(db, vz);
+      expect((await call(env, '/health')).json.vectorize).toMatchObject({ active: true, indexDims: DIMS, indexMetric: 'cosine' });
+    });
+
+    it('does not cache a failed describe and treats the index as usable meanwhile', async () => {
+      const { env, vz } = makeEnv(true);
+      vz.failing.add('describe');
+      expect((await indexVideo(env, 'sh03', [chunk('sh03', 0, 'zig comptime')])).json.vectorize).toMatchObject({ updated: true });
+      vz.failing.clear();
+      await indexVideo(env, 'sh04', [chunk('sh04', 0, 'zig allocators')]);
+      await indexVideo(env, 'sh05', [chunk('sh05', 0, 'zig errors')]);
+      expect(vz.count('describe')).toBe(2);
     });
   });
 

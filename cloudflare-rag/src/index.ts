@@ -36,9 +36,13 @@ import {
   deleteSeqVectors,
   dequantizeInt8,
   parseBackfillParams,
+  readIndexShape,
+  rememberIndexShape,
+  indexShapeProblem,
   rowToSeqVector,
   seqFromVectorId,
   upsertSeqVectors,
+  vectorizeShapeProblem,
   type SeqVector,
   type VectorizeLike,
   type VectorizeWriteReport,
@@ -130,9 +134,14 @@ const EMBED_INPUT_CHARS = 2000;
 /** Unfiltered Vectorize searches over-fetch 2x the pool so stale or skipped ids do not starve it. */
 const VECTORIZE_UNFILTERED_TOP_K = CANDIDATE_POOL * 2;
 
-/** The Vectorize binding to use for this model, or null (absent, or a non-768-d model). */
-function activeVectorize(env: Env, spec: EmbeddingModelSpec): VectorizeLike | null {
-  return env.VECTORIZE && spec.dims === VECTORIZE_DIMS ? env.VECTORIZE : null;
+/**
+ * The Vectorize binding to use for this model, or null: absent, a non-768-d model, or an index
+ * whose describe() reports dimensions or a metric other than 768 / cosine (checked once per
+ * isolate, see vectorizeShapeProblem). Null means every path uses D1 only.
+ */
+async function activeVectorize(env: Env, spec: EmbeddingModelSpec): Promise<VectorizeLike | null> {
+  if (!env.VECTORIZE || spec.dims !== VECTORIZE_DIMS) return null;
+  return (await vectorizeShapeProblem(env.VECTORIZE)) === null ? env.VECTORIZE : null;
 }
 
 async function selectVideoSeqs(env: Env, videoId: string): Promise<number[]> {
@@ -264,29 +273,36 @@ async function vectorizeHealth(
   spec: EmbeddingModelSpec,
   stats: { chunkCount: number; staleDimChunkCount: number | null } | null
 ): Promise<Record<string, unknown>> {
-  const active = activeVectorize(env, spec) !== null;
-  // Rows whose dims match the model are exactly the rows D1 expects to find in Vectorize.
-  const expectedVectorCount = active ? (stats?.chunkCount ?? 0) - (stats?.staleDimChunkCount ?? 0) : 0;
   const pending = await env.DB.prepare('SELECT COUNT(*) AS n FROM video_meta WHERE content_hash LIKE ?')
     .bind(`%${VECTORIZE_PENDING_SUFFIX}`)
     .first<{ n: number }>()
     .catch(() => null);
-  let indexVectorCount: number | null = null;
-  let indexDims: number | null = null;
-  try {
-    const info = await env.VECTORIZE!.describe();
-    indexVectorCount = typeof info?.vectorCount === 'number' ? info.vectorCount : null;
-    indexDims = typeof info?.dimensions === 'number' ? info.dimensions : null;
-  } catch (err) {
-    console.error('[chaptermind-rag] Vectorize describe failed', err);
+  const index = env.VECTORIZE!;
+  let shape = readIndexShape(null);
+  if (typeof index.describe === 'function') {
+    try {
+      shape = readIndexShape(await index.describe());
+      // /health always describes afresh, so a recreated index is picked up here.
+      rememberIndexShape(index, shape);
+    } catch (err) {
+      console.error('[chaptermind-rag] Vectorize describe failed', err);
+    }
   }
+  const inactiveReason =
+    spec.dims !== VECTORIZE_DIMS
+      ? `EMBEDDING_MODEL has ${spec.dims} dimensions; the Vectorize index is used only for ${VECTORIZE_DIMS}.`
+      : indexShapeProblem(shape);
+  const active = inactiveReason === null;
+  // Rows whose dims match the model are exactly the rows D1 expects to find in Vectorize.
+  const expectedVectorCount = active ? (stats?.chunkCount ?? 0) - (stats?.staleDimChunkCount ?? 0) : 0;
   return {
     bound: true,
     active,
-    ...(active ? {} : { inactiveReason: `EMBEDDING_MODEL has ${spec.dims} dimensions; the Vectorize index is used only for ${VECTORIZE_DIMS}.` }),
+    ...(inactiveReason === null ? {} : { inactiveReason }),
     expectedVectorCount,
-    indexVectorCount,
-    indexDims,
+    indexVectorCount: shape.vectorCount,
+    indexDims: shape.dimensions,
+    ...(shape.metric !== null ? { indexMetric: shape.metric } : {}),
     pendingVideoCount: Number(pending?.n ?? 0),
   };
 }
@@ -404,7 +420,7 @@ async function indexVideo(
     ).bind(body.videoId, body.contentHash, spec.id, body.chunks.length, now)
   );
 
-  const vectorIndex = activeVectorize(env, spec);
+  const vectorIndex = await activeVectorize(env, spec);
   // The ids of the rows about to be replaced, read before the batch deletes them.
   const oldSeqs = vectorIndex ? await selectVideoSeqs(env, body.videoId) : [];
 
@@ -529,7 +545,7 @@ async function handleSearch(request: Request, env: Env): Promise<Response> {
     return ranked;
   };
 
-  const vectorIndex = activeVectorize(env, spec);
+  const vectorIndex = await activeVectorize(env, spec);
 
   /**
    * Dense candidates from Vectorize, re-scored against the int8 vectors in D1 so similarity,
@@ -629,7 +645,7 @@ async function handleSearch(request: Request, env: Env): Promise<Response> {
 }
 
 async function deleteVideo(videoId: string, env: Env): Promise<VectorizeWriteReport | undefined> {
-  const vectorIndex = activeVectorize(env, resolveEmbeddingModel(env.EMBEDDING_MODEL));
+  const vectorIndex = await activeVectorize(env, resolveEmbeddingModel(env.EMBEDDING_MODEL));
   // Vector ids are derived from chunks.seq, so they are looked up before the rows are deleted.
   const seqs = vectorIndex ? await selectVideoSeqs(env, videoId) : [];
   await env.DB.batch([
@@ -660,15 +676,13 @@ async function handleDeleteVideo(videoId: string, env: Env): Promise<Response> {
  */
 async function handleVectorizeBackfill(url: URL, env: Env): Promise<Response> {
   const spec = resolveEmbeddingModel(env.EMBEDDING_MODEL);
-  const vectorIndex = activeVectorize(env, spec);
-  if (!vectorIndex) {
-    throw new HttpError(
-      400,
-      env.VECTORIZE
-        ? `Vectorize is only used with a ${VECTORIZE_DIMS}-dimension embedding model.`
-        : 'No VECTORIZE binding is configured.'
-    );
+  if (!env.VECTORIZE) throw new HttpError(400, 'No VECTORIZE binding is configured.');
+  if (spec.dims !== VECTORIZE_DIMS) {
+    throw new HttpError(400, `Vectorize is only used with a ${VECTORIZE_DIMS}-dimension embedding model.`);
   }
+  const shapeProblem = await vectorizeShapeProblem(env.VECTORIZE);
+  if (shapeProblem) throw new HttpError(400, shapeProblem);
+  const vectorIndex = env.VECTORIZE;
   const params = parseBackfillParams(url.searchParams);
   if ('error' in params) throw new HttpError(400, params.error);
   const res = await env.DB.prepare(
