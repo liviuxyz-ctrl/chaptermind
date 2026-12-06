@@ -63,7 +63,16 @@
           <div class="video-dock">
             <div class="video-title-row">
               <div class="video-title" id="video-title">Loading...</div>
-              <span id="kb-saved-badge" class="badge-dot hidden" title="Saved in Library">KB</span>
+              <div class="video-title-actions">
+                <button
+                  id="pace-popover-toggle"
+                  type="button"
+                  class="speed-pill mono"
+                  aria-expanded="false"
+                  title="Smart Pace, 4 speed modes, Crisp Voice &amp; silent gaps"
+                >⚡ 1.00x</button>
+                <span id="kb-saved-badge" class="badge-dot hidden" title="Saved in Library">KB</span>
+              </div>
             </div>
             <div class="video-meta">
               <span id="video-channel">Channel</span>
@@ -118,8 +127,8 @@
               <div id="novelty-report-box" class="novelty-report-box hidden"></div>
             </div>
 
-            <!-- Smart Pace / 4 Adaptive Modes / Custom Speed Bar -->
-            <div id="pace-bar" class="pace-bar">
+            <!-- Collapsible Smart Pace / 4 Adaptive Modes / Crisp Voice Popover -->
+            <div id="pace-bar" class="pace-bar hidden">
               <div class="pace-top-row">
                 <span id="pace-wpm-badge" class="pace-badge" title="Estimated speaker pace from sponsor-free transcript — click to view silent gaps">Pace: —</span>
                 <div class="pace-controls" aria-label="Custom playback speed">

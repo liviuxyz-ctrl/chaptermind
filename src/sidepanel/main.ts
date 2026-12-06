@@ -328,6 +328,15 @@ function renderPaceBar() {
   const silBoost = normalizePlaybackRate(settings.silenceBoostRate ?? 2.5, 1.5, 3.0);
   const silDb = settings.silenceThresholdDb ?? -38;
   const currentRate = normalizePlaybackRate(videoState?.playbackRate ?? 1);
+
+  const speedPill = document.getElementById('pace-popover-toggle');
+  if (speedPill) {
+    const crispOn = Boolean(settings.crispVoiceEnabled);
+    const modeTag =
+      mode === 'window' ? '🌊' : mode === 'chapter' ? '📑' : mode === 'silence' ? '🔇' : '⚡';
+    speedPill.textContent = `${modeTag} ${currentRate.toFixed(2)}x${crispOn ? ' · 🎙' : ''}`;
+    speedPill.classList.toggle('is-active', currentRate !== 1 || mode !== 'off' || crispOn);
+  }
   if (document.activeElement !== rateInput) {
     rateInput.value = currentRate.toFixed(2);
   }
@@ -3322,7 +3331,16 @@ function bindEvents() {
     }
   });
 
-  // Smart Pace & custom speed controls
+  // Smart Pace popover toggle + custom speed controls
+  document.getElementById('pace-popover-toggle')?.addEventListener('click', (e) => {
+    const btn = e.currentTarget as HTMLButtonElement;
+    const bar = document.getElementById('pace-bar');
+    if (!bar) return;
+    const isNowOpen = !bar.classList.toggle('hidden');
+    btn.classList.toggle('is-open', isNowOpen);
+    btn.setAttribute('aria-expanded', String(isNowOpen));
+  });
+
   document.getElementById('pace-wpm-badge')?.addEventListener('click', () => {
     document.getElementById('pace-gaps-list')?.classList.toggle('hidden');
   });

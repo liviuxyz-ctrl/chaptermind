@@ -2257,6 +2257,72 @@ textarea:focus,
   pointer-events: none;
   z-index: 2;
 }
+
+/* Full-app calm UI polish */
+.video-title-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.speed-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+.speed-pill:hover,
+.speed-pill.is-open {
+  border-color: var(--accent);
+  background: rgba(16, 185, 129, 0.1);
+}
+.speed-pill.is-active {
+  border-color: rgba(16, 185, 129, 0.5);
+  color: #6ee7b7;
+}
+.video-dock {
+  gap: 9px;
+}
+.hero-cut-box {
+  background: rgba(255, 255, 255, 0.02);
+  border-color: rgba(255, 255, 255, 0.08);
+  padding: 8px 9px;
+}
+.hero-cut-input {
+  border-color: transparent;
+  background: transparent;
+  padding: 2px 2px 4px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.hero-cut-input:focus {
+  border-color: transparent;
+}
+.hero-cut-box:focus-within {
+  border-color: rgba(16, 185, 129, 0.5);
+}
+.hero-cut-actions {
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+.drawer {
+  border-color: rgba(255, 255, 255, 0.07);
+}
+.item-card {
+  border-color: rgba(255, 255, 255, 0.06);
+  transition: border-color 0.12s, background 0.12s;
+}
+.item-card:hover {
+  border-color: rgba(255, 255, 255, 0.14);
+}
 .pace-badge.is-slow {
   color: #fde68a;
 }
