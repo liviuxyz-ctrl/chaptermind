@@ -74,6 +74,46 @@ Answers are cached in the Worker for 60 s (the API allows 300 queries per 5 minu
 
 **Workers AI neurons** come from the `aiInferenceAdaptiveGroups` dataset (`sum { totalNeurons }`). That dataset is not documented on developers.cloudflare.com; its names are taken from Cloudflare's [notebook-examples](https://github.com/cloudflare/notebook-examples/blob/ba52f8f689ef75dc215146c6c4b23e90878f518c/notebooks/compute_ai.py#L301-L317) repository. It is sent as a separate request, so if Cloudflare changes or removes it, only the neurons row falls back to "unavailable"; requests and D1 rows are unaffected.
 
+## Vectorize (optional)
+
+By default `/search` reads every int8 vector of the model's dimension from D1 and scores them in the Worker. That is fine for a few hundred videos and grows linearly with the library. With an optional Cloudflare Vectorize index bound as `VECTORIZE`, the dense branch asks Vectorize for candidates instead. Nothing else changes: D1 keeps the text, the FTS index and the int8 vectors and stays the source of truth, and without the binding the Worker behaves exactly as before.
+
+Setup (run from `cloudflare-rag/`):
+
+```bash
+# 1. Create the index: 768 dimensions (bge-base-en-v1.5), cosine metric.
+npx wrangler vectorize create chaptermind-rag-vectors --dimensions=768 --metric=cosine
+
+# 2. Uncomment the "vectorize" block in wrangler.jsonc (binding "VECTORIZE"), apply the migrations
+#    (0004 adds the worker_state table used by the settling window), then deploy.
+npm run db:init:remote
+npm run deploy
+
+# 3. Copy the vectors already stored in D1 into the index. Repeat with the returned nextCursor until it is null.
+curl -s -X POST -H "Authorization: Bearer $RAG_API_KEY" "https://chaptermind-rag.<your-subdomain>.workers.dev/admin/vectorize-backfill?limit=500"
+curl -s -X POST -H "Authorization: Bearer $RAG_API_KEY" "https://chaptermind-rag.<your-subdomain>.workers.dev/admin/vectorize-backfill?limit=500&cursor=<nextCursor>"
+
+# 4. Check: vectorize.inSync becomes true once indexVectorCount reaches expectedVectorCount and the settling window has passed
+#    (Vectorize applies writes asynchronously, minutes later; until then search uses D1).
+curl -s -H "Authorization: Bearer $RAG_API_KEY" https://chaptermind-rag.<your-subdomain>.workers.dev/health
+```
+
+How it works:
+- **Ids.** One vector per chunk, id `c<chunks.seq>` (chunk ids can exceed Vectorize's 64-byte id limit; `seq` is the integer key from migration `0002`). Metadata: `{ videoId }`. Values are the stored int8 vector divided by 127, on index and on backfill alike, so both write identical vectors.
+- **Index / re-index.** After the D1 transaction commits, the new rows are upserted (500 per call) and the ids of the replaced rows that no longer exist are deleted. `/index` responses then carry `vectorize: { updated, upserted, deleted }`.
+- **Delete.** `DELETE /video/:id` and trashing through `/sync/push` delete the video's vector ids (looked up in D1 before the rows go).
+- **Search.** The query vector (quantised exactly as on the D1 path) is sent to Vectorize with `topK` 64, or 100 when a filter is set. The returned ids are mapped back to D1 rows, which applies the dimension check and the same category / tag / entity filter SQL, and the candidates are re-scored against their int8 vectors in D1. The similarity floor, RRF fusion with the FTS5 branch, the per-video cap and the response (`similarity`, `vectorRank`, `keywordRank`) are therefore the same as on the D1 path.
+- **Which path answered.** Every `/search` reply (with or without the binding) carries `dense: { source, reason? }`. `source` is `vectorize` when the dense candidates came from the index, or `d1-scan` when the Worker scored every D1 vector; `reason` is present only with `d1-scan`: `no-binding` (no `VECTORIZE` binding), `model-dims` (`EMBEDDING_MODEL` is not 768-d), `index-shape` (the index is not 768-d / cosine), `settling` (inside the settling window), `write-time-unknown` (the last write time could not be read), `query-error` (the Vectorize query threw), `no-matches` (no id this Worker wrote, e.g. before the backfill), `stale-ids` (no returned id resolves to a D1 row), `out-of-sync` (the whole index was returned but does not cover every D1 chunk), `window-exhausted` (the over-fetched window may have cut off qualifying chunks). The field is additive: the extension reads only `hits`. Both paths apply the same `MIN_DENSE_SIMILARITY` floor to the same int8 vectors, so `hits` do not depend on `source`; a query with one dense hit means the other chunks scored below the floor.
+- **Filters are post-filters.** Hierarchical category matching (`Tech` matches `Tech / Infra`) and tag / entity-type membership in JSON arrays have no clean Vectorize metadata-filter form, so they are not pushed into Vectorize. Filtered searches over-fetch 100 candidates and filter in D1. If all 100 candidates scored at or above the floor minus 0.05 but filtering (or stale ids) left fewer than the 32-candidate pool, matches beyond the window might qualify, and that query falls back to the D1 scan (logged as `candidate window exhausted`, `dense.reason: window-exhausted`). The 0.05 margin is there because Vectorize scores are approximate unless values are returned (Cloudflare's query docs), while the floor is applied to the exact int8 cosine from D1: a slightly underestimated score must not hide a qualifying chunk. No metadata index is needed.
+- **Write lag and the settling window.** Vectorize applies upserts and deletes asynchronously. Measured on the real service: after three successful upserts the index reported 0 vectors for about four minutes, then showed only the first mutation while the later upserts and deletes were still pending. During such a lag the index can return only ids whose D1 rows were deleted since, or miss a just-indexed video entirely, so a Vectorize-only dense branch would answer worse than the D1 scan (keyword-only hits, or nothing for a query without keyword overlap). Therefore every Vectorize write (index, re-index, delete, trash, backfill) first records its time in D1 (`worker_state`, migration `0004`; shared by all isolates), and for `VECTORIZE_SETTLE_SECONDS` after the last write (default 600 = 10 minutes; `0` disables the window) the dense branch uses the D1 scan and does not query Vectorize. The time is read concurrently with the query embedding, so it adds no round trip. If it cannot be read (migration `0004` not applied), the D1 scan is used and the error is logged; writes still succeed.
+- **Lag checks outside the window.** Even with the window disabled or expired, the dense branch falls back to the D1 scan (and logs the reason) when: the Vectorize candidates match no D1 row of the model's dimension (`candidates match no D1 rows`, the index holds only stale ids), or Vectorize returned fewer matches than `topK`, i.e. its whole content, but the distinct ids found in D1 differ from D1's count of chunks of the model's dimension (`index out of sync`). That count is one `COUNT(*)` query, run concurrently with the candidate lookup and only for such small indexes. Search results are therefore never worse than on the D1-only path while Vectorize catches up.
+- **Failures.** If the Vectorize query throws, or returns no usable matches (for example before the backfill), the query falls back to the D1 scan and logs it. If a Vectorize write fails during `/index`, the D1 write is kept, the response has `vectorize.updated: false`, `/sync/push` lists the video in `vectorizeNotUpdated`, and the video's `video_meta.content_hash` gets the suffix `#vectorize-pending` so the next `/index` or `/sync/push` of the same content is not skipped: it re-indexes (reusing every stored vector, no Workers AI call) and retries Vectorize. Running the backfill also repairs the index. `/health` reports `vectorize.pendingVideoCount`. Vectors left behind by a failed delete are harmless: their id no longer resolves to a D1 row, so search skips them.
+- **`/health`** (only when bound): `vectorize: { bound, active, expectedVectorCount, indexVectorCount, indexDims, pendingVideoCount, settlingUntil, inSync }` (plus `indexMetric` when the binding reports one, and `inactiveReason` when `active` is `false`). `expectedVectorCount` is the number of D1 chunks of the model's dimension. `settlingUntil` is the ISO time the settling window ends, or `null`; `inSync` is `true` when the index is active, `indexVectorCount` equals `expectedVectorCount` and no window is open (the counts come from `describe()`, which lags like queries do). The index is only used with a 768-dimension `EMBEDDING_MODEL`; with another model `active` is `false` and D1 serves dense search.
+- **Index shape check.** Before the first Vectorize call in an isolate the Worker calls `describe()` once and caches the result. If the index reports dimensions other than 768 or a metric other than cosine, the binding is treated as inactive: nothing is written to or queried from it, every path uses D1, `/health` shows `active: false` with the reason, and the backfill returns 400. Values the binding does not report pass (the v2 binding reports dimensions but not the metric). A failed `describe()` is logged, not cached, and the index is used meanwhile. `/health` always describes afresh, so a recreated index is picked up there.
+- **Backfill.** `POST /admin/vectorize-backfill?cursor=<seq>&limit=<1..1000, default 500>` upserts the stored vectors of the next `limit` chunks in `seq` order and returns `{ scanned, upserted, nextCursor }`. It is idempotent and can be rerun at any time; a failed call returns 500 and can be retried with the same cursor. It does not remove vectors whose chunk was deleted while the index was unreachable (those are skipped at query time).
+
+Not verified against the real service (there is no local Vectorize emulation; the tests use an in-memory fake with exact cosine and an optional score offset): the per-call limits assumed above (1000 vectors per upsert, 64-byte ids), how far the approximate cosine `score` can be from the exact one (it is only used to decide when to fall back; final scores come from D1), and approximate-search recall. The `topK` limits are documented by Cloudflare: at most 100 without values and metadata, 50 with them; the Worker asks for 64 or 100 with `returnValues: false` and `returnMetadata: 'none'`. The write lag was measured (about four minutes, see above); the 10-minute default window leaves a margin, and the lag checks cover a longer one.
+
 ### `POST /frame-artifact` (preview)
 
 Used by the extension's Snap frame preview, which is off by default (Settings, Search index). Body: `{ videoId, timeSec, dataUrl, title? }`, where `dataUrl` is a base64 `image/webp`, `image/png` or `image/jpeg` data URL whose bytes must match that type. Limits: 2 MB body, 1.5 MB decoded image (413 above that, 415 for anything that is not one of those images). The Worker sends the image and a fenced copy of the title to `VISION_MODEL` through the `AI` binding, asks for one JSON object and reads it strictly (code fences stripped, unknown `kind` becomes `other`, text capped at 6000 and summary at 400 characters). Reply: `{ ok: true, kind: 'code' | 'table' | 'diagram' | 'slide' | 'other', text, summary, model }`. No `AI` binding: 503. Model error or an unreadable reply: 502. The image is not written to D1, logs or anywhere else; the extension keeps only the returned text on the video's Library entry, where it is indexed as a `frame` chunk at the frame's second.
@@ -91,6 +131,7 @@ The schema lives in numbered files under [`migrations/`](migrations/), configure
 | `0001_init.sql` | The original schema (what `schema.sql` used to create). |
 | `0002_chunk_seq_embed_key_fts_triggers.sql` | Rebuilds `chunks` with a stable `seq INTEGER PRIMARY KEY` and an `embed_key` column; replaces `chunks_fts` with a contentless FTS5 table keyed by `seq` and kept in sync by triggers; repopulates it from `chunks`. Existing chunks are kept. |
 | `0003_ai_usage_daily.sql` | Adds `ai_usage_daily` (UTC day, call count), the per-day counter of Workers AI calls shown in the extension's Limits tab. |
+| `0004_worker_state.sql` | Adds `worker_state` (key / integer value), used for the time of the last Vectorize write (settling window). Empty without a `VECTORIZE` binding. |
 
 Commands (run from `cloudflare-rag/`):
 
@@ -129,7 +170,7 @@ npm install
 
 # Existing database created from schema.sql: do the "Upgrading an existing database" step 1 first.
 
-npm run db:migrations:list:remote   # expect 0002_chunk_seq_embed_key_fts_triggers.sql pending
+npm run db:migrations:list:remote   # expect 0002_chunk_seq_embed_key_fts_triggers.sql and 0004_worker_state.sql pending
 npm run db:init:remote              # wrangler d1 migrations apply chaptermind-rag-db --remote
 npm run deploy                      # wrangler deploy
 
@@ -147,6 +188,8 @@ Environment (unchanged by this release):
 | `MIN_DENSE_SIMILARITY` | var | no (default `0.4`) |
 | `GITHUB_TOKEN` | secret | only for server-side GitHub backup |
 | `GITHUB_REPO`, `GITHUB_BRANCH`, `GITHUB_FOLDER` | vars | only for server-side GitHub backup (defaults `main`, `knowledge-base`) |
+| `VECTORIZE` | Vectorize binding (768 d, cosine) | no; see "Vectorize (optional)" |
+| `VECTORIZE_SETTLE_SECONDS` | var | no (default `600`; `0` disables the settling window) |
 | `CF_ANALYTICS_TOKEN` | secret (`npx wrangler secret put CF_ANALYTICS_TOKEN`), permission Account Analytics Read | only for Cloudflare usage in the Limits tab |
 | `CF_ACCOUNT_ID` | var | only for Cloudflare usage in the Limits tab (with `CF_ANALYTICS_TOKEN`) |
 

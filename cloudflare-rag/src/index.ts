@@ -29,6 +29,32 @@ import {
   type ValidIndexRequest,
   type VectorRow,
 } from './lib';
+import {
+  VECTORIZE_DIMS,
+  VECTORIZE_LAST_WRITE_KEY,
+  VECTORIZE_MAX_TOP_K,
+  VECTORIZE_PENDING_SUFFIX,
+  VECTORIZE_SCORE_MARGIN,
+  deleteSeqVectors,
+  dequantizeInt8,
+  parseBackfillParams,
+  parseSettleMs,
+  settlingUntil,
+  readIndexShape,
+  rememberIndexShape,
+  indexShapeProblem,
+  rowToSeqVector,
+  seqFromVectorId,
+  upsertSeqVectors,
+  vectorizeShapeProblem,
+  type DenseFallbackReason,
+  type DenseReport,
+  type SeqVector,
+  type VectorizeLike,
+  type VectorizeWriteReport,
+} from './vectorize';
+
+export type { VectorizeLike } from './vectorize';
 import { analyticsConfigured, getCloudflareUsage } from './cf-analytics';
 import { FRAME_LIMITS, extractFrameArtifactFromBody, type VisionAiLike } from './frame-artifact';
 
@@ -75,6 +101,17 @@ export interface Env {
   GITHUB_REPO?: string;
   GITHUB_BRANCH?: string;
   GITHUB_FOLDER?: string;
+  /**
+   * Optional Vectorize (v2) index, 768 dimensions, cosine metric. When bound (and the embedding
+   * model is 768-d), dense candidates come from Vectorize; D1 remains the source of truth.
+   * When absent, the Worker behaves exactly as the D1-only version.
+   */
+  VECTORIZE?: VectorizeLike;
+  /**
+   * Optional: seconds after a Vectorize write during which dense search uses the D1 scan, because
+   * Vectorize applies writes asynchronously (default 600; 0 disables the window).
+   */
+  VECTORIZE_SETTLE_SECONDS?: string;
   /** Optional secret: account API token with Account Analytics Read, for today's usage in GET /limits. */
   CF_ANALYTICS_TOKEN?: string;
   /** Optional var: the Cloudflare account ID the analytics query is scoped to. */
@@ -115,6 +152,61 @@ const MAX_CHUNKS_PER_VIDEO_RESULT = 3;
 const CANDIDATE_POOL = 32;
 /** Embedding input cap per text (characters). */
 const EMBED_INPUT_CHARS = 2000;
+/** Unfiltered Vectorize searches over-fetch 2x the pool so stale or skipped ids do not starve it. */
+const VECTORIZE_UNFILTERED_TOP_K = CANDIDATE_POOL * 2;
+
+/**
+ * The Vectorize binding to use for this model, or null: absent, a non-768-d model, or an index
+ * whose describe() reports dimensions or a metric other than 768 / cosine (checked once per
+ * isolate, see vectorizeShapeProblem). Null means every path uses D1 only.
+ */
+async function activeVectorize(env: Env, spec: EmbeddingModelSpec): Promise<VectorizeLike | null> {
+  const state = await vectorizeState(env, spec);
+  return 'index' in state ? state.index : null;
+}
+
+/** The usable binding, or why there is none (reported as `dense.reason` on /search). */
+async function vectorizeState(
+  env: Env,
+  spec: EmbeddingModelSpec
+): Promise<{ index: VectorizeLike } | { reason: DenseFallbackReason }> {
+  if (!env.VECTORIZE) return { reason: 'no-binding' };
+  if (spec.dims !== VECTORIZE_DIMS) return { reason: 'model-dims' };
+  return (await vectorizeShapeProblem(env.VECTORIZE)) === null ? { index: env.VECTORIZE } : { reason: 'index-shape' };
+}
+
+async function selectVideoSeqs(env: Env, videoId: string): Promise<number[]> {
+  const res = await env.DB.prepare('SELECT seq FROM chunks WHERE video_id = ?').bind(videoId).all<{ seq: number }>();
+  return (res.results ?? []).map((r) => Number(r.seq));
+}
+
+/**
+ * Record (in D1, migration 0004) that a Vectorize write is about to be sent, which opens the
+ * settling window for every isolate. Called before the D1 write it accompanies, concurrently with a
+ * query that path already runs. A failure is logged and does not block the write.
+ */
+async function markVectorizeWrite(env: Env): Promise<void> {
+  try {
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO worker_state (key, value) VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = MAX(worker_state.value, excluded.value)`
+      ).bind(VECTORIZE_LAST_WRITE_KEY, Date.now()),
+    ]);
+  } catch (err) {
+    console.error('[chaptermind-rag] could not record the Vectorize write time (is migration 0004 applied?)', err);
+  }
+}
+
+/** Time of the last recorded Vectorize write (ms), or null if none. Throws when the read fails. */
+async function readLastVectorizeWrite(env: Env): Promise<number | null> {
+  const row = await env.DB.prepare('SELECT value FROM worker_state WHERE key = ?')
+    .bind(VECTORIZE_LAST_WRITE_KEY)
+    .first<{ value: number }>();
+  return row ? Number(row.value) : null;
+}
+
+const VECTORIZE_WRITE_ERROR ='Vector store was not updated; retry the sync or run POST /admin/vectorize-backfill.';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -228,14 +320,73 @@ async function handleHealth(env: Env): Promise<Response> {
     syncedVideos: kbStats?.syncedVideos ?? 0,
     chunkCount: stats?.chunkCount ?? 0,
     githubBackupConfigured: Boolean(env.GITHUB_TOKEN && env.GITHUB_REPO),
+    // Only present when a VECTORIZE binding exists, so the D1-only response is unchanged.
+    ...(env.VECTORIZE ? { vectorize: await vectorizeHealth(env, spec, stats) } : {}),
   });
+}
+
+async function vectorizeHealth(
+  env: Env,
+  spec: EmbeddingModelSpec,
+  stats: { chunkCount: number; staleDimChunkCount: number | null } | null
+): Promise<Record<string, unknown>> {
+  const settleMs = parseSettleMs(env.VECTORIZE_SETTLE_SECONDS);
+  const [pending, lastWrite] = await Promise.all([
+    env.DB.prepare('SELECT COUNT(*) AS n FROM video_meta WHERE content_hash LIKE ?')
+      .bind(`%${VECTORIZE_PENDING_SUFFIX}`)
+      .first<{ n: number }>()
+      .catch(() => null),
+    // { at } when read (at may be null: no write recorded), null when the read failed.
+    settleMs > 0
+      ? readLastVectorizeWrite(env).then(
+          (at) => ({ at }),
+          (err: unknown) => {
+            console.error('[chaptermind-rag] could not read the Vectorize write time (is migration 0004 applied?)', err);
+            return null;
+          }
+        )
+      : Promise.resolve({ at: null }),
+  ]);
+  const index = env.VECTORIZE!;
+  let shape = readIndexShape(null);
+  if (typeof index.describe === 'function') {
+    try {
+      shape = readIndexShape(await index.describe());
+      // /health always describes afresh, so a recreated index is picked up here.
+      rememberIndexShape(index, shape);
+    } catch (err) {
+      console.error('[chaptermind-rag] Vectorize describe failed', err);
+    }
+  }
+  const inactiveReason =
+    spec.dims !== VECTORIZE_DIMS
+      ? `EMBEDDING_MODEL has ${spec.dims} dimensions; the Vectorize index is used only for ${VECTORIZE_DIMS}.`
+      : indexShapeProblem(shape);
+  const active = inactiveReason === null;
+  // Rows whose dims match the model are exactly the rows D1 expects to find in Vectorize.
+  const expectedVectorCount = active ? (stats?.chunkCount ?? 0) - (stats?.staleDimChunkCount ?? 0) : 0;
+  const until = active && lastWrite ? settlingUntil(lastWrite.at, settleMs, Date.now()) : null;
+  return {
+    bound: true,
+    active,
+    ...(inactiveReason === null ? {} : { inactiveReason }),
+    expectedVectorCount,
+    indexVectorCount: shape.vectorCount,
+    indexDims: shape.dimensions,
+    ...(shape.metric !== null ? { indexMetric: shape.metric } : {}),
+    pendingVideoCount: Number(pending?.n ?? 0),
+    // Until then /search uses the D1 dense scan (recent writes may not be applied yet).
+    settlingUntil: until === null ? null : new Date(until).toISOString(),
+    // An unreadable write time counts as not in sync: search then uses the D1 scan too.
+    inSync: active && lastWrite !== null && until === null && shape.vectorCount === expectedVectorCount,
+  };
 }
 
 async function indexVideo(
   body: ValidIndexRequest,
   env: Env,
   spec: EmbeddingModelSpec
-): Promise<{ skipped: boolean; chunkCount: number }> {
+): Promise<{ skipped: boolean; chunkCount: number; vectorize?: VectorizeWriteReport }> {
   // Decode + dimension-check client-supplied vectors before anything is written or embedded (R-5).
   const int8Vectors: Array<Int8Array | undefined> = new Array(body.chunks.length);
   /** embed_key per chunk; null for client-supplied vectors (their provenance is unknown, never reused). */
@@ -344,9 +495,64 @@ async function indexVideo(
     ).bind(body.videoId, body.contentHash, spec.id, body.chunks.length, now)
   );
 
+  const vectorIndex = await activeVectorize(env, spec);
+  // The ids of the rows about to be replaced, read before the batch deletes them. The settling
+  // window opens before D1 changes, so no search sees new D1 rows with a stale index outside it.
+  const oldSeqs = vectorIndex
+    ? (await Promise.all([selectVideoSeqs(env, body.videoId), markVectorizeWrite(env)]))[0]
+    : [];
+
   await env.DB.batch(stmts);
 
-  return { skipped: false, chunkCount: body.chunks.length };
+  if (!vectorIndex) return { skipped: false, chunkCount: body.chunks.length };
+  const vectorize = await syncVideoVectors(env, vectorIndex, body, int8Vectors, oldSeqs);
+  return { skipped: false, chunkCount: body.chunks.length, vectorize };
+}
+
+/**
+ * After a committed D1 re-index: upsert the new rows' vectors and delete the ids of the replaced
+ * rows. A failure here never undoes the D1 write; it is reported and the video is marked pending so
+ * the next /index or /sync/push of the same content is not skipped and retries this step.
+ */
+async function syncVideoVectors(
+  env: Env,
+  index: VectorizeLike,
+  body: ValidIndexRequest,
+  int8Vectors: Array<Int8Array | undefined>,
+  oldSeqs: number[]
+): Promise<VectorizeWriteReport> {
+  let upserted = 0;
+  let deleted = 0;
+  try {
+    const res = await env.DB.prepare('SELECT seq, id FROM chunks WHERE video_id = ?')
+      .bind(body.videoId)
+      .all<{ seq: number; id: string }>();
+    const seqById = new Map((res.results ?? []).map((r) => [r.id, Number(r.seq)]));
+    const rows: SeqVector[] = [];
+    body.chunks.forEach((ch, i) => {
+      const seq = seqById.get(ch.id);
+      const vec = int8Vectors[i];
+      if (seq !== undefined && vec) rows.push({ seq, videoId: body.videoId, vec });
+    });
+    const newSeqs = new Set(rows.map((r) => r.seq));
+    upserted = await upsertSeqVectors(index, rows);
+    // A reused seq was just overwritten by the upsert; only ids that no longer exist are deleted.
+    deleted = await deleteSeqVectors(index, oldSeqs.filter((s) => !newSeqs.has(s)));
+    return { updated: true, upserted, deleted };
+  } catch (err) {
+    console.error(`[chaptermind-rag] Vectorize update failed for video ${body.videoId}; D1 is updated`, err);
+    try {
+      await env.DB.batch([
+        env.DB.prepare('UPDATE video_meta SET content_hash = ? WHERE video_id = ?').bind(
+          `${body.contentHash}${VECTORIZE_PENDING_SUFFIX}`,
+          body.videoId
+        ),
+      ]);
+    } catch (markErr) {
+      console.error('[chaptermind-rag] could not mark video as Vectorize-pending', markErr);
+    }
+    return { updated: false, upserted, deleted, error: VECTORIZE_WRITE_ERROR };
+  }
 }
 
 async function handleIndex(request: Request, env: Env): Promise<Response> {
@@ -359,6 +565,7 @@ async function handleIndex(request: Request, env: Env): Promise<Response> {
     videoId: body.videoId,
     chunkCount: result.chunkCount,
     ...(result.skipped ? {} : { embeddingModel: spec.id }),
+    ...(result.vectorize ? { vectorize: result.vectorize } : {}),
   });
 }
 
@@ -405,22 +612,140 @@ async function handleSearch(request: Request, env: Env): Promise<Response> {
     }
   };
 
-  // R-16: the three independent steps run concurrently.
-  const [queryVec, vectorRows, keywordHits] = await Promise.all([embedQuery(), loadVectors(), keywordSearch()]);
+  const rankRows = (queryVec: Int8Array, vectorRows: VectorRow[]): RankedCandidate[] => {
+    const { ranked, skippedDims } = rankDense(queryVec, vectorRows, {
+      minSimilarity,
+      limit: CANDIDATE_POOL,
+    });
+    if (skippedDims > 0) {
+      console.warn(`[chaptermind-rag] skipped ${skippedDims} chunk(s) whose stored vector length != ${spec.dims}`);
+    }
+    return ranked;
+  };
 
-  const { ranked: denseHits, skippedDims } = rankDense(queryVec, vectorRows, {
-    minSimilarity,
-    limit: CANDIDATE_POOL,
-  });
-  if (skippedDims > 0) {
-    console.warn(`[chaptermind-rag] skipped ${skippedDims} chunk(s) whose stored vector length != ${spec.dims}`);
+  const vectorState = await vectorizeState(env, spec);
+
+  /**
+   * Dense candidates from Vectorize, re-scored against the int8 vectors in D1 so similarity,
+   * floor and order are the same as the D1 scan. Category / tag / entity filters are not pushed
+   * into Vectorize (hierarchical category prefixes and JSON-array membership have no clean
+   * metadata-filter form); filtered queries over-fetch and the D1 lookup applies the same filter
+   * SQL. Returns the reason when the D1 scan must be used instead: Vectorize threw, returned nothing
+   * (empty or not backfilled), its candidates match no D1 row (the index is behind: stale ids
+   * only), it returned its whole content but that does not cover every D1 chunk (out of sync), or
+   * the over-fetched window may have cut off qualifying candidates.
+   */
+  const vectorizeDense = async (
+    index: VectorizeLike,
+    queryVec: Int8Array
+  ): Promise<{ ranked: RankedCandidate[] } | { fallback: DenseFallbackReason }> => {
+    const topK = filter.sql ? VECTORIZE_MAX_TOP_K : VECTORIZE_UNFILTERED_TOP_K;
+    let matches: Array<{ id: string; score: number }>;
+    try {
+      const res = await index.query(dequantizeInt8(queryVec), { topK, returnValues: false, returnMetadata: 'none' });
+      matches = Array.isArray(res?.matches) ? res.matches : [];
+    } catch (err) {
+      console.error('[chaptermind-rag] Vectorize query failed; falling back to the D1 dense scan', err);
+      return { fallback: 'query-error' };
+    }
+    const seqs = [...new Set(matches.map((m) => seqFromVectorId(m.id)).filter((s): s is number => s !== null))];
+    if (seqs.length === 0) {
+      console.warn('[chaptermind-rag] Vectorize returned no usable matches; falling back to the D1 dense scan');
+      return { fallback: 'no-matches' };
+    }
+    // seqs are integers parsed by seqFromVectorId, inlined to stay clear of D1's bound-parameter cap.
+    // Every candidate row of the model's dimension is returned; the filter only decides whether its
+    // vector is read (NULL = filtered out), so the checks below see the index before filtering.
+    const lookup = env.DB.prepare(
+      filter.sql
+        ? `SELECT c.id AS id, c.video_id AS video_id, CASE WHEN 1${filter.sql} THEN c.vec_int8 END AS vec_int8 FROM chunks c WHERE c.seq IN (${seqs.join(', ')}) AND c.dims = ?`
+        : `SELECT c.id AS id, c.video_id AS video_id, c.vec_int8 AS vec_int8 FROM chunks c WHERE c.seq IN (${seqs.join(', ')}) AND c.dims = ?`
+    )
+      .bind(...filter.params, spec.dims)
+      .all<{ id: string; video_id: string; vec_int8: VectorRow['vec_int8'] | null }>();
+    // Fewer matches than topK means Vectorize returned every vector it has: then it must cover
+    // every D1 chunk of the model's dimension. Counted only for such small indexes.
+    const wholeIndex = matches.length < topK;
+    const [res, eligible] = await Promise.all([
+      lookup,
+      wholeIndex
+        ? env.DB.prepare('SELECT COUNT(*) AS n FROM chunks WHERE dims = ?').bind(spec.dims).first<{ n: number }>()
+        : Promise.resolve(null),
+    ]);
+    const candidates = res.results ?? [];
+    if (candidates.length === 0) {
+      console.warn('[chaptermind-rag] Vectorize candidates match no D1 rows (index behind D1); falling back to the D1 dense scan');
+      return { fallback: 'stale-ids' };
+    }
+    if (eligible && candidates.length !== Number(eligible.n)) {
+      console.warn(
+        `[chaptermind-rag] Vectorize returned its whole index but it covers ${candidates.length} of ${Number(eligible.n)} D1 chunks (index out of sync); falling back to the D1 dense scan`
+      );
+      return { fallback: 'out-of-sync' };
+    }
+    const ranked = rankRows(
+      queryVec,
+      candidates.filter((r): r is VectorRow => r.vec_int8 != null)
+    );
+    const lowestScore = Math.min(...matches.map((m) => m.score));
+    if (matches.length >= topK && ranked.length < CANDIDATE_POOL && lowestScore >= minSimilarity - VECTORIZE_SCORE_MARGIN) {
+      // Every match was (or, given approximate scores, may have been) above the floor but filters /
+      // stale ids left the pool short: matches past topK might qualify, so only the full scan gives
+      // the same candidates as the D1 path.
+      console.warn('[chaptermind-rag] Vectorize candidate window exhausted; falling back to the D1 dense scan');
+      return { fallback: 'window-exhausted' };
+    }
+    return { ranked };
+  };
+
+  let denseHits: RankedCandidate[];
+  let keywordHits: RankedCandidate[];
+  /** Which dense path answered; sent as `dense` so a caller can tell Vectorize from the D1 scan. */
+  let dense: DenseReport;
+  if (!('index' in vectorState)) {
+    // R-16: the three independent steps run concurrently.
+    const [queryVec, vectorRows, kw] = await Promise.all([embedQuery(), loadVectors(), keywordSearch()]);
+    denseHits = rankRows(queryVec, vectorRows);
+    keywordHits = kw;
+    dense = { source: 'd1-scan', reason: vectorState.reason };
+  } else {
+    const vectorIndex = vectorState.index;
+    const settleMs = parseSettleMs(env.VECTORIZE_SETTLE_SECONDS);
+    /** Why Vectorize must not be queried now (a recent write may still be pending), or null. */
+    const settleReason = async (): Promise<{ reason: DenseFallbackReason; log: string } | null> => {
+      if (settleMs <= 0) return null;
+      try {
+        const until = settlingUntil(await readLastVectorizeWrite(env), settleMs, Date.now());
+        return until === null
+          ? null
+          : { reason: 'settling', log: `a Vectorize write may still be pending (settling until ${new Date(until).toISOString()})` };
+      } catch (err) {
+        console.error('[chaptermind-rag] could not read the Vectorize write time (is migration 0004 applied?)', err);
+        return { reason: 'write-time-unknown', log: 'the last Vectorize write time is unknown' };
+      }
+    };
+    const denseBranch = async (): Promise<{ hits: RankedCandidate[]; report: DenseReport }> => {
+      // The write-time read runs concurrently with the query embedding: no extra round trip.
+      const [queryVec, settling] = await Promise.all([embedQuery(), settleReason()]);
+      if (settling !== null) {
+        console.warn(`[chaptermind-rag] ${settling.log}; falling back to the D1 dense scan`);
+        return { hits: rankRows(queryVec, await loadVectors()), report: { source: 'd1-scan', reason: settling.reason } };
+      }
+      const viaIndex = await vectorizeDense(vectorIndex, queryVec);
+      if ('ranked' in viaIndex) return { hits: viaIndex.ranked, report: { source: 'vectorize' } };
+      return { hits: rankRows(queryVec, await loadVectors()), report: { source: 'd1-scan', reason: viaIndex.fallback } };
+    };
+    const [branch, kw] = await Promise.all([denseBranch(), keywordSearch()]);
+    denseHits = branch.hits;
+    dense = branch.report;
+    keywordHits = kw;
   }
 
   const fused = fuseRrf(denseHits, keywordHits, {
     topK: req.topK,
     maxPerVideo: MAX_CHUNKS_PER_VIDEO_RESULT,
   });
-  if (fused.length === 0) return jsonResponse({ ok: true, hits: [] });
+  if (fused.length === 0) return jsonResponse({ ok: true, hits: [], dense });
 
   const detailRes = await env.DB.prepare(
     `SELECT id, video_id, title, channel_name, kind, start_sec, end_sec, category, tags_json, text
@@ -455,16 +780,68 @@ async function handleSearch(request: Request, env: Env): Promise<Response> {
     ];
   });
 
-  return jsonResponse({ ok: true, hits });
+  return jsonResponse({ ok: true, hits, dense });
 }
 
-async function handleDeleteVideo(videoId: string, env: Env): Promise<Response> {
+async function deleteVideo(videoId: string, env: Env): Promise<VectorizeWriteReport | undefined> {
+  const vectorIndex = await activeVectorize(env, resolveEmbeddingModel(env.EMBEDDING_MODEL));
+  // Vector ids are derived from chunks.seq, so they are looked up before the rows are deleted.
+  const seqs = vectorIndex ? (await Promise.all([selectVideoSeqs(env, videoId), markVectorizeWrite(env)]))[0] : [];
   await env.DB.batch([
     // chunks_fts rows are removed by the chunks delete trigger (migration 0002).
     env.DB.prepare('DELETE FROM chunks WHERE video_id = ?').bind(videoId),
     env.DB.prepare('DELETE FROM video_meta WHERE video_id = ?').bind(videoId),
   ]);
-  return jsonResponse({ ok: true, deletedVideoId: videoId });
+  if (!vectorIndex) return undefined;
+  try {
+    return { updated: true, upserted: 0, deleted: await deleteSeqVectors(vectorIndex, seqs) };
+  } catch (err) {
+    // Left-over vectors are harmless: their seq no longer resolves to a D1 row, so search skips
+    // them, and a later chunk that reuses the seq overwrites the vector on upsert.
+    console.error(`[chaptermind-rag] Vectorize delete failed for video ${videoId}; D1 rows are deleted`, err);
+    return { updated: false, upserted: 0, deleted: 0, error: VECTORIZE_WRITE_ERROR };
+  }
+}
+
+async function handleDeleteVideo(videoId: string, env: Env): Promise<Response> {
+  const vectorize = await deleteVideo(videoId, env);
+  return jsonResponse({ ok: true, deletedVideoId: videoId, ...(vectorize ? { vectorize } : {}) });
+}
+
+/**
+ * POST /admin/vectorize-backfill?cursor=<seq>&limit=<n>: upsert the stored int8 vectors of up to
+ * `limit` chunks (ascending chunks.seq after `cursor`) into Vectorize. Idempotent (same ids, same
+ * values); call again with `nextCursor` until it is null.
+ */
+async function handleVectorizeBackfill(url: URL, env: Env): Promise<Response> {
+  const spec = resolveEmbeddingModel(env.EMBEDDING_MODEL);
+  if (!env.VECTORIZE) throw new HttpError(400, 'No VECTORIZE binding is configured.');
+  if (spec.dims !== VECTORIZE_DIMS) {
+    throw new HttpError(400, `Vectorize is only used with a ${VECTORIZE_DIMS}-dimension embedding model.`);
+  }
+  const shapeProblem = await vectorizeShapeProblem(env.VECTORIZE);
+  if (shapeProblem) throw new HttpError(400, shapeProblem);
+  const vectorIndex = env.VECTORIZE;
+  const params = parseBackfillParams(url.searchParams);
+  if ('error' in params) throw new HttpError(400, params.error);
+  const [res] = await Promise.all([
+    env.DB.prepare('SELECT seq, video_id, vec_int8 FROM chunks WHERE seq > ? AND dims = ? ORDER BY seq ASC LIMIT ?')
+      .bind(params.after, spec.dims, params.limit + 1)
+      .all<{ seq: number; video_id: string; vec_int8: number[] | ArrayBuffer | ArrayBufferView }>(),
+    markVectorizeWrite(env),
+  ]);
+  let rows = res.results ?? [];
+  const more = rows.length > params.limit;
+  if (more) rows = rows.slice(0, params.limit);
+  const vectors = rows.flatMap((r) => rowToSeqVector(r, spec.dims) ?? []);
+  const upserted = await upsertSeqVectors(vectorIndex, vectors);
+  const last = rows[rows.length - 1];
+  return jsonResponse({
+    ok: true,
+    scanned: rows.length,
+    upserted,
+    nextCursor: more && last ? String(last.seq) : null,
+  });
 }
 
 function slugify(s: string): string {
@@ -749,13 +1126,17 @@ async function handleSyncPush(request: Request, env: Env, ctx: ExecutionContextL
   // Auto-index changed or previously-unindexed active entries into D1 RAG (or delete trashed ones)
   const indexTargets = new Map<string, SyncPushItem>();
   for (const item of [...changedItems, ...itemsToIndex]) indexTargets.set(item.videoId, item);
+  /** Videos whose D1 write succeeded but whose Vectorize update did not (VECTORIZE bound only). */
+  const vectorizeNotUpdated: string[] = [];
   for (const item of indexTargets.values()) {
     if (item.entry.trashedAt) {
-      await handleDeleteVideo(item.videoId, env);
+      const report = await deleteVideo(item.videoId, env);
+      if (report && !report.updated) vectorizeNotUpdated.push(item.videoId);
     } else {
       const valid = validIndexBodies.get(item);
       if (valid) {
-        await indexVideo(valid, env, spec);
+        const result = await indexVideo(valid, env, spec);
+        if (result.vectorize && !result.vectorize.updated) vectorizeNotUpdated.push(item.videoId);
         indexedCount += 1;
       }
     }
@@ -795,6 +1176,7 @@ async function handleSyncPush(request: Request, env: Env, ctx: ExecutionContextL
     indexedCount,
     ...(notIndexed.length > 0 ? { notIndexed } : {}),
     ...(rejected.length > 0 ? { rejected } : {}),
+    ...(vectorizeNotUpdated.length > 0 ? { vectorizeNotUpdated } : {}),
     githubBackupQueued,
     serverTime: now,
   });
@@ -870,7 +1252,7 @@ export function utcDay(now = Date.now()): string {
 /**
  * Adds `calls` to today's Workers AI counter with one upsert. Never throws: the counter is
  * informational and must not fail the request that made the calls (or a database without
- * migration 0003).
+ * migration 0004).
  */
 export async function recordAiCalls(env: Pick<Env, 'DB'>, calls: number, now = Date.now()): Promise<void> {
   if (!(calls > 0)) return;
@@ -1018,6 +1400,9 @@ async function route(request: Request, env: Env, ctx: ExecutionContextLike, url:
   }
   if (request.method === 'POST' && url.pathname === '/search') {
     return handleSearch(request, env);
+  }
+  if (request.method === 'POST' && url.pathname === '/admin/vectorize-backfill') {
+    return handleVectorizeBackfill(url, env);
   }
   if (request.method === 'POST' && url.pathname === '/frame-artifact') {
     return handleFrameArtifact(request, env);

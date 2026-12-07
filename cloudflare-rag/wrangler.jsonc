@@ -20,6 +20,13 @@
       "migrations_dir": "migrations"
     }
   ],
+  // Optional: Cloudflare Vectorize for dense search (README, "Vectorize (optional)").
+  // Without this block the Worker searches the int8 vectors in D1, as before.
+  // Create the index first, then uncomment:
+  //   npx wrangler vectorize create chaptermind-rag-vectors --dimensions=768 --metric=cosine
+  // "vectorize": [
+  //   { "binding": "VECTORIZE", "index_name": "chaptermind-rag-vectors" }
+  // ],
   "vars": {
     "EMBEDDING_MODEL": "@cf/baai/bge-base-en-v1.5"
   }

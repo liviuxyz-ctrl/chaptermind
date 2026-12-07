@@ -28,6 +28,8 @@ import { SCHEMA_QUERY, exportableTables, buildRestoreSql, rowCountQuery, rowCoun
 const SKIP_LARGE = process.argv.includes('--skip-large');
 const VERIFY_DIR = join(RAG_DIR, '.wrangler-verify');
 const CONFIG = join(VERIFY_DIR, 'wrangler.verify.jsonc');
+/** Every migration file, in the order wrangler applies them. */
+const MIGRATIONS = readdirSync(join(RAG_DIR, 'migrations')).filter((f) => f.endsWith('.sql')).sort();
 const FIXTURE_SCHEMA = join(RAG_DIR, 'test-local', 'fixtures', 'schema-v0-98a418e.sql');
 const DIMS = 768;
 const MODEL = '@cf/baai/bge-base-en-v1.5';
@@ -228,7 +230,7 @@ async function scenarioA() {
   // README step 3
   const t0 = Date.now();
   const apply = await runWrangler(['d1', 'migrations', 'apply', DB_NAME, ...d1Args(persist)]);
-  check('A step 3: migrations apply (0002 on populated DB)', apply.code === 0, apply.code === 0 ? `${Date.now() - t0} ms incl. wrangler start` : (apply.stderr + apply.stdout).slice(-600));
+  check('A step 3: migrations apply (0002 and later on populated DB)', apply.code === 0, apply.code === 0 ? `${Date.now() - t0} ms incl. wrangler start` : (apply.stderr + apply.stdout).slice(-600));
   if (apply.code !== 0) return;
 
   const after = {
@@ -359,7 +361,7 @@ async function scenarioE() {
   const dumpSql = readFileSync(dumpFile, 'utf8');
   const problems = verifyBackupCounts(tables, live, countInsertsPerTable(dumpSql));
   check('E backup verification: row count per table == INSERTs in the export',
-    problems.length === 0 && live.get('chunks') === 3 && live.get('d1_migrations') === 2, problems.join('; ') || JSON.stringify([...live]));
+    problems.length === 0 && live.get('chunks') === 3 && live.get('d1_migrations') === MIGRATIONS.length, problems.join('; ') || JSON.stringify([...live]));
   const restoreFile = join(VERIFY_DIR, 'backup-e.restore.sql');
   writeFileSync(restoreFile, buildRestoreSql(schemaRows, dumpSql));
   const restoreSql = readFileSync(restoreFile, 'utf8');
@@ -381,8 +383,8 @@ async function scenarioE() {
     JSON.stringify(got.map((r) => [r.seq, r.id, r.embed_key && r.embed_key.slice(0, 4), r.vl])));
   const cols = (await q(persist, 'PRAGMA table_info(chunks)')).map((r) => r.name);
   const counts = (await q(persist, "SELECT (SELECT COUNT(*) FROM video_meta) AS m, (SELECT COUNT(*) FROM kb_entries) AS k, (SELECT COUNT(*) FROM kb_profile) AS p, (SELECT COUNT(*) FROM d1_migrations) AS mig"))[0];
-  check('E restored schema: chunks has seq PK + embed_key; other tables and d1_migrations (2 rows) back',
-    cols[0] === 'seq' && cols.includes('embed_key') && counts.m === 2 && counts.k === 1 && counts.p === 1 && counts.mig === 2, `${cols.join(',')} ${JSON.stringify(counts)}`);
+  check('E restored schema: chunks has seq PK + embed_key; other tables and d1_migrations (one row per migration) back',
+    cols[0] === 'seq' && cols.includes('embed_key') && counts.m === 2 && counts.k === 1 && counts.p === 1 && counts.mig === MIGRATIONS.length, `${cols.join(',')} ${JSON.stringify(counts)}`);
   const triggers = (await q(persist, "SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name")).map((r) => r.name);
   check('E restored triggers (chunks_fts_ad, _ai, _au)', triggers.join(',') === 'chunks_fts_ad,chunks_fts_ai,chunks_fts_au', triggers.join(','));
   const ftsSql = await scalar(persist, "SELECT sql FROM sqlite_master WHERE name = 'chunks_fts'");
@@ -414,12 +416,12 @@ async function scenarioB() {
   const apply = await runWrangler(['d1', 'migrations', 'apply', DB_NAME, ...d1Args(persist)]);
   check('B migrations apply on an empty DB', apply.code === 0, apply.code === 0 ? '' : (apply.stderr + apply.stdout).slice(-600));
   if (apply.code !== 0) return null;
-  const tables = (await q(persist, "SELECT name FROM sqlite_master WHERE type IN ('table') AND name IN ('chunks','chunks_fts','video_meta','kb_entries','kb_profile','d1_migrations') ORDER BY name")).map((r) => r.name);
-  check('B all tables exist', tables.length === 6, tables.join(','));
+  const tables = (await q(persist, "SELECT name FROM sqlite_master WHERE type IN ('table') AND name IN ('chunks','chunks_fts','video_meta','kb_entries','kb_profile','worker_state','d1_migrations') ORDER BY name")).map((r) => r.name);
+  check('B all tables exist', tables.length === 7, tables.join(','));
   const applied = await scalar(persist, 'SELECT COUNT(*) AS n FROM d1_migrations');
   const triggers = await scalar(persist, "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'trigger'");
   const cols = (await q(persist, 'PRAGMA table_info(chunks)')).map((r) => r.name);
-  check('B 2 migrations recorded, 3 triggers, chunks has seq + embed_key', applied === 2 && triggers === 3 && cols[0] === 'seq' && cols.includes('embed_key'), `applied=${applied} triggers=${triggers}`);
+  check(`B ${MIGRATIONS.length} migrations recorded, 3 triggers, chunks has seq + embed_key`, applied === MIGRATIONS.length && triggers === 3 && cols[0] === 'seq' && cols.includes('embed_key'), `applied=${applied} triggers=${triggers}`);
   const again = await runWrangler(['d1', 'migrations', 'apply', DB_NAME, ...d1Args(persist)]);
   check('B re-running migrations apply is a no-op', again.code === 0 && /No migrations to apply/i.test(again.stdout + again.stderr), (again.stdout + again.stderr).trim().split('\n').slice(-1)[0]);
   return persist;
