@@ -10,9 +10,11 @@ import { formatTimestamp } from '../shared/chapters';
 import {
   AI_TASK_SLOTS,
   isVisionCapableModel,
+  nodeOriginPatternForUrl,
   type AiRoutingConfig,
   type AiTaskSlot,
   type CustomAiNode,
+  type NodePingResult,
   type TaskRouteOverride,
 } from '../shared/ai-routing';
 import {
@@ -77,6 +79,8 @@ let vaultKindFilter: 'all' | 'diagram' | 'code' | 'slide' = 'all';
 let askAllSpaces = false;
 const askMessagesBySpace: Record<string, AskMessage[]> = {};
 const thumbCache = new Map<string, string | null>();
+const nodePingState: Record<string, { checking?: boolean; res?: NodePingResult }> = {};
+const nodePermState: Record<string, boolean> = {};
 let toastTimer: number | null = null;
 
 function esc(raw: unknown): string {
@@ -1213,33 +1217,72 @@ function renderRoutesView() {
         <strong>Local / Tailscale Custom AI Nodes (Ollama, LM Studio, vLLM)</strong>
         <span class="mono subtle-note">800ms /models ping · auto-fallback to cloud if asleep</span>
       </div>
-      <div style="display:grid;grid-template-columns:1fr 1.3fr 1fr auto auto;gap:8px;align-items:center">
-        <input id="node-name-inp" type="text" class="select-sm" placeholder="Local Ollama" />
-        <input id="node-url-inp" type="text" class="select-sm mono" placeholder="http://localhost:11434/v1" />
+      <div class="subtle-note">Supports localhost, Tailscale IPs (100.x.y.z), MagicDNS (*.ts.net), private LAN, or HTTPS endpoints. Chrome asks permission only for the exact host you add.</div>
+      <div style="display:grid;grid-template-columns:1fr 1.35fr 1fr 0.9fr auto auto;gap:8px;align-items:center">
+        <input id="node-name-inp" type="text" class="select-sm" placeholder="Tailscale GPU / Ollama" />
+        <input id="node-url-inp" type="text" class="select-sm mono" placeholder="http://100.x.y.z:11434/v1" />
         <input id="node-model-inp" type="text" class="select-sm mono" placeholder="qwen2.5:14b" />
+        <input id="node-key-inp" type="password" autocomplete="off" class="select-sm mono" placeholder="API Key (optional)" />
         <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:4px;white-space:nowrap">
           <input id="node-vision-chk" type="checkbox" /> Vision
         </label>
         <button id="add-node-btn" type="button" class="btn btn-primary btn-sm">Add Node</button>
       </div>
-      <div style="display:flex;flex-direction:column;gap:7px">
+      <div style="display:flex;flex-direction:column;gap:8px">
         ${
           nodes.length > 0
             ? nodes
-                .map(
-                  (n) => `
-              <div class="rule-chip" style="align-items:center">
-                <div style="flex:1;min-width:0">
-                  <strong>${esc(n.name)}</strong>
-                  <span class="mono" style="font-size:11px;color:var(--subtle);margin-left:8px">${esc(n.baseUrl)}</span>
-                  <div class="mono" style="font-size:11px;color:var(--muted)">${esc(n.model)}${n.supportsVision ? ' · Vision' : ''}</div>
+                .map((n) => {
+                  const pState = nodePingState[n.id];
+                  const permKnown = Object.prototype.hasOwnProperty.call(nodePermState, n.id);
+                  const permOk = nodePermState[n.id];
+                  const statusPill = pState?.checking
+                    ? '<span class="pill">Pinging...</span>'
+                    : pState?.res?.ok
+                      ? `<span class="pill watched">Online · ${pState.res.latencyMs}ms (${pState.res.models.length} models)</span>`
+                      : pState?.res
+                        ? `<span class="pill disagree">Offline · cloud fallback</span>`
+                        : permKnown
+                          ? permOk
+                            ? '<span class="pill blue">Access OK</span>'
+                            : '<span class="pill want">Needs Access</span>'
+                          : '';
+                  const discovered = pState?.res?.ok ? pState.res.models : [];
+                  return `
+              <div class="rule-chip" style="flex-direction:column;align-items:stretch;gap:7px">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <div style="flex:1;min-width:200px">
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                      <strong>${esc(n.name)}</strong>
+                      <span class="mono" style="font-size:11px;color:var(--subtle)">${esc(n.baseUrl)}</span>
+                      ${n.apiKey ? '<span class="pill">Key set</span>' : ''}
+                      ${statusPill}
+                    </div>
+                    <div class="mono" style="font-size:11px;color:var(--muted)">Model: ${esc(n.model)}${n.supportsVision ? ' · Vision' : ''}</div>
+                    ${pState?.res && !pState.res.ok && pState.res.error ? `<div style="font-size:11px;color:var(--subtle);margin-top:2px">${esc(pState.res.error)}</div>` : ''}
+                  </div>
+                  <div style="display:flex;align-items:center;gap:6px">
+                    <button type="button" class="btn btn-sm" data-ping-node="${esc(n.id)}">${pState?.checking ? 'Pinging...' : 'Ping & Models'}</button>
+                    <button type="button" class="btn btn-sm" data-toggle-node="${esc(n.id)}">${n.enabled === false ? 'Enable' : 'Disable'}</button>
+                    <button type="button" class="btn btn-ghost btn-sm" data-del-node="${esc(n.id)}">Remove</button>
+                  </div>
                 </div>
-                <button type="button" class="btn btn-sm" data-toggle-node="${esc(n.id)}">${n.enabled === false ? 'Enable' : 'Disable'}</button>
-                <button type="button" class="btn btn-ghost btn-sm" data-del-node="${esc(n.id)}">Remove</button>
-              </div>`
-                )
+                ${
+                  discovered.length > 0
+                    ? `<div style="display:flex;align-items:center;gap:8px;padding-top:6px;border-top:1px solid var(--border)">
+                        <span style="font-size:11px;color:var(--subtle);white-space:nowrap">Discovered models:</span>
+                        <select class="select-sm mono" data-pick-model="${esc(n.id)}" style="max-width:340px" aria-label="Pick discovered model for ${esc(n.name)}">
+                          ${discovered
+                            .map((m) => `<option value="${esc(m)}" ${m === n.model ? 'selected' : ''}>${esc(m)}</option>`)
+                            .join('')}
+                        </select>
+                      </div>`
+                    : ''
+                }
+              </div>`;
+                })
                 .join('')
-            : `<div class="subtle-note">No custom nodes added yet. Add Local Ollama (http://localhost:11434/v1) or a Tailscale GPU box above.</div>`
+            : `<div class="subtle-note">No custom nodes added yet. Add Local Ollama (http://localhost:11434/v1) or a Tailscale GPU box (http://100.x.y.z:11434/v1) above.</div>`
         }
       </div>
     </div>
@@ -1273,22 +1316,108 @@ function renderRoutesView() {
     };
   });
 
-  root.querySelector('#add-node-btn')?.addEventListener('click', () => {
+  root.querySelector('#add-node-btn')?.addEventListener('click', async () => {
     const name = (root.querySelector('#node-name-inp') as HTMLInputElement).value.trim() || 'Local Ollama';
     const baseUrl = (root.querySelector('#node-url-inp') as HTMLInputElement).value.trim() || 'http://localhost:11434/v1';
     const model = (root.querySelector('#node-model-inp') as HTMLInputElement).value.trim() || 'qwen2.5:14b';
+    const apiKey = (root.querySelector('#node-key-inp') as HTMLInputElement).value.trim();
     const supportsVision = (root.querySelector('#node-vision-chk') as HTMLInputElement).checked;
+    const pattern = nodeOriginPatternForUrl(baseUrl);
+    if (!pattern) {
+      showToast('Invalid node URL (use https://, localhost, Tailscale 100.x / *.ts.net, or LAN)');
+      return;
+    }
+    let granted = false;
+    if (chrome.permissions?.request) {
+      try {
+        granted = await chrome.permissions.request({ origins: [pattern] });
+      } catch {
+        granted = false;
+      }
+    }
+    const id = `node_${Date.now()}`;
+    nodePermState[id] = granted;
     const nextNode: CustomAiNode = {
-      id: `node_${Date.now()}`,
+      id,
       name,
       baseUrl,
       model,
       supportsVision,
+      ...(apiKey ? { apiKey } : {}),
       enabled: true,
     };
     const nextNodes = [...(settings.aiRouting?.customNodes ?? []), nextNode];
-    void saveRouting({ ...(settings.aiRouting ?? {}), customNodes: nextNodes }, `Added node: ${name}`);
+    await saveRouting(
+      { ...(settings.aiRouting ?? {}), customNodes: nextNodes },
+      granted ? `Added node: ${name} (access granted)` : `Added node: ${name} (click Ping to grant access)`
+    );
   });
+
+  root.querySelectorAll<HTMLButtonElement>('[data-ping-node]').forEach((btn) => {
+    btn.onclick = async () => {
+      const id = btn.dataset.pingNode!;
+      const node = (settings.aiRouting?.customNodes ?? []).find((n) => n.id === id);
+      if (!node) return;
+      const pattern = nodeOriginPatternForUrl(node.baseUrl);
+      if (pattern && chrome.permissions?.request) {
+        try {
+          const granted = await chrome.permissions.request({ origins: [pattern] });
+          nodePermState[id] = granted;
+        } catch {
+          // continue so stubbed E2E/unit environments still execute NODE_PING
+        }
+      }
+      nodePingState[id] = { checking: true };
+      renderRoutesView();
+      const res = await sendMsg<NodePingResult>({
+        type: 'NODE_PING',
+        nodeId: node.id,
+        baseUrl: node.baseUrl,
+      }).catch((err) => ({
+        ok: false,
+        latencyMs: 0,
+        models: [] as string[],
+        error: err instanceof Error ? err.message : String(err),
+      }));
+      nodePingState[id] = { checking: false, res };
+      if (res.ok) nodePermState[id] = true;
+      renderRoutesView();
+      showToast(
+        res.ok
+          ? `${node.name} online (${res.latencyMs}ms · ${res.models.length} models)`
+          : `${node.name} unreachable — will auto-fallback`
+      );
+    };
+  });
+
+  root.querySelectorAll<HTMLSelectElement>('[data-pick-model]').forEach((sel) => {
+    sel.onchange = () => {
+      const id = sel.dataset.pickModel!;
+      const picked = sel.value;
+      const nextNodes = (settings.aiRouting?.customNodes ?? []).map((n) =>
+        n.id === id ? { ...n, model: picked } : n
+      );
+      void saveRouting({ ...(settings.aiRouting ?? {}), customNodes: nextNodes }, `Selected model: ${picked}`);
+    };
+  });
+
+  // Check stored host permissions asynchronously for nodes we haven't checked yet
+  for (const n of nodes) {
+    if (!Object.prototype.hasOwnProperty.call(nodePermState, n.id) && chrome.permissions?.contains) {
+      const pattern = nodeOriginPatternForUrl(n.baseUrl);
+      if (pattern) {
+        void chrome.permissions
+          .contains({ origins: [pattern] })
+          .then((ok) => {
+            if (nodePermState[n.id] !== ok) {
+              nodePermState[n.id] = ok;
+              if (currentView === 'routes') renderRoutesView();
+            }
+          })
+          .catch(() => {});
+      }
+    }
+  }
 
   root.querySelectorAll<HTMLButtonElement>('[data-toggle-node]').forEach((btn) => {
     btn.onclick = () => {
@@ -1476,6 +1605,10 @@ async function loadStudioData() {
   entries = Array.isArray(kbRes.entries) ? kbRes.entries : [];
   if ((setRes as { settings?: ExtensionSettings }).settings) {
     settings = (setRes as { settings: ExtensionSettings }).settings;
+  }
+  const initialHash = window.location.hash.replace(/^#/, '') as StudioView;
+  if (['library', 'cards', 'vault', 'ask', 'focus', 'routes'].includes(initialHash)) {
+    currentView = initialHash;
   }
   syncSpaceChrome();
   switchView(currentView);

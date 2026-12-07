@@ -208,7 +208,7 @@ function prepareForVideo(videoId: string | null) {
 
 /** The More menu items exist only while the `frameArtifactsEnabled` preview setting is on. */
 function syncSnapFrameMenuItem() {
-  for (const id of ['snap-frame-menu-item', 'paste-frame-menu-item', 'now-quick-snap-btn']) {
+  for (const id of ['snap-frame-menu-item', 'paste-frame-menu-item', 'now-snap-menu-wrap']) {
     const item = document.getElementById(id);
     if (item) item.hidden = settings.frameArtifactsEnabled !== true;
   }
@@ -330,10 +330,10 @@ function renderNowSavedFrames() {
   bar.append(trigger, body);
 }
 
-/** Preview on and a search index set up; otherwise explains (nothing is captured or sent). */
-function frameReady(): boolean {
+/** Preview on and (for OCR / Diagram modes) a search index set up; 0-AI Photo Note works without Worker. */
+function frameReady(mode: 'note' | 'ocr' | 'diagram' = 'ocr'): boolean {
   if (settings.frameArtifactsEnabled !== true) return false;
-  if (!settings.ragEnabled || !settings.ragEndpointUrl.trim()) {
+  if (mode !== 'note' && (!settings.ragEnabled || !settings.ragEndpointUrl.trim())) {
     showErrorBanner(new Error(S.frameNeedsIndex), S.frameFailed);
     return false;
   }
@@ -461,17 +461,25 @@ async function snapPastedImage(file: File | null) {
   }
 }
 
-/** More, "Snap frame": capture in the YouTube tab, read it via the Worker, show and store the text. */
-async function snapFrame(opts: { waitRetries?: number; label?: string } = {}) {
+/** More / Snap menu: capture in the YouTube tab as 0-AI Photo Note, Vision OCR, or Vector Diagram/Mermaid. */
+async function snapFrame(opts: { waitRetries?: number; label?: string; mode?: 'note' | 'ocr' | 'diagram'; caption?: string } = {}) {
+  const mode = opts.mode ?? 'ocr';
   const meta = videoState?.meta;
-  if (!meta || !frameReady()) return;
+  if (!meta || !frameReady(mode)) return;
   const tabId = await resolveTargetYouTubeTabId();
   if (!tabId) {
     showBanner(S.noYouTubeTab, 'error');
     return;
   }
   const trigger = document.getElementById('now-more-btn') as HTMLButtonElement | null;
-  const label = opts.label || S.frameReadingAt(formatTimestamp(videoState?.currentTimeSec ?? 0));
+  const tsLabel = formatTimestamp(videoState?.currentTimeSec ?? 0);
+  const label =
+    opts.label ||
+    (mode === 'note'
+      ? `Saving local photo note at ${tsLabel}…`
+      : mode === 'diagram'
+        ? `Generating diagram from frame at ${tsLabel}…`
+        : S.frameReadingAt(tsLabel));
   const retries = opts.waitRetries ?? 1;
   try {
     showFramePending(label);
@@ -490,6 +498,8 @@ async function snapFrame(opts: { waitRetries?: number; label?: string } = {}) {
         timeSec: capture.frame.timeSec,
         dataUrl: capture.frame.dataUrl,
         title: meta.title,
+        mode,
+        ...(opts.caption ? { caption: opts.caption } : {}),
         ...(capture.frame.videoId === meta.videoId ? { meta } : {}),
       });
     });
@@ -530,8 +540,10 @@ function mountNowFeatures() {
     });
   }
   document.getElementById('ask-video-menu-item')?.addEventListener('click', () => openAskBox());
-  document.getElementById('snap-frame-menu-item')?.addEventListener('click', () => void snapFrame());
-  document.getElementById('now-quick-snap-btn')?.addEventListener('click', () => void snapFrame());
+  document.getElementById('snap-frame-menu-item')?.addEventListener('click', () => void snapFrame({ mode: 'ocr' }));
+  document.getElementById('snap-mode-note-item')?.addEventListener('click', () => void snapFrame({ mode: 'note' }));
+  document.getElementById('snap-mode-ocr-item')?.addEventListener('click', () => void snapFrame({ mode: 'ocr' }));
+  document.getElementById('snap-mode-diagram-item')?.addEventListener('click', () => void snapFrame({ mode: 'diagram' }));
   document.getElementById('paste-frame-menu-item')?.addEventListener('click', () => openPasteZone());
   document.getElementById('frame-artifact-box')?.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
@@ -2491,6 +2503,9 @@ export function bindNowEvents() {
   const moreBtn = document.getElementById('now-more-btn') as HTMLButtonElement | null;
   const moreMenu = document.getElementById('now-more-menu');
   if (moreBtn && moreMenu) bindMenu(moreBtn, moreMenu);
+  const snapBtn = document.getElementById('now-quick-snap-btn') as HTMLButtonElement | null;
+  const snapMenu = document.getElementById('now-snap-menu');
+  if (snapBtn && snapMenu) bindMenu(snapBtn, snapMenu);
   const viewBtn = document.getElementById('chapters-view-btn') as HTMLButtonElement | null;
   const viewMenu = document.getElementById('chapters-view-menu');
   if (viewBtn && viewMenu) bindMenu(viewBtn, viewMenu);

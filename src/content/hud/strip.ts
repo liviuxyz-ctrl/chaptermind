@@ -7,7 +7,7 @@ import {
   removeTopic,
   toggleChapterIgnore,
 } from '../../shared/interests';
-import { buildStripModel, formatStripTitle, speedButtonLabel, stripEmptyText } from '../strip-ui';
+import { buildSnapModeMenu, buildStripModel, formatStripTitle, speedButtonLabel, stripEmptyText } from '../strip-ui';
 import {
   getAllSkipSegments,
   getEffectiveChapters,
@@ -165,11 +165,16 @@ export function renderInPageStrip() {
       peakBtn.addEventListener('click', () => seekTo(topPeak.startSec));
       actions.appendChild(peakBtn);
     } else if (control === 'snap') {
-      const snapBtn = createStripButton('snap', 'Snap', 'cm-btn cm-btn-off');
-      snapBtn.title = 'Snap current slide / frame (Alt+V)';
-      snapBtn.setAttribute('aria-label', 'Snap current slide (Alt+V)');
-      snapBtn.addEventListener('click', () => void triggerQuickSnapFromPage());
-      actions.appendChild(snapBtn);
+      const ragOk = isRagConfigured(settings);
+      actions.appendChild(
+        createStripMenu('snap', 'Snap ▾', 'Snap slide (Alt+V): Photo Note, OCR, or Diagram SVG', (menu) => {
+          for (const item of buildSnapModeMenu(ragOk)) {
+            addStripMenuItem(menu, `snap:${item.mode}`, item.label, 'menuitem', null, () => {
+              void triggerQuickSnapFromPage(item.mode);
+            });
+          }
+        })
+      );
     } else if (control === 'undo' && lastSkip) {
       const undoSkipBtn = createStripButton('undo', '↩ Undo', 'cm-btn cm-btn-on');
       undoSkipBtn.title = `Undo last skip (Alt+Z): ${lastSkip.reason}`;

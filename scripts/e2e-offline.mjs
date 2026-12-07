@@ -2179,6 +2179,162 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
     }
   });
 
+  await step('v2.1: Tailscale Node Ping & model discovery, 0-AI Photo Note snap without Worker, and Side Panel Stance pills', async () => {
+    const clean = noNewPanelProblems();
+    const before = (await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'SETTINGS_GET' })))?.settings;
+    assert.ok(before, 'settings readable');
+    const v21Entry = {
+      ...fixtureEntry('v21Stance01', 'Testing Tailscale Ollama & Stance Pills', Date.now()),
+      spaceId: 'dev',
+    };
+    await seedEntries([v21Entry]);
+    const studioErrors = [];
+    const studio = await context.newPage();
+    await studio.setViewportSize({ width: 1366, height: 900 });
+    studio.on('pageerror', (e) => studioErrors.push(`pageerror: ${e.message}`));
+    studio.on('console', (m) => {
+      if (m.type() === 'error') studioErrors.push(`console: ${m.text()}`);
+    });
+
+    await sw.evaluate(() => {
+      self.__cmNodePingOn = true;
+      if (!self.__cmNodePingWrapped) {
+        const prevFetch = self.fetch;
+        self.fetch = (input, init) => {
+          const url = String(input?.url ?? input);
+          if (self.__cmNodePingOn && url === 'http://100.101.42.9:11434/v1/models') {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({ data: [{ id: 'qwen2.5:14b' }, { id: 'llama3.2-vision:11b' }] }),
+                { status: 200, headers: { 'content-type': 'application/json' } }
+              )
+            );
+          }
+          return prevFetch(input, init);
+        };
+        const prevContains = chrome.permissions.contains.bind(chrome.permissions);
+        chrome.permissions.contains = (perm, cb) => {
+          const ours = self.__cmNodePingOn && (perm?.origins ?? []).every((o) => o === 'http://100.101.42.9/*');
+          const p = ours ? Promise.resolve(true) : prevContains(perm);
+          if (typeof cb === 'function') p.then(cb);
+          return p;
+        };
+        self.__cmNodePingWrapped = true;
+      }
+    });
+
+    try {
+      // 1) Open studio.html#routes directly, add a Tailscale node, ping it, and pick discovered model
+      await studio.goto(`chrome-extension://${extensionId}/studio.html#routes`, { waitUntil: 'domcontentloaded' });
+      await studio.waitForSelector('#node-url-inp', { timeout: 8000 });
+      await studio.evaluate(() => {
+        if (chrome.permissions) {
+          chrome.permissions.request = async () => true;
+          chrome.permissions.contains = async () => true;
+        }
+      });
+      await studio.fill('#node-name-inp', 'Tailscale GPU');
+      await studio.fill('#node-url-inp', 'http://100.101.42.9:11434/v1');
+      await studio.fill('#node-model-inp', 'qwen2.5:14b');
+      await studio.check('#node-vision-chk');
+      await studio.click('#add-node-btn');
+      await studio.waitForSelector('[data-ping-node]', { timeout: 5000 });
+      await studio.click('[data-ping-node]');
+      await studio.waitForSelector('[data-pick-model]', { timeout: 5000 });
+      const discovered = await studio.$$eval('[data-pick-model] option', (opts) => opts.map((o) => o.value));
+      assert.deepEqual(discovered, ['llama3.2-vision:11b', 'qwen2.5:14b']);
+      await studio.selectOption('[data-pick-model]', 'llama3.2-vision:11b');
+      await studio.waitForTimeout(200);
+      await shot(studio, '32-studio-tailscale-node-dark.png');
+      await studio.click('#theme-toggle-btn');
+      await studio.waitForFunction(() => document.documentElement.dataset.theme === 'light', null, { timeout: 3000 });
+      await studio.waitForTimeout(200);
+      await shot(studio, '33-studio-tailscale-node-light.png');
+      assert.deepEqual(studioErrors, [], 'studio.html#routes had console or page errors');
+
+      // 2) 0-AI Photo Note snap succeeds with NO Cloudflare Worker configured + 3-mode Snap menu in Side Panel
+      await panel.evaluate(() =>
+        chrome.runtime.sendMessage({
+          type: 'SETTINGS_SAVE',
+          settings: { frameArtifactsEnabled: true, ragEnabled: false, ragEndpointUrl: '' },
+        })
+      );
+      await panel.bringToFront();
+      await panel.click('.tab[data-tab="watching"]');
+      await panel.waitForSelector('#now-snap-menu-wrap:not([hidden])', { timeout: 5000 });
+      await panel.click('#now-quick-snap-btn');
+      await panel.waitForSelector('#now-snap-menu:not([hidden])', { timeout: 3000 });
+      const snapItems = await panel.$$eval('#now-snap-menu [role="menuitem"]', (els) => els.map((e) => e.id));
+      assert.deepEqual(snapItems, ['snap-mode-note-item', 'snap-mode-ocr-item', 'snap-mode-diagram-item']);
+      await shot(panel, '34-panel-snap-modes.png');
+      await panel.keyboard.press('Escape');
+
+      const tinyWebp = 'data:image/webp;base64,' + Buffer.from([0x52, 0x49, 0x46, 0x46, 0x10, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0, 0, 0, 0]).toString('base64');
+      const noteReply = await panel.evaluate(
+        ({ id, img }) =>
+          chrome.runtime.sendMessage({
+            type: 'FRAME_ARTIFACT_CREATE',
+            videoId: id,
+            timeSec: 33.4,
+            dataUrl: img,
+            mode: 'note',
+            caption: 'Instant 0-AI local slide note',
+            title: 'Testing Tailscale Ollama & Stance Pills',
+          }),
+        { id: v21Entry.videoId, img: tinyWebp }
+      );
+      assert.equal(noteReply?.ok, true, `0-AI note failed: ${JSON.stringify(noteReply)}`);
+      assert.equal(noteReply.artifact.summary, 'Instant 0-AI local slide note');
+
+      // 3) Side Panel Library card: Space selector & Stance pills
+      await openLibrary();
+      const card = panel.locator(`#kb-list .lib-card[data-video-id="${v21Entry.videoId}"]`);
+      await card.waitFor({ timeout: 5000 });
+      const toggle = card.locator('.lib-card-toggle');
+      if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click();
+      const disagreeBtn = card.locator('.lib-stance-chip[data-stance="disagree"]');
+      await disagreeBtn.waitFor({ timeout: 3000 });
+      await disagreeBtn.click();
+      await panel.waitForFunction(
+        (id) =>
+          document
+            .querySelector(`#kb-list .lib-card[data-video-id="${id}"] .lib-stance-chip[data-stance="disagree"]`)
+            ?.getAttribute('aria-pressed') === 'true',
+        v21Entry.videoId,
+        { timeout: 3000 }
+      );
+      const savedEntry = (await panel.evaluate((id) => chrome.runtime.sendMessage({ type: 'KB_GET', videoId: id }), v21Entry.videoId))?.entry;
+      assert.equal(savedEntry?.stance, 'disagree', 'Side Panel Stance pill persisted to Library');
+      await card.locator('.lib-stance-row').scrollIntoViewIfNeeded();
+      await shot(panel, '35-panel-library-stance-dark.png');
+      await themedShot(panel, '36-panel-library-stance-light.png', 'light', `#kb-list .lib-card[data-video-id="${v21Entry.videoId}"] .lib-stance-row`);
+      await panel.evaluate(() => {
+        document.documentElement.dataset.theme = 'dark';
+      });
+    } finally {
+      await sw.evaluate(() => {
+        self.__cmNodePingOn = false;
+      });
+      await studio.close().catch(() => {});
+      await panel.evaluate(
+        (s) =>
+          chrome.runtime.sendMessage({
+            type: 'SETTINGS_SAVE',
+            settings: {
+              aiRouting: s.aiRouting ?? {},
+              frameArtifactsEnabled: s.frameArtifactsEnabled ?? false,
+              ragEnabled: s.ragEnabled ?? false,
+              ragEndpointUrl: s.ragEndpointUrl ?? '',
+            },
+          }),
+        before
+      );
+      await panel.evaluate((id) => chrome.runtime.sendMessage({ type: 'KB_DELETE', videoId: id }), v21Entry.videoId).catch(() => {});
+      await panel.click('.tab[data-tab="watching"]').catch(() => {});
+    }
+    clean();
+  });
+
   await yt.bringToFront();
   await shot(yt, '09-youtube-strip.png');
 }

@@ -1,7 +1,7 @@
 import { menuKeyAction, menuTriggerKeyAction } from '../strip-ui';
 import { hudShadow } from './mount';
 
-export type StripMenuKind = 'speed' | 'more';
+export type StripMenuKind = 'speed' | 'more' | 'snap';
 export let openStripMenu: StripMenuKind | null = null;
 
 export function getStripMenuParts(kind: StripMenuKind): { menu: HTMLElement; trigger: HTMLElement } | null {
@@ -18,7 +18,7 @@ export function getStripMenuItems(menu: HTMLElement): HTMLElement[] {
 export function setStripMenuOpen(kind: StripMenuKind | null, focus: 'first' | 'last' | 'trigger' | null = null) {
   const previous = openStripMenu;
   openStripMenu = kind;
-  for (const k of ['speed', 'more'] as const) {
+  for (const k of ['speed', 'more', 'snap'] as const) {
     const parts = getStripMenuParts(k);
     if (!parts) continue;
     parts.menu.hidden = k !== kind;
