@@ -15,11 +15,15 @@ import {
   getActiveSpaceId,
   loadSpaces,
   normalizeStance,
+  resolveEntrySpaceId,
   sanitizeKnowledgeCard,
   saveSpaces,
   setActiveSpaceId,
+  type KnowledgeCard,
 } from '../../shared/spaces';
+import { formatTimestamp } from '../../shared/chapters';
 import { addActivityLog } from '../services/logs';
+import { runAi } from '../services/ai';
 import { loadSettings } from '../services/settings-store';
 import { maybeAutoPushGithub } from '../services/github';
 import { kbSync, saveEntry, removeEntry, purgeExpiredTrash } from '../services/kb-sync';
@@ -154,6 +158,85 @@ export const libraryHandlers = {
     };
     await saveEntry(updated);
     return { ok: true, entry: updated };
+  },
+
+  KB_EXTRACT_CARDS: async (msg) => {
+    const entry = typeof msg.videoId === 'string' ? await getEntry(msg.videoId) : null;
+    if (!entry) return { ok: false, error: 'Library entry not found.' };
+    const [settings, allSpaces] = await Promise.all([loadSettings(), loadSpaces()]);
+    const spId = resolveEntrySpaceId(entry, allSpaces);
+    const sp = allSpaces.find((s) => s.id === spId) ?? allSpaces[0]!;
+    const isSimple = sp.mode === 'simple';
+
+    const takeawaysBlock = (entry.keyTakeaways ?? [])
+      .slice(0, 12)
+      .map((t) => `- [${formatTimestamp(t.timestampSec)}] ${t.text}`)
+      .join('\n');
+    const chaptersBlock = (entry.chapters ?? [])
+      .slice(0, 14)
+      .map((c) => `- [${formatTimestamp(c.startTime)}] ${c.title}${c.summary ? `: ${c.summary}` : ''}`)
+      .join('\n');
+
+    const prompt = [
+      `Extract 2 to 4 crisp, high-signal knowledge cards for the "${sp.name}" Space (${sp.mode.toUpperCase()} mode).`,
+      `Use kind values matching these labels: t1="${sp.kindLabels.t1}", t2="${sp.kindLabels.t2}", t3="${sp.kindLabels.t3}", t4="${sp.kindLabels.t4}".`,
+      isSimple
+        ? 'IMPORTANT: This is a SIMPLE Space — OMIT the "code" field completely. Keep cards clean, concise prose.'
+        : 'For architecture or workflow cards (t3), you may include an optional "code" field with a short Mermaid "graph LR" chain (e.g. "graph LR\\n  A --> B --> C") or brief code snippet.',
+      'Return ONLY valid JSON: { "cards": [ { "kind": "t1", "title": "...", "body": "...", "ts": "01:20", "code": "..." } ] }',
+      '',
+      `Title: ${entry.title}`,
+      `Channel: ${entry.channelName}`,
+      `Summary: ${entry.tldr || 'N/A'}`,
+      takeawaysBlock ? `Key Takeaways:\n${takeawaysBlock}` : '',
+      chaptersBlock ? `Chapters:\n${chaptersBlock}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const { text: raw, label } = await runAi(settings, prompt, true, 'any', undefined, 'chapters');
+    const fence = raw.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
+    const body = (fence?.[1] ?? raw).trim();
+    const firstBrace = body.indexOf('{');
+    const lastBrace = body.lastIndexOf('}');
+    if (firstBrace < 0 || lastBrace <= firstBrace) {
+      return { ok: false, error: 'AI reply did not contain valid JSON cards.' };
+    }
+    let parsed: { cards?: unknown };
+    try {
+      parsed = JSON.parse(body.slice(firstBrace, lastBrace + 1)) as { cards?: unknown };
+    } catch {
+      return { ok: false, error: 'Could not parse AI cards JSON.' };
+    }
+    const existing = entry.knowledgeCards ?? [];
+    const seenTitles = new Set(existing.map((c) => c.title.trim().toLowerCase()));
+    const rawList = Array.isArray(parsed.cards) ? parsed.cards : [];
+    const extracted: KnowledgeCard[] = [];
+    for (let i = 0; i < rawList.length && extracted.length < 5; i++) {
+      const candidate = rawList[i];
+      if (!candidate || typeof candidate !== 'object') continue;
+      const obj = { ...(candidate as Record<string, unknown>) };
+      if (!obj.id) obj.id = `ext_${Date.now()}_${i}`;
+      if (isSimple) delete obj.code;
+      const clean = sanitizeKnowledgeCard(obj);
+      if (!clean) continue;
+      const key = clean.title.trim().toLowerCase();
+      if (seenTitles.has(key)) continue;
+      seenTitles.add(key);
+      extracted.push(clean);
+    }
+    if (extracted.length === 0) {
+      return { ok: false, error: 'No new cards could be extracted from this video.' };
+    }
+    const updated: KnowledgeEntry = {
+      ...entry,
+      spaceId: sp.id,
+      knowledgeCards: [...existing, ...extracted],
+      updatedAt: Date.now(),
+    };
+    await saveEntry(updated, settings);
+    addActivityLog('ai', 'success', `Auto-extracted ${extracted.length} card(s) (${label})`, entry.videoId);
+    return { ok: true, added: extracted.length, entry: updated, model: label };
   },
 
   SPACES_GET: async () => {

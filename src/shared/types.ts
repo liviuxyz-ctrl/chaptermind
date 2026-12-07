@@ -742,7 +742,11 @@ export type RuntimeMessage =
   /** Studio / Side Panel -> Worker: lazy-fetch snapped frame photo from R2 / GitHub if missing locally. */
   | { type: 'FRAME_PHOTO_FETCH'; videoId: string; artifactId: string }
   /** Settings -> Worker: upload all locally stored snapped photos to R2 / GitHub. */
-  | { type: 'FRAME_PHOTOS_BACKFILL' };
+  | { type: 'FRAME_PHOTOS_BACKFILL' }
+  /** Studio -> Worker: convert an existing saved frame's OCR text into a Mermaid diagram via diagramSvg route. */
+  | { type: 'FRAME_ARTIFACT_TO_MERMAID'; videoId: string; artifactId: string }
+  /** Studio -> Worker: auto-extract structured KnowledgeCards from an already-analyzed video's summary & takeaways. */
+  | { type: 'KB_EXTRACT_CARDS'; videoId: string };
 
 /** Returns a copy of settings with every secret blanked — safe to hand to content scripts. */
 export function redactSecrets(settings: ExtensionSettings): ExtensionSettings {

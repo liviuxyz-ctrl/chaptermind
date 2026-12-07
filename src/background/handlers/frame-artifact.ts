@@ -395,4 +395,53 @@ export const frameArtifactHandlers = {
     );
     return { ok: true, totalLocal, uploadedR2, uploadedGithub };
   },
+
+  FRAME_ARTIFACT_TO_MERMAID: async (msg) => {
+    const entry = typeof msg.videoId === 'string' ? await getEntry(msg.videoId) : null;
+    const artifacts = entry?.frameArtifacts ?? [];
+    const idx = artifacts.findIndex((a) => a.id === msg.artifactId);
+    if (!entry || idx < 0) {
+      return { ok: false, error: 'Saved frame not found in Library.' };
+    }
+    const target = artifacts[idx]!;
+    const sourceText = (target.text || target.summary || '').trim();
+    if (!sourceText) {
+      return { ok: false, error: 'Frame has no OCR text or summary to convert.' };
+    }
+    const settings = await loadSettings();
+    const prompt = [
+      'Convert the slide/diagram notes below into a clean, concise Mermaid flowchart starting with "graph LR" or "flowchart TD".',
+      'Use short readable node labels (2-5 words each) and 3-8 nodes connected with "-->".',
+      'Output ONLY the Mermaid diagram, with no prose and no markdown fences.',
+      '',
+      `Video: ${entry.title}`,
+      `Slide summary: ${target.summary || 'Slide'}`,
+      'Content:',
+      sourceText.slice(0, 2800),
+    ].join('\n');
+    const { text: raw, label } = await runAi(settings, prompt, false, 'any', undefined, 'diagramSvg');
+    const fenced = raw.match(/```(?:mermaid)?\s*([\s\S]*?)\s*```/i);
+    const cleaned = (fenced?.[1] ?? raw).trim();
+    if (!/^(graph|flowchart)\s+(LR|TD|TB)\b/i.test(cleaned)) {
+      return {
+        ok: false,
+        error: 'AI did not return a valid Mermaid flowchart (graph LR / flowchart TD). Try again or check your Diagram SVG route.',
+      };
+    }
+    const nextArt: FrameArtifact = {
+      ...target,
+      kind: 'diagram',
+      text: cleaned,
+    };
+    const nextArtifacts = [...artifacts];
+    nextArtifacts[idx] = nextArt;
+    const updated: KnowledgeEntry = {
+      ...entry,
+      frameArtifacts: nextArtifacts,
+      updatedAt: Date.now(),
+    };
+    await saveEntry(updated, settings);
+    addActivityLog('ai', 'success', `Generated Mermaid diagram for frame (${label})`, entry.videoId);
+    return { ok: true, artifact: nextArt, entry: updated, model: label };
+  },
 } satisfies PartialHandlerRegistry;
