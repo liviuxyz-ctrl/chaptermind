@@ -475,7 +475,10 @@ function renderReader() {
       <div>
         <div class="sec-head">
           <h4>Saved ${esc(sp.cardsTabName)} (${cards.length})</h4>
-          <button id="reader-add-card-btn" type="button" class="btn btn-ghost btn-sm">+ Add Card</button>
+          <div style="display:flex;gap:6px;align-items:center">
+            <button id="reader-auto-cards-btn" type="button" class="btn btn-sm">Auto-Extract Cards</button>
+            <button id="reader-add-card-btn" type="button" class="btn btn-ghost btn-sm">+ Add Card</button>
+          </div>
         </div>
         <div style="display:flex;flex-direction:column;gap:8px">
           ${
@@ -541,8 +544,11 @@ function renderReader() {
               <span class="vnote-mode-tag">${esc(a.kind)} · ${esc(formatTimestamp(a.timeSec))}</span>
             </div>
             <div class="vnote-body">
-              <strong>${esc(a.summary || 'Captured frame')}</strong>
-              <pre class="code-block">${esc(a.text.slice(0, 420))}</pre>
+              <div class="reader-head-row">
+                <strong>${esc(a.summary || 'Captured frame')}</strong>
+                <button type="button" class="btn btn-sm" data-gen-mermaid="${esc(entry.videoId)}::${esc(a.id)}">${isMermaidSource(a.text) ? 'Regenerate Mermaid' : 'Generate Mermaid'}</button>
+              </div>
+              ${isMermaidSource(a.text) ? renderMermaidMiniSvg(a.text, sp.color) : `<pre class="code-block">${esc(a.text.slice(0, 420))}</pre>`}
             </div>
           </div>`
           )
@@ -640,6 +646,30 @@ function renderReader() {
   });
 
   pane.querySelector<HTMLButtonElement>('#reader-add-card-btn')?.addEventListener('click', () => openNewCardModal(entry.videoId));
+  pane.querySelector<HTMLButtonElement>('#reader-auto-cards-btn')?.addEventListener('click', async (ev) => {
+    const btn = ev.currentTarget as HTMLButtonElement;
+    btn.disabled = true;
+    btn.textContent = 'Extracting...';
+    try {
+      const res = await sendMsg<{ ok?: boolean; added?: number; entry?: KnowledgeEntry; error?: string }>({
+        type: 'KB_EXTRACT_CARDS',
+        videoId: entry.videoId,
+      });
+      if (!res?.ok || !res.entry) {
+        showToast(res?.error || 'Could not extract cards');
+        return;
+      }
+      entries = entries.map((e) => (e.videoId === res.entry!.videoId ? res.entry! : e));
+      syncSpaceChrome();
+      renderReader();
+      showToast(`Extracted ${res.added ?? 0} card(s) into ${sp.cardsTabName}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Card extraction failed');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Auto-Extract Cards';
+    }
+  });
 
   pane.querySelectorAll<HTMLButtonElement>('[data-promote-tk]').forEach((btn) => {
     btn.onclick = async () => {
@@ -674,6 +704,12 @@ function renderReader() {
       el.onclick = () => {
         const [vid, aid] = (el.dataset.openLb || '').split('::');
         if (vid && aid) void openVisualLightbox(vid, aid);
+      };
+    });
+    pane.querySelectorAll<HTMLButtonElement>('[data-gen-mermaid]').forEach((btn) => {
+      btn.onclick = () => {
+        const [vid, aid] = (btn.dataset.genMermaid || '').split('::');
+        if (vid && aid) void runArtifactToMermaid(vid, aid, btn);
       };
     });
   }
@@ -789,6 +825,43 @@ function hydrateThumbs(container: ParentNode) {
   });
 }
 
+async function runArtifactToMermaid(
+  videoId: string,
+  artifactId: string,
+  btn?: HTMLButtonElement | null,
+  reopenLightbox = false
+) {
+  const prevText = btn?.textContent ?? '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Generating...';
+  }
+  try {
+    const res = await sendMsg<{ ok?: boolean; entry?: KnowledgeEntry; error?: string }>({
+      type: 'FRAME_ARTIFACT_TO_MERMAID',
+      videoId,
+      artifactId,
+    });
+    if (!res?.ok || !res.entry) {
+      showToast(res?.error || 'Could not generate Mermaid diagram');
+      return;
+    }
+    entries = entries.map((e) => (e.videoId === res.entry!.videoId ? res.entry! : e));
+    syncSpaceChrome();
+    if (currentView === 'vault') void renderVault();
+    else if (currentView === 'library') renderReader();
+    showToast('Generated Mermaid diagram!');
+    if (reopenLightbox) void openVisualLightbox(videoId, artifactId);
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : 'Diagram generation failed');
+  } finally {
+    if (btn && btn.isConnected) {
+      btn.disabled = false;
+      btn.textContent = prevText || 'Generate Mermaid';
+    }
+  }
+}
+
 async function renderVault() {
   const sp = curSpace();
   const grid = document.getElementById('vault-grid');
@@ -808,23 +881,29 @@ async function renderVault() {
 
   grid.innerHTML = visuals
     .map(
-      ({ entry, art }) => `
+      ({ entry, art }) => {
+        const isMm = isMermaidSource(art.text);
+        return `
       <article class="vnote-card">
         <div class="vnote-preview" data-open-lb="${esc(entry.videoId)}::${esc(art.id)}">
           <img data-thumb-id="${esc(art.id)}" data-thumb-vid="${esc(entry.videoId)}" alt="" style="display:none" />
-          <span class="subtle-note" data-thumb-fb="${esc(art.id)}">${esc(art.kind.toUpperCase())} @ ${esc(formatTimestamp(art.timeSec))}</span>
+          <div data-thumb-fb="${esc(art.id)}" style="width:100%;padding:8px">
+            ${isMm ? renderMermaidMiniSvg(art.text, sp.color) : `<span class="subtle-note">${esc(art.kind.toUpperCase())} @ ${esc(formatTimestamp(art.timeSec))}</span>`}
+          </div>
           <span class="vnote-mode-tag">${esc(art.kind)} · ${esc(formatTimestamp(art.timeSec))}</span>
         </div>
         <div class="vnote-body">
           <strong style="font-size:13px">${esc(art.summary || entry.title)}</strong>
           <div class="vrow-meta"><span>${esc(entry.title)}</span><span>·</span><span class="mono">${esc(formatTimestamp(art.timeSec))}</span></div>
           <pre class="code-block" style="max-height:80px;overflow:hidden">${esc(art.text.slice(0, 260))}</pre>
-          <div class="reader-head-row" style="margin-top:auto">
-            <button type="button" class="btn btn-ghost btn-sm" data-open-lb="${esc(entry.videoId)}::${esc(art.id)}">Inspect Frame</button>
-            <button type="button" class="btn btn-sm" data-jump-vid="${esc(entry.videoId)}">Open Talk</button>
+          <div class="reader-head-row" style="margin-top:auto;flex-wrap:wrap;gap:6px">
+            <button type="button" class="btn btn-sm" data-gen-mermaid="${esc(entry.videoId)}::${esc(art.id)}">${isMm ? 'Regen Mermaid' : 'Generate Mermaid'}</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-open-lb="${esc(entry.videoId)}::${esc(art.id)}">Inspect</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-jump-vid="${esc(entry.videoId)}">Open Talk</button>
           </div>
         </div>
-      </article>`
+      </article>`;
+      }
     )
     .join('');
 
@@ -833,6 +912,12 @@ async function renderVault() {
     el.onclick = () => {
       const [vid, aid] = (el.dataset.openLb || '').split('::');
       if (vid && aid) void openVisualLightbox(vid, aid);
+    };
+  });
+  grid.querySelectorAll<HTMLButtonElement>('[data-gen-mermaid]').forEach((b) => {
+    b.onclick = () => {
+      const [vid, aid] = (b.dataset.genMermaid || '').split('::');
+      if (vid && aid) void runArtifactToMermaid(vid, aid, b);
     };
   });
   grid.querySelectorAll<HTMLButtonElement>('[data-jump-vid]').forEach((b) => {
@@ -865,6 +950,7 @@ async function openVisualLightbox(videoId: string, artifactId: string) {
               ? `<div class="seg-group"><button type="button" class="seg-btn ${mode === 'diagram' ? 'active' : ''}" id="lb-diag">Vector SVG</button><button type="button" class="seg-btn ${mode === 'photo' ? 'active' : ''}" id="lb-raw">Original Frame</button></div>`
               : ''
           }
+          <button type="button" class="btn btn-sm" id="lb-gen-mermaid">${hasMermaid ? 'Regen Mermaid' : 'Generate Mermaid'}</button>
           <button type="button" class="btn btn-ghost btn-sm" data-close-modal="lightbox-backdrop">Close</button>
         </div>
       </div>
@@ -892,6 +978,9 @@ async function openVisualLightbox(videoId: string, artifactId: string) {
     box.querySelector('#lb-raw')?.addEventListener('click', () => {
       mode = 'photo';
       draw();
+    });
+    box.querySelector<HTMLButtonElement>('#lb-gen-mermaid')?.addEventListener('click', (ev) => {
+      void runArtifactToMermaid(entry.videoId, art.id, ev.currentTarget as HTMLButtonElement, true);
     });
     box.querySelector('#lb-copy-btn')?.addEventListener('click', () => {
       void navigator.clipboard?.writeText(art.text);
