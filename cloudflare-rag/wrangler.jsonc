@@ -20,6 +20,14 @@
       "migrations_dir": "migrations"
     }
   ],
+  // Optional R2 bucket for cross-device snapped frame photos (frames/<videoId>/<artifactId>.webp).
+  // Uncomment after running: npx wrangler r2 bucket create chaptermind-frames
+  // "r2_buckets": [
+  //   {
+  //     "binding": "FRAMES_BUCKET",
+  //     "bucket_name": "chaptermind-frames"
+  //   }
+  // ],
   "vars": {
     "EMBEDDING_MODEL": "@cf/baai/bge-base-en-v1.5"
   }

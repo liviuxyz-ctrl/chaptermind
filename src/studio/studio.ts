@@ -170,9 +170,19 @@ function ytThumbUrl(videoId: string): string {
   return `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/mqdefault.jpg`;
 }
 
-async function resolveLocalThumb(artifactId: string): Promise<string | null> {
+async function resolveLocalThumb(artifactId: string, videoId?: string): Promise<string | null> {
   if (thumbCache.has(artifactId)) return thumbCache.get(artifactId) ?? null;
-  const url = await getFrameThumb(artifactId).catch(() => null);
+  let url = await getFrameThumb(artifactId).catch(() => null);
+  if (!url && videoId) {
+    const res = await sendMsg<{ ok?: boolean; dataUrl?: string | null }>({
+      type: 'FRAME_PHOTO_FETCH',
+      videoId,
+      artifactId,
+    }).catch(() => ({ ok: false, dataUrl: null }));
+    if (res?.ok && typeof res.dataUrl === 'string' && res.dataUrl.startsWith('data:image/')) {
+      url = res.dataUrl;
+    }
+  }
   thumbCache.set(artifactId, url);
   return url;
 }
@@ -526,7 +536,7 @@ function renderReader() {
             (a) => `
           <div class="vnote-card">
             <div class="vnote-preview" data-open-lb="${esc(entry.videoId)}::${esc(a.id)}">
-              <img data-thumb-id="${esc(a.id)}" alt="" style="display:none" />
+              <img data-thumb-id="${esc(a.id)}" data-thumb-vid="${esc(entry.videoId)}" alt="" style="display:none" />
               <span class="subtle-note" data-thumb-fb="${esc(a.id)}">${esc(a.kind.toUpperCase())} @ ${esc(formatTimestamp(a.timeSec))}</span>
               <span class="vnote-mode-tag">${esc(a.kind)} · ${esc(formatTimestamp(a.timeSec))}</span>
             </div>
@@ -767,8 +777,9 @@ function renderCards() {
 function hydrateThumbs(container: ParentNode) {
   container.querySelectorAll<HTMLImageElement>('img[data-thumb-id]').forEach((img) => {
     const id = img.dataset.thumbId;
+    const vid = img.dataset.thumbVid;
     if (!id) return;
-    void resolveLocalThumb(id).then((url) => {
+    void resolveLocalThumb(id, vid).then((url) => {
       if (!url) return;
       img.src = url;
       img.style.display = 'block';
@@ -800,7 +811,7 @@ async function renderVault() {
       ({ entry, art }) => `
       <article class="vnote-card">
         <div class="vnote-preview" data-open-lb="${esc(entry.videoId)}::${esc(art.id)}">
-          <img data-thumb-id="${esc(art.id)}" alt="" style="display:none" />
+          <img data-thumb-id="${esc(art.id)}" data-thumb-vid="${esc(entry.videoId)}" alt="" style="display:none" />
           <span class="subtle-note" data-thumb-fb="${esc(art.id)}">${esc(art.kind.toUpperCase())} @ ${esc(formatTimestamp(art.timeSec))}</span>
           <span class="vnote-mode-tag">${esc(art.kind)} · ${esc(formatTimestamp(art.timeSec))}</span>
         </div>
@@ -837,7 +848,7 @@ async function openVisualLightbox(videoId: string, artifactId: string) {
   const art = sanitizeFrameArtifacts(entry?.frameArtifacts).find((a) => a.id === artifactId);
   const box = document.getElementById('lightbox-content');
   if (!entry || !art || !box) return;
-  const thumb = await resolveLocalThumb(art.id);
+  const thumb = await resolveLocalThumb(art.id, entry.videoId);
   const hasMermaid = isMermaidSource(art.text);
   let mode: 'photo' | 'diagram' = hasMermaid ? 'diagram' : 'photo';
 

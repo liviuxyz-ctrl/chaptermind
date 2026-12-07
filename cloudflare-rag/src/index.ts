@@ -58,10 +58,27 @@ export interface ExecutionContextLike {
   waitUntil(promise: Promise<unknown>): void;
 }
 
+export interface R2ObjectBodyLike {
+  arrayBuffer(): Promise<ArrayBuffer>;
+  httpMetadata?: { contentType?: string };
+}
+
+export interface R2BucketLike {
+  get(key: string): Promise<R2ObjectBodyLike | null>;
+  put(
+    key: string,
+    value: ArrayBuffer | Uint8Array | string,
+    options?: { httpMetadata?: { contentType?: string } }
+  ): Promise<unknown>;
+  delete(key: string): Promise<void>;
+}
+
 export interface Env {
   DB: D1Like;
   AI: AiLike;
   RAG_API_KEY: string;
+  /** Optional R2 bucket for cross-device snapped frame WebP photos (frames/<videoId>/<artifactId>.webp). */
+  FRAMES_BUCKET?: R2BucketLike;
   /** Optional: must be one of SUPPORTED_EMBEDDING_MODELS (lib.ts). Defaults to bge-base-en-v1.5. */
   EMBEDDING_MODEL?: string;
   /** Optional Workers AI vision model for POST /frame-artifact (default in frame-artifact.ts). */
@@ -993,6 +1010,93 @@ function newRequestId(): string {
   }
 }
 
+const ARTIFACT_ID_RE = /^[A-Za-z0-9_-]{4,64}$/;
+const FRAME_DATA_URL_RE = /^data:(image\/(?:webp|png|jpeg));base64,([A-Za-z0-9+/=]+)$/;
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(bin);
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function frameObjectKey(videoId: string, artifactId: string): string {
+  return `frames/${videoId}/${artifactId}.webp`;
+}
+
+async function handlePutFrameImage(
+  request: Request,
+  env: Env,
+  videoId: string,
+  artifactId: string
+): Promise<Response> {
+  if (!env.FRAMES_BUCKET) {
+    return jsonResponse(
+      { ok: false, error: 'R2 photo storage (FRAMES_BUCKET) is not bound on this Worker.' },
+      503
+    );
+  }
+  const body = (await readJsonBody(request, FRAME_LIMITS.maxBodyBytes)) as { dataUrl?: unknown };
+  if (typeof body?.dataUrl !== 'string') {
+    throw new HttpError(400, 'Missing dataUrl.');
+  }
+  const m = FRAME_DATA_URL_RE.exec(body.dataUrl.trim());
+  if (!m) {
+    throw new HttpError(400, 'dataUrl must be a base64 webp, png, or jpeg image.');
+  }
+  const contentType = m[1]!;
+  const bytes = base64ToBytes(m[2]!);
+  if (bytes.byteLength === 0 || bytes.byteLength > FRAME_LIMITS.maxImageBytes) {
+    throw new HttpError(413, `Image exceeds ${FRAME_LIMITS.maxImageBytes} bytes.`);
+  }
+  const key = frameObjectKey(videoId, artifactId);
+  await env.FRAMES_BUCKET.put(key, bytes, { httpMetadata: { contentType } });
+  return jsonResponse({ ok: true, key, sizeBytes: bytes.byteLength });
+}
+
+async function handleGetFrameImage(
+  env: Env,
+  videoId: string,
+  artifactId: string
+): Promise<Response> {
+  if (!env.FRAMES_BUCKET) {
+    return jsonResponse(
+      { ok: false, error: 'R2 photo storage (FRAMES_BUCKET) is not bound on this Worker.' },
+      503
+    );
+  }
+  const key = frameObjectKey(videoId, artifactId);
+  const obj = await env.FRAMES_BUCKET.get(key);
+  if (!obj) return jsonResponse({ ok: false, error: 'Frame photo not found.' }, 404);
+  const bytes = new Uint8Array(await obj.arrayBuffer());
+  const contentType = obj.httpMetadata?.contentType || 'image/webp';
+  return jsonResponse({
+    ok: true,
+    contentType,
+    dataUrl: `data:${contentType};base64,${bytesToBase64(bytes)}`,
+  });
+}
+
+async function handleDeleteFrameImage(
+  env: Env,
+  videoId: string,
+  artifactId: string
+): Promise<Response> {
+  if (!env.FRAMES_BUCKET) {
+    return jsonResponse({ ok: true, deleted: false });
+  }
+  await env.FRAMES_BUCKET.delete(frameObjectKey(videoId, artifactId));
+  return jsonResponse({ ok: true, deleted: true });
+}
+
 /** Preview (v0.4 Phase 5): the image is only passed to env.AI; nothing is stored. */
 async function handleFrameArtifact(request: Request, env: Env): Promise<Response> {
   const body = await readJsonBody(request, FRAME_LIMITS.maxBodyBytes);
@@ -1021,6 +1125,12 @@ async function route(request: Request, env: Env, ctx: ExecutionContextLike, url:
   }
   if (request.method === 'POST' && url.pathname === '/frame-artifact') {
     return handleFrameArtifact(request, env);
+  }
+  const frameImgMatch = url.pathname.match(/^\/frame-image\/([^/]+)\/([^/]+)$/);
+  if (frameImgMatch?.[1] && frameImgMatch?.[2] && VIDEO_ID_RE.test(frameImgMatch[1]) && ARTIFACT_ID_RE.test(frameImgMatch[2])) {
+    if (request.method === 'PUT') return handlePutFrameImage(request, env, frameImgMatch[1], frameImgMatch[2]);
+    if (request.method === 'GET') return handleGetFrameImage(env, frameImgMatch[1], frameImgMatch[2]);
+    if (request.method === 'DELETE') return handleDeleteFrameImage(env, frameImgMatch[1], frameImgMatch[2]);
   }
   const delMatch = url.pathname.match(/^\/video\/([^/]+)$/);
   if (request.method === 'DELETE' && delMatch?.[1] && VIDEO_ID_RE.test(delMatch[1])) {

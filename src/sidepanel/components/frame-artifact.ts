@@ -87,29 +87,46 @@ function textBlock(art: FrameArtifact): HTMLPreElement {
   return pre;
 }
 
-/** Lazily loads the locally stored photo for an artifact (if present) with click-to-zoom. */
-function mountLocalThumb(container: HTMLElement, art: FrameArtifact): void {
+/** Lazily loads the locally stored photo (or fetches from R2/GitHub when photo sync is enabled). */
+function mountLocalThumb(container: HTMLElement, art: FrameArtifact, videoId?: string): void {
   const slot = document.createElement('div');
   slot.className = 'frame-thumb-slot hidden';
   container.appendChild(slot);
-  void getFrameThumb(art.id).then((dataUrl) => {
-    if (!dataUrl || !slot.isConnected) return;
-    slot.textContent = '';
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'frame-thumb-btn';
-    const caption = `${S.frameHeading(formatTimestamp(art.timeSec))}${art.summary ? ` — ${art.summary}` : ''}`;
-    btn.title = 'Click to enlarge captured frame';
-    btn.setAttribute('aria-label', `Enlarge ${caption}`);
-    const img = document.createElement('img');
-    img.src = dataUrl;
-    img.alt = caption;
-    img.className = 'frame-thumb-img';
-    btn.appendChild(img);
-    btn.addEventListener('click', () => openPhotoLightbox(dataUrl, caption));
-    slot.appendChild(btn);
-    slot.classList.remove('hidden');
-  });
+  const fetchRemote = async (): Promise<string | null> => {
+    if (!videoId || typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) return null;
+    try {
+      const res = (await chrome.runtime.sendMessage({
+        type: 'FRAME_PHOTO_FETCH',
+        videoId,
+        artifactId: art.id,
+      })) as { ok?: boolean; dataUrl?: string | null } | undefined;
+      return res?.ok && typeof res.dataUrl === 'string' && res.dataUrl.startsWith('data:image/')
+        ? res.dataUrl
+        : null;
+    } catch {
+      return null;
+    }
+  };
+  void getFrameThumb(art.id)
+    .then((local) => local ?? fetchRemote())
+    .then((dataUrl) => {
+      if (!dataUrl || !slot.isConnected) return;
+      slot.textContent = '';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'frame-thumb-btn';
+      const caption = `${S.frameHeading(formatTimestamp(art.timeSec))}${art.summary ? ` — ${art.summary}` : ''}`;
+      btn.title = 'Click to enlarge captured frame';
+      btn.setAttribute('aria-label', `Enlarge ${caption}`);
+      const img = document.createElement('img');
+      img.src = dataUrl;
+      img.alt = caption;
+      img.className = 'frame-thumb-img';
+      btn.appendChild(img);
+      btn.addEventListener('click', () => openPhotoLightbox(dataUrl, caption));
+      slot.appendChild(btn);
+      slot.classList.remove('hidden');
+    });
 }
 
 /** Fills `box` with the card for a freshly read frame. */
@@ -186,7 +203,7 @@ export function renderFrameList(
     });
     top.append(seekLink(art.timeSec, actions.onSeek), kindPill(art.kind), summary, remove);
     row.append(top);
-    mountLocalThumb(row, art);
+    mountLocalThumb(row, art, videoId);
     if (art.text) row.appendChild(textBlock(art));
     wrap.appendChild(row);
   });

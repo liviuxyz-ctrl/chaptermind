@@ -464,6 +464,73 @@ export async function extractFrameArtifact(
   return parseJsonOrAccessError<FrameArtifactWorkerReply>(res, '/frame-artifact', authApiKey(auth));
 }
 
+/** Uploads one snapped frame photo (dataUrl) to the Worker's optional R2 bucket. */
+export async function uploadFramePhotoToR2(
+  endpointUrl: string,
+  auth: string | RagAuthConfig,
+  videoId: string,
+  artifactId: string,
+  dataUrl: string,
+  fetchFn: typeof fetch = fetch
+): Promise<{ ok: boolean; status: number }> {
+  const base = validateBaseUrl(endpointUrl);
+  const { res } = await ragFetch(
+    `${base}/frame-image/${encodeURIComponent(videoId)}/${encodeURIComponent(artifactId)}`,
+    {
+      method: 'PUT',
+      headers: buildRagHeaders(auth),
+      body: JSON.stringify({ dataUrl }),
+    },
+    20_000,
+    fetchFn
+  );
+  return { ok: res.ok, status: res.status };
+}
+
+/** Fetches one snapped frame photo (dataUrl) from the Worker's optional R2 bucket, or null on 404/503. */
+export async function fetchFramePhotoFromR2(
+  endpointUrl: string,
+  auth: string | RagAuthConfig,
+  videoId: string,
+  artifactId: string,
+  fetchFn: typeof fetch = fetch
+): Promise<string | null> {
+  const base = validateBaseUrl(endpointUrl);
+  const reply = await ragFetch(
+    `${base}/frame-image/${encodeURIComponent(videoId)}/${encodeURIComponent(artifactId)}`,
+    { method: 'GET', headers: buildRagHeaders(auth) },
+    15_000,
+    fetchFn
+  );
+  if (reply.res.status === 404 || reply.res.status === 503) return null;
+  if (!reply.res.ok) return null;
+  try {
+    const data = JSON.parse(reply.text) as { ok?: boolean; dataUrl?: unknown };
+    return data?.ok && typeof data.dataUrl === 'string' && data.dataUrl.startsWith('data:image/')
+      ? data.dataUrl
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Best-effort delete of one snapped frame photo from the Worker's optional R2 bucket. */
+export async function deleteFramePhotoFromR2(
+  endpointUrl: string,
+  auth: string | RagAuthConfig,
+  videoId: string,
+  artifactId: string,
+  fetchFn: typeof fetch = fetch
+): Promise<void> {
+  const base = validateBaseUrl(endpointUrl);
+  await ragFetch(
+    `${base}/frame-image/${encodeURIComponent(videoId)}/${encodeURIComponent(artifactId)}`,
+    { method: 'DELETE', headers: buildRagHeaders(auth) },
+    10_000,
+    fetchFn
+  ).catch(() => {});
+}
+
 export function buildRagQuestionPrompt(
   question: string,
   hits: RagSearchHit[],

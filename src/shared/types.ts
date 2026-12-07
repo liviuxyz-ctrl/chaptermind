@@ -16,6 +16,7 @@ export type SponsorActionType = 'skip' | 'mute' | 'full' | 'poi' | 'chapter';
 
 export type CategoryRule = 'skip' | 'mute' | 'show' | 'ignore';
 export type PaceMode = 'off' | 'auto' | 'window' | 'chapter' | 'silence';
+export type FramePhotoSyncMode = 'off' | 'r2' | 'github' | 'both';
 
 export interface SponsorSegment {
   uuid: string;
@@ -241,6 +242,8 @@ export interface ExtensionSettings {
    * user's own search-index Worker, whose vision model returns the on-screen text.
    */
   frameArtifactsEnabled: boolean;
+  /** Optional cross-device sync for snapped frame WebP photos ('off' = local IndexedDB only). */
+  framePhotoSyncMode?: FramePhotoSyncMode;
   /** Crowd-driven Focus: auto-slow to focusPlaybackRate (1.0x) during high-intensity Most Replayed peaks. */
   focusSlowOnPeaks: boolean;
   /** Suggestion-only sponsor hints derived from promo phrases right before sharp Most Replayed peaks. */
@@ -347,6 +350,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   analyzeSavesByDefault: true,
   watchlistBadges: true,
   frameArtifactsEnabled: false,
+  framePhotoSyncMode: 'off',
   focusSlowOnPeaks: false,
   heatmapSponsorHintsEnabled: true,
   libraryShowThumbnails: true,
@@ -734,7 +738,11 @@ export type RuntimeMessage =
   | { type: 'NEXT_PEAK_REEL' }
   | { type: 'STOP_PEAK_REEL' }
   /** Studio / Settings -> Worker: live ping + /models discovery against a local or Tailscale AI node. */
-  | { type: 'NODE_PING'; baseUrl: string; apiKey?: string; nodeId?: string };
+  | { type: 'NODE_PING'; baseUrl: string; apiKey?: string; nodeId?: string }
+  /** Studio / Side Panel -> Worker: lazy-fetch snapped frame photo from R2 / GitHub if missing locally. */
+  | { type: 'FRAME_PHOTO_FETCH'; videoId: string; artifactId: string }
+  /** Settings -> Worker: upload all locally stored snapped photos to R2 / GitHub. */
+  | { type: 'FRAME_PHOTOS_BACKFILL' };
 
 /** Returns a copy of settings with every secret blanked — safe to hand to content scripts. */
 export function redactSecrets(settings: ExtensionSettings): ExtensionSettings {

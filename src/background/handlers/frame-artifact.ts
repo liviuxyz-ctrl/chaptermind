@@ -5,10 +5,21 @@
  * normal save path re-index it. The image is never stored. Extension pages only (sender-policy).
  */
 
-import type { KnowledgeEntry } from '../../shared/types';
-import { getEntry } from '../../shared/kb-storage';
+import type { ExtensionSettings, KnowledgeEntry } from '../../shared/types';
+import { getAllEntries, getEntry } from '../../shared/kb-storage';
 import { isRagConfigured } from '../../shared/kb-rag-sync';
-import { RagPermissionError, extractFrameArtifact } from '../../shared/rag-client';
+import {
+  RagPermissionError,
+  deleteFramePhotoFromR2,
+  extractFrameArtifact,
+  fetchFramePhotoFromR2,
+  uploadFramePhotoToR2,
+} from '../../shared/rag-client';
+import {
+  deleteFramePhotoFromGithub,
+  fetchFramePhotoFromGithub,
+  uploadFramePhotoToGithub,
+} from '../../shared/github-sync';
 import {
   FRAME_ARTIFACTS_PER_VIDEO,
   addFrameArtifact,
@@ -21,7 +32,7 @@ import {
   type FrameCaptureErrorCode,
 } from '../../shared/frame-artifact';
 import { captureScreenshotFrame } from '../services/frame-screenshot';
-import { deleteFrameThumb, saveFrameThumb } from '../../shared/frame-thumbs';
+import { deleteFrameThumb, getFrameThumb, saveFrameThumb } from '../../shared/frame-thumbs';
 import { addActivityLog } from '../services/logs';
 import { runAi } from '../services/ai';
 import { loadSettings } from '../services/settings-store';
@@ -206,8 +217,55 @@ export async function createFrameArtifact(msg: CreateInput): Promise<CreateReply
   };
   // saveEntry queues the re-index: the artifact becomes a 'frame' chunk (src/shared/chunker.ts).
   await saveEntry(entry, settings);
-  // Save the captured photo locally in IndexedDB only (never stored on KnowledgeEntry / D1 / GitHub).
+async function syncFramePhotoRemote(
+  settings: ExtensionSettings,
+  videoId: string,
+  artifactId: string,
+  dataUrl: string
+): Promise<{ r2: boolean; github: boolean }> {
+  const mode = settings.framePhotoSyncMode ?? 'off';
+  let r2 = false;
+  let github = false;
+  if ((mode === 'r2' || mode === 'both') && isRagConfigured(settings)) {
+    try {
+      const res = await uploadFramePhotoToR2(
+        settings.ragEndpointUrl,
+        ragAuthFrom(settings),
+        videoId,
+        artifactId,
+        dataUrl
+      );
+      r2 = res.ok;
+    } catch (err) {
+      addActivityLog(
+        'system',
+        'warn',
+        `R2 frame photo upload failed: ${err instanceof Error ? err.message : String(err)}`,
+        videoId
+      );
+    }
+  }
+  if ((mode === 'github' || mode === 'both') && settings.githubRepo.trim() && settings.githubToken.trim()) {
+    try {
+      const res = await uploadFramePhotoToGithub(settings, videoId, artifactId, dataUrl);
+      github = res.ok;
+    } catch (err) {
+      addActivityLog(
+        'github',
+        'warn',
+        `GitHub frame photo upload failed: ${err instanceof Error ? err.message : String(err)}`,
+        videoId
+      );
+    }
+  }
+  return { r2, github };
+}
+
+  // Save the captured photo locally in IndexedDB, plus optional R2 / GitHub cross-device sync.
   await saveFrameThumb(artifact.id, msg.dataUrl).catch(() => {});
+  if ((settings.framePhotoSyncMode ?? 'off') !== 'off') {
+    void syncFramePhotoRemote(settings, msg.videoId, artifact.id, msg.dataUrl);
+  }
   addActivityLog('system', 'success', `Snapped frame @ ${Math.floor(timeSec)}s (${artifact.kind})`, msg.videoId);
   return { ok: true, artifact, entry };
 }
@@ -250,8 +308,91 @@ export const frameArtifactHandlers = {
       frameArtifacts: removeFrameArtifact(entry.frameArtifacts, msg.artifactId),
       updatedAt: Date.now(),
     };
+    const settings = await loadSettings();
     await saveEntry(updated);
     await deleteFrameThumb(msg.artifactId).catch(() => {});
+    const mode = settings.framePhotoSyncMode ?? 'off';
+    if ((mode === 'r2' || mode === 'both') && isRagConfigured(settings)) {
+      void deleteFramePhotoFromR2(settings.ragEndpointUrl, ragAuthFrom(settings), msg.videoId, msg.artifactId);
+    }
+    if ((mode === 'github' || mode === 'both') && settings.githubRepo.trim() && settings.githubToken.trim()) {
+      void deleteFramePhotoFromGithub(settings, msg.videoId, msg.artifactId);
+    }
     return { ok: true, entry: updated };
+  },
+
+  FRAME_PHOTO_FETCH: async (msg) => {
+    if (typeof msg.videoId !== 'string' || typeof msg.artifactId !== 'string' || !msg.videoId || !msg.artifactId) {
+      return { ok: false, dataUrl: null as string | null };
+    }
+    const local = await getFrameThumb(msg.artifactId).catch(() => null);
+    if (local) return { ok: true, dataUrl: local, source: 'local' as const };
+
+    const settings = await loadSettings();
+    const mode = settings.framePhotoSyncMode ?? 'off';
+    if (mode === 'off') return { ok: false, dataUrl: null as string | null };
+
+    if ((mode === 'r2' || mode === 'both') && isRagConfigured(settings)) {
+      const r2Url = await fetchFramePhotoFromR2(
+        settings.ragEndpointUrl,
+        ragAuthFrom(settings),
+        msg.videoId,
+        msg.artifactId
+      ).catch(() => null);
+      if (r2Url) {
+        await saveFrameThumb(msg.artifactId, r2Url).catch(() => {});
+        return { ok: true, dataUrl: r2Url, source: 'r2' as const };
+      }
+    }
+
+    if ((mode === 'github' || mode === 'both') && settings.githubRepo.trim()) {
+      const ghUrl = await fetchFramePhotoFromGithub(settings, msg.videoId, msg.artifactId).catch(() => null);
+      if (ghUrl) {
+        await saveFrameThumb(msg.artifactId, ghUrl).catch(() => {});
+        return { ok: true, dataUrl: ghUrl, source: 'github' as const };
+      }
+    }
+
+    return { ok: false, dataUrl: null as string | null };
+  },
+
+  FRAME_PHOTOS_BACKFILL: async () => {
+    const settings = await loadSettings();
+    const mode = settings.framePhotoSyncMode ?? 'off';
+    if (mode === 'off') {
+      return { ok: false, error: 'Pick Cloudflare R2, GitHub, or Both in Frame photo sync first.' };
+    }
+    const entries = await getAllEntries();
+    let totalLocal = 0;
+    let uploadedR2 = 0;
+    let uploadedGithub = 0;
+    for (const entry of entries) {
+      if (entry.trashedAt) continue;
+      for (const art of entry.frameArtifacts ?? []) {
+        const dataUrl = await getFrameThumb(art.id).catch(() => null);
+        if (!dataUrl) continue;
+        totalLocal += 1;
+        if ((mode === 'r2' || mode === 'both') && isRagConfigured(settings)) {
+          const r = await uploadFramePhotoToR2(
+            settings.ragEndpointUrl,
+            ragAuthFrom(settings),
+            entry.videoId,
+            art.id,
+            dataUrl
+          ).catch(() => ({ ok: false }));
+          if (r.ok) uploadedR2 += 1;
+        }
+        if ((mode === 'github' || mode === 'both') && settings.githubRepo.trim() && settings.githubToken.trim()) {
+          const g = await uploadFramePhotoToGithub(settings, entry.videoId, art.id, dataUrl).catch(() => ({ ok: false }));
+          if (g.ok) uploadedGithub += 1;
+        }
+      }
+    }
+    addActivityLog(
+      'system',
+      'success',
+      `Synced ${totalLocal} local frame photo(s) (R2: ${uploadedR2}, GitHub: ${uploadedGithub})`
+    );
+    return { ok: true, totalLocal, uploadedR2, uploadedGithub };
   },
 } satisfies PartialHandlerRegistry;

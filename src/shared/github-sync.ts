@@ -290,7 +290,7 @@ export async function pushKnowledgeBaseToGithub(
     Partial<Pick<ExtensionSettings, 'topicsAllow' | 'kbCategories' | 'kbCategoryMeta'>>,
   entries: KnowledgeEntry[],
   fetchFn: typeof fetch = fetch,
-  options: { forceFull?: boolean } = {}
+  options: { forceFull?: boolean; allowEmptyOverwrite?: boolean } = {}
 ): Promise<GithubPushResult> {
   const token = normalizeGithubToken(settings.githubToken);
   if (!token) {
@@ -302,33 +302,44 @@ export async function pushKnowledgeBaseToGithub(
   const folder = normalizeFolder(settings.githubFolder);
   const activeEntries = entries.filter((e) => !e.trashedAt);
   const trashedEntries = entries.filter((e) => Boolean(e.trashedAt));
+  const trashedIds = new Set(trashedEntries.map((e) => e.videoId));
 
-  // Read remote index.json once for Incremental Delta Push
+  // Read remote index.json once for Incremental Delta Push + empty-push safety guard
   const remoteHashes = new Map<string, { contentHash?: string; updatedAt: number }>();
-  if (!options.forceFull) {
-    try {
-      const existingIndex = await getRemoteFile(
-        owner,
-        repo,
-        branch,
-        `${folder}/index.json`,
-        token,
-        fetchFn
-      );
-      if (existingIndex?.text) {
-        const parsed = JSON.parse(existingIndex.text) as Partial<GithubIndexDocument>;
-        for (const v of parsed.videos ?? []) {
-          if (v?.videoId) {
-            remoteHashes.set(v.videoId, {
-              contentHash: v.contentHash,
-              updatedAt: v.updatedAt ?? 0,
-            });
-          }
+  const remoteVideos: GithubIndexDocument['videos'] = [];
+  try {
+    const existingIndex = await getRemoteFile(
+      owner,
+      repo,
+      branch,
+      `${folder}/index.json`,
+      token,
+      fetchFn
+    );
+    if (existingIndex?.text) {
+      const parsed = JSON.parse(existingIndex.text) as Partial<GithubIndexDocument>;
+      for (const v of parsed.videos ?? []) {
+        if (v?.videoId) {
+          remoteVideos.push(v);
+          remoteHashes.set(v.videoId, {
+            contentHash: v.contentHash,
+            updatedAt: v.updatedAt ?? 0,
+          });
         }
       }
-    } catch {
-      // Proceed with full upload if remote index cannot be parsed
     }
+  } catch {
+    // Proceed cleanly if remote index does not exist yet or cannot be parsed
+  }
+
+  // Safety guard: never overwrite a non-empty GitHub index.json with an empty local Library
+  const remoteNonTrashed = remoteVideos.filter((v) => !trashedIds.has(v.videoId));
+  if (activeEntries.length === 0 && remoteNonTrashed.length > 0 && !options.allowEmptyOverwrite) {
+    throw new Error(
+      `Refusing to overwrite GitHub index (${remoteNonTrashed.length} remote video${
+        remoteNonTrashed.length === 1 ? '' : 's'
+      }) with an empty local Library. Click Fetch from GitHub first.`
+    );
   }
 
   let pushedFiles = 0;
@@ -382,6 +393,21 @@ export async function pushKnowledgeBaseToGithub(
     else skippedFiles += 1;
   }
 
+  const localActiveIds = new Set(activeEntries.map((e) => e.videoId));
+  const preservedRemoteVideos = remoteNonTrashed.filter((v) => !localActiveIds.has(v.videoId));
+  const mergedVideos: GithubIndexDocument['videos'] = [
+    ...activeEntries.map((e) => ({
+      videoId: e.videoId,
+      title: e.title,
+      channelName: e.channelName,
+      category: e.category,
+      tags: e.tags,
+      contentHash: syncedHashes[e.videoId],
+      updatedAt: e.updatedAt,
+    })),
+    ...preservedRemoteVideos,
+  ];
+
   const indexDoc: GithubIndexDocument = {
     version: 2,
     updatedAt: Date.now(),
@@ -394,15 +420,7 @@ export async function pushKnowledgeBaseToGithub(
       videoId: e.videoId,
       trashedAt: e.trashedAt ?? Date.now(),
     })),
-    videos: activeEntries.map((e) => ({
-      videoId: e.videoId,
-      title: e.title,
-      channelName: e.channelName,
-      category: e.category,
-      tags: e.tags,
-      contentHash: syncedHashes[e.videoId],
-      updatedAt: e.updatedAt,
-    })),
+    videos: mergedVideos,
   };
 
   const indexRes = await upsertRemoteFile(
@@ -411,7 +429,7 @@ export async function pushKnowledgeBaseToGithub(
     branch,
     `${folder}/index.json`,
     JSON.stringify(indexDoc, null, 2),
-    `ChapterMind sync index (${activeEntries.length} videos)`,
+    `ChapterMind sync index (${mergedVideos.length} videos)`,
     token,
     fetchFn
   );
@@ -567,4 +585,149 @@ export async function fetchKnowledgeBaseFromGithub(
     fetchedCount: entriesToSave.length,
     totalRemote: videoIds.length,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Snapped Frame Photo Sync via GitHub Contents API (frames/<videoId>/<artifactId>.webp)
+// ---------------------------------------------------------------------------
+
+const FRAME_DATA_URL_RE = /^data:(image\/(?:webp|png|jpeg));base64,([A-Za-z0-9+/=]+)$/;
+
+type GithubRepoSettings = Pick<
+  ExtensionSettings,
+  'githubRepo' | 'githubBranch' | 'githubFolder' | 'githubToken'
+>;
+
+function frameGithubPath(folder: string, videoId: string, artifactId: string): string {
+  const safeVid = videoId.replace(/[^A-Za-z0-9_-]/g, '');
+  const safeAid = artifactId.replace(/[^A-Za-z0-9_-]/g, '');
+  return `${normalizeFolder(folder)}/frames/${safeVid}/${safeAid}.webp`;
+}
+
+/** Uploads one snapped frame photo (raw base64) to GitHub under <folder>/frames/<videoId>/<artifactId>.webp. */
+export async function uploadFramePhotoToGithub(
+  settings: GithubRepoSettings,
+  videoId: string,
+  artifactId: string,
+  dataUrl: string,
+  fetchFn: typeof fetch = fetch
+): Promise<{ ok: boolean; skipped?: boolean }> {
+  const token = normalizeGithubToken(settings.githubToken);
+  if (!token || !settings.githubRepo.trim()) return { ok: false };
+  const m = FRAME_DATA_URL_RE.exec(dataUrl.trim());
+  if (!m) return { ok: false };
+  const b64 = m[2]!;
+  const { owner, repo } = parseGithubRepo(settings.githubRepo);
+  const branch = settings.githubBranch.trim() || 'main';
+  const filePath = frameGithubPath(settings.githubFolder, videoId, artifactId);
+  const encodedPath = encodeGithubPath(filePath);
+  const url = `${GITHUB_API_BASE}/repos/${owner}/${repo}/contents/${encodedPath}`;
+
+  // Check if file already exists (avoid duplicate commits)
+  const checkRes = await fetchWithTimeout(
+    `${url}?ref=${encodeURIComponent(branch)}`,
+    { headers: buildHeaders(token), cache: 'no-store' },
+    FETCH_TIMEOUTS.medium,
+    fetchFn,
+    'GitHub frame check'
+  ).catch(() => null);
+  let sha: string | undefined;
+  if (checkRes?.ok) {
+    const existing = (await checkRes.json().catch(() => null)) as GithubContentItem | null;
+    if (existing?.content && existing.content.replace(/\s+/g, '') === b64) {
+      return { ok: true, skipped: true };
+    }
+    sha = existing?.sha;
+  }
+
+  const putRes = await fetchWithTimeout(
+    url,
+    {
+      method: 'PUT',
+      headers: { ...buildHeaders(token), 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message: `ChapterMind frame photo: ${videoId}/${artifactId}`,
+        content: b64,
+        branch,
+        ...(sha ? { sha } : {}),
+      }),
+      cache: 'no-store',
+    },
+    FETCH_TIMEOUTS.long,
+    fetchFn,
+    'GitHub frame upload'
+  );
+  return { ok: putRes.ok };
+}
+
+/** Fetches one snapped frame photo from GitHub as a data:image/webp;base64,... URL, or null on 404. */
+export async function fetchFramePhotoFromGithub(
+  settings: GithubRepoSettings,
+  videoId: string,
+  artifactId: string,
+  fetchFn: typeof fetch = fetch
+): Promise<string | null> {
+  if (!settings.githubRepo.trim()) return null;
+  const token = settings.githubToken.trim() ? normalizeGithubToken(settings.githubToken) : '';
+  const { owner, repo } = parseGithubRepo(settings.githubRepo);
+  const branch = settings.githubBranch.trim() || 'main';
+  const filePath = frameGithubPath(settings.githubFolder, videoId, artifactId);
+  const encodedPath = encodeGithubPath(filePath);
+  const url = `${GITHUB_API_BASE}/repos/${owner}/${repo}/contents/${encodedPath}?ref=${encodeURIComponent(branch)}`;
+
+  const res = await fetchWithTimeout(
+    url,
+    { headers: buildHeaders(token), cache: 'no-store' },
+    FETCH_TIMEOUTS.medium,
+    fetchFn,
+    'GitHub frame fetch'
+  ).catch(() => null);
+  if (!res || !res.ok) return null;
+  const data = (await res.json().catch(() => null)) as GithubContentItem | null;
+  if (!data?.content || data.encoding !== 'base64') return null;
+  const cleanB64 = data.content.replace(/\s+/g, '');
+  if (!cleanB64) return null;
+  return `data:image/webp;base64,${cleanB64}`;
+}
+
+/** Best-effort delete of one snapped frame photo from GitHub. */
+export async function deleteFramePhotoFromGithub(
+  settings: GithubRepoSettings,
+  videoId: string,
+  artifactId: string,
+  fetchFn: typeof fetch = fetch
+): Promise<void> {
+  if (!settings.githubRepo.trim() || !settings.githubToken.trim()) return;
+  const token = normalizeGithubToken(settings.githubToken);
+  const { owner, repo } = parseGithubRepo(settings.githubRepo);
+  const branch = settings.githubBranch.trim() || 'main';
+  const filePath = frameGithubPath(settings.githubFolder, videoId, artifactId);
+  const encodedPath = encodeGithubPath(filePath);
+  const url = `${GITHUB_API_BASE}/repos/${owner}/${repo}/contents/${encodedPath}`;
+  const existing = await fetchWithTimeout(
+    `${url}?ref=${encodeURIComponent(branch)}`,
+    { headers: buildHeaders(token), cache: 'no-store' },
+    FETCH_TIMEOUTS.medium,
+    fetchFn,
+    'GitHub frame delete check'
+  ).catch(() => null);
+  if (!existing?.ok) return;
+  const data = (await existing.json().catch(() => null)) as GithubContentItem | null;
+  if (!data?.sha) return;
+  await fetchWithTimeout(
+    url,
+    {
+      method: 'DELETE',
+      headers: { ...buildHeaders(token), 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message: `ChapterMind delete frame photo: ${videoId}/${artifactId}`,
+        sha: data.sha,
+        branch,
+      }),
+      cache: 'no-store',
+    },
+    FETCH_TIMEOUTS.medium,
+    fetchFn,
+    'GitHub frame delete'
+  ).catch(() => {});
 }
