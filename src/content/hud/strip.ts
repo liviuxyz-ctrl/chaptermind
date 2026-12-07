@@ -7,7 +7,7 @@ import {
   removeTopic,
   toggleChapterIgnore,
 } from '../../shared/interests';
-import { buildStripModel, formatStripTitle, speedButtonLabel, stripEmptyText } from '../strip-ui';
+import { buildSnapModeMenu, buildStripModel, formatStripTitle, speedButtonLabel, stripEmptyText } from '../strip-ui';
 import {
   getAllSkipSegments,
   getEffectiveChapters,
@@ -27,6 +27,9 @@ import { STRIP_CSS } from './strip-css';
 import { addStripMenuItem, createStripButton, createStripMenu } from './strip-menu';
 import { buildSpeedMenuContent } from './speed-menu';
 import { renderTimelineOverlay } from './timeline';
+import { showQuickNoticeToast } from './toasts';
+import { captureCurrentVideoFrame } from '../capture/frame';
+import { isRagConfigured } from '../../shared/kb-rag-sync';
 
 // In-page strip (U-7, U-25, D10): Prev / title / Next, Peak, Undo when there is something to
 // undo, one speed menu, one auto-skip pill and a "⋯" overflow. Decisions live in strip-ui.ts.
@@ -35,6 +38,43 @@ let filtersExpanded = false;
 
 export function setStripCollapsed(next: boolean) {
   stripCollapsed = next;
+}
+
+/** 1-click Quick-Snap from the YouTube player strip or Alt+V shortcut. */
+export async function triggerQuickSnapFromPage(modeOverride?: 'note' | 'ocr' | 'diagram') {
+  if (!settings.frameArtifactsEnabled) {
+    showQuickNoticeToast('Enable Snap frame in Settings to capture slides');
+    return;
+  }
+  const video = getVideoElement();
+  const vid = state.meta?.videoId ?? null;
+  const captured = captureCurrentVideoFrame(video, vid);
+  if (!captured.ok) {
+    showQuickNoticeToast(`Snap failed: ${captured.error}`);
+    return;
+  }
+  const mode = modeOverride ?? (isRagConfigured(settings) ? 'ocr' : 'note');
+  showQuickNoticeToast(mode === 'note' ? 'Saving local photo note...' : 'Snapping frame...');
+  try {
+    const res = await sendRuntimeMessage<{ ok?: boolean; error?: string }>({
+      type: 'FRAME_QUICK_SNAP',
+      videoId: captured.frame.videoId,
+      timeSec: captured.frame.timeSec,
+      dataUrl: captured.frame.dataUrl,
+      mode,
+      ...(state.meta?.title ? { title: state.meta.title } : {}),
+      ...(state.meta ? { meta: state.meta } : {}),
+    });
+    if (res.ok) {
+      showQuickNoticeToast(
+        `Snapped ${formatTimestamp(captured.frame.timeSec)} (${mode === 'note' ? 'Local 0 AI' : 'OCR saved'})`
+      );
+    } else {
+      showQuickNoticeToast(res.error || 'Snap frame failed');
+    }
+  } catch (err) {
+    showQuickNoticeToast(err instanceof Error ? err.message : 'Snap frame failed');
+  }
 }
 
 export async function saveStripSettings(partial: Partial<ExtensionSettings>) {
@@ -81,6 +121,7 @@ export function renderInPageStrip() {
     sponsorSegmentCount: skipSegs.length,
     sponsorTotalSec: Math.round(skipSegs.reduce((sum, s) => sum + Math.max(0, s.endTime - s.startTime), 0)),
     collapsed: stripCollapsed,
+    snapEnabled: settings.frameArtifactsEnabled === true,
   });
 
   shadow.textContent = '';
@@ -123,6 +164,17 @@ export function renderInPageStrip() {
       peakBtn.title = `Jump to YouTube's Most Replayed moment (${Math.round(topPeak.intensity * 100)}% intensity)`;
       peakBtn.addEventListener('click', () => seekTo(topPeak.startSec));
       actions.appendChild(peakBtn);
+    } else if (control === 'snap') {
+      const ragOk = isRagConfigured(settings);
+      actions.appendChild(
+        createStripMenu('snap', 'Snap ▾', 'Snap slide (Alt+V): Photo Note, OCR, or Diagram SVG', (menu) => {
+          for (const item of buildSnapModeMenu(ragOk)) {
+            addStripMenuItem(menu, `snap:${item.mode}`, item.label, 'menuitem', null, () => {
+              void triggerQuickSnapFromPage(item.mode);
+            });
+          }
+        })
+      );
     } else if (control === 'undo' && lastSkip) {
       const undoSkipBtn = createStripButton('undo', '↩ Undo', 'cm-btn cm-btn-on');
       undoSkipBtn.title = `Undo last skip (Alt+Z): ${lastSkip.reason}`;

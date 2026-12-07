@@ -403,7 +403,7 @@ async function run() {
       assert.notEqual(state.transcriptVerification?.confidence, 'mismatch');
     });
 
-    await runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts });
+    await runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, context, extensionId });
 
     await step('no uncaught page errors on the watch page or in the panel', async () => {
       assert.deepEqual(pageErrors.yt, [], 'watch page errors');
@@ -479,7 +479,7 @@ async function run() {
 }
 
 // Scenario checks; kept separate so the launch/fixture plumbing stays readable.
-async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts }) {
+async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, context, extensionId }) {
   /** The entry the pasted-analysis step saved; reused to seed an unsaved (session) analysis. */
   let pastedEntry = null;
   const selectedTab = () =>
@@ -1987,6 +1987,352 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts }) {
     await panel.keyboard.press('Tab');
     const outline = await panel.evaluate(() => getComputedStyle(document.activeElement).outlineStyle);
     assert.notEqual(outline, 'none', 'focused control shows an outline');
+  });
+
+  await step('Adaptive Spaces Studio (studio.html): FULL vs SIMPLE complexity, Mermaid SVG preview, Stance bar, Focus Mode & AI Routes', async () => {
+    const now = Date.now();
+    const studioEntries = [
+      {
+        ...fixtureEntry('devAgentFlow1', 'Production Coding Agents: Spec-First Verification Loop', now - 1000),
+        channelName: 'Anthropic Engineering',
+        spaceId: 'dev',
+        watchStatus: 'want',
+        stance: 'adopt',
+        myTake: 'Core 6-step pipeline for overnight agent runs with strict verification.',
+        tldr: 'Keep agents reliable by separating triage, spec, implementation, verification, review, and shipping into gated steps with deterministic test harnesses.',
+        knowledgeCards: [
+          {
+            id: 'card-mm-1',
+            kind: 't3',
+            title: 'Agent Delivery Pipeline',
+            body: 'Standard gated delivery flow for autonomous coding tasks.',
+            code: 'graph LR\n  Triage --> Spec --> Implement --> Verify --> Review --> Ship',
+            ts: '04:12',
+          },
+          {
+            id: 'card-rule-1',
+            kind: 't1',
+            title: 'Verify Before Commit',
+            body: 'Always run typecheck, unit tests, build, and offline E2E before committing any milestone.',
+            ts: '08:30',
+          },
+        ],
+        frameArtifacts: [
+          {
+            id: 'art-diag-1',
+            timeSec: 252,
+            kind: 'diagram',
+            summary: 'Six-Stage Agent Harness Flow',
+            text: 'graph LR\n  Triage --> Spec --> Implement --> Verify --> Review --> Ship',
+            createdAt: now,
+          },
+        ],
+      },
+      {
+        ...fixtureEntry('bDeg7BJWVFU', 'Chad Fowler: Throw Away the Code', now - 2000),
+        channelName: 'Tech Talks Live',
+        spaceId: 'dev',
+        watchStatus: 'tldr_only',
+        stance: 'disagree',
+        myTake: 'Disagree: regenerating code blindly erodes domain invariants and regression guarantees.',
+        tldr: 'Argues teams should treat generated source code as disposable and regenerate modules from prompts instead of maintaining them.',
+        knowledgeCards: [],
+      },
+      {
+        ...fixtureEntry('finMacro01', 'Unit Economics & Cash Flow Discipline for Bootstrapped SaaS', now - 3000),
+        channelName: 'Founder Finance',
+        spaceId: 'finance',
+        watchStatus: 'want',
+        stance: 'adopt',
+        myTake: 'Track payback period and net dollar retention monthly.',
+        tldr: 'Focus on gross margin, CAC payback under 6 months, and predictable recurring cash reserves before hiring ahead of revenue.',
+        knowledgeCards: [
+          {
+            id: 'card-fin-1',
+            kind: 't1',
+            title: 'Keep CAC Payback Under 6 Months',
+            body: 'Avoid scaling paid acquisition until organic retention proves product-market fit.',
+            ts: '05:10',
+          },
+        ],
+      },
+      {
+        ...fixtureEntry('mindSpeak01', 'Executive Presence: Pause Before Answering Hard Questions', now - 4000),
+        channelName: 'Clear Speaking Lab',
+        spaceId: 'mindset',
+        watchStatus: 'watched',
+        stance: 'adopt',
+        myTake: 'A 2-second silent pause signals calm authority far better than filler words.',
+        tldr: 'Replace filler words with a deliberate two-second pause, answer the headline first, and land each point with downward vocal inflection.',
+        knowledgeCards: [
+          {
+            id: 'card-mind-1',
+            kind: 't1',
+            title: 'Headline First, Pause Two Seconds',
+            body: 'Take two silent seconds to structure your core thesis before speaking in high-stakes rooms.',
+            ts: '03:18',
+          },
+        ],
+      },
+    ];
+
+    await seedEntries(studioEntries);
+    const studioErrors = [];
+    const studio = await context.newPage();
+    await studio.setViewportSize({ width: 1366, height: 900 });
+    studio.on('pageerror', (e) => studioErrors.push(`pageerror: ${e.message}`));
+    studio.on('console', (m) => {
+      if (m.type() === 'error') studioErrors.push(`console: ${m.text()}`);
+    });
+
+    try {
+      await studio.goto(`chrome-extension://${extensionId}/studio.html`, { waitUntil: 'domcontentloaded' });
+      await studio.waitForSelector('.vrow', { timeout: 8000 });
+
+      // 1) Dev Space (FULL): Diagrams Vault nav visible, stance bar rendered
+      assert.equal(await studio.textContent('#nav-complexity-tag'), 'FULL');
+      assert.equal(await studio.$eval('#nav-vault-btn', (el) => getComputedStyle(el).display !== 'none'), true);
+      await studio.waitForTimeout(250);
+      await shot(studio, '26-studio-dev-dark.png');
+
+      // 2) Cards view: Live offline Mermaid SVG preview + Code toggle
+      await studio.click('.nav-btn[data-view="cards"]');
+      await studio.waitForSelector('.cm-mermaid-svg', { timeout: 5000 });
+      const svgNodes = await studio.$$eval('.cm-mermaid-svg rect', (els) => els.length);
+      assert.ok(svgNodes >= 6, `expected 6 Mermaid pipeline nodes, got ${svgNodes}`);
+      await shot(studio, '27-studio-cards-mermaid.png');
+      await studio.click('[data-mmt="card-mm-1"][data-mmv="1"]');
+      await studio.waitForSelector('.code-block', { timeout: 3000 });
+      await studio.click('[data-mmt="card-mm-1"][data-mmv="0"]');
+      await studio.waitForSelector('.cm-mermaid-svg', { timeout: 3000 });
+
+      // 3) Diagrams & Slides Vault in FULL Space
+      await studio.click('#nav-vault-btn');
+      await studio.waitForSelector('.vnote-card', { timeout: 5000 });
+
+      // 4) Work Mode & Junk view
+      await studio.click('.nav-btn[data-view="focus"]');
+      await studio.waitForSelector('#focus-mode-seg', { timeout: 5000 });
+      await studio.click('[data-fmode="strict"]');
+      await studio.waitForFunction(() => document.getElementById('nc-focus')?.textContent?.trim() === 'STRICT', null, { timeout: 3000 });
+      await shot(studio, '28-studio-focus-junk.png');
+      await studio.click('[data-fmode="off"]');
+      await studio.waitForFunction(() => document.getElementById('nc-focus')?.textContent?.trim() === 'OFF', null, { timeout: 3000 });
+
+      // 5) AI Routes & Nodes view: verify visionOcr filters out text-only DeepSeek
+      await studio.click('.nav-btn[data-view="routes"]');
+      await studio.waitForSelector('[data-route-slot="visionOcr"]', { timeout: 5000 });
+      const visionOptions = await studio.$$eval('[data-route-slot="visionOcr"] option', (opts) =>
+        opts.map((o) => o.value)
+      );
+      assert.equal(
+        visionOptions.some((v) => v.includes('deepseek-chat')),
+        false,
+        'visionOcr slot must not offer text-only deepseek-chat'
+      );
+      await shot(studio, '29-studio-routes.png');
+
+      // 6) Switch to Mindset & Speaking (SIMPLE): hides Diagrams & Slides Vault
+      await studio.click('.space-btn[data-space-id="mindset"]');
+      await studio.waitForFunction(() => document.getElementById('nav-complexity-tag')?.textContent?.trim() === 'SIMPLE', null, { timeout: 3000 });
+      assert.equal(await studio.$eval('#nav-vault-btn', (el) => getComputedStyle(el).display), 'none');
+      await studio.click('.nav-btn[data-view="library"]');
+      await studio.waitForSelector('.vrow', { timeout: 5000 });
+      await shot(studio, '30-studio-mindset-simple.png');
+
+      // 7) Back to Dev, open Disagree talk (bDeg7BJWVFU), test Ctrl+K, ? shortcuts, and Light theme
+      await studio.click('.space-btn[data-space-id="dev"]');
+      await studio.waitForSelector('.vrow[data-vid="bDeg7BJWVFU"]', { timeout: 5000 });
+      await studio.click('.vrow[data-vid="bDeg7BJWVFU"]');
+      await studio.waitForSelector('.seg-btn.active[data-stance="disagree"]', { timeout: 3000 });
+      await studio.waitForSelector('#save-counter-rule-btn', { timeout: 3000 });
+
+      await studio.keyboard.press('Control+k');
+      await studio.waitForSelector('#cmd-backdrop.open', { timeout: 3000 });
+      await studio.keyboard.press('Escape');
+      await studio.waitForFunction(() => !document.getElementById('cmd-backdrop')?.classList.contains('open'), null, { timeout: 3000 });
+
+      await studio.click('#open-keys-btn');
+      await studio.waitForSelector('#keys-backdrop.open', { timeout: 3000 });
+      await studio.keyboard.press('Escape');
+
+      await studio.click('#theme-toggle-btn');
+      await studio.waitForFunction(() => document.documentElement.dataset.theme === 'light', null, { timeout: 3000 });
+      await studio.waitForTimeout(200);
+      await shot(studio, '31-studio-dev-light.png');
+
+      assert.deepEqual(studioErrors, [], 'studio.html had console or page errors');
+    } finally {
+      await studio.close().catch(() => {});
+      for (const e of studioEntries) {
+        await panel.evaluate((id) => chrome.runtime.sendMessage({ type: 'KB_DELETE', videoId: id }), e.videoId).catch(() => {});
+      }
+      // Restore default active space to 'dev'
+      await panel
+        .evaluate(async () => {
+          const cur = await chrome.runtime.sendMessage({ type: 'SPACES_GET' });
+          if (cur?.spaces) {
+            await chrome.runtime.sendMessage({ type: 'SPACES_SAVE', spaces: cur.spaces, activeSpaceId: 'dev' });
+          }
+        })
+        .catch(() => {});
+    }
+  });
+
+  await step('v2.1: Tailscale Node Ping & model discovery, 0-AI Photo Note snap without Worker, and Side Panel Stance pills', async () => {
+    const clean = noNewPanelProblems();
+    const before = (await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'SETTINGS_GET' })))?.settings;
+    assert.ok(before, 'settings readable');
+    const v21Entry = {
+      ...fixtureEntry('v21Stance01', 'Testing Tailscale Ollama & Stance Pills', Date.now()),
+      spaceId: 'dev',
+    };
+    await seedEntries([v21Entry]);
+    const studioErrors = [];
+    const studio = await context.newPage();
+    await studio.setViewportSize({ width: 1366, height: 900 });
+    studio.on('pageerror', (e) => studioErrors.push(`pageerror: ${e.message}`));
+    studio.on('console', (m) => {
+      if (m.type() === 'error') studioErrors.push(`console: ${m.text()}`);
+    });
+
+    await sw.evaluate(() => {
+      self.__cmNodePingOn = true;
+      if (!self.__cmNodePingWrapped) {
+        const prevFetch = self.fetch;
+        self.fetch = (input, init) => {
+          const url = String(input?.url ?? input);
+          if (self.__cmNodePingOn && url === 'http://100.101.42.9:11434/v1/models') {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({ data: [{ id: 'qwen2.5:14b' }, { id: 'llama3.2-vision:11b' }] }),
+                { status: 200, headers: { 'content-type': 'application/json' } }
+              )
+            );
+          }
+          return prevFetch(input, init);
+        };
+        const prevContains = chrome.permissions.contains.bind(chrome.permissions);
+        chrome.permissions.contains = (perm, cb) => {
+          const ours = self.__cmNodePingOn && (perm?.origins ?? []).every((o) => o === 'http://100.101.42.9/*');
+          const p = ours ? Promise.resolve(true) : prevContains(perm);
+          if (typeof cb === 'function') p.then(cb);
+          return p;
+        };
+        self.__cmNodePingWrapped = true;
+      }
+    });
+
+    try {
+      // 1) Open studio.html#routes directly, add a Tailscale node, ping it, and pick discovered model
+      await studio.goto(`chrome-extension://${extensionId}/studio.html#routes`, { waitUntil: 'domcontentloaded' });
+      await studio.waitForSelector('#node-url-inp', { timeout: 8000 });
+      await studio.evaluate(() => {
+        if (chrome.permissions) {
+          chrome.permissions.request = async () => true;
+          chrome.permissions.contains = async () => true;
+        }
+      });
+      await studio.fill('#node-name-inp', 'Tailscale GPU');
+      await studio.fill('#node-url-inp', 'http://100.101.42.9:11434/v1');
+      await studio.fill('#node-model-inp', 'qwen2.5:14b');
+      await studio.check('#node-vision-chk');
+      await studio.click('#add-node-btn');
+      await studio.waitForSelector('[data-ping-node]', { timeout: 5000 });
+      await studio.click('[data-ping-node]');
+      await studio.waitForSelector('[data-pick-model]', { timeout: 5000 });
+      const discovered = await studio.$$eval('[data-pick-model] option', (opts) => opts.map((o) => o.value));
+      assert.deepEqual(discovered, ['llama3.2-vision:11b', 'qwen2.5:14b']);
+      await studio.selectOption('[data-pick-model]', 'llama3.2-vision:11b');
+      await studio.waitForTimeout(200);
+      await shot(studio, '32-studio-tailscale-node-dark.png');
+      await studio.click('#theme-toggle-btn');
+      await studio.waitForFunction(() => document.documentElement.dataset.theme === 'light', null, { timeout: 3000 });
+      await studio.waitForTimeout(200);
+      await shot(studio, '33-studio-tailscale-node-light.png');
+      assert.deepEqual(studioErrors, [], 'studio.html#routes had console or page errors');
+
+      // 2) 0-AI Photo Note snap succeeds with NO Cloudflare Worker configured + 3-mode Snap menu in Side Panel
+      await panel.evaluate(() =>
+        chrome.runtime.sendMessage({
+          type: 'SETTINGS_SAVE',
+          settings: { frameArtifactsEnabled: true, ragEnabled: false, ragEndpointUrl: '' },
+        })
+      );
+      await panel.bringToFront();
+      await panel.click('.tab[data-tab="watching"]');
+      await panel.waitForSelector('#now-snap-menu-wrap:not([hidden])', { timeout: 5000 });
+      await panel.click('#now-quick-snap-btn');
+      await panel.waitForSelector('#now-snap-menu:not([hidden])', { timeout: 3000 });
+      const snapItems = await panel.$$eval('#now-snap-menu [role="menuitem"]', (els) => els.map((e) => e.id));
+      assert.deepEqual(snapItems, ['snap-mode-note-item', 'snap-mode-ocr-item', 'snap-mode-diagram-item']);
+      await shot(panel, '34-panel-snap-modes.png');
+      await panel.keyboard.press('Escape');
+
+      const tinyWebp = 'data:image/webp;base64,' + Buffer.from([0x52, 0x49, 0x46, 0x46, 0x10, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0, 0, 0, 0]).toString('base64');
+      const noteReply = await panel.evaluate(
+        ({ id, img }) =>
+          chrome.runtime.sendMessage({
+            type: 'FRAME_ARTIFACT_CREATE',
+            videoId: id,
+            timeSec: 33.4,
+            dataUrl: img,
+            mode: 'note',
+            caption: 'Instant 0-AI local slide note',
+            title: 'Testing Tailscale Ollama & Stance Pills',
+          }),
+        { id: v21Entry.videoId, img: tinyWebp }
+      );
+      assert.equal(noteReply?.ok, true, `0-AI note failed: ${JSON.stringify(noteReply)}`);
+      assert.equal(noteReply.artifact.summary, 'Instant 0-AI local slide note');
+
+      // 3) Side Panel Library card: Space selector & Stance pills
+      await openLibrary();
+      const card = panel.locator(`#kb-list .lib-card[data-video-id="${v21Entry.videoId}"]`);
+      await card.waitFor({ timeout: 5000 });
+      const toggle = card.locator('.lib-card-toggle');
+      if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click();
+      const disagreeBtn = card.locator('.lib-stance-chip[data-stance="disagree"]');
+      await disagreeBtn.waitFor({ timeout: 3000 });
+      await disagreeBtn.click();
+      await panel.waitForFunction(
+        (id) =>
+          document
+            .querySelector(`#kb-list .lib-card[data-video-id="${id}"] .lib-stance-chip[data-stance="disagree"]`)
+            ?.getAttribute('aria-pressed') === 'true',
+        v21Entry.videoId,
+        { timeout: 3000 }
+      );
+      const savedEntry = (await panel.evaluate((id) => chrome.runtime.sendMessage({ type: 'KB_GET', videoId: id }), v21Entry.videoId))?.entry;
+      assert.equal(savedEntry?.stance, 'disagree', 'Side Panel Stance pill persisted to Library');
+      await card.locator('.lib-stance-row').scrollIntoViewIfNeeded();
+      await shot(panel, '35-panel-library-stance-dark.png');
+      await themedShot(panel, '36-panel-library-stance-light.png', 'light', `#kb-list .lib-card[data-video-id="${v21Entry.videoId}"] .lib-stance-row`);
+      await panel.evaluate(() => {
+        document.documentElement.dataset.theme = 'dark';
+      });
+    } finally {
+      await sw.evaluate(() => {
+        self.__cmNodePingOn = false;
+      });
+      await studio.close().catch(() => {});
+      await panel.evaluate(
+        (s) =>
+          chrome.runtime.sendMessage({
+            type: 'SETTINGS_SAVE',
+            settings: {
+              aiRouting: s.aiRouting ?? {},
+              frameArtifactsEnabled: s.frameArtifactsEnabled ?? false,
+              ragEnabled: s.ragEnabled ?? false,
+              ragEndpointUrl: s.ragEndpointUrl ?? '',
+            },
+          }),
+        before
+      );
+      await panel.evaluate((id) => chrome.runtime.sendMessage({ type: 'KB_DELETE', videoId: id }), v21Entry.videoId).catch(() => {});
+      await panel.click('.tab[data-tab="watching"]').catch(() => {});
+    }
+    clean();
   });
 
   await yt.bringToFront();

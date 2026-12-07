@@ -1,6 +1,7 @@
 /** OpenRouter usage/models/key-info caches and runAi, the single entry point for AI calls. */
 
 import type { ExtensionSettings } from '../../shared/types';
+import { resolveTaskSettings, type AiTaskSlot } from '../../shared/ai-routing';
 import { parseAiAnalysisResponse } from '../../shared/prompts';
 import { AiProviderError, callAiProviderDetailed } from '../../shared/ai-client';
 import {
@@ -139,12 +140,19 @@ export function isStrictValidAnalysisJson(rawText: string): boolean {
  * expectJson=true (auto-failing over to the next free model on bad JSON), and records usage.
  */
 export async function runAi(
-  settings: ExtensionSettings,
+  baseSettings: ExtensionSettings,
   prompt: string,
   expectJson: boolean,
   jsonSchema: 'analysis' | 'any' = 'any',
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  taskSlot?: AiTaskSlot
 ): Promise<{ text: string; label: string }> {
+  const resolved = await resolveTaskSettings(baseSettings, taskSlot);
+  if (resolved.fellBack && resolved.fallbackReason) {
+    addActivityLog('ai', 'warn', resolved.fallbackReason);
+  }
+  const settings = resolved.settings;
+
   if (settings.apiProvider !== 'openrouter') {
     const res = await callAiProviderDetailed(settings, prompt, expectJson, fetch, { signal });
     // Limits tab: keep the provider's rate-limit headers from this normal call (never a paid probe).

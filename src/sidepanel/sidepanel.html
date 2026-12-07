@@ -23,6 +23,10 @@
           <span class="brand-name">ChapterMind</span>
         </div>
         <div class="topbar-right">
+          <button id="open-studio-btn" class="btn btn-ghost btn-sm" type="button" title="Open full-window Adaptive Spaces Studio" aria-label="Open full-window Studio">
+            <span class="btn-label">Studio</span>
+            <span data-icon="external" data-icon-size="13"></span>
+          </button>
           <button id="engine-chip" class="engine-chip" type="button" title="AI engine. Click to configure.">
             <span class="engine-dot" aria-hidden="true"></span>
             <span id="engine-chip-label">AI</span>
@@ -198,6 +202,16 @@
 
             <div class="action-row">
               <button id="analyze-api-btn" type="button" class="btn btn-primary btn-md">Analyze</button>
+              <span id="now-snap-menu-wrap" class="menu-wrap" hidden>
+                <button id="now-quick-snap-btn" type="button" class="btn btn-ghost btn-md menu-trigger" aria-controls="now-snap-menu" title="Snap current slide (Alt+V)">
+                  <span data-icon="camera" data-icon-size="14"></span><span class="btn-label">Snap</span><span data-icon="chevron-down" data-icon-size="14"></span>
+                </button>
+                <div id="now-snap-menu" class="menu" role="menu" aria-label="Snap frame capture modes" hidden>
+                  <button type="button" role="menuitem" class="menu-item" id="snap-mode-note-item"><span data-icon="camera"></span><span class="menu-label">Photo Note (0 AI · Local)</span></button>
+                  <button type="button" role="menuitem" class="menu-item" id="snap-mode-ocr-item"><span data-icon="logs"></span><span class="menu-label">Photo + OCR (Vision)</span></button>
+                  <button type="button" role="menuitem" class="menu-item" id="snap-mode-diagram-item"><span data-icon="sparkle"></span><span class="menu-label">Vector Diagram / Mermaid</span></button>
+                </div>
+              </span>
               <span class="menu-wrap">
                 <button id="now-more-btn" type="button" class="btn btn-ghost btn-md menu-trigger" aria-controls="now-more-menu">
                   <span class="btn-label">More</span><span data-icon="chevron-down" data-icon-size="14"></span>
@@ -664,8 +678,16 @@
             <div class="field" id="custom-url-field">
               <label for="set-custom-url" class="field-label">Custom base URL</label>
               <input id="set-custom-url" class="input mono" type="text" spellcheck="false" placeholder="http://localhost:11434/v1" aria-describedby="set-custom-url-hint set-custom-url-error" />
-              <span id="set-custom-url-hint" class="field-hint">https, or http://localhost</span>
+              <span id="set-custom-url-hint" class="field-hint">https, localhost, Tailscale (100.x / *.ts.net), or LAN</span>
               <span id="set-custom-url-error" class="field-error hidden" role="alert"></span>
+            </div>
+
+            <div class="field" id="settings-routing-card">
+              <div class="field-label-row">
+                <span class="field-label">Multi-AI Routes &amp; Local / Tailscale Nodes</span>
+                <button id="open-studio-routes-btn" type="button" class="btn btn-ghost btn-sm">Configure in Studio</button>
+              </div>
+              <span id="settings-routing-summary" class="field-hint">Default engine for all tasks · 0 local nodes</span>
             </div>
 
             <h4 class="sub-head">Claude, ChatGPT and Gemini web tabs</h4>

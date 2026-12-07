@@ -104,6 +104,10 @@ export interface AiAnalysisResult {
   keyTakeaways: KnowledgeTakeaway[];
   entities: KnowledgeEntity[];
   tags: string[];
+  /** Optional auto-classified Space id from Analyze. */
+  spaceId?: string;
+  /** Optional auto-extracted structured knowledge cards from Analyze. */
+  knowledgeCards?: import('./spaces').KnowledgeCard[];
 }
 
 export type WatchStatus = 'unwatched' | 'want' | 'watched' | 'tldr_only';
@@ -137,6 +141,14 @@ export interface KnowledgeEntry {
   cleanedTranscript: TranscriptCue[];
   /** Preview (v0.4 Phase 5): text read from snapped video frames. Only the text is stored. */
   frameArtifacts?: import('./frame-artifact').FrameArtifact[];
+  /** Compartmentalized Space id (e.g. 'dev', 'finance', 'mindset'). Legacy entries default cleanly. */
+  spaceId?: string;
+  /** User opinion / stance controlling RAG weighting and Rulebook promotion. */
+  stance?: import('./spaces').VideoStance;
+  /** Optional 1-line user opinion note explaining why they agree or disagree. */
+  myTake?: string;
+  /** Structured knowledge cards (rules, notes, snippets, Mermaid) distilled from this video. */
+  knowledgeCards?: import('./spaces').KnowledgeCard[];
 }
 
 export type AiProvider = 'openrouter' | 'deepseek' | 'gemini' | 'openai' | 'anthropic' | 'custom';
@@ -239,6 +251,14 @@ export interface ExtensionSettings {
   libraryShowTldrPreview: boolean;
   /** Silently record watch progress on saved videos and auto-mark Watched at >= 80%. */
   autoTrackWatchProgress: boolean;
+  /** Optional per-task AI route overrides and local/Tailscale custom OpenAI-compatible nodes. */
+  aiRouting?: import('./ai-routing').AiRoutingConfig;
+  /** Opt-in Work / Learning Focus Mode on YouTube feeds ('off' leaves YouTube untouched). */
+  workFocusMode?: import('./focus-filter').WorkFocusMode;
+  /** Hide or dim YouTube Shorts shelves when Work / Learning Focus Mode is enabled. */
+  focusHideShorts?: boolean;
+  /** Granular Smart Junk vs Personality filter rules (jokes/humor default to 'keep'). */
+  smartJunkRules?: import('./focus-filter').SmartJunkRules;
 }
 
 export const DEFAULT_CATEGORY_RULES: Record<SponsorCategory, CategoryRule> = {
@@ -332,6 +352,16 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   libraryShowThumbnails: true,
   libraryShowTldrPreview: true,
   autoTrackWatchProgress: true,
+  aiRouting: {},
+  workFocusMode: 'off',
+  focusHideShorts: true,
+  smartJunkRules: {
+    retentionHooks: 'skip',
+    sponsorPromo: 'skip',
+    boilerplateSetup: 'skip',
+    jokesHumor: 'keep',
+    tangents: 'suggest',
+  },
 };
 
 export interface BridgeTask {
@@ -562,6 +592,8 @@ export type RuntimeMessage =
       categoryFilter?: string;
       tagFilter?: string;
       entityTypeFilter?: string;
+      /** Optional isolated Space id ('all' or omitted searches all spaces). */
+      spaceId?: string;
     }
   | { type: 'TEST_API_CONNECTION'; settings?: ExtensionSettings }
   | { type: 'OPENROUTER_MODELS'; forceRefresh?: boolean }
@@ -605,6 +637,12 @@ export type RuntimeMessage =
   | { type: 'KB_SET_CATEGORY'; videoId: string; category: string }
   | { type: 'KB_SET_WATCH_STATUS'; videoId: string; watchStatus: WatchStatus }
   | { type: 'KB_UPDATE_WATCH_PROGRESS'; videoId: string; currentTimeSec: number; durationSec: number }
+  | { type: 'KB_SET_STANCE'; videoId: string; stance?: import('./spaces').VideoStance; myTake?: string }
+  | { type: 'KB_SET_SPACE'; videoId: string; spaceId: string }
+  | { type: 'KB_SAVE_CARD'; videoId: string; card: import('./spaces').KnowledgeCard }
+  | { type: 'KB_DELETE_CARD'; videoId: string; cardId: string }
+  | { type: 'SPACES_GET' }
+  | { type: 'SPACES_SAVE'; spaces: import('./spaces').Space[]; activeSpaceId?: string }
   | { type: 'KB_SET_TAGS'; videoId: string; tags: string[] }
   | { type: 'KB_BULK_SET_CATEGORY'; videoIds: string[]; category: string }
   | { type: 'KB_TRASH'; videoId: string }
@@ -656,7 +694,22 @@ export type RuntimeMessage =
       timeSec: number;
       dataUrl: string;
       title?: string;
+      /** Capture mode: 'note' (0 AI local photo), 'ocr' (default Vision OCR), or 'diagram' (OCR + Diagram route). */
+      mode?: 'note' | 'ocr' | 'diagram';
+      /** Optional user caption for local photo note or diagram title. */
+      caption?: string;
       /** Used to create a minimal Library entry when the video is not saved yet. */
+      meta?: VideoMetadata;
+    }
+  | {
+      /** YouTube content script -> Service Worker: 1-click on-player Snap button / Alt+V. */
+      type: 'FRAME_QUICK_SNAP';
+      videoId: string;
+      timeSec: number;
+      dataUrl: string;
+      title?: string;
+      mode?: 'note' | 'ocr' | 'diagram';
+      caption?: string;
       meta?: VideoMetadata;
     }
   | { type: 'FRAME_ARTIFACT_DELETE'; videoId: string; artifactId: string }
@@ -679,10 +732,13 @@ export type RuntimeMessage =
   /** Panel -> YouTube tab (content script): Most Replayed highlight reel controls. */
   | { type: 'START_PEAK_REEL'; startIndex?: number }
   | { type: 'NEXT_PEAK_REEL' }
-  | { type: 'STOP_PEAK_REEL' };
+  | { type: 'STOP_PEAK_REEL' }
+  /** Studio / Settings -> Worker: live ping + /models discovery against a local or Tailscale AI node. */
+  | { type: 'NODE_PING'; baseUrl: string; apiKey?: string; nodeId?: string };
 
 /** Returns a copy of settings with every secret blanked — safe to hand to content scripts. */
 export function redactSecrets(settings: ExtensionSettings): ExtensionSettings {
+  const safeNodes = settings.aiRouting?.customNodes?.map(({ apiKey: _k, ...rest }) => rest);
   return {
     ...settings,
     apiKey: '',
@@ -691,6 +747,14 @@ export function redactSecrets(settings: ExtensionSettings): ExtensionSettings {
     ragApiKey: '',
     ragCfAccessClientId: '',
     ragCfAccessClientSecret: '',
+    ...(settings.aiRouting
+      ? {
+          aiRouting: {
+            ...settings.aiRouting,
+            ...(safeNodes ? { customNodes: safeNodes } : {}),
+          },
+        }
+      : {}),
   };
 }
 

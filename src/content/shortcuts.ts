@@ -2,7 +2,15 @@ import { CATEGORY_LABELS } from '../shared/sponsorblock';
 import { getAdjacentChapter } from '../shared/chapters';
 import { getAllSkipSegments, getEffectiveChapters, settings, state } from './state';
 import { performSkip, seekTo, undoLastSkip } from './playback/skip';
-import { renderInPageStrip, setStripCollapsed, stripCollapsed } from './hud/strip';
+import {
+  renderInPageStrip,
+  saveStripSettings,
+  setStripCollapsed,
+  stripCollapsed,
+  triggerQuickSnapFromPage,
+} from './hud/strip';
+import { showQuickNoticeToast } from './hud/toasts';
+import { applyFocusModeToPage, refreshActiveSpaceForFocus } from './focus-mode';
 
 /** Document keydown listener for ChapterMind's shortcuts (registered by youtube-content.ts). */
 
@@ -58,5 +66,28 @@ export function handleShortcutKeydown(e: KeyboardEvent) {
     e.preventDefault();
     setStripCollapsed(!stripCollapsed);
     renderInPageStrip();
+  } else if (e.altKey && e.key.toLowerCase() === 'v') {
+    e.preventDefault();
+    void triggerQuickSnapFromPage();
+  } else if (e.altKey && e.key.toLowerCase() === 'w') {
+    e.preventDefault();
+    const nextMode = (settings.workFocusMode ?? 'off') === 'off' ? 'strict' : 'off';
+    void saveStripSettings({ workFocusMode: nextMode }).then(async () => {
+      await refreshActiveSpaceForFocus(true);
+      applyFocusModeToPage();
+      showQuickNoticeToast(
+        nextMode === 'strict'
+          ? 'Work / Learning Focus Mode: ON (Strict)'
+          : 'Work / Learning Focus Mode: OFF'
+      );
+    });
+  } else if (e.altKey && e.key.toLowerCase() === 'f') {
+    e.preventDefault();
+    const nextFocusPeaks = !settings.focusSlowOnPeaks;
+    void saveStripSettings({ focusSlowOnPeaks: nextFocusPeaks }).then(() => {
+      showQuickNoticeToast(
+        nextFocusPeaks ? 'Focus 1.0x on Most Replayed peaks: ON' : 'Focus 1.0x on peaks: OFF'
+      );
+    });
   }
 }

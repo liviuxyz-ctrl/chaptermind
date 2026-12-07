@@ -38,6 +38,7 @@ import {
 } from './hud/watchlist-badge';
 import { ensureTheaterMode, loadVideoContext } from './capture/video-context';
 import { captureCurrentVideoFrame, readVideoGeometry } from './capture/frame';
+import { applyFocusModeToPage, refreshActiveSpaceForFocus } from './focus-mode';
 
 /** Library video ids from the last QUEUE_UPDATED (null until the first one arrives). */
 let lastLibraryIds: Set<string> | null = null;
@@ -237,6 +238,7 @@ export function handleRuntimeMessage(
       runPeakFocus(video);
       renderTimelineOverlay();
       renderInPageStrip();
+      void refreshActiveSpaceForFocus(true).then(() => applyFocusModeToPage());
     }
     sendResponse({ ok: true });
     return false;

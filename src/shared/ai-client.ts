@@ -46,8 +46,28 @@ export class AiProviderError extends Error {
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 
 /**
- * Only allow https endpoints (http is permitted for local model servers only) and refuse
- * credentials embedded in the URL. Returns the normalized base URL without trailing slash.
+ * True for loopback, Tailscale MagicDNS (*.ts.net), Tailscale CGNAT (100.64.0.0/10),
+ * or RFC1918 private LAN hosts where plain http:// to a self-hosted Ollama / LM Studio / vLLM
+ * server is legitimate. Public internet hosts still strictly require https://.
+ */
+export function isLocalOrTailscaleHost(hostname: string): boolean {
+  const h = hostname.trim().toLowerCase();
+  if (LOCAL_HOSTS.has(h)) return true;
+  if (h.endsWith('.ts.net') || h.endsWith('.local')) return true;
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (!m) return false;
+  const [a, b, c, d] = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
+  if ([a, b, c, d].some((n) => n < 0 || n > 255)) return false;
+  if (a === 100 && b >= 64 && b <= 127) return true; // Tailscale CGNAT 100.64.0.0/10
+  if (a === 10) return true; // 10.0.0.0/8
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+  return false;
+}
+
+/**
+ * Only allow https endpoints (http is permitted for localhost, Tailscale, and private LAN model servers only)
+ * and refuse credentials embedded in the URL. Returns the normalized base URL without trailing slash.
  */
 export function validateBaseUrl(raw: string): string {
   let url: URL;
@@ -59,9 +79,11 @@ export function validateBaseUrl(raw: string): string {
   if (url.username || url.password) {
     throw new Error('Custom Base URL must not contain credentials \u2014 put the key in the API Key field.');
   }
-  const isLocal = LOCAL_HOSTS.has(url.hostname);
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLocal)) {
-    throw new Error('Custom Base URL must use https:// (plain http is only allowed for localhost).');
+  const isPrivate = isLocalOrTailscaleHost(url.hostname);
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isPrivate)) {
+    throw new Error(
+      'Custom Base URL must use https:// (plain http is only allowed for localhost, Tailscale, or LAN hosts).'
+    );
   }
   url.hash = '';
   url.search = '';

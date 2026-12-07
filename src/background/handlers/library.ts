@@ -11,6 +11,14 @@ import {
   putEntry,
 } from '../../shared/kb-storage';
 import { computeWatchProgressUpdate, normalizeWatchStatus } from '../../shared/watch-status';
+import {
+  getActiveSpaceId,
+  loadSpaces,
+  normalizeStance,
+  sanitizeKnowledgeCard,
+  saveSpaces,
+  setActiveSpaceId,
+} from '../../shared/spaces';
 import { addActivityLog } from '../services/logs';
 import { loadSettings } from '../services/settings-store';
 import { maybeAutoPushGithub } from '../services/github';
@@ -85,6 +93,80 @@ export const libraryHandlers = {
     };
     await putEntry(updated);
     return { ok: true, changed: true, entry: updated };
+  },
+
+  KB_SET_STANCE: async (msg) => {
+    const entry = await getEntry(msg.videoId);
+    if (!entry) return { ok: false, error: 'Library entry not found.' };
+    const stance = normalizeStance(msg.stance);
+    const myTake = typeof msg.myTake === 'string' ? msg.myTake.trim().slice(0, 600) : entry.myTake;
+    const updated: KnowledgeEntry = {
+      ...entry,
+      stance,
+      myTake: myTake || undefined,
+      updatedAt: Date.now(),
+    };
+    // Re-sync with RAG so excluded entries are muted and disagree/adopt notes update.
+    await saveEntry(updated);
+    return { ok: true, entry: updated };
+  },
+
+  KB_SET_SPACE: async (msg) => {
+    const entry = await getEntry(msg.videoId);
+    if (!entry) return { ok: false, error: 'Library entry not found.' };
+    const spaceId = (msg.spaceId || '').trim().slice(0, 48);
+    const updated: KnowledgeEntry = {
+      ...entry,
+      spaceId: spaceId || undefined,
+      updatedAt: Date.now(),
+    };
+    await saveEntry(updated);
+    return { ok: true, entry: updated };
+  },
+
+  KB_SAVE_CARD: async (msg) => {
+    const entry = await getEntry(msg.videoId);
+    if (!entry) return { ok: false, error: 'Library entry not found.' };
+    const clean = sanitizeKnowledgeCard(msg.card);
+    if (!clean) return { ok: false, error: 'Invalid knowledge card.' };
+    const existing = entry.knowledgeCards ?? [];
+    const idx = existing.findIndex((c) => c.id === clean.id);
+    const nextCards = idx >= 0
+      ? existing.map((c, i) => (i === idx ? clean : c))
+      : [clean, ...existing].slice(0, 40);
+    const updated: KnowledgeEntry = {
+      ...entry,
+      knowledgeCards: nextCards,
+      updatedAt: Date.now(),
+    };
+    await saveEntry(updated);
+    return { ok: true, entry: updated, card: clean };
+  },
+
+  KB_DELETE_CARD: async (msg) => {
+    const entry = await getEntry(msg.videoId);
+    if (!entry) return { ok: false, error: 'Library entry not found.' };
+    const nextCards = (entry.knowledgeCards ?? []).filter((c) => c.id !== msg.cardId);
+    const updated: KnowledgeEntry = {
+      ...entry,
+      knowledgeCards: nextCards,
+      updatedAt: Date.now(),
+    };
+    await saveEntry(updated);
+    return { ok: true, entry: updated };
+  },
+
+  SPACES_GET: async () => {
+    const [spaces, activeSpaceId] = await Promise.all([loadSpaces(), getActiveSpaceId()]);
+    return { ok: true, spaces, activeSpaceId };
+  },
+
+  SPACES_SAVE: async (msg) => {
+    const spaces = await saveSpaces(msg.spaces);
+    const activeSpaceId = msg.activeSpaceId
+      ? await setActiveSpaceId(msg.activeSpaceId)
+      : await getActiveSpaceId();
+    return { ok: true, spaces, activeSpaceId };
   },
 
   KB_SET_TAGS: async (msg) => {

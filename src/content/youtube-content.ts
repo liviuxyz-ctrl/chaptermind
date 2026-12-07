@@ -42,6 +42,12 @@ import { handleShortcutKeydown } from './shortcuts';
 import { contentLifecycle } from './lifecycle';
 import { stopSilenceBoostLoop } from './playback/silence-boost';
 import { markViewerOverrideInPeakFocus } from './playback/peaks';
+import {
+  applyFocusModeToPage,
+  clearFocusModeFromPage,
+  refreshActiveSpaceForFocus,
+  scheduleFocusModeScan,
+} from './focus-mode';
 
 /** Removes the listeners attachVideoListeners added (one entry per bound <video>). */
 const videoUnbinders: Array<() => void> = [];
@@ -139,6 +145,7 @@ void sendRuntimeMessage<{ settings?: ExtensionSettings }>({ type: 'SETTINGS_GET'
         scanThumbnailQueueButtons();
         refreshAllThumbnailQueueButtons();
       });
+      void refreshActiveSpaceForFocus(true).then(() => applyFocusModeToPage());
     }
   });
 
@@ -147,6 +154,7 @@ const onYouTubeNavigation = () =>
     if (!contentLifecycle.check()) return;
     checkNavigation();
     scheduleScanThumbnailButtons();
+    void refreshActiveSpaceForFocus().then(() => applyFocusModeToPage());
   }, 250);
 window.addEventListener('yt-navigate-finish', onYouTubeNavigation);
 window.addEventListener('yt-page-data-updated', onYouTubeNavigation);
@@ -162,6 +170,7 @@ const observer = new MutationObserver(() => {
     renderInPageStrip();
   }
   scheduleScanThumbnailButtons();
+  scheduleFocusModeScan();
 });
 observer.observe(document.documentElement, { childList: true, subtree: true });
 
@@ -198,5 +207,6 @@ contentLifecycle.onStop(() => {
   document.getElementById('chaptermind-inpage-host')?.remove();
   document.getElementById('chaptermind-timeline-overlay')?.remove();
   document.querySelectorAll('.cm-thumb-slot').forEach((el) => el.remove());
+  clearFocusModeFromPage();
 });
 contentLifecycle.onStop(() => chrome.runtime.onMessage.removeListener(handleRuntimeMessage));

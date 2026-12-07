@@ -19,7 +19,23 @@ export function resolveYouTubeTheme(
 
 // ---------------------------------------------------------------- top row
 
-export type StripControlId = 'prev' | 'title' | 'next' | 'peak' | 'undo' | 'speed' | 'autoskip' | 'more';
+export type SnapMode = 'note' | 'ocr' | 'diagram';
+
+export interface SnapModeMenuItem {
+  mode: SnapMode;
+  label: string;
+}
+
+/** 3-mode visual capture picker shown on the YouTube player strip Snap menu. */
+export function buildSnapModeMenu(ragConfigured: boolean): SnapModeMenuItem[] {
+  return [
+    { mode: 'note', label: 'Photo Note (0 AI · Instant local)' },
+    { mode: 'ocr', label: ragConfigured ? 'Photo + OCR (Vision)' : 'Photo + OCR (needs Search index)' },
+    { mode: 'diagram', label: 'Vector Diagram / Mermaid (SVG route)' },
+  ];
+}
+
+export type StripControlId = 'prev' | 'title' | 'next' | 'peak' | 'snap' | 'undo' | 'speed' | 'autoskip' | 'more';
 export type OverflowItemId = 'highlight' | 'filters' | 'panel' | 'collapse';
 
 export interface StripModelInput {
@@ -36,6 +52,8 @@ export interface StripModelInput {
   sponsorSegmentCount: number;
   sponsorTotalSec: number;
   collapsed: boolean;
+  /** When true (Snap frame preview is enabled), show a 1-click Snap button right on the strip. */
+  snapEnabled?: boolean;
 }
 
 export interface OverflowItem {
@@ -73,6 +91,7 @@ export function buildStripModel(input: StripModelInput): StripModel {
   controls.push('title');
   if (hasChapters) controls.push('next');
   if (input.peakSec !== null) controls.push('peak');
+  if (input.snapEnabled) controls.push('snap');
   if (input.canUndo) controls.push('undo');
   controls.push('speed', 'autoskip', 'more');
 

@@ -160,6 +160,14 @@ export function renderSettingsTab() {
   );
   applyProviderUi(settings.apiProvider);
   renderEngineChip();
+  const routingSummaryEl = document.getElementById('settings-routing-summary');
+  if (routingSummaryEl) {
+    const routeCount = Object.keys(settings.aiRouting?.routes ?? {}).length;
+    const nodeCount = (settings.aiRouting?.customNodes ?? []).filter((n) => n.enabled !== false).length;
+    routingSummaryEl.textContent = `${
+      routeCount > 0 ? `${routeCount} custom task route(s)` : 'Default engine for all tasks'
+    } · ${nodeCount} local/Tailscale node(s)`;
+  }
   (document.getElementById('set-sub-provider') as HTMLSelectElement).value =
     settings.subscriptionProvider;
   (document.getElementById('set-bridge-pill') as HTMLInputElement).checked =
@@ -1515,6 +1523,16 @@ function bindSettingsUx() {
   });
 
   document.getElementById('settings-open-logs-btn')?.addEventListener('click', () => openLogsPanel());
+  document.getElementById('open-studio-routes-btn')?.addEventListener('click', async () => {
+    const url = chrome.runtime.getURL('studio.html#routes');
+    const baseUrl = chrome.runtime.getURL('studio.html');
+    const existing = await chrome.tabs.query({ url: `${baseUrl}*` }).catch(() => []);
+    if (existing[0]?.id) {
+      await chrome.tabs.update(existing[0].id, { active: true, url }).catch(() => {});
+    } else {
+      await chrome.tabs.create({ url }).catch(() => {});
+    }
+  });
   document.getElementById('reset-setup-btn')?.addEventListener('click', async () => {
     await resetSetupCard();
     flashSaved('advanced-save-status');

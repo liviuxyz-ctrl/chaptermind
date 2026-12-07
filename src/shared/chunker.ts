@@ -53,6 +53,12 @@ export async function computeEntryContentHash(entry: KnowledgeEntry): Promise<st
     ...(frames.length > 0
       ? { frameArtifacts: frames.map((a) => [a.id, Math.floor(a.timeSec), a.kind, a.summary, a.text]) }
       : {}),
+    ...(entry.spaceId ? { spaceId: entry.spaceId } : {}),
+    ...(entry.stance ? { stance: entry.stance } : {}),
+    ...(entry.myTake ? { myTake: entry.myTake } : {}),
+    ...(entry.knowledgeCards && entry.knowledgeCards.length > 0
+      ? { knowledgeCards: entry.knowledgeCards.map((c) => [c.id, c.kind, c.title, c.body, c.code ?? '']) }
+      : {}),
   });
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical));
   return Array.from(new Uint8Array(digest))
@@ -137,6 +143,9 @@ function chunkTranscriptWindow(
  * aligned to chapter boundaries) from a canonical KnowledgeEntry.
  */
 export function buildEntryChunks(entry: KnowledgeEntry): DerivedChunk[] {
+  // Low-signal / excluded videos are intentionally muted from RAG (0x weight).
+  if (entry.stance === 'exclude') return [];
+
   const chunks: DerivedChunk[] = [];
   const category = entry.category?.trim() || '';
   const tags = [...(entry.tags ?? [])];
@@ -144,12 +153,26 @@ export function buildEntryChunks(entry: KnowledgeEntry): DerivedChunk[] {
   const chapters = [...(entry.chapters ?? [])].sort((a, b) => a.startTime - b.startTime);
 
   // Layer A1: Overview chunk
+  const stanceBanner =
+    entry.stance === 'disagree'
+      ? `USER STANCE: DISAGREE (Counter-example only, NOT an adopted rule)${entry.myTake ? ` — User note: ${entry.myTake}` : ''}`
+      : entry.stance === 'adopt'
+        ? `USER STANCE: ADOPT${entry.myTake ? ` — User note: ${entry.myTake}` : ''}`
+        : entry.stance === 'caveat' && entry.myTake
+          ? `USER STANCE: CAVEAT — User note: ${entry.myTake}`
+          : '';
+  const cardLine = (entry.knowledgeCards ?? [])
+    .slice(0, 12)
+    .map((c) => `${c.title}: ${c.body}`)
+    .join(' | ');
   const entityLine = (entry.entities ?? [])
     .slice(0, 20)
     .map((e) => `${e.name} (${e.type}): ${e.note}`)
     .join('; ');
   const overviewBody = [
+    stanceBanner,
     entry.tldr ? `TL;DR: ${entry.tldr}` : '',
+    cardLine ? `Saved Notes: ${cardLine}` : '',
     entityLine ? `Entities: ${entityLine}` : '',
   ]
     .filter(Boolean)
