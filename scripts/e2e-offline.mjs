@@ -179,6 +179,10 @@ async function installRoutes(context) {
         body: wav,
       });
     }
+    if (url.hostname === 'i.ytimg.com' && url.pathname.startsWith('/vi/')) {
+      const svgThumb = `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180" viewBox="0 0 320 180"><rect width="320" height="180" fill="#18202c"/><rect x="24" y="24" width="272" height="132" rx="10" fill="#223047"/><polygon points="146,72 146,108 182,90" fill="#10b981"/></svg>`;
+      return route.fulfill({ status: 200, contentType: 'image/svg+xml', body: svgThumb });
+    }
     blocked.push(req.url());
     return route.abort('blockedbyclient');
   });
@@ -408,7 +412,11 @@ async function run() {
 
     await step('pages only talked to the mocked youtube.com; the service worker cannot reach the network', async () => {
       assert.ok(served.includes('/watch') && served.includes('/api/timedtext'), 'fixture routes were used');
-      assert.deepEqual([...requestedHosts].filter((h) => h !== 'www.youtube.com'), [], 'a host other than the mocked youtube.com answered');
+      assert.deepEqual(
+        [...requestedHosts].filter((h) => h !== 'www.youtube.com' && h !== 'i.ytimg.com'),
+        [],
+        'a host other than the mocked youtube.com / i.ytimg.com answered'
+      );
       // context.route does not see service-worker fetches; the resolver rule must stop them.
       const swFetch = await sw.evaluate(async () => {
         try {

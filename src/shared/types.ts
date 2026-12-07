@@ -24,7 +24,7 @@ export interface SponsorSegment {
   startTime: number;
   endTime: number;
   description?: string;
-  source: 'sponsorblock' | 'ai';
+  source: 'sponsorblock' | 'ai' | 'heatmap';
   votes?: number;
   disabled?: boolean;
 }
@@ -106,6 +106,8 @@ export interface AiAnalysisResult {
   tags: string[];
 }
 
+export type WatchStatus = 'unwatched' | 'want' | 'watched' | 'tldr_only';
+
 export interface KnowledgeEntry {
   videoId: string;
   url: string;
@@ -118,6 +120,12 @@ export interface KnowledgeEntry {
   aiProviderUsed: string;
   category?: string;
   trashedAt?: number;
+  /** Viewer triage state: unwatched (default), want (important), watched, or tldr_only. */
+  watchStatus?: WatchStatus;
+  /** Furthest watched timestamp in seconds (auto-tracked when enabled). */
+  watchedSec?: number;
+  /** Furthest watched percentage 0..100. */
+  watchedPercent?: number;
   tldr: string;
   chapters: Chapter[];
   aiSponsors: SponsorSegment[];
@@ -221,6 +229,16 @@ export interface ExtensionSettings {
    * user's own search-index Worker, whose vision model returns the on-screen text.
    */
   frameArtifactsEnabled: boolean;
+  /** Crowd-driven Focus: auto-slow to focusPlaybackRate (1.0x) during high-intensity Most Replayed peaks. */
+  focusSlowOnPeaks: boolean;
+  /** Suggestion-only sponsor hints derived from promo phrases right before sharp Most Replayed peaks. */
+  heatmapSponsorHintsEnabled: boolean;
+  /** Show video thumbnails & duration badges on Library cards. */
+  libraryShowThumbnails: boolean;
+  /** Show a 2-line TL;DR preview directly on collapsed Library cards. */
+  libraryShowTldrPreview: boolean;
+  /** Silently record watch progress on saved videos and auto-mark Watched at >= 80%. */
+  autoTrackWatchProgress: boolean;
 }
 
 export const DEFAULT_CATEGORY_RULES: Record<SponsorCategory, CategoryRule> = {
@@ -309,6 +327,11 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   analyzeSavesByDefault: true,
   watchlistBadges: true,
   frameArtifactsEnabled: false,
+  focusSlowOnPeaks: false,
+  heatmapSponsorHintsEnabled: true,
+  libraryShowThumbnails: true,
+  libraryShowTldrPreview: true,
+  autoTrackWatchProgress: true,
 };
 
 export interface BridgeTask {
@@ -340,9 +363,24 @@ export interface ActiveVideoState {
   paused: boolean;
   playbackRate?: number;
   youtubeChapters: Chapter[];
+  /** YouTube storyboard sprite spec for hover frame previews without seeking. */
+  storyboardSpec?: string;
   heatmapPeaks?: HeatmapPeak[];
+  /** Suggestion-only sponsor hints detected before sharp Most Replayed peaks (never auto-skipped). */
+  heatmapSponsorHints?: SponsorSegment[];
+  /** Active "Play Peaks" highlight reel status, when running on the watch page. */
+  peakReel?: {
+    active: boolean;
+    index: number;
+    total: number;
+    startSec: number;
+    endSec: number;
+    intensity: number;
+  } | null;
   sponsorSegments: SponsorSegment[];
   aiSponsors: SponsorSegment[];
+  /** True when `aiSponsors` came from an explicit saved Deep Scan for this video. */
+  deepScanSaved?: boolean;
   transcript: TranscriptCue[];
   transcriptStatus: 'idle' | 'loading' | 'ready' | 'unavailable' | 'error';
   transcriptError?: string;
@@ -403,6 +441,7 @@ export type RuntimeMessage =
       transcript: TranscriptCue[];
       youtubeChapters: Chapter[];
       sponsorSegments: SponsorSegment[];
+      heatmapPeaks?: HeatmapPeak[];
       /** Optional client-chosen id; CANCEL_JOB { jobId } cancels the run. */
       jobId?: string;
     }
@@ -413,6 +452,7 @@ export type RuntimeMessage =
       transcript: TranscriptCue[];
       youtubeChapters: Chapter[];
       sponsorSegments: SponsorSegment[];
+      heatmapPeaks?: HeatmapPeak[];
     }
   | { type: 'GET_EPHEMERAL'; videoId: string }
   | { type: 'KEEP_EPHEMERAL'; videoId: string }
@@ -445,6 +485,7 @@ export type RuntimeMessage =
       protectedSpans?: import('./protected-spans').ProtectedSpan[];
       /** The viewer's own speed; Normal spans are costed at it. Default 1.0. */
       baseRate?: number;
+      heatmapPeaks?: HeatmapPeak[];
       /** Optional client-chosen id; CANCEL_JOB { jobId } cancels the run. */
       jobId?: string;
     }
@@ -485,7 +526,10 @@ export type RuntimeMessage =
       timestampSec: number;
       text: string;
     }
-  | { type: 'APPLY_AI_SPONSORS'; videoId: string; segments: SponsorSegment[] }
+  | { type: 'APPLY_AI_SPONSORS'; videoId: string; segments: SponsorSegment[]; saved?: boolean }
+  | { type: 'DEEP_SCAN_GET'; videoId: string }
+  | { type: 'DEEP_SCAN_SAVE'; videoId: string; segments: SponsorSegment[] }
+  | { type: 'DEEP_SCAN_CLEAR'; videoId: string }
   | {
       type: 'START_SUBSCRIPTION_BRIDGE';
       provider: SubscriptionProvider;
@@ -494,6 +538,7 @@ export type RuntimeMessage =
       transcript?: TranscriptCue[];
       youtubeChapters?: Chapter[];
       sponsorSegments?: SponsorSegment[];
+      heatmapPeaks?: HeatmapPeak[];
       question?: string;
       tabId?: number;
       categoryFilter?: string;
@@ -558,6 +603,8 @@ export type RuntimeMessage =
   // Topic watchlist (F2): batch-score open / listed videos against care topics and the Library.
   | { type: 'WATCHLIST_SCORE'; videos: Array<{ videoId: string; title: string; channelName?: string }> }
   | { type: 'KB_SET_CATEGORY'; videoId: string; category: string }
+  | { type: 'KB_SET_WATCH_STATUS'; videoId: string; watchStatus: WatchStatus }
+  | { type: 'KB_UPDATE_WATCH_PROGRESS'; videoId: string; currentTimeSec: number; durationSec: number }
   | { type: 'KB_SET_TAGS'; videoId: string; tags: string[] }
   | { type: 'KB_BULK_SET_CATEGORY'; videoIds: string[]; category: string }
   | { type: 'KB_TRASH'; videoId: string }
@@ -625,8 +672,14 @@ export type RuntimeMessage =
       title?: string;
       meta?: VideoMetadata;
     }
+  /** Broadcast to the side panel: a right-click Snap frame has started capturing/reading. */
+  | { type: 'FRAME_SNAP_STARTED' }
   /** Broadcast to the side panel: result of a Snap frame started from the right-click menu. */
-  | { type: 'FRAME_SNAP_RESULT'; reply: import('./frame-recovery').FrameSnapReply };
+  | { type: 'FRAME_SNAP_RESULT'; reply: import('./frame-recovery').FrameSnapReply }
+  /** Panel -> YouTube tab (content script): Most Replayed highlight reel controls. */
+  | { type: 'START_PEAK_REEL'; startIndex?: number }
+  | { type: 'NEXT_PEAK_REEL' }
+  | { type: 'STOP_PEAK_REEL' };
 
 /** Returns a copy of settings with every secret blanked — safe to hand to content scripts. */
 export function redactSecrets(settings: ExtensionSettings): ExtensionSettings {

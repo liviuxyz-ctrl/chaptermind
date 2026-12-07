@@ -1,6 +1,11 @@
 /** Library tab: search and Ask, filter chips, cards, Trash, sync menus, queue and logs panels. */
-import type { ExtensionSettings, KnowledgeEntry, SubscriptionProvider } from '../../shared/types';
+import type { ExtensionSettings, KnowledgeEntry, SubscriptionProvider, WatchStatus } from '../../shared/types';
 import { formatTimestamp, parseTimestamp } from '../../shared/chapters';
+import {
+  countByWatchStatus,
+  effectiveWatchStatus,
+  nextWatchStatus,
+} from '../../shared/watch-status';
 import {
   collectTagCounts,
   exportAllToMarkdown,
@@ -72,6 +77,7 @@ let kbSearch = '';
 let kbEntityFilter = 'all';
 let kbCategoryFilter = 'all';
 let kbTagFilter = 'all';
+let kbWatchFilter: 'all' | WatchStatus = 'all';
 let kbViewingTrash = false;
 let addingCategory = false;
 let kbBulkMode = false;
@@ -771,15 +777,85 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
   return detail;
 }
 
+async function setEntryWatchStatus(entry: KnowledgeEntry, watchStatus: WatchStatus) {
+  const prevStatus = entry.watchStatus;
+  const prevPct = entry.watchedPercent;
+  const prevSec = entry.watchedSec;
+  entry.watchStatus = watchStatus;
+  if (watchStatus === 'watched') {
+    entry.watchedPercent = 100;
+    entry.watchedSec = entry.durationSec || entry.watchedSec;
+  } else if (watchStatus === 'unwatched') {
+    entry.watchedPercent = 0;
+    entry.watchedSec = 0;
+  }
+  renderKbTab();
+  try {
+    const res = await sendMessage<{ ok?: boolean; entry?: KnowledgeEntry }>({
+      type: 'KB_SET_WATCH_STATUS',
+      videoId: entry.videoId,
+      watchStatus,
+    });
+    if (res?.entry) {
+      setKbEntries(kbEntries.map((e) => (e.videoId === entry.videoId ? res.entry! : e)));
+      renderKbTab();
+    }
+    showBanner(S.watchStatusUpdated(S.watchStatusLabel[watchStatus] ?? watchStatus), 'info');
+  } catch (err) {
+    entry.watchStatus = prevStatus;
+    entry.watchedPercent = prevPct;
+    entry.watchedSec = prevSec;
+    renderKbTab();
+    showErrorBanner(err, 'Could not update watch status');
+  }
+}
+
+function renderWatchStatusRow(activeEntries: KnowledgeEntry[]) {
+  const row = document.getElementById('kb-watch-status-row');
+  if (!row) return;
+  row.textContent = '';
+  if (kbViewingTrash || activeEntries.length === 0) {
+    row.classList.add('hidden');
+    return;
+  }
+  row.classList.remove('hidden');
+  const counts = countByWatchStatus(activeEntries);
+  const pills: Array<{ key: 'all' | WatchStatus; count: number }> = [
+    { key: 'all', count: counts.all },
+    { key: 'want', count: counts.want },
+    { key: 'unwatched', count: counts.unwatched },
+    { key: 'watched', count: counts.watched },
+    { key: 'tldr_only', count: counts.tldr_only },
+  ];
+  for (const p of pills) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `chip chip-sm watch-filter-chip${kbWatchFilter === p.key ? ' is-active' : ''}`;
+    btn.setAttribute('aria-pressed', String(kbWatchFilter === p.key));
+    btn.dataset.watchStatus = p.key;
+    if (p.key === 'want') btn.appendChild(icon('star', 11));
+    else if (p.key === 'watched') btn.appendChild(icon('check', 11));
+    const base = S.watchStatusShort[p.key] ?? p.key;
+    btn.appendChild(document.createTextNode(p.key === 'all' ? `${base} (${p.count})` : `${base} ${p.count}`));
+    btn.addEventListener('click', () => {
+      kbWatchFilter = p.key;
+      renderKbTab();
+    });
+    row.appendChild(btn);
+  }
+}
+
 function renderEntryCard(
   entry: KnowledgeEntry,
   bestTimestampSec: number,
   matchSnippet: string,
   categories: string[]
 ): HTMLElement {
+  const watchStatus = effectiveWatchStatus(entry);
   const card = document.createElement('div');
-  card.className = 'item-card lib-card';
+  card.className = `item-card lib-card is-${watchStatus}`;
   card.dataset.videoId = entry.videoId;
+  card.dataset.watchStatus = watchStatus;
   const expanded = expandedKbIds.has(entry.videoId);
 
   const head = document.createElement('div');
@@ -807,23 +883,77 @@ function renderEntryCard(
   toggle.dataset.focusKey = `card:${entry.videoId}:toggle`;
   toggle.setAttribute('aria-expanded', String(expanded));
   toggle.setAttribute('aria-controls', `kb-detail-${entry.videoId}`);
+
+  if (settings.libraryShowThumbnails !== false) {
+    const media = document.createElement('span');
+    media.className = 'lib-card-media';
+    const img = document.createElement('img');
+    img.className = 'lib-thumb';
+    img.src = `https://i.ytimg.com/vi/${encodeURIComponent(entry.videoId)}/mqdefault.jpg`;
+    img.alt = '';
+    img.loading = 'lazy';
+    media.appendChild(img);
+    if (entry.durationSec > 0) {
+      const dur = document.createElement('span');
+      dur.className = 'lib-thumb-dur mono';
+      dur.textContent = formatTimestamp(entry.durationSec);
+      media.appendChild(dur);
+    }
+    const pct = Math.max(0, Math.min(100, Math.round(entry.watchedPercent ?? (watchStatus === 'watched' ? 100 : 0))));
+    if (pct > 0) {
+      const bar = document.createElement('span');
+      bar.className = 'lib-thumb-prog';
+      const fill = document.createElement('span');
+      fill.className = 'lib-thumb-prog-fill';
+      fill.style.width = `${pct}%`;
+      bar.appendChild(fill);
+      media.appendChild(bar);
+    }
+    toggle.appendChild(media);
+  }
+
+  const textCol = document.createElement('span');
+  textCol.className = 'lib-card-text';
   const title = document.createElement('span');
   title.className = 'item-title';
   title.textContent = entry.title;
   const meta = document.createElement('span');
   meta.className = 'item-sub';
-  meta.textContent = S.cardMeta(
+  const durLabel = entry.durationSec > 0 && settings.libraryShowThumbnails === false ? `${formatTimestamp(entry.durationSec)} · ` : '';
+  meta.textContent = `${durLabel}${S.cardMeta(
     entry.channelName,
     entry.chapters.length,
     S.savedAgo(Date.now() - (entry.updatedAt || entry.savedAt || Date.now()))
-  );
-  toggle.append(title, meta);
+  )}`;
+  textCol.append(title, meta);
+  toggle.appendChild(textCol);
 
   const menu = createMenu({
     label: S.cardMenu(entry.title),
     className: 'lib-card-menu-btn',
     focusKey: `card:${entry.videoId}:menu`,
     items: [
+      {
+        label: `Mark: ${S.watchStatusLabel.want}`,
+        icon: 'star',
+        onSelect: () => void setEntryWatchStatus(entry, 'want'),
+      },
+      {
+        label: `Mark: ${S.watchStatusLabel.watched}`,
+        icon: 'check',
+        onSelect: () => void setEntryWatchStatus(entry, 'watched'),
+      },
+      {
+        label: `Mark: ${S.watchStatusLabel.tldr_only}`,
+        icon: 'list',
+        onSelect: () => void setEntryWatchStatus(entry, 'tldr_only'),
+      },
+      {
+        label: `Mark: ${S.watchStatusLabel.unwatched}`,
+        icon: 'undo',
+        onSelect: () => void setEntryWatchStatus(entry, 'unwatched'),
+      },
+      { separator: true },
       {
         label: S.exportMd,
         icon: 'download',
@@ -849,10 +979,36 @@ function renderEntryCard(
     snip.className = 'item-sub lib-snippet';
     snip.textContent = matchSnippet.slice(0, 140);
     card.appendChild(snip);
+  } else if (settings.libraryShowTldrPreview !== false && entry.tldr?.trim() && !expanded) {
+    const tldrPrev = document.createElement('p');
+    tldrPrev.className = 'lib-tldr-preview';
+    tldrPrev.textContent = entry.tldr.trim();
+    card.appendChild(tldrPrev);
   }
 
   const actions = document.createElement('div');
   actions.className = 'lib-card-actions';
+
+  const leftBadges = document.createElement('div');
+  leftBadges.className = 'lib-card-badges';
+
+  const statusBtn = document.createElement('button');
+  statusBtn.type = 'button';
+  statusBtn.className = `chip chip-sm lib-status-btn is-${watchStatus}`;
+  statusBtn.dataset.focusKey = `card:${entry.videoId}:status`;
+  const statusLabel = S.watchStatusShort[watchStatus] ?? watchStatus;
+  statusBtn.title = S.watchStatusTitle(S.watchStatusLabel[watchStatus] ?? watchStatus);
+  statusBtn.setAttribute('aria-label', statusBtn.title);
+  if (watchStatus === 'want') statusBtn.appendChild(icon('star', 11));
+  else if (watchStatus === 'watched') statusBtn.appendChild(icon('check', 11));
+  else if (watchStatus === 'tldr_only') statusBtn.appendChild(icon('list', 11));
+  statusBtn.appendChild(document.createTextNode(statusLabel));
+  statusBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    void setEntryWatchStatus(entry, nextWatchStatus(watchStatus));
+  });
+  leftBadges.appendChild(statusBtn);
+
   if (entry.category?.trim()) {
     const st = getCategoryStyle(entry.category);
     const cat = document.createElement('span');
@@ -863,9 +1019,17 @@ function renderEntryCard(
     dot.setAttribute('aria-hidden', 'true');
     cat.append(dot, document.createTextNode(`${st.icon} ${getCategoryLeaf(entry.category)}`));
     cat.title = entry.category;
-    actions.appendChild(cat);
+    leftBadges.appendChild(cat);
   }
-  const ts = formatTimestamp(bestTimestampSec);
+  actions.appendChild(leftBadges);
+
+  const resumeSec =
+    bestTimestampSec > 0
+      ? bestTimestampSec
+      : entry.watchedSec && entry.watchedSec > 15 && watchStatus !== 'watched'
+        ? entry.watchedSec
+        : 0;
+  const ts = formatTimestamp(resumeSec);
   const openBtn = button({
     label: S.openAt(ts),
     icon: 'play',
@@ -873,7 +1037,7 @@ function renderEntryCard(
     className: 'lib-open-btn',
     focusKey: `card:${entry.videoId}:open`,
     title: S.openAtTitle(ts, entry.title),
-    onClick: () => void openOrSeekVideo(entry.videoId, bestTimestampSec),
+    onClick: () => void openOrSeekVideo(entry.videoId, resumeSec),
   });
   actions.appendChild(openBtn);
   card.appendChild(actions);
@@ -898,7 +1062,7 @@ function renderEntryCard(
   return card;
 }
 
-function renderKbTab() {
+export function renderKbTab() {
   const activeEntries = getActiveEntries(kbEntries);
   const trashedEntries = getTrashedEntries(kbEntries);
   const entityCount = activeEntries.reduce((acc, e) => acc + e.entities.length, 0);
@@ -913,6 +1077,7 @@ function renderKbTab() {
   if (eNoun) eNoun.textContent = entityCount === 1 ? 'entity' : 'entities';
 
   renderFilterRow(activeEntries, trashedEntries.length);
+  renderWatchStatusRow(activeEntries);
 
   const autoCatBtn = document.getElementById('kb-autocat-btn') as HTMLButtonElement | null;
   const autoCatLabel = autoCatBtn?.querySelector('.menu-label');
@@ -952,7 +1117,11 @@ function renderKbTab() {
       return;
     }
 
-    const results = searchKnowledgeBase(activeEntries, kbSearch, kbEntityFilter, kbCategoryFilter, kbTagFilter);
+    const baseResults = searchKnowledgeBase(activeEntries, kbSearch, kbEntityFilter, kbCategoryFilter, kbTagFilter);
+    const results =
+      kbWatchFilter === 'all'
+        ? baseResults
+        : baseResults.filter((r) => effectiveWatchStatus(r.entry) === kbWatchFilter);
     lastVisibleKbIds = results.map((r) => r.entry.videoId);
     renderBulkBar(categories);
     if (results.length === 0) {
@@ -985,6 +1154,7 @@ function renderKbTab() {
                   kbEntityFilter = 'all';
                   kbCategoryFilter = 'all';
                   kbTagFilter = 'all';
+                  kbWatchFilter = 'all';
                   const input = document.getElementById('kb-search-input') as HTMLInputElement | null;
                   if (input) input.value = '';
                   renderKbTab();
@@ -2047,6 +2217,16 @@ export function bindLibraryEvents() {
 
   // Weekly digest and clip collections panels
   bindLibraryFeaturePanels();
+
+  // Open Library in a wide browser tab
+  document.getElementById('lib-open-wide-btn')?.addEventListener('click', () => {
+    const url = chrome.runtime.getURL('sidepanel.html?tab=kb');
+    if (chrome.tabs?.create) {
+      void chrome.tabs.create({ url });
+    } else {
+      window.open(url, '_blank', 'noopener');
+    }
+  });
 
   // Logs panel
   document.getElementById('logs-open-btn')?.addEventListener('click', () => openLogsPanel());

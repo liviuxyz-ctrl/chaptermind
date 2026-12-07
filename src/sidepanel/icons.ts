@@ -66,6 +66,7 @@ const ICONS = {
   select: [['rect', 3, 3, 18, 18, 2.5], ['polyline', '8 12 11 15 16 9']],
   target: [['circle', 12, 12, 9], ['circle', 12, 12, 5], ['circle', 12, 12, 1.2]],
   camera: [['path', 'M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z'], ['circle', 12, 13, 3.5]],
+  eye: [['path', 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z'], ['circle', 12, 12, 3]],
 } as const satisfies Record<string, readonly Shape[]>;
 
 export type IconName = keyof typeof ICONS;

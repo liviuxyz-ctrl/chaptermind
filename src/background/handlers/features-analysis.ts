@@ -55,6 +55,7 @@ export const featuresAnalysisHandlers = {
         transcript: msg.transcript,
         youtubeChapters: msg.youtubeChapters,
         sponsorSegments: msg.sponsorSegments,
+        heatmapPeaks: msg.heatmapPeaks,
       });
       const entry = markEphemeral(built);
       await storeEphemeralEntry(entry);

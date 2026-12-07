@@ -240,6 +240,7 @@
 
             <!-- Preview (v0.4 Phase 5): text read from a snapped frame -->
             <div id="frame-artifact-box" class="frame-artifact-box hidden" aria-live="polite"></div>
+            <div id="now-frames-bar" class="now-frames-bar hidden"></div>
           </div>
 
           <!-- Plan: goal, target, Focus / Normal / Skip? -->
@@ -390,6 +391,7 @@
               <span><strong id="stat-saved-time">0m</strong> saved</span>
             </p>
             <div class="lib-menus">
+              <button id="lib-open-wide-btn" class="icon-btn icon-btn-sm" type="button" title="Open Library in a wide browser tab" aria-label="Open Library in a wide browser tab"><span data-icon="external" data-icon-size="14"></span></button>
               <button id="git-sync-pill" class="sync-pill hidden" type="button" title="GitHub backup status. Click to push changes.">Synced</button>
               <span class="menu-wrap">
                 <button id="lib-sync-btn" type="button" class="btn btn-ghost btn-sm menu-trigger" aria-controls="lib-sync-menu">
@@ -441,6 +443,7 @@
               <div id="kb-filter-menu" class="menu menu-tall" role="menu" aria-label="More Library filters" hidden></div>
             </span>
           </div>
+          <div id="kb-watch-status-row" class="watch-status-row" role="group" aria-label="Watch status"></div>
           <div id="kb-active-filters" class="token-row hidden" aria-label="Active filters"></div>
         </div>
 
@@ -762,6 +765,18 @@
             <label class="switch-row">
               <input type="checkbox" id="set-analyze-saves" data-autosave="analyzeSavesByDefault" />
               <span class="switch-text"><b>Save to Library when I analyze</b><small>When off, results are kept for this session until you choose Keep in Library</small></span>
+            </label>
+            <label class="switch-row">
+              <input type="checkbox" id="set-lib-thumbs" data-autosave="libraryShowThumbnails" />
+              <span class="switch-text"><b>Show thumbnails and duration on Library cards</b><small>Displays the video thumbnail, duration badge and watch-progress bar</small></span>
+            </label>
+            <label class="switch-row">
+              <input type="checkbox" id="set-lib-tldr" data-autosave="libraryShowTldrPreview" />
+              <span class="switch-text"><b>Show 2-line TL;DR preview on Library cards</b><small>Makes it easier to scan saved videos before expanding them</small></span>
+            </label>
+            <label class="switch-row">
+              <input type="checkbox" id="set-auto-watch-progress" data-autosave="autoTrackWatchProgress" />
+              <span class="switch-text"><b>Auto-track watch progress</b><small>Records how far you watched saved videos and marks them Watched at 80%</small></span>
             </label>
             <h4 class="sub-head">GitHub backup</h4>
             <div class="field">

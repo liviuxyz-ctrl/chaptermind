@@ -9,11 +9,57 @@ import { button, iconButton } from './button';
 import { pill } from './chip';
 import { icon } from '../icons';
 import { PASTE_IMAGE_TYPES, firstImageItem } from '../../shared/frame-recovery';
+import { getFrameThumb } from '../../shared/frame-thumbs';
+import { openPhotoLightbox } from './frame-preview';
 
 export interface FrameCardActions {
   onSeek: (sec: number) => void;
   onCopy: (text: string) => void;
   onClose: () => void;
+  returnAction?: { label: string; onReturn: () => void };
+}
+
+function scrollBoxIntoView(box: HTMLElement) {
+  try {
+    box.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+  } catch {
+    // jsdom / detached elements
+  }
+}
+
+/** Inline progress card shown immediately while capturing or calling the vision Worker. */
+export function renderFramePending(
+  box: HTMLElement,
+  label: string,
+  returnAction?: { label: string; onReturn: () => void }
+): void {
+  box.textContent = '';
+  box.classList.remove('frame-failure');
+  box.classList.add('frame-pending');
+  const row = document.createElement('div');
+  row.className = 'frame-head';
+  const dot = document.createElement('span');
+  dot.className = 'frame-spinner';
+  dot.setAttribute('aria-hidden', 'true');
+  const title = document.createElement('span');
+  title.className = 'section-title';
+  title.textContent = label;
+  row.append(dot, title);
+  if (returnAction) {
+    row.append(
+      button({
+        label: returnAction.label,
+        icon: 'undo',
+        size: 'sm',
+        variant: 'secondary',
+        className: 'frame-return-btn',
+        onClick: () => returnAction.onReturn(),
+      })
+    );
+  }
+  box.append(row);
+  box.classList.remove('hidden');
+  scrollBoxIntoView(box);
 }
 
 function kindPill(kind: string) {
@@ -41,9 +87,35 @@ function textBlock(art: FrameArtifact): HTMLPreElement {
   return pre;
 }
 
+/** Lazily loads the locally stored photo for an artifact (if present) with click-to-zoom. */
+function mountLocalThumb(container: HTMLElement, art: FrameArtifact): void {
+  const slot = document.createElement('div');
+  slot.className = 'frame-thumb-slot hidden';
+  container.appendChild(slot);
+  void getFrameThumb(art.id).then((dataUrl) => {
+    if (!dataUrl || !slot.isConnected) return;
+    slot.textContent = '';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'frame-thumb-btn';
+    const caption = `${S.frameHeading(formatTimestamp(art.timeSec))}${art.summary ? ` — ${art.summary}` : ''}`;
+    btn.title = 'Click to enlarge captured frame';
+    btn.setAttribute('aria-label', `Enlarge ${caption}`);
+    const img = document.createElement('img');
+    img.src = dataUrl;
+    img.alt = caption;
+    img.className = 'frame-thumb-img';
+    btn.appendChild(img);
+    btn.addEventListener('click', () => openPhotoLightbox(dataUrl, caption));
+    slot.appendChild(btn);
+    slot.classList.remove('hidden');
+  });
+}
+
 /** Fills `box` with the card for a freshly read frame. */
 export function renderFrameResult(box: HTMLElement, art: FrameArtifact, actions: FrameCardActions): void {
   box.textContent = '';
+  box.classList.remove('frame-pending', 'frame-failure');
   const ts = formatTimestamp(art.timeSec);
   const head = document.createElement('div');
   head.className = 'frame-head';
@@ -52,6 +124,18 @@ export function renderFrameResult(box: HTMLElement, art: FrameArtifact, actions:
   title.textContent = S.frameHeading(ts);
   const btns = document.createElement('div');
   btns.className = 'btn-row';
+  if (actions.returnAction) {
+    btns.append(
+      button({
+        label: actions.returnAction.label,
+        icon: 'undo',
+        size: 'sm',
+        variant: 'secondary',
+        className: 'frame-return-btn',
+        onClick: () => actions.returnAction!.onReturn(),
+      })
+    );
+  }
   btns.append(
     button({ label: S.frameCopy, icon: 'copy', className: 'frame-copy-btn', onClick: () => actions.onCopy(art.text || art.summary) }),
     iconButton({ icon: 'close', label: S.frameClose, className: 'frame-close-btn', onClick: () => actions.onClose() })
@@ -64,8 +148,10 @@ export function renderFrameResult(box: HTMLElement, art: FrameArtifact, actions:
     p.textContent = art.summary;
     box.appendChild(p);
   }
+  mountLocalThumb(box, art);
   box.appendChild(textBlock(art));
   box.classList.remove('hidden');
+  scrollBoxIntoView(box);
 }
 
 /** The "On screen" list of a Library card: seek link, kind, summary and a remove button per frame. */
@@ -100,6 +186,7 @@ export function renderFrameList(
     });
     top.append(seekLink(art.timeSec, actions.onSeek), kindPill(art.kind), summary, remove);
     row.append(top);
+    mountLocalThumb(row, art);
     if (art.text) row.appendChild(textBlock(art));
     wrap.appendChild(row);
   });
@@ -143,8 +230,10 @@ export function renderFrameFailure(
     );
   });
   box.append(head, msg, actions);
+  box.classList.remove('frame-pending');
   box.classList.add('frame-failure');
   box.classList.remove('hidden');
+  scrollBoxIntoView(box);
   actions.querySelector<HTMLButtonElement>('button')?.focus();
 }
 
@@ -217,7 +306,9 @@ export function renderPasteZone(
   actions.append(button({ label: S.framePasteChoose, icon: 'upload', className: 'frame-paste-choose', onClick: () => input.click() }));
 
   box.append(head, hint, zone, actions, input);
+  box.classList.remove('frame-pending');
   box.classList.remove('hidden');
+  scrollBoxIntoView(box);
   zone.focus();
   return zone;
 }

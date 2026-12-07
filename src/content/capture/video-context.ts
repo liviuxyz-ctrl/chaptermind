@@ -24,6 +24,7 @@ import {
 import { getVideoElement } from '../page';
 import { broadcastStateToPanel, sendRuntimeMessage } from '../runtime';
 import { runPlanPlayback } from '../playback/plan';
+import { resetPeakPlayback } from '../playback/peaks';
 import { renderInPageStrip } from '../hud/strip';
 import { renderTimelineOverlay } from '../hud/timeline';
 import { armBridgeAckTimeout, mainBridge, markBridgeUnavailable, sendToMainWorld } from './bridge';
@@ -56,7 +57,10 @@ export function ensureTheaterMode(attempt = 0) {
 
 export async function loadVideoContext(videoId: string, forceRefresh = false) {
   // Leaving a Focus span by navigating away: give the viewer their own speed back first.
-  if (!IS_HEADLESS_TAB) runPlanPlayback(getVideoElement(), null);
+  if (!IS_HEADLESS_TAB) {
+    runPlanPlayback(getVideoElement(), null);
+    resetPeakPlayback(getVideoElement());
+  }
   setPlanState(resetPlanSuggestions(planState));
   setProtectedSpans([]);
   state.protectedSpans = [];
@@ -78,9 +82,11 @@ export async function loadVideoContext(videoId: string, forceRefresh = false) {
 
   state.meta = null;
   state.youtubeChapters = [];
+  state.storyboardSpec = undefined;
   state.heatmapPeaks = [];
   state.sponsorSegments = [];
   state.aiSponsors = [];
+  state.deepScanSaved = false;
   state.transcript = [];
   state.transcriptStatus = 'loading';
   state.transcriptError = undefined;
@@ -97,8 +103,8 @@ export async function loadVideoContext(videoId: string, forceRefresh = false) {
     return;
   }
 
-  // Fetch SponsorBlock + saved Knowledge Base entry + pinned spans in parallel from background
-  const [sbRes, kbRes, pinRes] = await Promise.all([
+  // Fetch SponsorBlock + saved Knowledge Base entry + pinned spans + saved Deep Scan in parallel
+  const [sbRes, kbRes, pinRes, deepScanRes] = await Promise.all([
     sendRuntimeMessage<{ segments?: SponsorSegment[] }>({
       type: 'FETCH_SPONSORBLOCK',
       videoId,
@@ -111,6 +117,10 @@ export async function loadVideoContext(videoId: string, forceRefresh = false) {
       type: 'PROTECTED_SPANS_GET',
       videoId,
     }).catch(() => ({ spans: [] as ProtectedSpan[] })),
+    sendRuntimeMessage<{ saved?: boolean; segments?: SponsorSegment[] }>({
+      type: 'DEEP_SCAN_GET',
+      videoId,
+    }).catch(() => ({ saved: false, segments: [] as SponsorSegment[] })),
   ]);
 
   if (currentVideoId !== videoId) return;
@@ -120,7 +130,13 @@ export async function loadVideoContext(videoId: string, forceRefresh = false) {
 
   state.sponsorSegments = sbRes.segments ?? [];
   state.kbEntry = kbRes.entry ?? null;
-  state.aiSponsors = kbRes.entry?.aiSponsors ?? [];
+  if (deepScanRes?.saved && Array.isArray(deepScanRes.segments)) {
+    state.aiSponsors = deepScanRes.segments;
+    state.deepScanSaved = true;
+  } else {
+    state.aiSponsors = kbRes.entry?.aiSponsors ?? [];
+    state.deepScanSaved = false;
+  }
 
   renderTimelineOverlay();
   renderInPageStrip();

@@ -4,6 +4,7 @@ import type { BridgeTask, KnowledgeEntry } from '../../shared/types';
 import { stripSponsorSegmentsFromTranscript } from '../../shared/sponsorblock';
 import { formatTranscriptForPrompt } from '../../shared/transcript';
 import { buildKbQuestionPrompt, buildVideoAnalysisPrompt } from '../../shared/prompts';
+import { formatHeatmapForPrompt } from '../../shared/heatmap';
 import { getActiveEntries, getAllEntries, searchKnowledgeBase } from '../../shared/kb-storage';
 import { buildRagQuestionPrompt, searchRag } from '../../shared/rag-client';
 import { toBridgeTaskView } from '../../shared/sender-policy';
@@ -32,6 +33,7 @@ export const bridgeHandlers = {
         throw new Error('Transcript is empty — cannot build prompt.');
       }
       const sbCount = segments.filter((s) => s.category !== 'chapter').length;
+      const heatmapSummary = formatHeatmapForPrompt(msg.heatmapPeaks, stripped.cleanedCues);
       prompt = buildVideoAnalysisPrompt(
         msg.meta,
         formatted.text,
@@ -41,7 +43,8 @@ export const bridgeHandlers = {
           topicsCare: settings.topicsCare,
           topicsIgnore: settings.topicsIgnore,
           categories: settings.kbCategories,
-        }
+        },
+        heatmapSummary || undefined
       );
       task = {
         id: `bridge-${Date.now()}`,

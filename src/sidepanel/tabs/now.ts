@@ -19,6 +19,7 @@ import {
   getAdjacentChapter,
   mergeChapters,
 } from '../../shared/chapters';
+import { annotateHeatmapPeaks, peakReelDurationSec } from '../../shared/heatmap';
 import type { QueueJob } from '../../shared/types';
 import {
   addUniqueTopic,
@@ -89,10 +90,23 @@ import { chip, pill, removableChip, setChipPressed, setPill } from '../component
 import { bindMenu, createMenu, setMenuItemChecked, type MenuEntry } from '../components/menu';
 import { bindDisclosure, type DisclosureController } from '../components/disclosure';
 import { emptyState } from '../components/empty-state';
-import { renderFrameFailure, renderFrameResult, renderPasteZone } from '../components/frame-artifact';
+import {
+  renderFrameFailure,
+  renderFrameList,
+  renderFramePending,
+  renderFrameResult,
+  renderPasteZone,
+} from '../components/frame-artifact';
+import {
+  bindHoverFramePreview,
+  hideFramePreview,
+  openStoryboardModal,
+  showFramePreview,
+} from '../components/frame-preview';
 import {
   frameCaptureMessage,
   isFrameCaptureErrorCode,
+  sanitizeFrameArtifacts,
   type FrameCaptureErrorCode,
   type FrameCaptureResult,
 } from '../../shared/frame-artifact';
@@ -110,6 +124,11 @@ let currentNoveltyReport: NoveltyReport | null = null;
 let cutPresetKey = '';
 /** Whether the "Most replayed" list is expanded (kept across re-renders). */
 let peaksOpen = false;
+/** Whether the "On screen" saved-frames drawer on the Now tab is expanded. */
+let nowFramesOpen = false;
+/** Saved playback spot before jumping to a Most Replayed peak (for "Back to MM:SS"). */
+let peakReturnVideoId: string | null = null;
+let peakReturnSec: number | null = null;
 
 let paceCtrl: DisclosureController | null = null;
 let sbCtrl: DisclosureController | null = null;
@@ -200,9 +219,115 @@ function closeFrameBox(restoreFocus: boolean) {
   const box = document.getElementById('frame-artifact-box');
   if (!box || box.classList.contains('hidden')) return;
   box.classList.add('hidden');
-  box.classList.remove('frame-failure');
+  box.classList.remove('frame-failure', 'frame-pending');
   box.textContent = '';
   if (restoreFocus) document.getElementById('now-more-btn')?.focus();
+}
+
+function getPeakReturnSec(): number | null {
+  const vid = videoState?.meta?.videoId;
+  if (!vid || peakReturnVideoId !== vid || peakReturnSec === null) return null;
+  return peakReturnSec;
+}
+
+function rememberReturnSpot(targetSec: number) {
+  const vid = videoState?.meta?.videoId;
+  if (!vid) return;
+  const cur = Math.max(0, Math.floor(videoState?.currentTimeSec ?? 0));
+  if (peakReturnVideoId !== vid) {
+    peakReturnVideoId = vid;
+    peakReturnSec = null;
+  }
+  if (peakReturnSec === null && Math.abs(cur - targetSec) >= 5) {
+    peakReturnSec = cur;
+  }
+}
+
+async function returnFromPeakJump() {
+  const target = getPeakReturnSec();
+  if (target === null) return;
+  peakReturnSec = null;
+  const tabId = await resolveTargetYouTubeTabId();
+  if (tabId && videoState?.peakReel?.active) {
+    await sendTabMessage(tabId, { type: 'STOP_PEAK_REEL' }).catch(() => {});
+    if (videoState) videoState.peakReel = null;
+  }
+  await seekVideo(target);
+  renderWatchingTab();
+}
+
+function getReturnAction(): { label: string; onReturn: () => void } | undefined {
+  const sec = getPeakReturnSec();
+  if (sec === null) return undefined;
+  return {
+    label: S.peakBackTo(formatTimestamp(sec)),
+    onReturn: () => void returnFromPeakJump(),
+  };
+}
+
+/** Shows an inline loading card in #frame-artifact-box immediately and scrolls it into view. */
+export function showFramePending(label: string = S.frameReading) {
+  const box = document.getElementById('frame-artifact-box');
+  if (!box || settings.frameArtifactsEnabled !== true) return;
+  renderFramePending(box, label, getReturnAction());
+}
+
+/** Renders the current video's saved frame artifacts directly on the Now tab. */
+function renderNowSavedFrames() {
+  const bar = document.getElementById('now-frames-bar');
+  if (!bar) return;
+  bar.textContent = '';
+  const entry = videoState?.kbEntry;
+  const artifacts = settings.frameArtifactsEnabled === true ? sanitizeFrameArtifacts(entry?.frameArtifacts) : [];
+  if (!entry || artifacts.length === 0) {
+    bar.classList.add('hidden');
+    return;
+  }
+  bar.classList.remove('hidden');
+
+  const trigger = document.createElement('button');
+  trigger.type = 'button';
+  trigger.className = 'link-btn now-frames-toggle';
+  trigger.appendChild(icon('camera', 13));
+  trigger.appendChild(document.createTextNode(S.nowSavedFrames(artifacts.length)));
+  trigger.appendChild(icon(nowFramesOpen ? 'chevron-down' : 'chevron-right', 12));
+  trigger.setAttribute('aria-expanded', String(nowFramesOpen));
+  trigger.dataset.focusKey = 'now-frames:toggle';
+
+  const body = document.createElement('div');
+  body.id = 'now-frames-list';
+  body.className = nowFramesOpen ? '' : 'hidden';
+  trigger.setAttribute('aria-controls', body.id);
+
+  const list = renderFrameList(entry.videoId, artifacts, {
+    onSeek: (sec) => {
+      rememberReturnSpot(sec);
+      void seekVideo(sec);
+      renderWatchingTab();
+    },
+    onRemove: async (art) => {
+      try {
+        const res = await sendMessage<{ entry?: KnowledgeEntry }>({
+          type: 'FRAME_ARTIFACT_DELETE',
+          videoId: entry.videoId,
+          artifactId: art.id,
+        });
+        if (res?.entry) applyEntryToStates(res.entry, res.entry.videoId);
+        renderWatchingTab();
+        void loadKb();
+        showBanner(S.frameRemoved(formatTimestamp(art.timeSec)), 'success');
+      } catch (err) {
+        showErrorBanner(err, S.frameRemoveFailed);
+      }
+    },
+  });
+  if (list) body.appendChild(list);
+
+  trigger.addEventListener('click', () => {
+    nowFramesOpen = !nowFramesOpen;
+    preserveFocus(bar, () => renderNowSavedFrames());
+  });
+  bar.append(trigger, body);
 }
 
 /** Preview on and a search index set up; otherwise explains (nothing is captured or sent). */
@@ -245,6 +370,7 @@ export function showFrameSnapReply(reply: FrameSnapReply, retry: () => void = ()
       showFrameFailure(reply.code);
       return;
     }
+    closeFrameBox(false);
     const msg = reply.code === 'not-configured' ? S.frameNeedsIndex : reply.error || S.frameFailed;
     showErrorBanner(new Error(msg), S.frameFailed, { retry });
     return;
@@ -252,7 +378,7 @@ export function showFrameSnapReply(reply: FrameSnapReply, retry: () => void = ()
   applyEntryToStates(reply.entry, reply.entry.videoId);
   const box = document.getElementById('frame-artifact-box');
   if (box) {
-    box.classList.remove('frame-failure');
+    box.classList.remove('frame-failure', 'frame-pending');
     renderFrameResult(box, reply.artifact, {
       onSeek: (sec) => void seekVideo(sec),
       onCopy: (text) => {
@@ -262,8 +388,10 @@ export function showFrameSnapReply(reply: FrameSnapReply, retry: () => void = ()
           .catch(() => showBanner(S.copyFailed, 'error'));
       },
       onClose: () => closeFrameBox(true),
+      returnAction: getReturnAction(),
     });
   }
+  renderNowSavedFrames();
   void loadKb();
   showBanner(
     S.frameSaved((S.frameKind[reply.artifact.kind] ?? S.frameKind.other!).toLowerCase(), formatTimestamp(reply.artifact.timeSec)),
@@ -285,11 +413,13 @@ async function snapScreenshot() {
     return;
   }
   try {
+    showFramePending(S.frameScreenshotting);
     const reply = await runLongJob({ label: S.frameScreenshotting, timeoutMs: 90_000 }, () =>
       sendMessageRaw<FrameSnapReply>({ type: 'FRAME_SCREENSHOT_CREATE', tabId, title: meta.title, meta })
     );
     showFrameSnapReply(reply, () => void snapScreenshot());
   } catch (err) {
+    closeFrameBox(false);
     showErrorBanner(err, S.frameFailed, { retry: () => void snapScreenshot() });
   }
 }
@@ -311,6 +441,7 @@ async function snapPastedImage(file: File | null) {
   if (!meta || !frameReady()) return;
   const timeSec = videoState?.currentTimeSec ?? 0;
   try {
+    showFramePending(S.frameReadingAt(formatTimestamp(timeSec)));
     const reply = await runLongJob({ label: S.frameReading, timeoutMs: 90_000 }, async (): Promise<FrameSnapReply> => {
       const frame = await encodePastedImage(file, { timeSec, videoId: meta.videoId });
       if (!frame.ok) return { ok: false, code: frame.code, error: frame.error };
@@ -325,12 +456,13 @@ async function snapPastedImage(file: File | null) {
     });
     showFrameSnapReply(reply, () => openPasteZone());
   } catch (err) {
+    closeFrameBox(false);
     showErrorBanner(err, S.frameFailed, { retry: () => openPasteZone() });
   }
 }
 
 /** More, "Snap frame": capture in the YouTube tab, read it via the Worker, show and store the text. */
-async function snapFrame() {
+async function snapFrame(opts: { waitRetries?: number; label?: string } = {}) {
   const meta = videoState?.meta;
   if (!meta || !frameReady()) return;
   const tabId = await resolveTargetYouTubeTabId();
@@ -339,9 +471,17 @@ async function snapFrame() {
     return;
   }
   const trigger = document.getElementById('now-more-btn') as HTMLButtonElement | null;
+  const label = opts.label || S.frameReadingAt(formatTimestamp(videoState?.currentTimeSec ?? 0));
+  const retries = opts.waitRetries ?? 1;
   try {
-    const reply = await runLongJob({ label: S.frameReading, trigger, timeoutMs: 90_000 }, async () => {
-      const capture = await sendTabMessage<FrameCaptureResult | undefined>(tabId, { type: 'CAPTURE_FRAME' });
+    showFramePending(label);
+    const reply = await runLongJob({ label, trigger, timeoutMs: 90_000 }, async () => {
+      let capture: FrameCaptureResult | undefined;
+      for (let attempt = 0; attempt < retries; attempt++) {
+        capture = await sendTabMessage<FrameCaptureResult | undefined>(tabId, { type: 'CAPTURE_FRAME' });
+        if (!capture || capture.ok || capture.code !== 'not-ready' || attempt + 1 >= retries) break;
+        await new Promise((r) => window.setTimeout(r, 400));
+      }
       if (!capture) throw new Error(S.reconnect);
       if (!capture.ok) return { ok: false as const, code: capture.code, error: capture.error };
       return sendMessageRaw<FrameSnapReply>({
@@ -353,9 +493,10 @@ async function snapFrame() {
         ...(capture.frame.videoId === meta.videoId ? { meta } : {}),
       });
     });
-    showFrameSnapReply(reply, () => void snapFrame());
+    showFrameSnapReply(reply, () => void snapFrame(opts));
   } catch (err) {
-    showErrorBanner(err, S.frameFailed, { retry: () => void snapFrame() });
+    closeFrameBox(false);
+    showErrorBanner(err, S.frameFailed, { retry: () => void snapFrame(opts) });
   }
 }
 
@@ -1123,6 +1264,13 @@ export function getWatchingRenderSignature(): string {
     videoState.transcript.length,
     videoState.youtubeChapters.length,
     (videoState.heatmapPeaks ?? []).length,
+    (videoState.heatmapSponsorHints ?? []).length,
+    videoState.peakReel?.active ? videoState.peakReel.index : -1,
+    settings.focusSlowOnPeaks ? 1 : 0,
+    settings.frameArtifactsEnabled ? 1 : 0,
+    getPeakReturnSec() ?? -1,
+    (videoState.kbEntry?.frameArtifacts ?? []).length,
+    videoState.deepScanSaved ? 1 : 0,
     videoState.sponsorSegments.map((s) => `${s.uuid}:${s.disabled ? 1 : 0}`).join(','),
     videoState.aiSponsors.map((s) => `${s.uuid}:${s.disabled ? 1 : 0}`).join(','),
     videoState.kbEntry?.updatedAt ?? 0,
@@ -1327,7 +1475,52 @@ function legendItem(cls: string, label: string): HTMLSpanElement {
   return item;
 }
 
-function renderPeaks(peaks: NonNullable<NonNullable<typeof videoState>['heatmapPeaks']>) {
+async function togglePeakReel() {
+  const tabId = await resolveTargetYouTubeTabId();
+  if (!tabId) return;
+  const active = Boolean(videoState?.peakReel?.active);
+  if (active) {
+    await sendTabMessage(tabId, { type: 'STOP_PEAK_REEL' }).catch(() => {});
+    if (videoState) videoState.peakReel = null;
+  } else {
+    const firstPeak = videoState?.heatmapPeaks?.[0];
+    if (firstPeak) rememberReturnSpot(firstPeak.startSec);
+    const res = await sendTabMessage<{ ok?: boolean; peakReel?: ActiveVideoState['peakReel'] }>(tabId, {
+      type: 'START_PEAK_REEL',
+      startIndex: 0,
+    }).catch(() => undefined);
+    if (videoState && res?.peakReel) videoState.peakReel = res.peakReel;
+  }
+  renderWatchingTab();
+}
+
+async function snapFrameAtPeak(startSec: number, endSec: number, triggerBtn?: HTMLButtonElement) {
+  if (!frameReady()) return;
+  const targetSec = Math.round(startSec + Math.min(3, Math.max(1, (endSec - startSec) / 2)));
+  rememberReturnSpot(targetSec);
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.classList.add('is-busy');
+  }
+  showFramePending(S.frameReadingAt(formatTimestamp(targetSec)));
+  try {
+    await seekVideo(targetSec);
+    // Give YouTube a moment to seek, then retry up to 5x if still buffering
+    await new Promise((r) => window.setTimeout(r, 450));
+    await snapFrame({ waitRetries: 5, label: S.frameReadingAt(formatTimestamp(targetSec)) });
+  } finally {
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.classList.remove('is-busy');
+    }
+    renderWatchingTab();
+  }
+}
+
+function renderPeaks(
+  peaks: NonNullable<NonNullable<typeof videoState>['heatmapPeaks']>,
+  chapters: Chapter[] = []
+) {
   const heatBar = document.getElementById('heatmap-peaks-bar');
   if (!heatBar) return;
   heatBar.textContent = '';
@@ -1336,6 +1529,10 @@ function renderPeaks(peaks: NonNullable<NonNullable<typeof videoState>['heatmapP
     return;
   }
   heatBar.classList.remove('hidden');
+
+  const head = document.createElement('div');
+  head.className = 'peaks-head';
+
   const trigger = document.createElement('button');
   trigger.type = 'button';
   trigger.className = 'link-btn peaks-toggle';
@@ -1344,27 +1541,209 @@ function renderPeaks(peaks: NonNullable<NonNullable<typeof videoState>['heatmapP
   trigger.appendChild(icon(peaksOpen ? 'chevron-down' : 'chevron-right', 12));
   trigger.setAttribute('aria-expanded', String(peaksOpen));
   trigger.dataset.focusKey = 'peaks:toggle';
+
+  const controls = document.createElement('div');
+  controls.className = 'peaks-head-actions';
+
+  const reel = videoState?.peakReel;
+  const reelActive = Boolean(reel?.active);
+  const reelBtn = document.createElement('button');
+  reelBtn.type = 'button';
+  reelBtn.className = `chip chip-sm peaks-action-chip${reelActive ? ' is-active' : ''}`;
+  reelBtn.dataset.focusKey = 'peaks:reel';
+  reelBtn.appendChild(icon(reelActive ? 'stop' : 'play', 11));
+  reelBtn.appendChild(
+    document.createTextNode(
+      reelActive && reel
+        ? S.peakStopReel(reel.index + 1, reel.total)
+        : S.peakPlayReel(formatTimestamp(peakReelDurationSec(peaks)))
+    )
+  );
+  reelBtn.title = reelActive ? 'Stop Play Peaks highlight reel' : 'Play all Most Replayed peaks back-to-back';
+  reelBtn.addEventListener('click', () => void togglePeakReel());
+
+  const focusOn = Boolean(settings.focusSlowOnPeaks);
+  const focusBtn = document.createElement('button');
+  focusBtn.type = 'button';
+  focusBtn.className = `chip chip-sm peaks-action-chip${focusOn ? ' is-active' : ''}`;
+  focusBtn.dataset.focusKey = 'peaks:focus-slow';
+  focusBtn.setAttribute('aria-pressed', String(focusOn));
+  focusBtn.appendChild(icon('target', 11));
+  focusBtn.appendChild(document.createTextNode(S.peakFocusSlowLabel));
+  focusBtn.title = S.peakFocusSlowTitle;
+  focusBtn.addEventListener('click', async () => {
+    await saveSetting({ focusSlowOnPeaks: !settings.focusSlowOnPeaks });
+    renderPeaks(peaks, chapters);
+  renderNowSavedFrames();
+  });
+
+  const returnSec = getPeakReturnSec();
+  if (returnSec !== null) {
+    const ts = formatTimestamp(returnSec);
+    const backBtn = document.createElement('button');
+    backBtn.type = 'button';
+    backBtn.className = 'chip chip-sm peaks-action-chip peak-return-chip';
+    backBtn.dataset.focusKey = 'peaks:back';
+    backBtn.appendChild(icon('undo', 11));
+    backBtn.appendChild(document.createTextNode(S.peakBackTo(ts)));
+    backBtn.title = S.peakBackToTitle(ts);
+    backBtn.addEventListener('click', () => void returnFromPeakJump());
+    controls.appendChild(backBtn);
+  }
+
+  const annotated = annotateHeatmapPeaks(peaks, videoState?.transcript ?? [], chapters, 110);
+  const previewItems = annotated.map((a) => ({
+    timeSec: a.peak.startSec + Math.min(2, Math.floor(a.durationSec / 2)),
+    endSec: a.peak.endSec,
+    caption: a.chapterTitle ? `${a.pct}% peak · ${a.chapterTitle}` : `${a.pct}% Most replayed`,
+    quote: a.quote,
+  }));
+  const openPeakPreview = (startIndex: number) => {
+    openStoryboardModal({
+      spec: videoState?.storyboardSpec,
+      durationSec: videoState?.meta?.durationSec ?? 0,
+      items: previewItems,
+      startIndex,
+      onJump: (sec) => {
+        const target = Math.max(0, sec - 2);
+        rememberReturnSpot(target);
+        void seekVideo(target);
+        renderPeaks(peaks, chapters);
+      },
+      ...(settings.frameArtifactsEnabled === true
+        ? { onSnap: (s: number, e: number) => void snapFrameAtPeak(s, e) }
+        : {}),
+    });
+  };
+
+  if (videoState?.storyboardSpec) {
+    const previewAllBtn = document.createElement('button');
+    previewAllBtn.type = 'button';
+    previewAllBtn.className = 'chip chip-sm peaks-action-chip';
+    previewAllBtn.dataset.focusKey = 'peaks:preview-all';
+    previewAllBtn.appendChild(icon('eye', 11));
+    previewAllBtn.appendChild(document.createTextNode(S.peakPreviewAllLabel));
+    previewAllBtn.title = S.peakPreviewAllTitle;
+    previewAllBtn.addEventListener('click', () => openPeakPreview(0));
+    controls.appendChild(previewAllBtn);
+  }
+
+  controls.append(reelBtn, focusBtn);
+  head.append(trigger, controls);
+
   const body = document.createElement('div');
   body.id = 'heatmap-peaks-list';
-  body.className = `chip-row${peaksOpen ? '' : ' hidden'}`;
+  body.className = `peaks-list${peaksOpen ? '' : ' hidden'}`;
   trigger.setAttribute('aria-controls', body.id);
-  for (const peak of peaks) {
-    const durSec = Math.max(2, peak.endSec - peak.startSec);
-    const pct = Math.round(peak.intensity * 100);
-    body.appendChild(
-      chip({
-        label: `${formatTimestamp(peak.startSec)} (${durSec}s) · ${pct}%`,
-        className: 'chip-sm mono',
-        title: S.peakJump(formatTimestamp(peak.startSec), formatTimestamp(peak.endSec), pct),
-        onClick: () => void seekVideo(peak.startSec),
-      })
-    );
+
+  annotated.forEach((item, idx) => {
+    const { peak, durationSec, pct, chapterTitle, quote } = item;
+    const isReelCurrent = Boolean(reelActive && reel && reel.index === idx);
+    const row = document.createElement('div');
+    row.className = `peak-card${pct >= 75 ? ' is-hot' : ''}${isReelCurrent ? ' is-reel-active' : ''}`;
+
+    const mainBtn = document.createElement('button');
+    mainBtn.type = 'button';
+    mainBtn.className = 'peak-card-main';
+    mainBtn.title = S.peakJump(formatTimestamp(peak.startSec), formatTimestamp(peak.endSec), pct);
+    mainBtn.addEventListener('click', () => {
+      hideFramePreview();
+      const target = Math.max(0, peak.startSec - 2);
+      rememberReturnSpot(target);
+      void seekVideo(target);
+      renderPeaks(peaks, chapters);
+    });
+    bindHoverFramePreview(mainBtn, () => ({
+      spec: videoState?.storyboardSpec,
+      durationSec: videoState?.meta?.durationSec ?? 0,
+      timeSec: peak.startSec + Math.min(2, Math.floor(durationSec / 2)),
+      caption: chapterTitle ? `${pct}% peak · ${chapterTitle}` : `${pct}% Most replayed`,
+    }));
+
+    const metaRow = document.createElement('div');
+    metaRow.className = 'peak-card-meta';
+    const tsEl = document.createElement('span');
+    tsEl.className = 'mono peak-ts';
+    tsEl.textContent = `${formatTimestamp(peak.startSec)} (${durationSec}s)`;
+    const pctEl = document.createElement('span');
+    pctEl.className = `peak-pct mono${pct >= 75 ? ' is-hot' : ''}`;
+    pctEl.textContent = `${pct}%`;
+    metaRow.append(tsEl, pctEl);
+    if (chapterTitle) {
+      const chEl = document.createElement('span');
+      chEl.className = 'peak-chapter';
+      chEl.textContent = chapterTitle;
+      metaRow.appendChild(chEl);
+    }
+    mainBtn.appendChild(metaRow);
+
+    if (quote) {
+      const qEl = document.createElement('div');
+      qEl.className = 'peak-quote';
+      qEl.textContent = `“${quote}”`;
+      mainBtn.appendChild(qEl);
+    }
+
+    row.appendChild(mainBtn);
+
+    if (videoState?.storyboardSpec) {
+      const eyeBtn = document.createElement('button');
+      eyeBtn.type = 'button';
+      eyeBtn.className = 'icon-btn peak-snap-btn';
+      const ts = formatTimestamp(peak.startSec);
+      eyeBtn.title = S.peakPreviewBigTitle(ts);
+      eyeBtn.setAttribute('aria-label', S.peakPreviewBigTitle(ts));
+      eyeBtn.appendChild(icon('eye', 13));
+      eyeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openPeakPreview(idx);
+      });
+      row.appendChild(eyeBtn);
+    }
+
+    if (settings.frameArtifactsEnabled === true) {
+      const snapBtn = document.createElement('button');
+      snapBtn.type = 'button';
+      snapBtn.className = 'icon-btn peak-snap-btn';
+      const ts = formatTimestamp(peak.startSec);
+      snapBtn.title = S.peakSnapTitle(ts);
+      snapBtn.setAttribute('aria-label', S.peakSnapTitle(ts));
+      snapBtn.appendChild(icon('camera', 13));
+      snapBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        void snapFrameAtPeak(peak.startSec, peak.endSec, snapBtn);
+      });
+      row.appendChild(snapBtn);
+    }
+
+    body.appendChild(row);
+  });
+
+  const hints = videoState?.heatmapSponsorHints ?? [];
+  if (hints.length > 0 && settings.heatmapSponsorHintsEnabled !== false) {
+    for (const hint of hints) {
+      const dur = Math.max(1, Math.round(hint.endTime - hint.startTime));
+      const hintRow = document.createElement('div');
+      hintRow.className = 'peak-sponsor-hint';
+      const txt = document.createElement('span');
+      txt.textContent = S.peakSponsorHint(formatTimestamp(hint.startTime), formatTimestamp(hint.endTime), dur);
+      const jumpBtn = document.createElement('button');
+      jumpBtn.type = 'button';
+      jumpBtn.className = 'link-btn mono';
+      jumpBtn.textContent = `Skip to ${formatTimestamp(hint.endTime)} ⏭`;
+      jumpBtn.addEventListener('click', () =>
+        void seekVideo(hint.endTime, { reason: `Skipped suggested promo (${dur}s)`, segmentUuid: hint.uuid })
+      );
+      hintRow.append(txt, jumpBtn);
+      body.appendChild(hintRow);
+    }
   }
+
   trigger.addEventListener('click', () => {
     peaksOpen = !peaksOpen;
-    preserveFocus(heatBar, () => renderPeaks(peaks));
+    preserveFocus(heatBar, () => renderPeaks(peaks, chapters));
   });
-  heatBar.append(trigger, body);
+  heatBar.append(head, body);
 }
 
 function planSegmentForChapter(ch: Chapter): WatchPlanSegment | undefined {
@@ -1418,7 +1797,16 @@ function renderChapterRow(ch: Chapter, activeId: string | undefined): HTMLElemen
     text.appendChild(sub);
   }
   seek.append(ts, text);
-  seek.addEventListener('click', () => void seekVideo(ch.startTime));
+  seek.addEventListener('click', () => {
+    hideFramePreview();
+    void seekVideo(ch.startTime);
+  });
+  bindHoverFramePreview(seek, () => ({
+    spec: videoState?.storyboardSpec,
+    durationSec: videoState?.meta?.durationSec ?? 0,
+    timeSec: ch.startTime + Math.min(4, Math.max(0, Math.floor((ch.endTime - ch.startTime) / 4))),
+    caption: ch.title,
+  }));
 
   const status = document.createElement('div');
   status.className = 'ch-status';
@@ -1694,7 +2082,8 @@ export function renderWatchingTab() {
     }
     if (peaks.length > 0) legend.append(legendItem('is-peak', S.legendPeak));
   }
-  renderPeaks(peaks);
+  renderPeaks(peaks, chapters);
+  renderNowSavedFrames();
 
   // Chapter view menu state
   document.querySelectorAll<HTMLElement>('#chapters-view-menu [data-mode]').forEach((item) => {
@@ -1761,6 +2150,72 @@ export function renderWatchingTab() {
   const segList = document.getElementById('segments-list') as HTMLElement;
   preserveFocus(segList, () => {
     segList.textContent = '';
+    const aiSegs = videoState?.aiSponsors ?? [];
+    const vid = videoState?.meta?.videoId;
+    if (aiSegs.length > 0 && vid) {
+      const activeCount = aiSegs.filter((s) => !s.disabled).length;
+      const bar = document.createElement('div');
+      bar.className = `deep-scan-persist-bar${videoState?.deepScanSaved ? ' is-saved' : ''}`;
+      const info = document.createElement('span');
+      info.className = 'deep-scan-persist-text';
+      info.textContent = videoState?.deepScanSaved
+        ? S.deepScanSavedHint(activeCount, aiSegs.length)
+        : S.deepScanUnsavedHint(activeCount, aiSegs.length);
+      const actionsWrap = document.createElement('div');
+      actionsWrap.className = 'btn-row';
+      if (videoState?.deepScanSaved) {
+        actionsWrap.append(
+          button({
+            label: S.deepScanClearBtn,
+            variant: 'ghost',
+            size: 'sm',
+            focusKey: 'deepscan:clear',
+            onClick: async () => {
+              try {
+                await sendMessage({ type: 'DEEP_SCAN_CLEAR', videoId: vid });
+                if (videoState && videoState.meta?.videoId === vid) {
+                  videoState.deepScanSaved = false;
+                  videoState.aiSponsors = videoState.kbEntry?.aiSponsors ?? [];
+                }
+                renderWatchingTab();
+                showBanner(S.deepScanClearedToast, 'info');
+              } catch (err) {
+                showErrorBanner(err, 'Could not clear saved Deep Scan');
+              }
+            },
+          })
+        );
+      } else {
+        actionsWrap.append(
+          button({
+            label: S.deepScanKeepBtn,
+            icon: 'check',
+            variant: 'primary',
+            size: 'sm',
+            focusKey: 'deepscan:keep',
+            onClick: async () => {
+              try {
+                const res = await sendMessage<{ segments?: SponsorSegment[] }>({
+                  type: 'DEEP_SCAN_SAVE',
+                  videoId: vid,
+                  segments: aiSegs,
+                });
+                if (videoState && videoState.meta?.videoId === vid) {
+                  videoState.deepScanSaved = true;
+                  if (Array.isArray(res?.segments)) videoState.aiSponsors = res.segments;
+                }
+                renderWatchingTab();
+                showBanner(S.deepScanSavedToast(activeCount), 'success');
+              } catch (err) {
+                showErrorBanner(err, 'Could not keep Deep Scan');
+              }
+            },
+          })
+        );
+      }
+      bar.append(info, actionsWrap);
+      segList.appendChild(bar);
+    }
     if (nonChapterSegs.length === 0) {
       segList.appendChild(emptyState({ title: S.segmentsNone, compact: true }));
       return;
@@ -1824,7 +2279,16 @@ function renderSegmentRow(seg: SponsorSegment): HTMLElement {
   }
   seek.append(dot, ts, text);
   seek.setAttribute('aria-label', `Play from ${formatTimestamp(seg.startTime)}: ${label}`);
-  seek.addEventListener('click', () => void seekVideo(seg.startTime));
+  seek.addEventListener('click', () => {
+    hideFramePreview();
+    void seekVideo(seg.startTime);
+  });
+  bindHoverFramePreview(seek, () => ({
+    spec: videoState?.storyboardSpec,
+    durationSec: videoState?.meta?.durationSec ?? 0,
+    timeSec: seg.startTime + Math.min(3, Math.max(0, Math.floor((seg.endTime - seg.startTime) / 3))),
+    caption: label,
+  }));
 
   const actions = document.createElement('div');
   actions.className = 'ch-actions';
@@ -1834,17 +2298,50 @@ function renderSegmentRow(seg: SponsorSegment): HTMLElement {
     focusKey: `seg:${seg.uuid}:jump`,
     onClick: () => void seekVideo(seg.endTime, { reason: 'Jumped past segment' }),
   });
-  const rule = settings.categoryRules?.[seg.category] ?? 'show';
+  // Match playback/tick.ts exactly: Filler/Tangent & other 'show' categories are suggestions ("Skip?"),
+  // AI segments stay suggestions unless Auto-Fluff is on, and heatmap hints are always suggestions.
+  const rawRule = settings.categoryRules?.[seg.category] ?? 'show';
+  const effectiveRule =
+    seg.source === 'heatmap'
+      ? 'show'
+      : seg.source === 'ai' && rawRule === 'skip' && settings.categoryRules?.filler !== 'skip'
+        ? 'show'
+        : rawRule;
+  const segModeLabel = seg.disabled
+    ? S.segEnable
+    : seg.source === 'heatmap'
+      ? S.segPeakSuggest
+      : seg.source === 'ai'
+        ? effectiveRule === 'skip'
+          ? S.segAiSkip
+          : S.segAiSuggest
+        : effectiveRule === 'skip'
+          ? S.segSkip
+          : effectiveRule === 'mute'
+            ? S.segMute
+            : S.segSuggest;
   const toggleBtn = button({
-    label: seg.disabled ? S.segEnable : seg.source === 'ai' ? (rule === 'skip' ? S.segAiSkip : S.segAiSuggest) : S.segSkip,
+    label: segModeLabel,
     variant: 'ghost',
     focusKey: `seg:${seg.uuid}:toggle`,
-    title: seg.disabled ? 'Turn this segment back on' : 'Turn this segment off for this video',
+    title: seg.disabled
+      ? 'Turn this segment back on'
+      : effectiveRule === 'show'
+        ? 'Shows a "Skip?" suggestion (does not auto-skip). Click to turn off for this video.'
+        : 'Auto-skips this segment. Click to turn off for this video.',
     onClick: () => {
       if (!activeTabId) return;
       const nextDisabled = !seg.disabled;
       seg.disabled = nextDisabled;
       void sendTabMessage(activeTabId, { type: 'TOGGLE_SEGMENT_DISABLED', uuid: seg.uuid, disabled: nextDisabled });
+      // If this video's Deep Scan is kept, persist the updated on/off choice right away.
+      if (seg.source === 'ai' && videoState?.deepScanSaved && videoState.meta?.videoId) {
+        void sendMessage({
+          type: 'DEEP_SCAN_SAVE',
+          videoId: videoState.meta.videoId,
+          segments: videoState.aiSponsors,
+        }).catch(() => {});
+      }
       renderWatchingTab();
     },
   });
@@ -2074,12 +2571,30 @@ export function bindNowEvents() {
 
   const timelineEl = document.getElementById('visual-timeline');
   timelineEl?.addEventListener('click', (e) => {
+    hideFramePreview();
     if (!videoState?.meta) return;
     const el = e.currentTarget as HTMLElement;
     const rect = el.getBoundingClientRect();
     const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     void seekVideo(ratio * videoState.meta.durationSec);
   });
+  timelineEl?.addEventListener('mousemove', (e) => {
+    if (!videoState?.meta || !videoState.storyboardSpec) return;
+    const el = e.currentTarget as HTMLElement;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const sec = ratio * videoState.meta.durationSec;
+    const ch = getActiveChapter(getMergedChapters(), sec);
+    showFramePreview({
+      spec: videoState.storyboardSpec,
+      durationSec: videoState.meta.durationSec,
+      timeSec: sec,
+      caption: ch?.title,
+      anchorRect: new DOMRect(e.clientX, rect.top, 0, rect.height),
+    });
+  });
+  timelineEl?.addEventListener('mouseleave', hideFramePreview);
   // U-5: the timeline is a slider for keyboard users too.
   timelineEl?.addEventListener('keydown', (e) => {
     if (!videoState?.meta) return;
@@ -2140,6 +2655,7 @@ export function bindNowEvents() {
       );
       if (!videoState || videoState.meta?.videoId !== meta.videoId) return;
       videoState.aiSponsors = res.segments ?? [];
+      videoState.deepScanSaved = false;
       renderWatchingTab();
       sbCtrl?.open(false);
       showBanner(res.segments.length > 0 ? S.deepScanFound(res.segments.length) : S.deepScanNone, 'success');
@@ -2204,6 +2720,7 @@ export function bindNowEvents() {
             protectedIds: currentPinnedSpans().map((sp) => sp.id),
             protectedSpans: currentPinnedSpans(),
             baseRate: viewerBaseRate(),
+            heatmapPeaks: videoState?.heatmapPeaks ?? [],
             jobId,
           })
       );
@@ -2389,6 +2906,7 @@ export function bindNowEvents() {
       transcript: targetTranscript,
       youtubeChapters: targetChapters,
       sponsorSegments: targetSponsors,
+      heatmapPeaks: videoState?.heatmapPeaks ?? [],
     };
 
     analyzingVideoIds.add(targetVideoId);
@@ -2447,6 +2965,7 @@ export function bindNowEvents() {
           transcript: videoState.transcript,
           youtubeChapters: videoState.youtubeChapters,
           sponsorSegments: videoState.sponsorSegments,
+          heatmapPeaks: videoState.heatmapPeaks ?? [],
           tabId: activeTabId ?? undefined,
         });
         await navigator.clipboard.writeText(res.prompt).catch(() => {});

@@ -22,10 +22,11 @@ import {
   undoneUuids,
 } from '../state';
 import { getVideoElement } from '../page';
-import { broadcastStateToPanel } from '../runtime';
+import { broadcastStateToPanel, sendRuntimeMessage } from '../runtime';
 import { performSkip } from './skip';
 import { maybeApplyDynamicPace } from './pace';
 import { runPlanPlayback } from './plan';
+import { refreshHeatmapSponsorHints, runPeakFocus, tickPeakReel } from './peaks';
 import { renderInPageStrip, renderInPageStripActiveOnly } from '../hud/strip';
 import { showChapterSkipToast, showSkipSuggestionToast, showSkipToast } from '../hud/toasts';
 import { buildPlaybackTick, nonTickStateSignature, shouldSendPeriodicFullBroadcast } from '../../shared/playback-tick';
@@ -33,6 +34,8 @@ import { offerPlaybackTick } from './tick-port';
 
 let lastBroadcastTime = 0;
 let lastBroadcastSig: string | null = null;
+let lastWatchProgressPingAt = 0;
+let lastWatchProgressVideoId = '';
 
 /** Auto-Fluff toggle (categoryRules.filler = skip) is the explicit opt-in for auto-skipping AI-detected segments. */
 export function aiAutoSkipOptIn(): boolean {
@@ -93,6 +96,12 @@ export function handlePlaybackTick() {
     }
   }
 
+  // #4: derive suggestion-only sponsor hints before sharp Most Replayed peaks when ready
+  refreshHeatmapSponsorHints();
+
+  // #3: advance the Play Peaks highlight reel if active
+  tickPeakReel(video);
+
   // Unmute if we left the muted segment
   if (activeMutedUuid) {
     const seg = getAllSkipSegments().find((s) => s.uuid === activeMutedUuid);
@@ -120,7 +129,11 @@ export function handlePlaybackTick() {
 
       let rule = settings.categoryRules[seg.category] ?? 'show';
       if (rule === 'ignore') continue;
-      if (seg.source === 'ai') {
+      if (seg.source === 'heatmap') {
+        // #4: Heatmap-derived sponsor hints are STRICTLY suggestion-only and never touch pinned spans.
+        if (rangeOverlapsProtected(protectedSpans, seg.startTime, seg.endTime)) continue;
+        rule = 'show';
+      } else if (seg.source === 'ai') {
         // D11 / #21: AI-detected segments (Deep Scan, fluff, repeats) never touch a pinned span,
         // and are only suggestions unless the viewer opted in with the Auto-Fluff toggle.
         if (rangeOverlapsProtected(protectedSpans, seg.startTime, seg.endTime)) continue;
@@ -199,9 +212,39 @@ export function handlePlaybackTick() {
   // #20: plan playback — Focus lowers the speed, Normal leaves it, Skip? only suggests.
   runPlanPlayback(video);
 
+  // #2: optional crowd-driven Focus 1.0x slow-down during high-intensity Most Replayed peaks.
+  runPeakFocus(video);
+
   renderInPageStripActiveOnly();
 
   const now = Date.now();
+  // Silently track watch progress for saved Library videos (throttled to once per 15s)
+  if (
+    settings.autoTrackWatchProgress !== false &&
+    state.kbEntry &&
+    state.meta?.videoId &&
+    state.kbEntry.videoId === state.meta.videoId &&
+    !video.paused &&
+    video.currentTime >= 10 &&
+    (lastWatchProgressVideoId !== state.meta.videoId || now - lastWatchProgressPingAt >= 15_000)
+  ) {
+    const vid = state.meta.videoId;
+    lastWatchProgressVideoId = vid;
+    lastWatchProgressPingAt = now;
+    void sendRuntimeMessage<{ changed?: boolean; entry?: typeof state.kbEntry }>({
+      type: 'KB_UPDATE_WATCH_PROGRESS',
+      videoId: vid,
+      currentTimeSec: video.currentTime,
+      durationSec: state.meta.durationSec || Math.round(video.duration || 0),
+    })
+      .then((res) => {
+        if (res?.changed && res.entry && state.meta?.videoId === vid) {
+          state.kbEntry = res.entry;
+          broadcastStateToPanel(true);
+        }
+      })
+      .catch(() => {});
+  }
   // #26: ticks go over every open cm-playback port; only while one of them is the side panel page
   // do pure time advances skip the full broadcast (non-tick changes and the safety net still send).
   // With no side-panel port this is exactly the legacy 900 ms broadcast.

@@ -19,6 +19,7 @@ export function handleMainWorldMessage(data: MainWorldMessage) {
       state.meta = payload.meta;
       state.youtubeChapters = payload.youtubeChapters ?? [];
       state.heatmapPeaks = payload.heatmapPeaks ?? [];
+      state.storyboardSpec = payload.storyboardSpec;
       updateTranscriptVerification();
       if (IS_HEADLESS_TAB) {
         maybeReportHeadlessCapture();

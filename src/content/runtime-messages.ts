@@ -25,6 +25,7 @@ import { setPlaybackRate } from './playback/rates';
 import { syncSilenceBoostLoop } from './playback/silence-boost';
 import { maybeApplyDynamicPace } from './playback/pace';
 import { runPlanPlayback } from './playback/plan';
+import { nextPeakReel, refreshHeatmapSponsorHints, runPeakFocus, startPeakReel, stopPeakReel } from './playback/peaks';
 import { renderInPageStrip } from './hud/strip';
 import { renderTimelineOverlay } from './hud/timeline';
 import { queueJobsById, reattachWatchlistBadges, refreshAllThumbnailQueueButtons, setKbVideoIds } from './hud/thumbnails';
@@ -109,6 +110,24 @@ export function handleRuntimeMessage(
     return false;
   }
 
+  if (msg.type === 'START_PEAK_REEL') {
+    const ok = startPeakReel(msg.startIndex ?? 0);
+    sendResponse({ ok, peakReel: state.peakReel ?? null });
+    return false;
+  }
+
+  if (msg.type === 'NEXT_PEAK_REEL') {
+    const ok = nextPeakReel();
+    sendResponse({ ok, peakReel: state.peakReel ?? null });
+    return false;
+  }
+
+  if (msg.type === 'STOP_PEAK_REEL') {
+    stopPeakReel();
+    sendResponse({ ok: true });
+    return false;
+  }
+
   if (msg.type === 'CAPTURE_FRAME') {
     // Preview (v0.4 Phase 5): the side panel asks for the current frame; never throws.
     sendResponse(captureCurrentVideoFrame(getVideoElement(), getWatchVideoId()));
@@ -171,6 +190,7 @@ export function handleRuntimeMessage(
   if (msg.type === 'APPLY_AI_SPONSORS') {
     if (msg.videoId === currentVideoId) {
       state.aiSponsors = msg.segments ?? [];
+      if (typeof msg.saved === 'boolean') state.deepScanSaved = msg.saved;
       renderTimelineOverlay();
       renderInPageStrip();
       broadcastStateToPanel(true);
@@ -213,6 +233,8 @@ export function handleRuntimeMessage(
       if (settings.defaultTheaterMode) {
         ensureTheaterMode(0);
       }
+      refreshHeatmapSponsorHints();
+      runPeakFocus(video);
       renderTimelineOverlay();
       renderInPageStrip();
     }

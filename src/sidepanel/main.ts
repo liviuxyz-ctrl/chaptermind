@@ -41,6 +41,7 @@ import {
   renderWatchingTab,
   bindNowEvents,
   filterIncomingState,
+  showFramePending,
   showFrameSnapReply,
 } from './tabs/now';
 import { renderTranscriptTab, bindTranscriptEvents, updateTranscriptPlayback } from './tabs/transcript';
@@ -48,6 +49,7 @@ import { initTheme } from './theme';
 import { hydrateIcons } from './icons';
 import {
   renderKbAnswer,
+  renderKbTab,
   loadKb,
   renderQueueCard,
   loadQueue,
@@ -113,6 +115,10 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, sender) => {
   } else if (sender.tab) {
     // Everything below is a broadcast from the service worker; content scripts may not send it (S-11).
     return;
+  } else if (msg.type === 'FRAME_SNAP_STARTED') {
+    if (settings.frameArtifactsEnabled === true) {
+      showFramePending();
+    }
   } else if (msg.type === 'FRAME_SNAP_RESULT') {
     // Snap frame (screenshot) picked from the right-click menu on the YouTube page.
     if (settings.frameArtifactsEnabled === true && msg.reply && typeof msg.reply === 'object') {
@@ -128,6 +134,7 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, sender) => {
     setSettings(msg.settings);
     renderWatchingTab();
     renderTranscriptTab();
+    renderKbTab();
     renderSettingsInterestChips();
     // Settings can change outside the form (import, another panel); keep the header chip in step.
     renderEngineChip();
@@ -254,6 +261,10 @@ async function init() {
   setSettings(res.settings);
   renderSettingsTab();
   updateAnalyzeButtonState();
+  const initialTab = new URLSearchParams(window.location.search).get('tab');
+  if (initialTab) {
+    document.querySelector<HTMLButtonElement>(`.tab[data-tab="${CSS.escape(initialTab)}"]`)?.click();
+  }
   void refreshPermissionBanner();
   chrome.permissions?.onAdded?.addListener(() => void refreshPermissionBanner());
   chrome.permissions?.onRemoved?.addListener(() => void refreshPermissionBanner());

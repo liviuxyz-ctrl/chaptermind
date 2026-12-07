@@ -48,7 +48,7 @@ export const planHandlers = {
       throw new Error('No chapters or transcript available to build a watch cut.');
     }
 
-    let rankings = rankSegmentsLocally(candidates, msg.goalPrompt, msg.transcript);
+    let rankings = rankSegmentsLocally(candidates, msg.goalPrompt, msg.transcript, msg.heatmapPeaks);
     let usedAi = false;
     const hasApiKey = Boolean(settings.apiKey?.trim() || settings.providerKeys?.[settings.apiProvider]?.trim());
     if (hasApiKey) {
@@ -58,7 +58,8 @@ export const planHandlers = {
           msg.goalPrompt,
           msg.budgetMinutes,
           candidates,
-          msg.transcript
+          msg.transcript,
+          msg.heatmapPeaks
         );
         const { text: raw } = await runAi(settings, prompt, true, 'any', signal);
         const aiRanks = parseWatchPlanRankings(raw);

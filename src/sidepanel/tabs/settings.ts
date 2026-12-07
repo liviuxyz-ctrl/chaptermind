@@ -194,6 +194,12 @@ export function renderSettingsTab() {
   // F4 / F2 switches (save on change via data-autosave); missing keys read as the default "on".
   const analyzeSaves = document.getElementById('set-analyze-saves') as HTMLInputElement | null;
   if (analyzeSaves) analyzeSaves.checked = settings.analyzeSavesByDefault !== false;
+  const libThumbs = document.getElementById('set-lib-thumbs') as HTMLInputElement | null;
+  if (libThumbs) libThumbs.checked = settings.libraryShowThumbnails !== false;
+  const libTldr = document.getElementById('set-lib-tldr') as HTMLInputElement | null;
+  if (libTldr) libTldr.checked = settings.libraryShowTldrPreview !== false;
+  const autoWatch = document.getElementById('set-auto-watch-progress') as HTMLInputElement | null;
+  if (autoWatch) autoWatch.checked = settings.autoTrackWatchProgress !== false;
   const watchlistBadges = document.getElementById('set-watchlist-badges') as HTMLInputElement | null;
   if (watchlistBadges) watchlistBadges.checked = settings.watchlistBadges !== false;
   // Preview (v0.4 Phase 5): off unless the user turned it on.
