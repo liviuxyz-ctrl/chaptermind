@@ -213,6 +213,8 @@ export function renderSettingsTab() {
   // Preview (v0.4 Phase 5): off unless the user turned it on.
   const frameArtifacts = document.getElementById('set-frame-artifacts') as HTMLInputElement | null;
   if (frameArtifacts) frameArtifacts.checked = settings.frameArtifactsEnabled === true;
+  const framePhotoSync = document.getElementById('set-frame-photo-sync') as HTMLSelectElement | null;
+  if (framePhotoSync) framePhotoSync.value = settings.framePhotoSyncMode ?? 'off';
   (document.getElementById('set-rag-enabled') as HTMLInputElement).checked = Boolean(
     settings.ragEnabled
   );
@@ -1531,6 +1533,31 @@ function bindSettingsUx() {
       await chrome.tabs.update(existing[0].id, { active: true, url }).catch(() => {});
     } else {
       await chrome.tabs.create({ url }).catch(() => {});
+    }
+  });
+  document.getElementById('sync-frame-photos-btn')?.addEventListener('click', async () => {
+    const btn = document.getElementById('sync-frame-photos-btn') as HTMLButtonElement | null;
+    if (btn) btn.disabled = true;
+    try {
+      const res = await sendMessage<{
+        ok?: boolean;
+        totalLocal?: number;
+        uploadedR2?: number;
+        uploadedGithub?: number;
+        error?: string;
+      }>({ type: 'FRAME_PHOTOS_BACKFILL' });
+      if (!res?.ok) {
+        showBanner(res?.error || 'Could not sync frame photos', 'error');
+      } else {
+        showBanner(
+          `Synced ${res.totalLocal ?? 0} local photo(s) (R2: ${res.uploadedR2 ?? 0}, GitHub: ${res.uploadedGithub ?? 0})`,
+          'success'
+        );
+      }
+    } catch (err) {
+      showErrorBanner(err, 'Could not sync frame photos');
+    } finally {
+      if (btn) btn.disabled = false;
     }
   });
   document.getElementById('reset-setup-btn')?.addEventListener('click', async () => {

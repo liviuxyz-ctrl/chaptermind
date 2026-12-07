@@ -849,8 +849,21 @@
             <label class="switch-row"><input type="checkbox" id="set-rag-autoindex" /><span>Index newly analyzed or edited videos automatically</span></label>
             <label class="switch-row">
               <input type="checkbox" id="set-frame-artifacts" data-autosave="frameArtifactsEnabled" />
-              <span class="switch-text"><b>Snap frame (preview)</b><small>The current video frame is sent to your own Worker and its vision model; only the text it reads is kept in the Library.</small></span>
+              <span class="switch-text"><b>Snap frame (preview)</b><small>The current video frame is sent to your own Worker and its vision model (or saved locally with 0-AI Photo Note); only the text it reads is kept in the Library.</small></span>
             </label>
+            <div class="field">
+              <div class="field-label-row">
+                <label for="set-frame-photo-sync" class="field-label">Snapped photo sync across devices</label>
+                <button id="sync-frame-photos-btn" type="button" class="btn btn-ghost btn-sm">Sync local photos</button>
+              </div>
+              <select id="set-frame-photo-sync" class="input" data-autosave="framePhotoSyncMode">
+                <option value="off">Local only (this browser)</option>
+                <option value="r2">Cloudflare R2 (Recommended · 10 GB free)</option>
+                <option value="github">GitHub repo (frames/ folder)</option>
+                <option value="both">Both (Cloudflare R2 + GitHub)</option>
+              </select>
+              <span class="field-hint">R2 requires a FRAMES_BUCKET binding on your Worker; GitHub stores WebP files under frames/.</span>
+            </div>
             <div class="field">
               <div class="field-label-row">
                 <label for="set-rag-url" class="field-label">Worker URL</label>

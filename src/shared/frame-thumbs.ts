@@ -102,3 +102,18 @@ export async function deleteFrameThumb(id: string): Promise<void> {
     db.close();
   }
 }
+
+export async function listFrameThumbIds(): Promise<string[]> {
+  const db = await openDb();
+  if (!db) return [];
+  try {
+    return await new Promise<string[]>((resolve) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).getAllKeys();
+      req.onsuccess = () => resolve((req.result as string[] | undefined) ?? []);
+      req.onerror = () => resolve([]);
+    });
+  } finally {
+    db.close();
+  }
+}
