@@ -41,13 +41,13 @@
   <text x="172" y="84" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="44" font-weight="800" fill="#f8fafc" letter-spacing="-0.5">
     ChapterMind
   </text>
-  <rect x="476" y="54" width="168" height="28" rx="14" fill="#10b981" fill-opacity="0.16" stroke="#10b981" stroke-opacity="0.5" />
-  <text x="560" y="73" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="13" font-weight="700" fill="#34d399">
-    v1.0.0-alpha · MV3
+  <rect x="476" y="54" width="184" height="28" rx="14" fill="#10b981" fill-opacity="0.16" stroke="#10b981" stroke-opacity="0.5" />
+  <text x="568" y="73" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="13" font-weight="700" fill="#34d399">
+    v1.12.0-alpha · MV3
   </text>
 
   <text x="172" y="118" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="18" fill="#cbd5e1">
-    Skip sponsors · jump between chapters · skip topics you don't care about · ask your Library
+    Adaptive Spaces Studio · Stance-aware RAG · Local &amp; Tailscale AI nodes · Work Focus Mode
   </text>
 
   <!-- Feature pills -->
