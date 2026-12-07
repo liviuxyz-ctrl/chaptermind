@@ -9,6 +9,7 @@ import {
   parseNoveltyDiffResponse,
 } from '../../shared/novelty';
 import { buildDeepSkipScanPrompt, parseDeepSkipScanResponse } from '../../shared/prompts';
+import { getActiveSpaceId, loadSpaces } from '../../shared/spaces';
 import { getActiveEntries, getAllEntries } from '../../shared/kb-storage';
 import { addActivityLog } from '../services/logs';
 import { loadSettings } from '../services/settings-store';
@@ -112,14 +113,24 @@ export const analysisHandlers = {
     if (!formatted.text) {
       throw new Error('Transcript is empty — cannot run Deep Skip Scan.');
     }
-    const prompt = buildDeepSkipScanPrompt(msg.meta, formatted.text, settings.topicsIgnore);
+    const [allSpaces, activeSpId] = await Promise.all([loadSpaces(), getActiveSpaceId()]);
+    const activeSpace = allSpaces.find((s) => s.id === activeSpId);
+    const mergedIgnores = Array.from(
+      new Set([...(settings.topicsIgnore ?? []), ...(activeSpace?.customIgnores ?? [])])
+    );
+    const prompt = buildDeepSkipScanPrompt(
+      msg.meta,
+      formatted.text,
+      mergedIgnores,
+      settings.smartJunkRules
+    );
     addActivityLog(
       'ai',
       'info',
       `Deep Skip Scan (${stripped.cleanedCues.length} cues, ephemeral — not saved to Library)`,
       msg.meta.videoId
     );
-    const { text: rawReply } = await runAi(settings, prompt, true, 'any', signal);
+    const { text: rawReply } = await runAi(settings, prompt, true, 'any', signal, 'deepScan');
     throwIfCancelled(signal);
     const segments = parseDeepSkipScanResponse(rawReply, msg.meta.durationSec);
     const tabs = await chrome.tabs.query({ url: 'https://www.youtube.com/*' }).catch(() => []);

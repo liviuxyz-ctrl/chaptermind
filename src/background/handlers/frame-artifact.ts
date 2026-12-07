@@ -23,6 +23,7 @@ import {
 import { captureScreenshotFrame } from '../services/frame-screenshot';
 import { deleteFrameThumb, saveFrameThumb } from '../../shared/frame-thumbs';
 import { addActivityLog } from '../services/logs';
+import { runAi } from '../services/ai';
 import { loadSettings } from '../services/settings-store';
 import { ragAuthFrom, saveEntry } from '../services/kb-sync';
 import type { MessageOf, PartialHandlerRegistry } from '../router';
@@ -120,8 +121,12 @@ export async function createFrameArtifactFromScreenshot(
 }
 
 export async function createFrameArtifact(msg: CreateInput): Promise<CreateReply> {
-  const { failure, settings } = await frameGate();
-  if (failure) return failure;
+  const mode = msg.mode ?? 'ocr';
+  const settings = await loadSettings();
+  if (!settings.frameArtifactsEnabled) return fail('disabled', FRAME_MESSAGES.disabled);
+  if (mode !== 'note' && !isRagConfigured(settings)) {
+    return fail('not-configured', FRAME_MESSAGES.notConfigured);
+  }
 
   if (typeof msg.videoId !== 'string' || !VIDEO_ID_RE.test(msg.videoId)) {
     return fail('invalid-request', 'The frame request has no valid video id.');
@@ -138,22 +143,56 @@ export async function createFrameArtifact(msg: CreateInput): Promise<CreateReply
 
   const timeSec = roundTime(msg.timeSec);
   const title = (typeof msg.title === 'string' ? msg.title : existing?.title ?? msg.meta?.title ?? '').slice(0, 300);
-  let reply: unknown;
-  try {
-    reply = await extractFrameArtifact(settings.ragEndpointUrl, ragAuthFrom(settings), {
-      videoId: msg.videoId,
-      timeSec,
-      dataUrl: msg.dataUrl,
-      title,
-    });
-  } catch (err) {
-    if (err instanceof RagPermissionError) return fail('permission', err.message);
-    const text = err instanceof Error ? err.message : String(err);
-    addActivityLog('system', 'warn', `Snap frame failed: ${text.slice(0, 200)}`, msg.videoId);
-    return fail('worker-error', text);
+  const caption = typeof msg.caption === 'string' ? msg.caption.trim().slice(0, 240) : '';
+
+  let parsed: ReturnType<typeof normalizeFrameArtifactReply>;
+  if (mode === 'note') {
+    // 0-AI Local Photo + Note capture: never calls Worker or spends AI tokens.
+    parsed = {
+      kind: 'slide',
+      summary: caption || `Visual note (${title || msg.videoId})`,
+      text: caption || 'Local photo bookmark (captured with 0 AI tokens).',
+    };
+  } else {
+    let reply: unknown;
+    try {
+      reply = await extractFrameArtifact(settings.ragEndpointUrl, ragAuthFrom(settings), {
+        videoId: msg.videoId,
+        timeSec,
+        dataUrl: msg.dataUrl,
+        title,
+      });
+    } catch (err) {
+      if (err instanceof RagPermissionError) return fail('permission', err.message);
+      const text = err instanceof Error ? err.message : String(err);
+      addActivityLog('system', 'warn', `Snap frame failed: ${text.slice(0, 200)}`, msg.videoId);
+      return fail('worker-error', text);
+    }
+    parsed = normalizeFrameArtifactReply(reply);
+    if (!parsed) return fail('bad-reply', FRAME_MESSAGES.badReply);
+
+    if (mode === 'diagram') {
+      try {
+        const diagPrompt = `Convert the slide/diagram notes below into a clean, concise Mermaid flowchart (starting with "graph LR" or "flowchart TD"). Output ONLY the Mermaid diagram, no fences or prose.\n\nSlide title: ${caption || parsed.summary}\nExtracted content:\n${parsed.text.slice(0, 2400)}`;
+        const { text: mermaidRaw } = await runAi(settings, diagPrompt, false, 'any', undefined, 'diagramSvg');
+        const cleaned = mermaidRaw.replace(/^```(?:mermaid)?\s*/i, '').replace(/\s*```$/i, '').trim();
+        if (/^(graph|flowchart)\s+(LR|TD|TB)\b/i.test(cleaned)) {
+          parsed = {
+            kind: 'diagram',
+            summary: caption || parsed.summary,
+            text: cleaned,
+          };
+        }
+      } catch (err) {
+        addActivityLog(
+          'ai',
+          'warn',
+          `Diagram route fallback to OCR text: ${err instanceof Error ? err.message : String(err)}`,
+          msg.videoId
+        );
+      }
+    }
   }
-  const parsed = normalizeFrameArtifactReply(reply);
-  if (!parsed) return fail('bad-reply', FRAME_MESSAGES.badReply);
 
   const now = Date.now();
   const artifact: FrameArtifact = { id: newFrameArtifactId(now), timeSec, ...parsed, createdAt: now };
@@ -175,6 +214,21 @@ export async function createFrameArtifact(msg: CreateInput): Promise<CreateReply
 
 export const frameArtifactHandlers = {
   FRAME_ARTIFACT_CREATE: async (msg): Promise<CreateReply> => createFrameArtifact(msg),
+
+  FRAME_QUICK_SNAP: async (msg): Promise<CreateReply> => {
+    void chrome.runtime?.sendMessage?.({ type: 'FRAME_SNAP_STARTED' }).catch(() => {});
+    const reply = await createFrameArtifact({
+      videoId: msg.videoId,
+      timeSec: msg.timeSec,
+      dataUrl: msg.dataUrl,
+      ...(msg.title ? { title: msg.title } : {}),
+      ...(msg.mode ? { mode: msg.mode } : {}),
+      ...(msg.caption ? { caption: msg.caption } : {}),
+      ...(msg.meta ? { meta: msg.meta } : {}),
+    });
+    void chrome.runtime?.sendMessage?.({ type: 'FRAME_SNAP_RESULT', reply }).catch(() => {});
+    return reply;
+  },
 
   FRAME_SCREENSHOT_CREATE: async (msg) => {
     if (typeof msg.tabId !== 'number' || !Number.isInteger(msg.tabId) || msg.tabId < 0) {

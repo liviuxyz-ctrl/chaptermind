@@ -403,7 +403,7 @@ async function run() {
       assert.notEqual(state.transcriptVerification?.confidence, 'mismatch');
     });
 
-    await runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts });
+    await runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, context, extensionId });
 
     await step('no uncaught page errors on the watch page or in the panel', async () => {
       assert.deepEqual(pageErrors.yt, [], 'watch page errors');
@@ -479,7 +479,7 @@ async function run() {
 }
 
 // Scenario checks; kept separate so the launch/fixture plumbing stays readable.
-async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts }) {
+async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, context, extensionId }) {
   /** The entry the pasted-analysis step saved; reused to seed an unsaved (session) analysis. */
   let pastedEntry = null;
   const selectedTab = () =>
@@ -1987,6 +1987,196 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts }) {
     await panel.keyboard.press('Tab');
     const outline = await panel.evaluate(() => getComputedStyle(document.activeElement).outlineStyle);
     assert.notEqual(outline, 'none', 'focused control shows an outline');
+  });
+
+  await step('Adaptive Spaces Studio (studio.html): FULL vs SIMPLE complexity, Mermaid SVG preview, Stance bar, Focus Mode & AI Routes', async () => {
+    const now = Date.now();
+    const studioEntries = [
+      {
+        ...fixtureEntry('devAgentFlow1', 'Production Coding Agents: Spec-First Verification Loop', now - 1000),
+        channelName: 'Anthropic Engineering',
+        spaceId: 'dev',
+        watchStatus: 'want',
+        stance: 'adopt',
+        myTake: 'Core 6-step pipeline for overnight agent runs with strict verification.',
+        tldr: 'Keep agents reliable by separating triage, spec, implementation, verification, review, and shipping into gated steps with deterministic test harnesses.',
+        knowledgeCards: [
+          {
+            id: 'card-mm-1',
+            kind: 't3',
+            title: 'Agent Delivery Pipeline',
+            body: 'Standard gated delivery flow for autonomous coding tasks.',
+            code: 'graph LR\n  Triage --> Spec --> Implement --> Verify --> Review --> Ship',
+            ts: '04:12',
+          },
+          {
+            id: 'card-rule-1',
+            kind: 't1',
+            title: 'Verify Before Commit',
+            body: 'Always run typecheck, unit tests, build, and offline E2E before committing any milestone.',
+            ts: '08:30',
+          },
+        ],
+        frameArtifacts: [
+          {
+            id: 'art-diag-1',
+            timeSec: 252,
+            kind: 'diagram',
+            summary: 'Six-Stage Agent Harness Flow',
+            text: 'graph LR\n  Triage --> Spec --> Implement --> Verify --> Review --> Ship',
+            createdAt: now,
+          },
+        ],
+      },
+      {
+        ...fixtureEntry('bDeg7BJWVFU', 'Chad Fowler: Throw Away the Code', now - 2000),
+        channelName: 'Tech Talks Live',
+        spaceId: 'dev',
+        watchStatus: 'tldr_only',
+        stance: 'disagree',
+        myTake: 'Disagree: regenerating code blindly erodes domain invariants and regression guarantees.',
+        tldr: 'Argues teams should treat generated source code as disposable and regenerate modules from prompts instead of maintaining them.',
+        knowledgeCards: [],
+      },
+      {
+        ...fixtureEntry('finMacro01', 'Unit Economics & Cash Flow Discipline for Bootstrapped SaaS', now - 3000),
+        channelName: 'Founder Finance',
+        spaceId: 'finance',
+        watchStatus: 'want',
+        stance: 'adopt',
+        myTake: 'Track payback period and net dollar retention monthly.',
+        tldr: 'Focus on gross margin, CAC payback under 6 months, and predictable recurring cash reserves before hiring ahead of revenue.',
+        knowledgeCards: [
+          {
+            id: 'card-fin-1',
+            kind: 't1',
+            title: 'Keep CAC Payback Under 6 Months',
+            body: 'Avoid scaling paid acquisition until organic retention proves product-market fit.',
+            ts: '05:10',
+          },
+        ],
+      },
+      {
+        ...fixtureEntry('mindSpeak01', 'Executive Presence: Pause Before Answering Hard Questions', now - 4000),
+        channelName: 'Clear Speaking Lab',
+        spaceId: 'mindset',
+        watchStatus: 'watched',
+        stance: 'adopt',
+        myTake: 'A 2-second silent pause signals calm authority far better than filler words.',
+        tldr: 'Replace filler words with a deliberate two-second pause, answer the headline first, and land each point with downward vocal inflection.',
+        knowledgeCards: [
+          {
+            id: 'card-mind-1',
+            kind: 't1',
+            title: 'Headline First, Pause Two Seconds',
+            body: 'Take two silent seconds to structure your core thesis before speaking in high-stakes rooms.',
+            ts: '03:18',
+          },
+        ],
+      },
+    ];
+
+    await seedEntries(studioEntries);
+    const studioErrors = [];
+    const studio = await context.newPage();
+    await studio.setViewportSize({ width: 1366, height: 900 });
+    studio.on('pageerror', (e) => studioErrors.push(`pageerror: ${e.message}`));
+    studio.on('console', (m) => {
+      if (m.type() === 'error') studioErrors.push(`console: ${m.text()}`);
+    });
+
+    try {
+      await studio.goto(`chrome-extension://${extensionId}/studio.html`, { waitUntil: 'domcontentloaded' });
+      await studio.waitForSelector('.vrow', { timeout: 8000 });
+
+      // 1) Dev Space (FULL): Diagrams Vault nav visible, stance bar rendered
+      assert.equal(await studio.textContent('#nav-complexity-tag'), 'FULL');
+      assert.equal(await studio.$eval('#nav-vault-btn', (el) => getComputedStyle(el).display !== 'none'), true);
+      await studio.waitForTimeout(250);
+      await shot(studio, '26-studio-dev-dark.png');
+
+      // 2) Cards view: Live offline Mermaid SVG preview + Code toggle
+      await studio.click('.nav-btn[data-view="cards"]');
+      await studio.waitForSelector('.cm-mermaid-svg', { timeout: 5000 });
+      const svgNodes = await studio.$$eval('.cm-mermaid-svg rect', (els) => els.length);
+      assert.ok(svgNodes >= 6, `expected 6 Mermaid pipeline nodes, got ${svgNodes}`);
+      await shot(studio, '27-studio-cards-mermaid.png');
+      await studio.click('[data-mmt="card-mm-1"][data-mmv="1"]');
+      await studio.waitForSelector('.code-block', { timeout: 3000 });
+      await studio.click('[data-mmt="card-mm-1"][data-mmv="0"]');
+      await studio.waitForSelector('.cm-mermaid-svg', { timeout: 3000 });
+
+      // 3) Diagrams & Slides Vault in FULL Space
+      await studio.click('#nav-vault-btn');
+      await studio.waitForSelector('.vnote-card', { timeout: 5000 });
+
+      // 4) Work Mode & Junk view
+      await studio.click('.nav-btn[data-view="focus"]');
+      await studio.waitForSelector('#focus-mode-seg', { timeout: 5000 });
+      await studio.click('[data-fmode="strict"]');
+      await studio.waitForFunction(() => document.getElementById('nc-focus')?.textContent?.trim() === 'STRICT', null, { timeout: 3000 });
+      await shot(studio, '28-studio-focus-junk.png');
+      await studio.click('[data-fmode="off"]');
+      await studio.waitForFunction(() => document.getElementById('nc-focus')?.textContent?.trim() === 'OFF', null, { timeout: 3000 });
+
+      // 5) AI Routes & Nodes view: verify visionOcr filters out text-only DeepSeek
+      await studio.click('.nav-btn[data-view="routes"]');
+      await studio.waitForSelector('[data-route-slot="visionOcr"]', { timeout: 5000 });
+      const visionOptions = await studio.$$eval('[data-route-slot="visionOcr"] option', (opts) =>
+        opts.map((o) => o.value)
+      );
+      assert.equal(
+        visionOptions.some((v) => v.includes('deepseek-chat')),
+        false,
+        'visionOcr slot must not offer text-only deepseek-chat'
+      );
+      await shot(studio, '29-studio-routes.png');
+
+      // 6) Switch to Mindset & Speaking (SIMPLE): hides Diagrams & Slides Vault
+      await studio.click('.space-btn[data-space-id="mindset"]');
+      await studio.waitForFunction(() => document.getElementById('nav-complexity-tag')?.textContent?.trim() === 'SIMPLE', null, { timeout: 3000 });
+      assert.equal(await studio.$eval('#nav-vault-btn', (el) => getComputedStyle(el).display), 'none');
+      await studio.click('.nav-btn[data-view="library"]');
+      await studio.waitForSelector('.vrow', { timeout: 5000 });
+      await shot(studio, '30-studio-mindset-simple.png');
+
+      // 7) Back to Dev, open Disagree talk (bDeg7BJWVFU), test Ctrl+K, ? shortcuts, and Light theme
+      await studio.click('.space-btn[data-space-id="dev"]');
+      await studio.waitForSelector('.vrow[data-vid="bDeg7BJWVFU"]', { timeout: 5000 });
+      await studio.click('.vrow[data-vid="bDeg7BJWVFU"]');
+      await studio.waitForSelector('.seg-btn.active[data-stance="disagree"]', { timeout: 3000 });
+      await studio.waitForSelector('#save-counter-rule-btn', { timeout: 3000 });
+
+      await studio.keyboard.press('Control+k');
+      await studio.waitForSelector('#cmd-backdrop.open', { timeout: 3000 });
+      await studio.keyboard.press('Escape');
+      await studio.waitForFunction(() => !document.getElementById('cmd-backdrop')?.classList.contains('open'), null, { timeout: 3000 });
+
+      await studio.click('#open-keys-btn');
+      await studio.waitForSelector('#keys-backdrop.open', { timeout: 3000 });
+      await studio.keyboard.press('Escape');
+
+      await studio.click('#theme-toggle-btn');
+      await studio.waitForFunction(() => document.documentElement.dataset.theme === 'light', null, { timeout: 3000 });
+      await studio.waitForTimeout(200);
+      await shot(studio, '31-studio-dev-light.png');
+
+      assert.deepEqual(studioErrors, [], 'studio.html had console or page errors');
+    } finally {
+      await studio.close().catch(() => {});
+      for (const e of studioEntries) {
+        await panel.evaluate((id) => chrome.runtime.sendMessage({ type: 'KB_DELETE', videoId: id }), e.videoId).catch(() => {});
+      }
+      // Restore default active space to 'dev'
+      await panel
+        .evaluate(async () => {
+          const cur = await chrome.runtime.sendMessage({ type: 'SPACES_GET' });
+          if (cur?.spaces) {
+            await chrome.runtime.sendMessage({ type: 'SPACES_SAVE', spaces: cur.spaces, activeSpaceId: 'dev' });
+          }
+        })
+        .catch(() => {});
+    }
   });
 
   await yt.bringToFront();
