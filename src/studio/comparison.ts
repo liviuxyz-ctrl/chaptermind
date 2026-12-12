@@ -1,4 +1,4 @@
-import { buildBrief, type Feedback, type Story } from '../shared/discovery/brief';
+import { activeFeedback, buildBrief, type Feedback, type Story } from '../shared/discovery/brief';
 import { loadComparison, type MorningDay } from '../shared/discovery/comparison';
 import { openJournal, updateJournal, type Journal } from '../shared/discovery/journal';
 import { latestAction, type Change } from '../shared/discovery/reviews';
@@ -158,6 +158,7 @@ export function mountComparison(root: HTMLElement, spaceId: string): () => void 
       decide({ action: 'seen', order, ids: stories.map(s => s.id) }, 'Review saved for this morning.', order);
     }, reviewedNow));
 
+    const useful = activeFeedback({ spaceId, watchId, feedback }).filter(f => f.action === 'useful');
     const list = el('div', '', 'morning-list', 'list');
     for (const [index, story] of stories.entries()) {
       const item = story.lead;
@@ -201,8 +202,10 @@ export function mountComparison(root: HTMLElement, spaceId: string): () => void 
         card.append(preview);
         cancel.focus();
       });
-      actions.append(button(story.useful ? 'Flagged useful' : 'Useful', 'useful',
-        () => decide(action('useful'), 'Flagged for review without changing the order.'), story.useful),
+      // A grouped mirror may be useful while the lead revision is still unreviewed.
+      const flagged = useful.some(f => f.feedId === item.feedId && f.itemId === item.itemId && f.revision === item.revision);
+      actions.append(button(flagged ? 'Flagged useful' : 'Useful', 'useful',
+        () => decide(action('useful'), 'Flagged for review without changing the order.'), flagged),
         button('Already known', 'known', () => decide(action('known'), 'Hidden this listing revision only.')), mute);
       card.append(actions);
       list.append(card);

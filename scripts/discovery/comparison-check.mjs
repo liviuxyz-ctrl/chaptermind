@@ -79,6 +79,30 @@ export async function checkComparison(page, url) {
   await shown('Configuration');
   await enter('undo');
   await shown('Short clip');
+  // A mirror can remain useful without marking a new revision of the original.
+  await enter('priority');
+  const engine = page.getByRole('article', { name: 'Engine 1 memory cap', exact: true });
+  const corrected = page.getByRole('article', { name: 'Engine 1 memory cap correction' });
+  await engine.locator('[data-compare="known"]').click();
+  await page.getByText('Hidden this listing revision only.', { exact: true }).waitFor();
+  await engine.locator('[data-compare="useful"]').click();
+  await engine.locator('[data-compare="useful"]:disabled').waitFor();
+  await enter('day-2');
+  await corrected.waitFor();
+  const flag = corrected.locator('[data-compare="useful"]');
+  assert.ok(await flag.isEnabled(), 'A mirror must not flag the correction');
+  await flag.click();
+  await corrected.locator('[data-compare="useful"]:disabled').waitFor();
+  await enter('undo');
+  await corrected.locator('[data-compare="useful"]:enabled').waitFor();
+  await enter('day-1');
+  await engine.locator('[data-compare="useful"]:disabled').waitFor();
+  await enter('undo');
+  await engine.locator('[data-compare="useful"]:enabled').waitFor();
+  await enter('undo');
+  await page.locator('[data-compare="undo"]:disabled').waitFor();
+
+  await enter('newest');
   // A failed IndexedDB write must not move any card or silently accept feedback.
   await page.evaluate(() => {
     const put = IDBObjectStore.prototype.put;
