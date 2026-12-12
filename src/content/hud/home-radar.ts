@@ -1,5 +1,4 @@
-import { HOME_RADAR_KEY, type HomePick } from '../../shared/home-radar';
-import { ACTIVE_SPACE_STORAGE_KEY, SPACES_STORAGE_KEY } from '../../shared/spaces';
+import type { HomePick } from '../../shared/home-radar';
 import { sendRuntimeMessage } from '../runtime';
 import { SHELF_CSS } from './home-radar-style';
 
@@ -147,17 +146,15 @@ export function homeRadar() {
       if (turn === version && attempts < 3) retry = true;
     });
   }
-  function changed(data: Record<string, chrome.storage.StorageChange>) {
-    if (data[HOME_RADAR_KEY] || data.chaptermind_settings || data[ACTIVE_SPACE_STORAGE_KEY] ||
-        data[SPACES_STORAGE_KEY] || Object.keys(data).some(key => key.startsWith('cm.discovery.'))) {
+  return {
+    sync,
+    refresh() {
       reset();
       sync();
-    }
-  }
-  chrome.storage.local.onChanged.addListener(changed);
-  return { sync, stop() {
-    hidden = true;
-    reset();
-    chrome.storage.local.onChanged.removeListener(changed);
-  } };
+    },
+    stop() {
+      hidden = true;
+      reset();
+    },
+  };
 }
