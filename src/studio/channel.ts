@@ -76,6 +76,11 @@ export function mountChannel(root: HTMLElement, spaceId: string) {
   async function update(write?: () => Promise<unknown>,
     failure = 'Could not save this decision. Check the latest listing and try again.', readFile = false) {
     if (disposed || busy) return;
+    // Inert controls lose focus, and the next snapshot replaces the cards
+    // and Undo button. Only restore focus that belonged to this view.
+    const active = document.activeElement;
+    const previous = active instanceof HTMLElement && root.contains(active) ? active : null;
+    const priorUndo = undo;
     busy = controls.inert = body.inert = true;
     undo.disabled = true;
     status.textContent = 'Reading snapshot…';
@@ -132,10 +137,14 @@ export function mountChannel(root: HTMLElement, spaceId: string) {
         const useful = button('Useful', () => decide('useful'));
         useful.setAttribute('aria-pressed', String(item.useful));
         useful.disabled = item.useful;
-        actions.append(useful, button('Already known', () => decide('known')));
+        const known = button('Already known', () => decide('known'));
+        useful.dataset.channelFocus = item.itemId + '-useful';
+        known.dataset.channelFocus = item.itemId + '-known';
+        actions.append(useful, known);
         if (/^[\w-]{11}$/.test(item.itemId) &&
             item.canonicalUrl === 'https://www.youtube.com/watch?v=' + item.itemId) {
           const link = el('a', 'Watch on YouTube ↗');
+          link.dataset.channelFocus = item.itemId + '-watch';
           link.href = item.canonicalUrl;
           link.target = '_blank';
           link.rel = 'noopener noreferrer';
@@ -151,6 +160,17 @@ export function mountChannel(root: HTMLElement, spaceId: string) {
     } finally {
       if (!disposed) {
         busy = controls.inert = body.inert = false;
+        if (previous && document.hasFocus() && document.activeElement === document.body) {
+          const key = previous.dataset.channelFocus;
+          const same = key ? body.querySelector<HTMLElement>(`[data-channel-focus="${CSS.escape(key)}"]`)
+            : previous === priorUndo ? undo : previous;
+          // A vote can disable or remove its own button. Offer Undo before
+          // moving to another listing. Disconnect hides its own control.
+          const target = previous === disconnect && disconnect.hidden ? follow
+            : same?.isConnected && !same.hidden && !same.matches(':disabled') ? same
+            : !undo.disabled ? undo : body.querySelector<HTMLButtonElement>('button:enabled') ?? pick;
+          target.focus();
+        }
         if (refreshNeeded) {
           refreshNeeded = false;
           void update();
