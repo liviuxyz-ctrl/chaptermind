@@ -1,4 +1,5 @@
 import type { KbSearchResult, KnowledgeEntry } from './types';
+import { importSnapshot, staleImport } from './kb-import';
 import { formatTimestamp } from './chapters';
 
 const DB_NAME = 'chaptermind_kb';
@@ -92,6 +93,33 @@ export async function deleteEntry(videoId: string): Promise<void> {
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
+}
+
+/** Check the reviewed snapshot and commit every selected row in one transaction. */
+export async function commitImport(expected: Map<string, KnowledgeEntry | undefined>, writes: KnowledgeEntry[]): Promise<void> {
+  const db = await openKbDatabase();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      let stale = false;
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(stale ? new Error(staleImport) : tx.error ?? new Error('Import aborted.'));
+      for (const [id, prior] of expected) {
+        const read = store.get(id);
+        read.onsuccess = () => {
+          if (!stale && importSnapshot(read.result) !== importSnapshot(prior)) {
+            stale = true;
+            tx.abort();
+          }
+        };
+      }
+      // IndexedDB processes requests in issue order. An aborted comparison rolls back all puts.
+      for (const row of writes) store.put(row);
+    });
+  } finally {
+    db.close();
+  }
 }
 
 function tokenizeQuery(query: string): string[] {
