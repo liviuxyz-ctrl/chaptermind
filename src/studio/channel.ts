@@ -72,7 +72,12 @@ export function mountChannel(root: HTMLElement, spaceId: string) {
   hero.append(el('h2', 'Channel inbox'), source,
     el('p', 'Already known hides a listing in this Space. Useful marks it for reference. Neither adds it to your Library.'),
     controls);
-  if (supported) hero.append(linkStatus);
+  if (!supported) {
+    linkStatus.id = 'channel-manual-updates';
+    linkStatus.textContent = 'Manual updates only. This browser can’t follow a file. When Runtime updates the snapshot, choose Import snapshot again and select the updated JSON file.';
+    pick.setAttribute('aria-describedby', linkStatus.id);
+  }
+  hero.append(linkStatus);
   root.replaceChildren(hero, status, body);
 
   async function update(write?: () => Promise<unknown>,
