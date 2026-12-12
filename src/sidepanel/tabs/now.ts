@@ -2373,13 +2373,16 @@ export const editTopics = createTopicEditor(
 );
 
 export async function saveInterestUpdate(partial: Partial<ExtensionSettings>, expectedTopics?: TopicSnapshot) {
+  const beforeSave = settings;
   const res = await sendMessage<{ settings: ExtensionSettings } | { topicConflict: true }>({
     type: 'SETTINGS_SAVE',
     settings: partial,
     expectedTopics,
   });
   if ('topicConflict' in res) return 'conflict' as const;
-  setSettings(res.settings);
+  // Settings and Now share this path. Render from any newer broadcast that
+  // replaced our snapshot while the worker reply was in flight.
+  if (settings === beforeSave) setSettings(res.settings);
   renderInterestFilterBar();
   renderSettingsInterestChips();
   renderWatchingTab();

@@ -875,8 +875,14 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
         if (message.type !== 'SETTINGS_SAVE' || !message.settings.topicsIgnore?.includes('Offline panel')) {
           return send(message, ...args);
         }
-        chrome.runtime.sendMessage = send;
-        window.resumeTopicSave = () => send(message, ...args);
+        // Let the conflict reach the editor but suspend its successful retry.
+        const transmit = () => send(message, result => {
+          if (result?.topicConflict) return args[0](result);
+          chrome.runtime.sendMessage = send;
+          window.releaseTopicReply = () => args[0](result);
+        });
+        if (window.resumeTopicSave) return transmit();
+        window.resumeTopicSave = transmit;
       };
     });
     await panel.fill('#quick-ignore-input', 'Offline panel');
@@ -892,6 +898,16 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
     const topics = await panel.evaluate(async () =>
       (await chrome.runtime.sendMessage({ type: 'SETTINGS_GET' })).settings.topicsIgnore);
     assert.deepEqual(topics.slice(-2), ['Offline HUD', 'Offline panel']);
+    // A newer broadcast must survive delivery of the old success callback.
+    await panel.waitForFunction(() => Boolean(window.releaseTopicReply));
+    await draft.fill('Later HUD');
+    await draft.press('Enter');
+    await panel.waitForFunction(() => document.getElementById('set-ignore-chips')?.textContent?.includes('Later HUD'));
+    await panel.evaluate(() => window.releaseTopicReply());
+    await panel.waitForFunction(() => document.getElementById('banner')?.textContent?.includes('Offline panel'));
+    for (const id of ['quick-ignore-chips', 'set-ignore-chips']) {
+      assert.match(await panel.locator('#' + id).textContent(), /Later HUD/);
+    }
     await draft.fill('');
     await host.locator('[data-cm-id="more"]').click();
     await host.locator('[data-cm-id="more:filters"]').click();

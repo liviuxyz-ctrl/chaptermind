@@ -88,13 +88,16 @@ function editStripTopics(edit: TopicEdit) {
       if (topicsAllow && JSON.stringify(topicsAllow) !== JSON.stringify(expectedTopics.topicsAllow)) {
         throw new Error('Use the side panel to change chapter overrides.');
       }
+      // A newer SETTINGS_UPDATED can arrive while a successful reply is in
+      // flight. Broadcasts replace the settings object, so keep that snapshot.
+      const beforeSave = settings;
       const result = await sendRuntimeMessage<{ settings?: ExtensionSettings; topicConflict?: boolean }>({
         type: 'SETTINGS_SAVE', expectedTopics,
         settings: settingsPatch,
       });
       if (result?.topicConflict) return 'conflict';
       if (!result?.settings) throw new Error('Could not save topics. Try again.');
-      setSettings(result.settings);
+      if (settings === beforeSave) setSettings(result.settings);
     }));
   topicWrites = write.then(() => {}, () => {});
   return write;
@@ -141,10 +144,12 @@ function filterInput() {
 }
 
 export async function saveStripSettings(partial: Partial<ExtensionSettings>) {
+  const beforeSave = settings;
   const res = await sendRuntimeMessage<{ settings?: ExtensionSettings }>({
     type: 'SETTINGS_SAVE',
     settings: partial,
   }).catch(() => ({ settings: undefined }));
+  if (settings !== beforeSave) return;
   if (res.settings) {
     setSettings(res.settings);
   } else {
