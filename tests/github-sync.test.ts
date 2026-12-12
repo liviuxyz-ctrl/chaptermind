@@ -223,3 +223,31 @@ describe('GitHub Knowledge Base Sync', () => {
     expect(cacheModes.every((m) => m === 'no-store')).toBe(true);
   });
 });
+
+describe('GitHub pull identity and integrity', () => {
+  const settings = { ...DEFAULT_SETTINGS, githubRepo: 'fixture/kb', githubFolder: 'knowledge-base', githubToken: '' };
+  const id = 'vid123';
+  const encoded = (row: unknown) => Response.json({ encoding: 'base64', content: utf8ToBase64(JSON.stringify(row)) });
+  it.each(['mismatch', 'malformed', 'duplicate', 'bad id', 'missing', 'trash', 'bad hash'])('rejects %s before returning a batch', async fault => {
+    const video = { videoId: fault === 'bad id' ? '../video' : id, contentHash: fault === 'bad hash' ? true : 'a'.repeat(64) };
+    const videos = fault === 'duplicate' ? [video, video] : [video];
+    const index = { version: 2, videos, trashedVideos: fault === 'trash' ? [{ videoId: id, trashedAt: -1 }] : [] };
+    const fetchFn = async (url: RequestInfo | URL) => {
+      if (String(url).includes('index.json')) return encoded(index);
+      if (fault === 'missing') return new Response('', { status: 404 });
+      if (fault === 'malformed') return encoded({ ...makeEntry(), knowledgeCards: [null] });
+      return encoded(makeEntry({ videoId: fault === 'mismatch' ? 'other' : video.videoId }));
+    };
+    await expect(fetchKnowledgeBaseFromGithub(settings, [], fetchFn)).rejects.toThrow(/invalid/i);
+  });
+
+  it('still supports the legacy directory listing without an index or card provenance', async () => {
+    const entry = makeEntry({ knowledgeCards: [{ id: 'legacy', title: 'Clip', kind: 't1', body: 'Keep' }] });
+    const fetchFn = async (url: RequestInfo | URL) => {
+      if (String(url).includes('index.json')) return new Response('', { status: 404 });
+      if (String(url).includes('vid123.json')) return encoded(entry);
+      return Response.json([{ type: 'file', name: 'vid123.json' }]);
+    };
+    expect((await fetchKnowledgeBaseFromGithub(settings, [], fetchFn)).entriesToSave).toEqual([entry]);
+  });
+});

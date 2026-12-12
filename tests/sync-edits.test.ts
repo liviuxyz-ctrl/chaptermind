@@ -10,7 +10,11 @@ const pull = vi.fn();
 const markSynced = vi.fn();
 const queued = vi.fn();
 const put = async (entry: KnowledgeEntry) => { db.set(entry.videoId, structuredClone(entry)); };
-const video = (videoId: string, updatedAt = 1) => ({ videoId, updatedAt, title: 'Original' } as KnowledgeEntry);
+const video = (videoId: string, updatedAt = 1): KnowledgeEntry => ({
+  videoId, updatedAt, title: 'Original', savedAt: 1, durationSec: 60, url: '', channelName: 'Fixture',
+  channelUrl: '', aiProviderUsed: 'fixture', tldr: 'Summary', chapters: [], aiSponsors: [],
+  sponsorBlockCount: 0, sponsorTimeStrippedSec: 0, keyTakeaways: [], entities: [], tags: [], cleanedTranscript: [],
+});
 vi.mock('../src/shared/kb-storage', async original => ({
   ...await original<typeof import('../src/shared/kb-storage')>(),
   getAllEntries: async () => structuredClone([...db.values()]),
@@ -58,7 +62,7 @@ describe.each(['GITHUB_FETCH_ALL', 'CLOUD_SYNC_PULL'] as const)('%s', type => {
       if (action === 'delete') db.delete('first');
       if (action === 'create') db.set('next', { ...video('next'), myTake: 'Created locally' });
       const entries = [video('first', 2), video('next', 2)];
-      return { entries, entriesToSave: entries };
+      return { ok: true, entries, entriesToSave: entries };
     });
     await expect(syncHandlers[type]()).rejects.toThrow(/changed/i);
     expect(markSynced).not.toHaveBeenCalled();
@@ -68,11 +72,39 @@ describe.each(['GITHUB_FETCH_ALL', 'CLOUD_SYNC_PULL'] as const)('%s', type => {
     if (action === 'edit') expect(db.get('first')?.myTake).toBe('Same timestamp');
   });
 
+  it.each(['missing fields', 'invalid cards', 'duplicate', 'bad profile'])('rejects %s before any write', async fault => {
+    const prior = { ...video('first'), watchedSec: 8, myTake: 'Keep' };
+    db.set('first', prior);
+    const valid = video('first', 8);
+    const bad = fault === 'missing fields' ? { videoId: 'first', updatedAt: 2 } :
+      fault === 'invalid cards' ? { ...valid, knowledgeCards: [null] } : valid;
+    const entries = [video('next'), bad];
+    if (fault === 'duplicate') entries.push(video('first', 7));
+    const profile = fault === 'bad profile' ? { topicsCare: 123 } : undefined;
+    pull.mockResolvedValueOnce({ ok: true, entries, entriesToSave: entries, profile, remoteInterests: profile });
+    await expect(syncHandlers[type]()).rejects.toThrow(/invalid/i);
+    expect(db.get('first')).toEqual(prior);
+    expect(db.has('next')).toBe(false);
+    expect(queued).not.toHaveBeenCalled();
+    expect(markSynced).not.toHaveBeenCalled();
+  });
+
+  it.each(['progress', 'card'])('detects a same-timestamp %s edit while downloading', async field => {
+    pull.mockImplementationOnce(async () => {
+      db.set('first', { ...video('first'), ...(field === 'progress' ? { watchedSec: 25 } :
+        { knowledgeCards: [{ id: 'one', title: 'Clip', body: 'Keep', kind: 't1' as const }] }) });
+      const entries = [video('first', 2)];
+      return { ok: true, entries, entriesToSave: entries };
+    });
+    await expect(syncHandlers[type]()).rejects.toThrow(/changed/i);
+    expect(queued).not.toHaveBeenCalled();
+  });
+
   it('accepts a change to an unrelated video while downloading', async () => {
     pull.mockImplementationOnce(async () => {
       db.set('other', { ...video('other'), myTake: 'Untouched' });
       const entries = [video('first', 2)];
-      return { entries, entriesToSave: entries, fetchedCount: 1, totalRemote: 1, syncedHashes: {} };
+      return { ok: true, entries, entriesToSave: entries, fetchedCount: 1, totalRemote: 1, syncedHashes: {} };
     });
     expect((await syncHandlers[type]()).ok).toBe(true);
     expect(db.get('first')?.updatedAt).toBe(2);

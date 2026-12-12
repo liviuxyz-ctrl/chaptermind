@@ -1,3 +1,4 @@
+import { checkPullProfile, checkPullTrash, validPullEntry } from './kb-import';
 import type { CategoryStyle, ExtensionSettings, KnowledgeEntry } from './types';
 import { exportEntryToMarkdown } from './kb-storage';
 import { computeEntryContentHash } from './chunker';
@@ -492,40 +493,25 @@ export async function fetchKnowledgeBaseFromGithub(
     fetchFn
   );
 
-  if (indexFile?.text) {
+  if (indexFile) {
+    if (!indexFile.text) throw new Error('Invalid empty GitHub index.');
     const parsed = JSON.parse(indexFile.text) as Partial<GithubIndexDocument>;
-    if (Array.isArray(parsed.videos)) {
-      for (const v of parsed.videos) {
-        if (typeof v?.videoId === 'string' && v.videoId.length > 0) {
-          videoIds.push(v.videoId);
-          if (v.contentHash) syncedHashes[v.videoId] = v.contentHash;
-        }
+    if (!Array.isArray(parsed?.videos)) throw new Error('Invalid GitHub video index.');
+    for (const v of parsed.videos) {
+      if (!v || typeof v.videoId !== 'string' ||
+          (v.contentHash !== undefined && (typeof v.contentHash !== 'string' || !/^[0-9a-f]{64}$/i.test(v.contentHash)))) {
+        throw new Error('Invalid GitHub video index record.');
       }
+      videoIds.push(v.videoId);
+      if (v.contentHash) syncedHashes[v.videoId] = v.contentHash;
     }
-    if (
-      Array.isArray(parsed.topicsIgnore) ||
-      Array.isArray(parsed.topicsCare) ||
-      Array.isArray(parsed.topicsAllow) ||
-      Array.isArray(parsed.kbCategories) ||
-      parsed.kbCategoryMeta
-    ) {
-      remoteInterests = {
-        topicsIgnore: Array.isArray(parsed.topicsIgnore) ? parsed.topicsIgnore : undefined,
-        topicsCare: Array.isArray(parsed.topicsCare) ? parsed.topicsCare : undefined,
-        topicsAllow: Array.isArray(parsed.topicsAllow) ? parsed.topicsAllow : undefined,
-        kbCategories: Array.isArray(parsed.kbCategories) ? parsed.kbCategories : undefined,
-        kbCategoryMeta:
-          parsed.kbCategoryMeta && typeof parsed.kbCategoryMeta === 'object'
-            ? parsed.kbCategoryMeta
-            : undefined,
-      };
+    const { topicsIgnore, topicsCare, topicsAllow, kbCategories, kbCategoryMeta } = parsed;
+    if ([topicsIgnore, topicsCare, topicsAllow, kbCategories, kbCategoryMeta].some(value => value !== undefined)) {
+      remoteInterests = { topicsIgnore, topicsCare, topicsAllow, kbCategories, kbCategoryMeta };
     }
-    if (Array.isArray(parsed.trashedVideos)) {
-      remoteTrashed = parsed.trashedVideos.filter(
-        (t): t is { videoId: string; trashedAt: number } =>
-          Boolean(t && typeof t.videoId === 'string' && typeof t.trashedAt === 'number')
-      );
-    }
+    remoteTrashed = parsed.trashedVideos;
+    checkPullTrash(remoteTrashed);
+    checkPullProfile(remoteInterests);
   } else {
     // Fallback: list {folder}/videos directory directly
     const dirUrl = `${GITHUB_API_BASE}/repos/${owner}/${repo}/contents/${encodeGithubPath(
@@ -546,13 +532,15 @@ export async function fetchKnowledgeBaseFromGithub(
       throw new Error(`GitHub list failed HTTP ${res.status}: ${errText.slice(0, 200)}`);
     }
     const items = (await res.json()) as GithubContentItem[];
-    if (Array.isArray(items)) {
-      videoIds = items
-        .filter((item) => item.type === 'file' && item.name?.endsWith('.json'))
-        .map((item) => item.name!.replace(/\.json$/i, ''));
-    }
+    if (!Array.isArray(items)) throw new Error('Invalid GitHub video directory.');
+    videoIds = items
+      .filter((item) => item.type === 'file' && item.name?.endsWith('.json'))
+      .map((item) => item.name!.replace(/\.json$/i, ''));
   }
 
+  if (new Set(videoIds).size !== videoIds.length || videoIds.some(id => !/^[A-Za-z0-9_-]{1,64}$/.test(id))) {
+    throw new Error('Invalid or duplicate GitHub video ID.');
+  }
   const entriesToSave: KnowledgeEntry[] = [];
   for (const vid of videoIds) {
     const remoteFile = await getRemoteFile(
@@ -563,9 +551,11 @@ export async function fetchKnowledgeBaseFromGithub(
       token,
       fetchFn
     );
-    if (!remoteFile?.text) continue;
-    const remoteEntry = JSON.parse(remoteFile.text) as KnowledgeEntry;
-    if (!remoteEntry?.videoId) continue;
+    if (!remoteFile?.text) throw new Error('Invalid GitHub backup: missing video file.');
+    const remoteEntry: unknown = JSON.parse(remoteFile.text);
+    if (!validPullEntry(remoteEntry) || remoteEntry.videoId !== vid) {
+      throw new Error('Invalid GitHub video file or mismatched video ID.');
+    }
 
     if (!syncedHashes[remoteEntry.videoId]) {
       syncedHashes[remoteEntry.videoId] = await computeEntryContentHash(remoteEntry);

@@ -13,7 +13,7 @@ import { runJobAndWait } from '../services/bulk-jobs';
 import { addActivityLog } from '../services/logs';
 import { loadSettings, sanitizeSettingsPatch, saveSettings } from '../services/settings-store';
 import { enqueueGithubTask, loadGithubSyncState, saveGithubSyncState } from '../services/github';
-import { staleImport } from '../../shared/kb-import';
+import { checkPullProfile, checkPullRows, checkPullTrash, staleImport } from '../../shared/kb-import';
 import { commitLibraryWrite, ragAuthFrom, kbSync } from '../services/kb-sync';
 import type { PartialHandlerRegistry } from '../router';
 
@@ -76,6 +76,9 @@ export const syncHandlers = {
     addActivityLog('github', 'info', 'Fetching KB updates from GitHub...');
     try {
       const result = await fetchKnowledgeBaseFromGithub(settings, localEntries);
+      checkPullRows(result.entriesToSave);
+      checkPullProfile(result.remoteInterests);
+      checkPullTrash(result.remoteTrashed);
       const before = new Map(localEntries.map(entry => [entry.videoId, entry]));
       const writes = new Map(result.entriesToSave.map(entry => [entry.videoId, entry]));
       // A newer trash marker applies to the downloaded version, if present.
@@ -177,10 +180,12 @@ export const syncHandlers = {
     }
     const localEntries = await getAllEntries();
     const remote = await pullCloudSync(settings.ragEndpointUrl, ragAuthFrom(settings), 0);
+    if (remote?.ok !== true) throw new Error('Invalid cloud sync response.');
+    checkPullRows(remote.entries);
+    checkPullProfile(remote.profile);
     const localById = new Map(localEntries.map((e) => [e.videoId, e]));
-    const newer = (remote.entries ?? [])
+    const newer = remote.entries
       .filter((entry) => {
-        if (!entry?.videoId) return false;
         const local = localById.get(entry.videoId);
         return !local || (entry.updatedAt ?? 0) > (local.updatedAt ?? 0);
       })

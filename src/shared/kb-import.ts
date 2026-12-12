@@ -49,6 +49,55 @@ function valid(row: unknown): row is KnowledgeEntry {
       f && text(f.id) && text(f.text) && text(f.summary) && text(f.kind) && number(f.timeSec) && number(f.createdAt))));
 }
 
+// Remote pulls have no interactive preview. Reject the entire batch before
+// filtering older rows or coalescing IDs, including on malformed optional metadata.
+export function validPullEntry(row: unknown): row is KnowledgeEntry {
+  return valid(row) &&
+    (row.tagsOrigin === undefined || ['viewer', 'analysis'].includes(row.tagsOrigin)) &&
+    row.chapters.every(c => (c.relevanceReason === undefined || text(c.relevanceReason)) &&
+      (c.relevance === undefined || ['must_watch', 'normal', 'skip'].includes(c.relevance))) &&
+    row.aiSponsors.every(s => (s.description === undefined || text(s.description)) &&
+      (s.disabled === undefined || typeof s.disabled === 'boolean') && (s.votes === undefined || Number.isFinite(s.votes))) &&
+    row.keyTakeaways.every(t => t.origin === undefined || ['viewer', 'analysis'].includes(t.origin)) &&
+    (row.knowledgeCards ?? []).every(c => (c.createdAt === undefined || number(c.createdAt)) &&
+      (c.origin === undefined || ['viewer', 'analysis', 'extraction'].includes(c.origin))) &&
+    (row.frameArtifacts ?? []).every(f => ['code', 'table', 'diagram', 'slide', 'other'].includes(f.kind));
+}
+
+export function checkPullRows(rows: unknown): asserts rows is KnowledgeEntry[] {
+  const ids = new Set<string>();
+  if (!Array.isArray(rows)) throw new Error('Invalid sync batch.');
+  for (const row of rows) {
+    if (!validPullEntry(row) || ids.has(row.videoId)) throw new Error('Invalid or duplicate sync entry.');
+    ids.add(row.videoId);
+  }
+}
+
+export function checkPullProfile(profile: unknown): void {
+  if (profile == null) return;
+  const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+  if (!object(profile) || ['topicsIgnore', 'topicsCare', 'topicsAllow', 'kbCategories']
+    .some(key => profile[key] !== undefined && !texts(profile[key]))) throw new Error('Invalid sync profile.');
+  const styles = profile.kbCategoryMeta;
+  if (styles !== undefined && (!object(styles) || !Object.values(styles).every(style => object(style) &&
+      (style.icon === undefined || text(style.icon)) && (style.color === undefined || text(style.color))))) {
+    throw new Error('Invalid sync category metadata.');
+  }
+}
+
+export function checkPullTrash(rows: unknown): void {
+  if (rows === undefined) return;
+  const ids = new Set<string>();
+  if (!Array.isArray(rows)) throw new Error('Invalid sync trash list.');
+  for (const row of rows) {
+    if (!row || typeof row.videoId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(row.videoId) ||
+        ids.has(row.videoId) || !number(row.trashedAt) || !row.trashedAt) {
+      throw new Error('Invalid or duplicate sync trash marker.');
+    }
+    ids.add(row.videoId);
+  }
+}
+
 // Match exported JSON irrespective of property order, including nested cards.
 export function importSnapshot(value: unknown): string {
   return JSON.stringify(value, (_key, v) => v && typeof v === 'object' && !Array.isArray(v)
