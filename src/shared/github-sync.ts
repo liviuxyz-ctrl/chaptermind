@@ -1,4 +1,4 @@
-import { checkPullProfile, checkPullTrash, validPullEntry } from './kb-import';
+import { checkPullProfile, checkPullRows, checkPullTrash, importSnapshot, validPullEntry } from './kb-import';
 import type { CategoryStyle, ExtensionSettings, KnowledgeEntry } from './types';
 import { exportEntryToMarkdown } from './kb-storage';
 import { computeEntryContentHash } from './chunker';
@@ -203,14 +203,19 @@ async function upsertRemoteFile(
   textContent: string,
   commitMessage: string,
   token: string,
-  fetchFn: typeof fetch
+  fetchFn: typeof fetch,
+  checked?: { sha: string; text: string } | null
 ): Promise<'pushed' | 'skipped'> {
   const encodedPath = encodeGithubPath(filePath);
   const url = `${GITHUB_API_BASE}/repos/${owner}/${repo}/contents/${encodedPath}`;
   const maxAttempts = 3;
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    const existing = await getRemoteFile(owner, repo, branch, filePath, token, fetchFn);
+    const existing = attempt === 0 && checked !== undefined ? checked :
+      await getRemoteFile(owner, repo, branch, filePath, token, fetchFn);
+    if (checked !== undefined && existing?.text !== checked?.text) {
+      throw new Error('GitHub backup changed during upload. Fetch before retrying.');
+    }
     if (existing && existing.text === textContent) {
       return 'skipped';
     }
@@ -270,8 +275,74 @@ export interface GithubIndexDocument {
     category?: string;
     tags?: string[];
     contentHash?: string;
+    backupHash?: string;
     updatedAt: number;
   }>;
+}
+
+// Backup equality includes progress, provenance, all cues and future JSON fields.
+// Keep the independent retrieval hash for older clients and embedding reuse.
+export async function computeBackupHash(entry: KnowledgeEntry): Promise<string> {
+  const bytes = new TextEncoder().encode(importSnapshot(entry));
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function parseBackupIndex(text: string): GithubIndexDocument {
+  const index = JSON.parse(text) as GithubIndexDocument;
+  if (!Array.isArray(index?.videos) || (index.version !== undefined && ![1, 2].includes(index.version)) ||
+      (index.updatedAt !== undefined && (!Number.isSafeInteger(index.updatedAt) || index.updatedAt < 0))) {
+    throw new Error('Invalid GitHub video index.');
+  }
+  checkPullProfile(index);
+  checkPullTrash(index.trashedVideos);
+  const seen = new Set<string>();
+  for (const row of index.videos) {
+    if (!row || typeof row.videoId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(row.videoId) ||
+        [row.title, row.channelName, row.category].some(v => v !== undefined && typeof v !== 'string') ||
+        (row.tags !== undefined && (!Array.isArray(row.tags) || row.tags.some(tag => typeof tag !== 'string'))) ||
+        seen.has(row.videoId) || !Number.isSafeInteger(row.updatedAt) || row.updatedAt < 0 ||
+        [row.contentHash, row.backupHash].some(hash => hash !== undefined &&
+          (typeof hash !== 'string' || !/^[0-9a-f]{64}$/i.test(hash)))) {
+      throw new Error('Invalid or duplicate GitHub video index record.');
+    }
+    seen.add(row.videoId);
+  }
+  return index;
+}
+
+async function listBackupIds(
+  owner: string, repo: string, branch: string, folder: string, token: string, fetchFn: typeof fetch
+): Promise<string[]> {
+  // Fallback: list {folder}/videos directory directly
+  const dirUrl = `${GITHUB_API_BASE}/repos/${owner}/${repo}/contents/${encodeGithubPath(
+    `${folder}/videos`
+  )}?ref=${encodeURIComponent(branch)}`;
+  const res = await fetchWithTimeout(
+    dirUrl,
+    { headers: buildHeaders(token), cache: 'no-store' },
+    FETCH_TIMEOUTS.medium,
+    fetchFn,
+    'GitHub request'
+  );
+  if (res.status === 404) return [];
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`GitHub list failed HTTP ${res.status}: ${errText.slice(0, 200)}`);
+  }
+  const items = (await res.json()) as GithubContentItem[];
+  if (!Array.isArray(items)) throw new Error('Invalid GitHub video directory.');
+  return items
+    .filter((item) => item.type === 'file' && item.name?.endsWith('.json'))
+    .map((item) => item.name!.replace(/\.json$/i, ''));
+}
+
+function readBackupVideo(text: string, id: string): KnowledgeEntry {
+  const row: unknown = JSON.parse(text);
+  if (!validPullEntry(row) || row.videoId !== id) {
+    throw new Error('Invalid GitHub video file or mismatched video ID.');
+  }
+  return row;
 }
 
 export interface GithubPushResult {
@@ -301,36 +372,35 @@ export async function pushKnowledgeBaseToGithub(
   const { owner, repo } = parseGithubRepo(settings.githubRepo);
   const branch = settings.githubBranch.trim() || 'main';
   const folder = normalizeFolder(settings.githubFolder);
+  checkPullRows(entries);
   const activeEntries = entries.filter((e) => !e.trashedAt);
   const trashedEntries = entries.filter((e) => Boolean(e.trashedAt));
   const trashedIds = new Set(trashedEntries.map((e) => e.videoId));
 
-  // Read remote index.json once for Incremental Delta Push + empty-push safety guard
-  const remoteHashes = new Map<string, { contentHash?: string; updatedAt: number }>();
-  const remoteVideos: GithubIndexDocument['videos'] = [];
-  try {
-    const existingIndex = await getRemoteFile(
-      owner,
-      repo,
-      branch,
-      `${folder}/index.json`,
-      token,
-      fetchFn
-    );
-    if (existingIndex?.text) {
-      const parsed = JSON.parse(existingIndex.text) as Partial<GithubIndexDocument>;
-      for (const v of parsed.videos ?? []) {
-        if (v?.videoId) {
-          remoteVideos.push(v);
-          remoteHashes.set(v.videoId, {
-            contentHash: v.contentHash,
-            updatedAt: v.updatedAt ?? 0,
-          });
-        }
-      }
+  const existingIndex = await getRemoteFile(owner, repo, branch, `${folder}/index.json`, token, fetchFn);
+  const remote = existingIndex ? parseBackupIndex(existingIndex.text) : undefined;
+  if (!remote) {
+    // A missing index can mean an older directory-only backup, not an empty repository.
+    const ids = await listBackupIds(owner, repo, branch, folder, token, fetchFn);
+    const localIds = new Set(activeEntries.map(row => row.videoId));
+    if (ids.some(id => !localIds.has(id))) {
+      throw new Error('Fetch the existing GitHub video directory before creating an index.');
     }
-  } catch {
-    // Proceed cleanly if remote index does not exist yet or cannot be parsed
+  }
+  const remoteVideos = remote?.videos ?? [];
+  const indexed = new Map(remoteVideos.map(row => [row.videoId, row]));
+  const trash = new Map((remote?.trashedVideos ?? []).map(row => [row.videoId, row.trashedAt]));
+  const conflict = () => new Error('GitHub has a newer or conflicting backup. Fetch and review before pushing.');
+  for (const row of entries) {
+    const prior = indexed.get(row.videoId);
+    const removed = trash.get(row.videoId);
+    if (row.trashedAt) {
+      if (prior && prior.updatedAt >= row.trashedAt) throw conflict();
+      trash.set(row.videoId, Math.max(removed ?? 0, row.trashedAt));
+    } else {
+      if ((prior && prior.updatedAt > row.updatedAt) || (removed && removed >= row.updatedAt)) throw conflict();
+      trash.delete(row.videoId);
+    }
   }
 
   // Safety guard: never overwrite a non-empty GitHub index.json with an empty local Library
@@ -346,26 +416,33 @@ export async function pushKnowledgeBaseToGithub(
   let pushedFiles = 0;
   let skippedFiles = 0;
   let deltaSkippedVideos = 0;
-  const syncedHashes: Record<string, string> = {};
-
+  const syncedHashes: Record<string, string> = Object.create(null);
+  const contentHashes = new Map<string, string>();
+  const uploads: Array<{ entry: KnowledgeEntry; jsonPath: string; file: Awaited<ReturnType<typeof getRemoteFile>> }> = [];
+  // Preflight every changed JSON file before any writes. A legacy retrieval hash
+  // alone cannot establish equality, so read that file once during migration.
   for (const entry of activeEntries) {
-    const contentHash = await computeEntryContentHash(entry);
-    syncedHashes[entry.videoId] = contentHash;
-
-    const remoteMeta = remoteHashes.get(entry.videoId);
-    const unchangedByHash =
-      !options.forceFull &&
-      remoteMeta &&
-      ((remoteMeta.contentHash && remoteMeta.contentHash === contentHash) ||
-        (!remoteMeta.contentHash && remoteMeta.updatedAt >= (entry.updatedAt ?? 0) && remoteMeta.updatedAt > 0));
-
-    if (unchangedByHash) {
-      deltaSkippedVideos += 1;
-      skippedFiles += 2;
-      continue;
+    const id = entry.videoId;
+    const hash = await computeBackupHash(entry);
+    syncedHashes[id] = hash;
+    contentHashes.set(id, await computeEntryContentHash(entry));
+    const prior = indexed.get(id);
+    const jsonPath = `${folder}/videos/${id}.json`;
+    if (options.forceFull || prior?.backupHash !== hash) {
+      const file = await getRemoteFile(owner, repo, branch, jsonPath, token, fetchFn);
+      if (prior && !file) throw new Error('Invalid GitHub backup: missing indexed video.');
+      const saved = file && readBackupVideo(file.text, id);
+      const equal = saved && await computeBackupHash(saved) === hash;
+      if (saved && !equal && saved.updatedAt >= entry.updatedAt) throw conflict();
+      if (!equal || options.forceFull || !prior) {
+        uploads.push({ entry, jsonPath, file });
+        continue;
+      }
     }
-
-    const jsonPath = `${folder}/videos/${entry.videoId}.json`;
+    deltaSkippedVideos += 1;
+    skippedFiles += 2;
+  }
+  for (const { entry, jsonPath, file } of uploads) {
     const jsonRes = await upsertRemoteFile(
       owner,
       repo,
@@ -374,7 +451,8 @@ export async function pushKnowledgeBaseToGithub(
       JSON.stringify(entry, null, 2),
       `ChapterMind sync JSON: ${entry.title.slice(0, 60)}`,
       token,
-      fetchFn
+      fetchFn,
+      file
     );
     if (jsonRes === 'pushed') pushedFiles += 1;
     else skippedFiles += 1;
@@ -403,7 +481,8 @@ export async function pushKnowledgeBaseToGithub(
       channelName: e.channelName,
       category: e.category,
       tags: e.tags,
-      contentHash: syncedHashes[e.videoId],
+      contentHash: contentHashes.get(e.videoId),
+      backupHash: syncedHashes[e.videoId],
       updatedAt: e.updatedAt,
     })),
     ...preservedRemoteVideos,
@@ -417,10 +496,7 @@ export async function pushKnowledgeBaseToGithub(
     topicsAllow: settings.topicsAllow ?? [],
     kbCategories: settings.kbCategories ?? [],
     kbCategoryMeta: settings.kbCategoryMeta ?? {},
-    trashedVideos: trashedEntries.map((e) => ({
-      videoId: e.videoId,
-      trashedAt: e.trashedAt ?? Date.now(),
-    })),
+    trashedVideos: Array.from(trash, ([videoId, trashedAt]) => ({ videoId, trashedAt })),
     videos: mergedVideos,
   };
 
@@ -432,7 +508,8 @@ export async function pushKnowledgeBaseToGithub(
     JSON.stringify(indexDoc, null, 2),
     `ChapterMind sync index (${mergedVideos.length} videos)`,
     token,
-    fetchFn
+    fetchFn,
+    existingIndex
   );
   if (indexRes === 'pushed') pushedFiles += 1;
   else skippedFiles += 1;
@@ -482,7 +559,7 @@ export async function fetchKnowledgeBaseFromGithub(
   let videoIds: string[] = [];
   let remoteInterests: GithubFetchResult['remoteInterests'];
   let remoteTrashed: Array<{ videoId: string; trashedAt: number }> | undefined;
-  const syncedHashes: Record<string, string> = {};
+  const syncedHashes: Record<string, string> = Object.create(null);
 
   const indexFile = await getRemoteFile(
     owner,
@@ -494,48 +571,15 @@ export async function fetchKnowledgeBaseFromGithub(
   );
 
   if (indexFile) {
-    if (!indexFile.text) throw new Error('Invalid empty GitHub index.');
-    const parsed = JSON.parse(indexFile.text) as Partial<GithubIndexDocument>;
-    if (!Array.isArray(parsed?.videos)) throw new Error('Invalid GitHub video index.');
-    for (const v of parsed.videos) {
-      if (!v || typeof v.videoId !== 'string' ||
-          (v.contentHash !== undefined && (typeof v.contentHash !== 'string' || !/^[0-9a-f]{64}$/i.test(v.contentHash)))) {
-        throw new Error('Invalid GitHub video index record.');
-      }
-      videoIds.push(v.videoId);
-      if (v.contentHash) syncedHashes[v.videoId] = v.contentHash;
-    }
+    const parsed = parseBackupIndex(indexFile.text);
+    videoIds = parsed.videos.map(row => row.videoId);
     const { topicsIgnore, topicsCare, topicsAllow, kbCategories, kbCategoryMeta } = parsed;
     if ([topicsIgnore, topicsCare, topicsAllow, kbCategories, kbCategoryMeta].some(value => value !== undefined)) {
       remoteInterests = { topicsIgnore, topicsCare, topicsAllow, kbCategories, kbCategoryMeta };
     }
     remoteTrashed = parsed.trashedVideos;
-    checkPullTrash(remoteTrashed);
-    checkPullProfile(remoteInterests);
   } else {
-    // Fallback: list {folder}/videos directory directly
-    const dirUrl = `${GITHUB_API_BASE}/repos/${owner}/${repo}/contents/${encodeGithubPath(
-      `${folder}/videos`
-    )}?ref=${encodeURIComponent(branch)}`;
-    const res = await fetchWithTimeout(
-      dirUrl,
-      { headers: buildHeaders(token), cache: 'no-store' },
-      FETCH_TIMEOUTS.medium,
-      fetchFn,
-      'GitHub request'
-    );
-    if (res.status === 404) {
-      return { entriesToSave: [], syncedHashes: {}, fetchedCount: 0, totalRemote: 0 };
-    }
-    if (!res.ok) {
-      const errText = await res.text();
-      throw new Error(`GitHub list failed HTTP ${res.status}: ${errText.slice(0, 200)}`);
-    }
-    const items = (await res.json()) as GithubContentItem[];
-    if (!Array.isArray(items)) throw new Error('Invalid GitHub video directory.');
-    videoIds = items
-      .filter((item) => item.type === 'file' && item.name?.endsWith('.json'))
-      .map((item) => item.name!.replace(/\.json$/i, ''));
+    videoIds = await listBackupIds(owner, repo, branch, folder, token, fetchFn);
   }
 
   if (new Set(videoIds).size !== videoIds.length || videoIds.some(id => !/^[A-Za-z0-9_-]{1,64}$/.test(id))) {
@@ -552,14 +596,8 @@ export async function fetchKnowledgeBaseFromGithub(
       fetchFn
     );
     if (!remoteFile?.text) throw new Error('Invalid GitHub backup: missing video file.');
-    const remoteEntry: unknown = JSON.parse(remoteFile.text);
-    if (!validPullEntry(remoteEntry) || remoteEntry.videoId !== vid) {
-      throw new Error('Invalid GitHub video file or mismatched video ID.');
-    }
-
-    if (!syncedHashes[remoteEntry.videoId]) {
-      syncedHashes[remoteEntry.videoId] = await computeEntryContentHash(remoteEntry);
-    }
+    const remoteEntry = readBackupVideo(remoteFile.text, vid);
+    syncedHashes[vid] = await computeBackupHash(remoteEntry);
 
     const local = localById.get(remoteEntry.videoId);
     if (!local || (remoteEntry.updatedAt ?? 0) > (local.updatedAt ?? 0)) {
