@@ -14,7 +14,7 @@ import { stripSponsorSegmentsFromTranscript } from '../../shared/sponsorblock';
 import { formatTranscriptForPrompt } from '../../shared/transcript';
 import { buildVideoAnalysisPrompt, parseAiAnalysisResponse } from '../../shared/prompts';
 import { formatHeatmapForPrompt } from '../../shared/heatmap';
-import { normalizeCategoryPath } from '../../shared/kb-storage';
+import { editVideo, normalizeCategoryPath } from '../../shared/kb-storage';
 import { getActiveSpaceId, loadSpaces, type Space } from '../../shared/spaces';
 import { addActivityLog } from './logs';
 import { isStrictValidAnalysisJson, runAi } from './ai';
@@ -205,10 +205,10 @@ export async function persistAnalyzedEntry(
   opts: SaveAnalysisOptions
 ): Promise<KnowledgeEntry> {
   const startedAt = opts.startedAt ?? Date.now();
-  const entry = await saveAnalysisUpdate(built.videoId, current => {
+  const entry = await editVideo(built.videoId, () => saveAnalysisUpdate(built.videoId, current => {
     throwIfCancelled(opts.signal);
     return mergeAnalysis(built, current);
-  }, settings);
+  }, settings));
   await pushAnalysisToYouTubeTabs(entry, opts.preferredTabId);
   chrome.runtime
     .sendMessage({ type: opts.completedMessage ?? 'ANALYSIS_COMPLETED', entry })

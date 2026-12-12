@@ -1010,6 +1010,45 @@ describe('manual and bridge imports use the same validation + entry path as anal
     expect((h.db.get(videoId) as KnowledgeEntry).knowledgeCards).toEqual(result.knowledgeCards!.slice(0, 2));
   });
 
+  it.each(['analysis', 'import'])('serializes a pending note edit against %s', async kind => {
+    const videoId = 'manualE2e01';
+    const old = makeEntry({ videoId, tldr: 'Before', spaceId: 'dev' });
+    h.db.set(videoId, old);
+    const request = { type: 'KB_IMPORT_BULK', entries: [{ ...old, tldr: 'Replacement' }] };
+    const preview = await send({ ...request, preview: true });
+    const read = deferred<void>();
+    const release = deferred<void>();
+    const storage = await import('../src/shared/kb-storage');
+    const spy = vi.spyOn(storage, 'getEntry').mockImplementationOnce(async () => {
+      read.resolve();
+      await release.promise;
+      return old;
+    });
+    try {
+      const note = send({ type: 'KB_SET_STANCE', videoId, myTake: 'New note' });
+      await read.promise;
+      const competing = send(kind === 'analysis' ? manual(videoId, VALID_ANALYSIS) :
+        { ...request, token: preview.token, replace: true });
+      // Hold the original read until the competing write either queues or incorrectly commits.
+      await vi.waitFor(async () => {
+        const { pending } = await navigator.locks.query();
+        expect(pending?.some(lock => lock.name?.startsWith('chaptermind:library:')) ||
+          h.db.get(videoId) !== old).toBe(true);
+      });
+      release.resolve();
+      expect((await note).ok).toBe(true);
+      const result = await competing;
+      if (kind === 'analysis') expect(result.ok).toBe(true);
+      else expect(result).toHaveProperty('error');
+      expect(h.db.get(videoId)).toMatchObject({
+        myTake: 'New note', tldr: kind === 'analysis' ? JSON.parse(VALID_ANALYSIS).tldr : 'Before',
+      });
+    } finally {
+      release.resolve();
+      spy.mockRestore();
+    }
+  });
+
   const highlight = (videoId: string, text: string, timestampSec: number) =>
     send({ type: 'SAVE_CLIP_HIGHLIGHT', meta: captureMessage(videoId).meta, text, timestampSec });
   const analyzeWith = async (videoId: string, text: string) => {

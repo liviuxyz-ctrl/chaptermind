@@ -6,6 +6,19 @@ const DB_NAME = 'chaptermind_kb';
 const DB_VERSION = 1;
 const STORE_NAME = 'entries';
 
+// Acquire the shared import gate before the video lock, never in reverse.
+// A reviewed bulk replacement takes only the exclusive gate, regardless of batch size.
+const importGate = 'chaptermind:library:import';
+
+export async function editVideo<T>(videoId: string, edit: () => Promise<T>): Promise<T> {
+  return await navigator.locks.request(importGate, { mode: 'shared' }, async () =>
+    navigator.locks.request('chaptermind:library:edit:' + videoId, edit));
+}
+
+export async function editLibraryBatch<T>(edit: () => Promise<T>): Promise<T> {
+  return await navigator.locks.request(importGate, edit);
+}
+
 function openKbDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION);

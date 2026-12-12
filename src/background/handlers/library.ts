@@ -4,6 +4,8 @@ import { planImport, staleImport } from '../../shared/kb-import';
 import type { KnowledgeEntry } from '../../shared/types';
 import {
   commitImport,
+  editLibraryBatch,
+  editVideo,
   getActiveEntries,
   getAllEntries,
   getEntry,
@@ -36,12 +38,6 @@ import { broadcastQueueUpdated } from '../services/queue';
 import { getActiveVideoIds, noteLibraryWrite } from '../services/library-ids';
 import { runJobAndWait } from '../services/bulk-jobs';
 import type { PartialHandlerRegistry } from '../router';
-
-// An edit reads the entire entry and writes a new copy. Keep the read inside
-// the same per-video lock as the durable write, even across extension tabs.
-async function editVideo<T>(videoId: string, edit: () => Promise<T>): Promise<T> {
-  return await navigator.locks.request('chaptermind:library:edit:' + videoId, edit);
-}
 
 export const libraryHandlers = {
   KB_GET: async (msg) => {
@@ -391,23 +387,26 @@ export const libraryHandlers = {
   },
 
   KB_IMPORT_BULK: async (msg) => {
-    const readSpaces = async () => (await chrome.storage.local.get(SPACES_STORAGE_KEY))[SPACES_STORAGE_KEY];
-    const raw = await readSpaces();
-    const spaces = raw === undefined ? DEFAULT_SPACES : Array.isArray(raw) ? raw.map(sanitizeSpace) : [];
-    if (!spaces.length || spaces.some(s => !s)) throw new Error('Review your Spaces before importing.');
-    const plan = await planImport(msg.entries, await getAllEntries(), spaces.filter(s => s !== null));
-    if (msg.preview) return plan.preview;
-    const { expected, writes, counts } = plan.commit(msg.token, msg.replace === true);
-    if (writes.length) {
-      await kbSync.saveEntries(writes, await loadSettings(), async () => {
-        // Space configuration is in Chrome storage, outside the IndexedDB transaction.
-        if (JSON.stringify(await readSpaces()) !== JSON.stringify(raw)) throw new Error(staleImport);
-        await commitImport(expected, writes);
-        noteLibraryWrite();
-        await notifyWatchlistWrite();
-      });
-    }
-    return { ok: true, count: writes.length, ...counts };
+    const apply = async () => {
+      const readSpaces = async () => (await chrome.storage.local.get(SPACES_STORAGE_KEY))[SPACES_STORAGE_KEY];
+      const raw = await readSpaces();
+      const spaces = raw === undefined ? DEFAULT_SPACES : Array.isArray(raw) ? raw.map(sanitizeSpace) : [];
+      if (!spaces.length || spaces.some(s => !s)) throw new Error('Review your Spaces before importing.');
+      const plan = await planImport(msg.entries, await getAllEntries(), spaces.filter(s => s !== null));
+      if (msg.preview) return plan.preview;
+      const { expected, writes, counts } = plan.commit(msg.token, msg.replace === true);
+      if (writes.length) {
+        await kbSync.saveEntries(writes, await loadSettings(), async () => {
+          // Space configuration is in Chrome storage, outside the IndexedDB transaction.
+          if (JSON.stringify(await readSpaces()) !== JSON.stringify(raw)) throw new Error(staleImport);
+          await commitImport(expected, writes);
+          noteLibraryWrite();
+          await notifyWatchlistWrite();
+        });
+      }
+      return { ok: true, count: writes.length, ...counts };
+    };
+    return msg.preview ? apply() : editLibraryBatch(apply);
   },
 
   SAVE_CLIP_HIGHLIGHT: (msg) => editVideo(msg.meta.videoId, async () => {
