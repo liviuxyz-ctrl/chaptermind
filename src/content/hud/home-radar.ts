@@ -97,7 +97,11 @@ export function homeRadar() {
   let anchor: Element | null = null;
   let version = 0;
   let hidden = false;
+  let retry = false;
+  let attempts = 0;
   function reset() {
+    retry = false;
+    attempts = 0;
     version++;
     host?.remove();
     host = undefined;
@@ -111,20 +115,31 @@ export function homeRadar() {
   }
   function sync() {
     const target = grid();
-    if (target === anchor && (!host || (host.isConnected && host.parentElement === (target?.id === 'primary' ? target : target?.parentElement)))) return;
-    reset();
+    const parent = target?.id === 'primary' ? target : target?.parentElement;
+    if (target !== anchor || (host && (!host.isConnected || host.parentElement !== parent))) {
+      reset();
+      anchor = target;
+    } else if (!retry) return;
     if (!target) return;
-    anchor = target;
+    retry = false;
+    attempts++;
     const turn = version;
     void sendRuntimeMessage<HomePick[]>({ type: 'HOME_RADAR_GET' }).then(picks => {
-      if (turn !== version || !Array.isArray(picks) || !picks.length || grid() !== target) return;
+      if (turn !== version) return;
+      if (grid() !== target) return reset();
+      if (!Array.isArray(picks)) throw new Error('No Home response');
+      if (!picks.length) return;
       host = shelf(picks, () => { hidden = true; reset(); });
       if (target.id === 'primary') target.prepend(host);
       else {
         if (target.querySelector('ytd-feed-filter-chip-bar-renderer')) host.style.paddingTop = '56px';
         target.before(host);
       }
-    }).catch(() => {});
+    }).catch(() => {
+      // The worker can restart while the page stays open. Reuse the navigation poll,
+      // with a finite retry budget per grid. A valid empty shortlist stays cached.
+      if (turn === version && attempts < 3) retry = true;
+    });
   }
   function changed(data: Record<string, chrome.storage.StorageChange>) {
     if (data[HOME_RADAR_KEY] || data.chaptermind_settings || data[ACTIVE_SPACE_STORAGE_KEY] ||

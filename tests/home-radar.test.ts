@@ -76,6 +76,14 @@ describe('Home Radar', () => {
     expect(loadChannel).not.toHaveBeenCalled();
   });
 
+  it('suppresses results when Focus mode starts during a source read', async () => {
+    vi.mocked(loadChannel).mockImplementationOnce(async () => {
+      vi.mocked(loadSettings).mockResolvedValue({ ...DEFAULT_SETTINGS, workFocusMode: 'soft' });
+      return channel;
+    });
+    expect(await read()).toEqual([]);
+  });
+
   it('discards stale and failed reads', async () => {
     vi.mocked(loadChannel).mockRejectedValueOnce(new Error('invalid')).mockImplementationOnce(async () => {
       stored[ACTIVE_SPACE_STORAGE_KEY] = 'finance';

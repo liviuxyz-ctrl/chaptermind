@@ -88,16 +88,21 @@ export const watchlistHandlers = {
   HOME_RADAR_GET: async (_msg, { sender, senderContext }) => {
     if (senderContext.kind !== 'youtube' || sender.frameId !== 0 || !sender.tab || sender.tab.incognito) return [];
     try {
-      const url = new URL(sender.tab.url ?? '');
-      if (url.origin !== 'https://www.youtube.com' || url.pathname !== '/' || url.searchParams.has('cm_headless')) return [];
+      for (const address of [sender.tab.url, sender.url ?? sender.tab.url]) {
+        const url = new URL(address ?? '');
+        if (url.origin !== 'https://www.youtube.com' || url.pathname !== '/' || url.searchParams.has('cm_headless')) return [];
+      }
       const enabled = async () => (await chrome.storage.local.get(HOME_RADAR_KEY))[HOME_RADAR_KEY] === true;
       if (!await enabled()) return [];
       const scope = await readScope();
       if (!scope) return [];
-      const settings = await loadSettings();
-      if (!settings.inPageHudEnabled || !settings.watchlistBadges || (settings.workFocusMode ?? 'off') !== 'off') return [];
+      const allowsHome = (s: Awaited<ReturnType<typeof loadSettings>>) =>
+        s.inPageHudEnabled && s.watchlistBadges && (s.workFocusMode ?? 'off') === 'off';
+      if (!allowsHome(await loadSettings())) return [];
       const source = await loadChannel(scope.id);
       if ((await readScope())?.key !== scope.key || !await enabled()) return [];
+      const settings = await loadSettings();
+      if (!allowsHome(settings)) return [];
       return homePicks(source, {
         spaces: scope.spaces, spaceId: scope.id, now: Date.now(),
         topicsCare: settings.topicsCare, topicsIgnore: settings.topicsIgnore,
