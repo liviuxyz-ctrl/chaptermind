@@ -1,7 +1,9 @@
 /** Library CRUD, trash, categories, tags, bulk import and clip highlights. */
 
+import { planImport, staleImport } from '../../shared/kb-import';
 import type { KnowledgeEntry } from '../../shared/types';
 import {
+  commitImport,
   getActiveEntries,
   getAllEntries,
   getEntry,
@@ -12,6 +14,9 @@ import {
 } from '../../shared/kb-storage';
 import { computeWatchProgressUpdate, normalizeWatchStatus } from '../../shared/watch-status';
 import {
+  DEFAULT_SPACES,
+  SPACES_STORAGE_KEY,
+  sanitizeSpace,
   getActiveSpaceId,
   loadSpaces,
   normalizeStance,
@@ -26,9 +31,9 @@ import { addActivityLog } from '../services/logs';
 import { runAi } from '../services/ai';
 import { loadSettings } from '../services/settings-store';
 import { maybeAutoPushGithub } from '../services/github';
-import { kbSync, saveEntry, removeEntry, purgeExpiredTrash } from '../services/kb-sync';
+import { kbSync, notifyWatchlistWrite, saveEntry, removeEntry, purgeExpiredTrash } from '../services/kb-sync';
 import { broadcastQueueUpdated } from '../services/queue';
-import { getActiveVideoIds } from '../services/library-ids';
+import { getActiveVideoIds, noteLibraryWrite } from '../services/library-ids';
 import { runJobAndWait } from '../services/bulk-jobs';
 import type { PartialHandlerRegistry } from '../router';
 
@@ -368,10 +373,23 @@ export const libraryHandlers = {
   },
 
   KB_IMPORT_BULK: async (msg) => {
-    const settings = await loadSettings();
-    // #17: every entry and its index/delete op are persisted before anything is sent.
-    await kbSync.saveEntries(msg.entries, settings);
-    return { ok: true, count: msg.entries.length };
+    const readSpaces = async () => (await chrome.storage.local.get(SPACES_STORAGE_KEY))[SPACES_STORAGE_KEY];
+    const raw = await readSpaces();
+    const spaces = raw === undefined ? DEFAULT_SPACES : Array.isArray(raw) ? raw.map(sanitizeSpace) : [];
+    if (!spaces.length || spaces.some(s => !s)) throw new Error('Review your Spaces before importing.');
+    const plan = await planImport(msg.entries, await getAllEntries(), spaces.filter(s => s !== null));
+    if (msg.preview) return plan.preview;
+    const { expected, writes, counts } = plan.commit(msg.token, msg.replace === true);
+    if (writes.length) {
+      await kbSync.saveEntries(writes, await loadSettings(), async () => {
+        // Space configuration is in Chrome storage, outside the IndexedDB transaction.
+        if (JSON.stringify(await readSpaces()) !== JSON.stringify(raw)) throw new Error(staleImport);
+        await commitImport(expected, writes);
+        noteLibraryWrite();
+        await notifyWatchlistWrite();
+      });
+    }
+    return { ok: true, count: writes.length, ...counts };
   },
 
   SAVE_CLIP_HIGHLIGHT: async (msg) => {

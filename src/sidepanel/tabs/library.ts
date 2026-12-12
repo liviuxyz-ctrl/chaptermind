@@ -48,7 +48,8 @@ import { stickyScrollMargin } from '../ui-logic';
 import { S } from '../strings';
 import { icon } from '../icons';
 import { type BannerAction, showBanner, showErrorBanner, friendlyActionHandler } from '../components/banner';
-import { confirmAction } from '../components/confirm-dialog';
+import type { ImportPreview, ImportCounts } from '../../shared/kb-import';
+import { confirmAction, confirmDialog } from '../components/confirm-dialog';
 import { renderSetupCard } from '../components/setup-card';
 import { button, iconButton } from '../components/button';
 import { chip, pill, removableChip, setChipPressed } from '../components/chip';
@@ -2205,11 +2206,30 @@ export function bindLibraryEvents() {
     if (!file) return;
     try {
       const text = await file.text();
-      const parsed = JSON.parse(text) as KnowledgeEntry[];
-      if (!Array.isArray(parsed)) throw new Error(S.jsonExpected);
-      await sendMessage({ type: 'KB_IMPORT_BULK', entries: parsed });
-      await loadKb();
-      showBanner(S.jsonImported(parsed.length), 'success');
+      const entries: unknown = JSON.parse(text);
+      if (!Array.isArray(entries)) throw new Error(S.jsonExpected);
+      const request = { type: 'KB_IMPORT_BULK' as const, entries };
+      const preview = await sendMessage<ImportPreview>({ ...request, preview: true });
+      const { confirmed, checked } = await confirmDialog({
+        title: 'Review JSON import',
+        message: 'Default result. ' + S.jsonImported(preview),
+        details: [
+          'Only import trusted backups. Existing entries stay unchanged by default.',
+          'The first valid row for each video wins. Repeated IDs and unchanged entries count as duplicates.',
+          ...(preview.destinations.length ? ['Destination Spaces: ' + preview.destinations.join(', ')] : []),
+          ...(preview.conflicts ? ['Conflicts by Space and video ID: ' + preview.conflictIds.join(', ')] : []),
+          ...(preview.blocked ? [preview.blocked + ' skipped due to missing or different Spaces.'] : []),
+        ],
+        checkbox: preview.conflicts ? {
+          label: 'Replace ' + preview.conflicts + ' conflicting entries in full, including newer notes, cards, progress and analysis.',
+        } : undefined,
+        confirmLabel: 'Import',
+        danger: Boolean(preview.conflicts),
+      });
+      if (!confirmed) return;
+      const result = await sendMessage<ImportCounts>({ ...request, token: preview.token, replace: checked });
+      if (result.created || result.replaced) await loadKb();
+      showBanner(S.jsonImported(result), result.created || result.replaced ? 'success' : 'info');
     } catch (err) {
       showErrorBanner(err, S.jsonImportFailed);
     } finally {
