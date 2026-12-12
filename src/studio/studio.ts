@@ -33,6 +33,7 @@ import {
   STANCE_META,
   cloneDefaultSpaces,
   assignedSpaceId,
+  spaceEditPrecondition,
   readSpaceDirectory,
   SPACES_STORAGE_KEY,
   filterEntriesForSpaceAndStance,
@@ -495,6 +496,7 @@ function renderReader() {
   const currentSpaceId = assignedSpaceId(entry, spaces);
   const placeholder = currentSpaceId === null ? '<option value="" selected disabled>Space unavailable · Choose a Space</option>' : '';
   const spaceOpts = placeholder + spaces
+    .filter(s => s.id !== 'all')
     .map((s) => `<option value="${esc(s.id)}" ${currentSpaceId === s.id ? 'selected' : ''}>${esc(s.name)}</option>`)
     .join('');
 
@@ -655,7 +657,7 @@ function renderReader() {
     select.disabled = true;
     try {
       const result = await sendMsg<{ ok: boolean; entry?: KnowledgeEntry }>({
-        type: 'KB_SET_SPACE', videoId: entry.videoId, spaceId, expectedSpaceId: entry.spaceId ?? null,
+        type: 'KB_SET_SPACE', videoId: entry.videoId, spaceId, expectedSpaceId: spaceEditPrecondition(entry),
       });
       if (!result.ok || result.entry?.spaceId !== spaceId) throw new Error('Space unavailable.');
       entry.spaceId = spaceId;

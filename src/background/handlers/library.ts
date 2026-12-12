@@ -25,6 +25,7 @@ import {
   loadSpaces,
   normalizeStance,
   readSpaceDirectory,
+  spaceEditPrecondition,
   resolveEntrySpaceId,
   sanitizeKnowledgeCard,
   saveSpaces,
@@ -152,7 +153,7 @@ export const libraryHandlers = {
     const entry = await getEntry(msg.videoId);
     if (!entry || entry.trashedAt) return { ok: false, error: 'Video is no longer in the active Library.' };
     const { spaceId, expectedSpaceId } = msg;
-    if ((expectedSpaceId !== undefined && expectedSpaceId !== (entry.spaceId ?? null)) ||
+    if ((expectedSpaceId !== undefined && expectedSpaceId !== spaceEditPrecondition(entry)) ||
         !await readSpaceDirectory(spaceId)) {
       return { ok: false, error: 'Space changed or unavailable. Refresh the Library and choose again.' };
     }

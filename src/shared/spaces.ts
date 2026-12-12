@@ -238,13 +238,19 @@ export function sanitizeKnowledgeCard(raw: unknown): KnowledgeCard | null {
   return { id, kind, title: title || body.slice(0, 80), body, ...(code ? { code } : {}), ...(ts ? { ts } : {}), ...(createdAt ? { createdAt } : {}) };
 }
 
+// Keep damaged IndexedDB values out of runtime messages. A missing or
+// non-string assignment can be repaired, but cannot match a valid binding.
+export function spaceEditPrecondition(entry: Pick<KnowledgeEntry, 'spaceId'>): string | null {
+  return typeof entry.spaceId === 'string' ? entry.spaceId : null;
+}
+
 /** Resolve an entry's space id cleanly; legacy entries without spaceId default to 'dev'. */
 export function resolveEntrySpaceId(entry: Pick<KnowledgeEntry, 'spaceId' | 'category'>, spaces?: readonly Space[]): string {
-  const explicit = entry.spaceId?.trim();
+  const explicit = spaceEditPrecondition(entry)?.trim();
   if (explicit) {
     if (!spaces || spaces.some((s) => s.id === explicit)) return explicit;
   }
-  const cat = (entry.category ?? '').toLowerCase();
+  const cat = typeof entry.category === 'string' ? entry.category.toLowerCase() : '';
   if (spaces) {
     if (/(finance|market|stock|invest|business|macro|spacex|tesla)/i.test(cat) && spaces.some((s) => s.id === 'finance')) {
       return 'finance';
@@ -259,8 +265,9 @@ export function resolveEntrySpaceId(entry: Pick<KnowledgeEntry, 'spaceId' | 'cat
 // Keep the Library fallback available for recovery, but never present it as
 // an explicit assignment. Only legacy records may infer their membership.
 export function assignedSpaceId(entry: Pick<KnowledgeEntry, 'spaceId' | 'category'>, spaces?: readonly Space[]): string | null {
-  if (entry.spaceId === undefined) return resolveEntrySpaceId(entry, spaces);
-  return !spaces || spaces.some(s => s.id === entry.spaceId) ? entry.spaceId : null;
+  const id = entry.spaceId === undefined ? resolveEntrySpaceId(entry, spaces) : spaceEditPrecondition(entry);
+  if (!id || id === 'all' || id !== id.trim()) return null;
+  return !spaces || spaces.some(s => s.id === id) ? id : null;
 }
 
 export function stanceRagMultiplier(stance?: VideoStance): number {
@@ -420,7 +427,7 @@ export async function createSpace(
       .slice(0, 24) || 'space';
   let id = slugBase;
   let suffix = 2;
-  while (existing.some((s) => s.id === id)) {
+  while (id === 'all' || existing.some((s) => s.id === id)) {
     id = `${slugBase}-${suffix++}`;
   }
   const mode: SpaceMode = input.mode === 'full' ? 'full' : 'simple';

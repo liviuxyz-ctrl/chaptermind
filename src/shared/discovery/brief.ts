@@ -1,5 +1,5 @@
 import { matchTopics } from '../interests';
-import { resolveEntrySpaceId, type Space } from '../spaces';
+import { assignedSpaceId, type Space } from '../spaces';
 import type { KnowledgeEntry } from '../types';
 import { buildWatchlistLibraryIndex, scoreVideoForWatchlist, type WatchlistScore } from '../watchlist';
 import type { FeedEvent, FeedPage } from './protocol';
@@ -203,7 +203,7 @@ export function buildBrief(input: BriefInput) {
   const exclusions = { muted: 0, hidden: 0, noSignal: 0, invalid: 0, copies: 0, belowCut: 0 };
 
   const scoped = (input.entries ?? []).filter(entry =>
-    (entry.spaceId?.trim() || resolveEntrySpaceId(entry, spaces)) === spaceId);
+    assignedSpaceId(entry, spaces) === spaceId);
   const excluded = new Set(scoped.filter(e => e.trashedAt || e.stance === 'exclude').map(e => e.videoId));
   const libraryIndex = buildWatchlistLibraryIndex(scoped.filter(e => !excluded.has(e.videoId)), spaceId);
   const feedback = activeFeedback(input);

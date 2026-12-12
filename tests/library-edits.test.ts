@@ -326,6 +326,14 @@ describe('Space assignments from a rendered Library', () => {
     expect(persist).toHaveBeenCalledTimes(1);
   });
 
+  it('accepts a normalized recovery precondition without serializing an invalid object', async () => {
+    entries.set(videoId, { videoId, spaceId: { stale: true } as unknown as string, myTake: 'Preserved' });
+    expect((await move('finance', 'dev')).ok).toBe(false);
+    expect((await move('dev', null)).ok).toBe(true);
+    expect(entries.get(videoId)).toMatchObject({ spaceId: 'dev', myTake: 'Preserved' });
+    expect((await move('finance', null)).ok).toBe(false);
+  });
+
   it('allows explicit assignment from legacy entries and protects trashed videos', async () => {
     entries.set(videoId, { videoId, category: 'Stocks' });
     expect((await move('dev', null)).ok).toBe(true);
