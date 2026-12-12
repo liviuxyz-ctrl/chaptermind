@@ -1,3 +1,4 @@
+import { invalidateEntryVersions } from './entry-version';
 /** Library writes and the persisted RAG outbox (saveEntry / removeEntry / drain scheduling). */
 
 import type { ExtensionSettings, KnowledgeEntry } from '../../shared/types';
@@ -139,11 +140,13 @@ export async function saveAnalysisUpdate(
 }
 
 export async function saveEntry(entry: KnowledgeEntry, settings?: ExtensionSettings): Promise<void> {
+  if (entry.trashedAt) await invalidateEntryVersions([entry.videoId]);
   await kbSync.saveEntry(entry, settings);
   void kbSync.drainDue();
 }
 
 export async function removeEntry(videoId: string, settings?: ExtensionSettings): Promise<void> {
+  await invalidateEntryVersions([videoId]);
   await kbSync.removeEntry(videoId, settings);
   void kbSync.drainDue();
 }

@@ -20,6 +20,7 @@ import { addActivityLog } from './logs';
 import { isStrictValidAnalysisJson, runAi } from './ai';
 import { maybeAutoPushGithub } from './github';
 import { saveAnalysisUpdate } from './kb-sync';
+import { versionForEntry } from './entry-version';
 import { throwIfCancelled } from './jobs';
 
 export function buildKnowledgeEntryFromAnalysis(
@@ -112,22 +113,26 @@ const changedTarget = 'The Library entry changed or was removed. Reopen the vide
 function analysisSource(entry: KnowledgeEntry | null | undefined): string | null {
   if (!entry) return null;
   if (entry.trashedAt) throw new Error(changedTarget);
-  return JSON.stringify([entry.videoId, entry.savedAt, entry.aiProviderUsed, entry.tldr,
-    entry.chapters, entry.entities, entry.cleanedTranscript]);
+  return JSON.stringify([entry.videoId, entry.savedAt, entry.url, entry.title, entry.channelName,
+    entry.channelUrl, entry.durationSec, entry.aiProviderUsed, entry.tldr, entry.chapters, entry.entities,
+    entry.cleanedTranscript, entry.sponsorBlockCount, entry.sponsorTimeStrippedSec, entry.aiSponsors]);
 }
 
-async function sourceDigest(source: string | null): Promise<string | null> {
-  if (source === null) return null;
-  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(source));
+async function sourceDigest(version: string, source: string | null): Promise<string> {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([version, source])));
   return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('');
 }
 
-export async function captureAnalysisTarget(videoId: string): Promise<string | null> {
-  return sourceDigest(analysisSource(await getEntry(videoId)));
+export async function captureAnalysisTarget(videoId: string): Promise<string> {
+  return editVideo(videoId, async () => {
+    const source = analysisSource(await getEntry(videoId));
+    const version = await versionForEntry(videoId);
+    return (source === null ? 'new.' : 'saved.') + await sourceDigest(version, source);
+  });
 }
 
 export interface SaveAnalysisOptions {
-  /** null means the video was absent when the user requested the save. */
+  /** Captured when the request starts. Legacy unversioned replies must be retried. */
   analysisTarget?: string | null;
   logScope: LogScope;
   startedAt?: number;
@@ -228,24 +233,24 @@ export async function persistAnalyzedEntry(
   opts: SaveAnalysisOptions
 ): Promise<KnowledgeEntry> {
   const startedAt = opts.startedAt ?? Date.now();
-  // Hash outside the IndexedDB transaction. Inside it, compare against exactly
-  // what was checked, then merge the latest viewer edits from that same read.
-  const prior = await getEntry(built.videoId);
-  const source = analysisSource(prior);
-  if (opts.analysisTarget === null) {
-    // A clip or frame saved during a first analysis is a viewer edit. A
-    // different completed analysis or an imported video wins over this reply.
-    if (prior && prior.aiProviderUsed !== 'clip-highlight' && prior.aiProviderUsed !== 'frame-artifact') {
-      throw new Error(changedTarget);
+  const entry = await editVideo(built.videoId, async () => {
+    const prior = await getEntry(built.videoId);
+    const source = analysisSource(prior);
+    if (opts.analysisTarget !== undefined) {
+      const version = await versionForEntry(built.videoId);
+      const first = opts.analysisTarget?.startsWith('new.');
+      // A viewer may save a clip or frame during a first analysis.
+      const partial = prior?.aiProviderUsed === 'clip-highlight' || prior?.aiProviderUsed === 'frame-artifact';
+      if (first && prior && !partial) throw new Error(changedTarget);
+      const target = (first ? 'new.' : 'saved.') + await sourceDigest(version, first ? null : source);
+      if (opts.analysisTarget !== target) throw new Error(changedTarget);
     }
-  } else if (opts.analysisTarget !== undefined && await sourceDigest(source) !== opts.analysisTarget) {
-    throw new Error(changedTarget);
-  }
-  const entry = await editVideo(built.videoId, () => saveAnalysisUpdate(built.videoId, current => {
-    throwIfCancelled(opts.signal);
-    if (analysisSource(current) !== source) throw new Error(changedTarget);
-    return mergeAnalysis(built, current);
-  }, settings));
+    return saveAnalysisUpdate(built.videoId, current => {
+      throwIfCancelled(opts.signal);
+      if (analysisSource(current) !== source) throw new Error(changedTarget);
+      return mergeAnalysis(built, current);
+    }, settings);
+  });
   await pushAnalysisToYouTubeTabs(entry, opts.preferredTabId);
   chrome.runtime
     .sendMessage({ type: opts.completedMessage ?? 'ANALYSIS_COMPLETED', entry })

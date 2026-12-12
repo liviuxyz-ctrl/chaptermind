@@ -1,3 +1,4 @@
+import { invalidateEntryVersions } from '../services/entry-version';
 /** GitHub and Cloudflare cloud sync. */
 
 import type { ExtensionSettings, KnowledgeEntry } from '../../shared/types';
@@ -28,6 +29,7 @@ async function commitPull(
   const expected = new Map(writes.map(row => [row.videoId, before.get(row.videoId)]));
   return editLibraryBatch(() => kbSync.saveEntries(writes, settings, async () => {
     try {
+      await invalidateEntryVersions(writes.map(row => row.videoId));
       await commitLibraryWrite(() => commitImport(expected, writes));
     } catch (error) {
       if (error instanceof Error && error.message === staleImport) {

@@ -1,3 +1,4 @@
+import { invalidateEntryVersions } from '../services/entry-version';
 /** Library CRUD, trash, categories, tags, bulk import and clip highlights. */
 
 import { planImport, staleImport } from '../../shared/kb-import';
@@ -427,6 +428,7 @@ export const libraryHandlers = {
         await kbSync.saveEntries(writes, await loadSettings(), async () => {
           // Space configuration is in Chrome storage, outside the IndexedDB transaction.
           if (JSON.stringify(await readSpaces()) !== JSON.stringify(raw)) throw new Error(staleImport);
+          await invalidateEntryVersions(writes.map(row => row.videoId));
           await commitImport(expected, writes);
           noteLibraryWrite();
           await notifyWatchlistWrite();

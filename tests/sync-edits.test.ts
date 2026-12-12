@@ -49,6 +49,7 @@ vi.mock('../src/background/services/settings-store', () => ({
 }));
 
 beforeEach(() => {
+  vi.stubGlobal('chrome', { storage: { session: { remove: vi.fn(async () => {}) } } });
   db.clear();
   db.set('first', video('first'));
   vi.clearAllMocks();

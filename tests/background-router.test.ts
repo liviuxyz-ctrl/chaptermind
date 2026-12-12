@@ -70,8 +70,8 @@ function makeStorageArea(store: Record<string, unknown>) {
     set: async (items: Record<string, unknown>) => {
       Object.assign(store, structuredClone(items));
     },
-    remove: async (key: string) => {
-      delete store[key];
+    remove: async (key: string | string[]) => {
+      for (const id of Array.isArray(key) ? key : [key]) delete store[id];
     },
   };
 }
@@ -536,7 +536,7 @@ describe('#18 one analyzeAndSave() for the API and the queue path (A-2, K15)', (
     sponsorSegments: [],
   });
 
-  it.each(['delete', 'trash', 'replace', 'older backup', 'edit'])('checks the original Library target after delayed API reply: %s', async change => {
+  it.each(['delete', 'trash', 'replace', 'older backup', 'title only', 'channel only', 'trash and restore', 'delete and import', 'same date import', 'edit'])('checks the original Library target after delayed API reply: %s', async change => {
     useTestAi();
     const videoId = 'manualE2e01';
     const original = makeEntry({ videoId, myTake: 'before' });
@@ -549,6 +549,20 @@ describe('#18 one analyzeAndSave() for the API and the queue path (A-2, K15)', (
     if (change === 'trash') await send({ type: 'KB_TRASH', videoId });
     if (change === 'replace') h.db.set(videoId, { ...original, savedAt: original.savedAt + 1 });
     if (change === 'older backup') h.db.set(videoId, { ...original, tldr: 'Restored analysis' });
+    if (change === 'title only') h.db.set(videoId, { ...original, title: 'Corrected title' });
+    if (change === 'channel only') h.db.set(videoId, { ...original, channelName: 'Corrected channel' });
+    if (change === 'trash and restore') {
+      expect((await send({ type: 'KB_TRASH', videoId })).ok).toBe(true);
+      expect((await send({ type: 'KB_RESTORE', videoId })).ok).toBe(true);
+    }
+    if (change === 'delete and import' || change === 'same date import') {
+      if (change === 'delete and import') expect((await send({ type: 'KB_DELETE', videoId })).ok).toBe(true);
+      const restored = change === 'delete and import' ? original : { ...original, watchedSec: 8 };
+      const request = { type: 'KB_IMPORT_BULK', entries: [restored] };
+      const preview = await send({ ...request, preview: true });
+      expect(await send({ ...request, replace: true, token: preview.token })).toMatchObject({ ok: true, count: 1 });
+      expect(h.db.get(videoId)).toEqual(restored);
+    }
     if (change === 'edit') await send({ type: 'KB_SET_STANCE', videoId, myTake: 'Keep my note' });
     const before = structuredClone(h.db.get(videoId));
     reply.resolve({ text: VALID_ANALYSIS, model: 'm', rateLimit: null });
