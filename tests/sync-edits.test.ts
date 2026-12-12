@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { KnowledgeEntry } from '../src/shared/types';
-import { staleImport } from '../src/shared/kb-import';
+import { planImport, staleImport, validPullEntry } from '../src/shared/kb-import';
+import { DEFAULT_SPACES } from '../src/shared/spaces';
 import { editVideo } from '../src/shared/kb-storage';
 import { syncHandlers } from '../src/background/handlers/sync';
 import { saveDeepScan } from '../src/background/services/deep-scan-store';
@@ -55,6 +56,46 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllGlobals(); });
 
+const card = { id: 'legacy', title: 'Card', body: 'Keep', kind: 't1' } as const;
+const frame = { id: 'frame', text: 'Code', summary: 'Note', timeSec: 0, createdAt: 1, kind: 'code' } as const;
+const chapter = { id: 'chapter', title: 'Intro', startTime: 0, endTime: 1, source: 'youtube' } as const;
+const sponsor = { uuid: 'segment', startTime: 0, endTime: 1, category: 'sponsor', actionType: 'skip', source: 'ai' } as const;
+const malformed = [
+  ['duplicate card', { knowledgeCards: [card, { ...card, body: 'Other' }] }],
+  ['trimmed card ID', { knowledgeCards: [card, { ...card, id: ' legacy ' }] }],
+  ['truncated card ID', { knowledgeCards: [{ ...card, id: 'a'.repeat(64) }, { ...card, id: 'a'.repeat(65) }] }],
+  ['duplicate frame', { frameArtifacts: [frame, { ...frame, text: 'Other' }] }],
+  ['duplicate chapter', { chapters: [chapter, chapter] }],
+  ['duplicate segment', { aiSponsors: [sponsor, sponsor] }],
+  ['empty ID', { knowledgeCards: [{ ...card, id: '   ' }] }],
+  ['chapter source', { chapters: [{ ...chapter, source: 'invalid' }] }],
+  ['sponsor category', { aiSponsors: [{ ...sponsor, category: 'invalid' }] }],
+  ['sponsor source', { aiSponsors: [{ ...sponsor, source: 'invalid' }] }],
+  ['sponsor action', { aiSponsors: [{ ...sponsor, actionType: 'invalid' }] }],
+  ['entity type', { entities: [{ name: 'Example', note: '', timestampSec: 0, type: 'invalid' }] }],
+  ['card origin', { knowledgeCards: [{ ...card, origin: 'invalid' }] }],
+  ['frame kind', { frameArtifacts: [{ ...frame, kind: 'invalid' }] }],
+  ['clip origin', { keyTakeaways: [{ text: 'Text', timestampSec: 0, origin: 'invalid' }] }],
+  ['tag origin', { tagsOrigin: 'invalid' }],
+] as const;
+
+it.each(malformed)('counts invalid %s in local preview and excludes it even with replacement selected', async (_, patch) => {
+  const valid = video('next');
+  const plan = await planImport([valid, { ...video('first', 8), ...patch }], [video('first')], DEFAULT_SPACES);
+  expect(plan.preview).toMatchObject({ created: 1, invalid: 1, conflicts: 0 });
+  expect(plan.commit(plan.preview.token, true).writes).toEqual([valid]);
+});
+
+it('preserves legacy unmarked rows, optional provenance and IDs scoped to their own nested lists', async () => {
+  const row = { ...video('first'), knowledgeCards: [card, { ...card, id: 'new', origin: 'extraction' }],
+    keyTakeaways: [{ text: 'Clip', timestampSec: 0 }], frameArtifacts: [{ ...frame, id: card.id }],
+    chapters: [chapter], aiSponsors: [sponsor, { ...sponsor, uuid: 'poi', category: 'poi_highlight',
+      source: 'sponsorblock', actionType: 'poi', votes: -1 }] };
+  expect(validPullEntry(row)).toBe(true);
+  const plan = await planImport([row], [], DEFAULT_SPACES);
+  expect(plan.commit().writes).toEqual([row]);
+});
+
 describe.each(['GITHUB_FETCH_ALL', 'CLOUD_SYNC_PULL'] as const)('%s', type => {
   it.each(['edit', 'delete', 'create'])('rejects the whole pull on an overlapping %s', async action => {
     pull.mockImplementationOnce(async () => {
@@ -70,6 +111,17 @@ describe.each(['GITHUB_FETCH_ALL', 'CLOUD_SYNC_PULL'] as const)('%s', type => {
     expect(db.get('first')?.updatedAt).toBe(action === 'delete' ? undefined : 1);
     expect(db.get('next')?.myTake).toBe(action === 'create' ? 'Created locally' : undefined);
     if (action === 'edit') expect(db.get('first')?.myTake).toBe('Same timestamp');
+  });
+
+  it.each(malformed)('rejects the entire pull for invalid %s', async (_, patch) => {
+    const prior = { ...video('first'), myTake: 'Keep' };
+    db.set('first', prior);
+    const entries = [video('next'), { ...video('first', 8), ...patch }];
+    pull.mockResolvedValueOnce({ ok: true, entries, entriesToSave: entries });
+    await expect(syncHandlers[type]()).rejects.toThrow(/invalid/i);
+    expect([...db.values()]).toEqual([prior]);
+    expect(queued).not.toHaveBeenCalled();
+    expect(markSynced).not.toHaveBeenCalled();
   });
 
   it.each(['missing fields', 'invalid cards', 'duplicate', 'bad profile'])('rejects %s before any write', async fault => {
