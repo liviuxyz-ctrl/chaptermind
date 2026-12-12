@@ -863,6 +863,41 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       { timeout: 5000 }
     );
     await shot(panel, '13-skip-topics-editor.png');
+    // Hold the panel after the settings read. A watch-page edit must survive
+    // release of that stale write, and the ensuing redraw must keep a new draft.
+    const host = yt.locator('#chaptermind-inpage-host');
+    await host.locator('[data-cm-id="more"]').click();
+    await host.locator('[data-cm-id="more:filters"]').click();
+    const draft = host.locator('.cm-filter-input');
+    await panel.evaluate(() => {
+      const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+      chrome.runtime.sendMessage = (message, ...args) => {
+        if (message.type !== 'SETTINGS_SAVE' || !message.settings.topicsIgnore?.includes('Offline panel')) {
+          return send(message, ...args);
+        }
+        chrome.runtime.sendMessage = send;
+        window.resumeTopicSave = () => send(message, ...args);
+      };
+    });
+    await panel.fill('#quick-ignore-input', 'Offline panel');
+    await panel.press('#quick-ignore-input', 'Enter');
+    await panel.waitForFunction(() => Boolean(window.resumeTopicSave));
+    await draft.fill('Offline HUD');
+    await draft.press('Enter');
+    await host.locator('.cm-filter-chip').filter({ hasText: 'Offline HUD' }).waitFor();
+    await draft.fill('Unsubmitted phrase');
+    await panel.evaluate(() => window.resumeTopicSave());
+    await host.locator('.cm-filter-chip').filter({ hasText: 'Offline panel' }).waitFor();
+    assert.equal(await draft.inputValue(), 'Unsubmitted phrase');
+    const topics = await panel.evaluate(async () =>
+      (await chrome.runtime.sendMessage({ type: 'SETTINGS_GET' })).settings.topicsIgnore);
+    assert.deepEqual(topics.slice(-2), ['Offline HUD', 'Offline panel']);
+    await draft.fill('');
+    await host.locator('[data-cm-id="more"]').click();
+    await host.locator('[data-cm-id="more:filters"]').click();
+    await panel.evaluate(topicsIgnore =>
+      chrome.runtime.sendMessage({ type: 'SETTINGS_SAVE', settings: { topicsIgnore } }), saved.settings.topicsIgnore);
+    await panel.bringToFront();
     // Esc closes the editor and returns focus to "edit".
     await panel.focus('#quick-ignore-input');
     await panel.keyboard.press('Escape');

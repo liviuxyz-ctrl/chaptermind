@@ -6,6 +6,7 @@ import type {
   KnowledgeEntry,
   SponsorSegment,
   SubscriptionProvider,
+  TopicSnapshot,
 } from '../../shared/types';
 import {
   CATEGORY_COLORS,
@@ -2371,11 +2372,13 @@ export const editTopics = createTopicEditor(
   saveInterestUpdate
 );
 
-export async function saveInterestUpdate(partial: Partial<ExtensionSettings>) {
-  const res = await sendMessage<{ settings: ExtensionSettings }>({
+export async function saveInterestUpdate(partial: Partial<ExtensionSettings>, expectedTopics?: TopicSnapshot) {
+  const res = await sendMessage<{ settings: ExtensionSettings } | { topicConflict: true }>({
     type: 'SETTINGS_SAVE',
     settings: partial,
+    expectedTopics,
   });
+  if ('topicConflict' in res) return 'conflict' as const;
   setSettings(res.settings);
   renderInterestFilterBar();
   renderSettingsInterestChips();

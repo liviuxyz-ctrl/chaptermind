@@ -1,12 +1,8 @@
 import type { ExtensionSettings } from '../../shared/types';
 import { normalizePlaybackRate } from '../../shared/pace';
 import { formatTimestamp, getActiveChapter, getAdjacentChapter } from '../../shared/chapters';
-import {
-  addUniqueTopic,
-  evaluateChapterRelevance,
-  removeTopic,
-  toggleChapterIgnore,
-} from '../../shared/interests';
+import { evaluateChapterRelevance } from '../../shared/interests';
+import { applyTopicEdit, type TopicEdit } from '../../shared/topic-edits';
 import { buildSnapModeMenu, buildStripModel, formatStripTitle, speedButtonLabel, stripEmptyText } from '../strip-ui';
 import {
   getAllSkipSegments,
@@ -75,6 +71,73 @@ export async function triggerQuickSnapFromPage(modeOverride?: 'note' | 'ocr' | '
   } catch (err) {
     showQuickNoticeToast(err instanceof Error ? err.message : 'Snap frame failed');
   }
+}
+
+// Keep literal phrases and the current selection through SETTINGS_UPDATED
+// redraws, including when another panel edits an unrelated preference.
+let topicInput: HTMLInputElement | undefined;
+const retries = new Set<string>();
+let topicWrites = Promise.resolve();
+
+function editStripTopics(edit: TopicEdit) {
+  const write = topicWrites.then(() => applyTopicEdit(edit,
+    async () => (await sendRuntimeMessage<{ settings: ExtensionSettings }>({ type: 'SETTINGS_GET' })).settings,
+    async (patch, expectedTopics) => {
+      // Only extension pages may write per-chapter allow overrides.
+      const { topicsAllow, ...settingsPatch } = patch;
+      if (topicsAllow && JSON.stringify(topicsAllow) !== JSON.stringify(expectedTopics.topicsAllow)) {
+        throw new Error('Use the side panel to change chapter overrides.');
+      }
+      const result = await sendRuntimeMessage<{ settings?: ExtensionSettings; topicConflict?: boolean }>({
+        type: 'SETTINGS_SAVE', expectedTopics,
+        settings: settingsPatch,
+      });
+      if (result?.topicConflict) return 'conflict';
+      if (!result?.settings) throw new Error('Could not save topics. Try again.');
+      setSettings(result.settings);
+    }));
+  topicWrites = write.then(() => {}, () => {});
+  return write;
+}
+
+function topicFailure(error: unknown) {
+  showQuickNoticeToast(error instanceof Error ? error.message : 'Could not save topics. Try again.');
+}
+
+function submitTopic(value: string) {
+  void editStripTopics({ quickIgnore: value }).then(() => {
+    retries.delete(value);
+    renderTimelineOverlay();
+    renderInPageStrip();
+  }, error => {
+    if (topicInput && !topicInput.value) {
+      topicInput.value = value;
+      retries.delete(value);
+    } else retries.add(value);
+    renderInPageStrip();
+    topicFailure(error);
+  });
+}
+
+function filterInput() {
+  if (topicInput) return topicInput;
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'cm-filter-input';
+  input.dataset.cmId = 'filter-input';
+  input.placeholder = '+ Skip topic & Enter...';
+  input.setAttribute('aria-label', 'Add a skip topic');
+  input.addEventListener('keydown', e => {
+    e.stopPropagation();
+    if (e.key !== 'Enter' || e.isComposing) return;
+    e.preventDefault();
+    const value = input.value.trim();
+    if (!value) return;
+    input.value = '';
+    submitTopic(value);
+  });
+  topicInput = input;
+  return input;
 }
 
 export async function saveStripSettings(partial: Partial<ExtensionSettings>) {
@@ -251,35 +314,20 @@ export function renderInPageStrip() {
       chip.title = `Remove "${topic}" from skip topics`;
       chip.setAttribute('aria-label', chip.title);
       chip.addEventListener('click', () => {
-        void saveStripSettings({
-          topicsIgnore: removeTopic(settings.topicsIgnore, topic),
-        });
+        void editStripTopics({ list: 'topicsIgnore', remove: topic }).then(() => {
+          renderTimelineOverlay();
+          renderInPageStrip();
+        }, topicFailure);
       });
       filterRow.appendChild(chip);
     }
 
-    const input = document.createElement('input');
-    input.type = 'text';
-    input.className = 'cm-filter-input';
-    input.dataset.cmId = 'filter-input';
-    input.placeholder = '+ Skip topic & Enter...';
-    input.setAttribute('aria-label', 'Add a skip topic');
-    input.addEventListener('keydown', (e) => {
-      // Typing here must not trigger YouTube's or ChapterMind's single-key shortcuts.
-      e.stopPropagation();
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        const val = input.value.trim();
-        if (!val) return;
-        input.value = '';
-        void saveStripSettings({
-          topicsIgnore: addUniqueTopic(settings.topicsIgnore, val),
-          topicsCare: removeTopic(settings.topicsCare, val),
-          topicsAllow: removeTopic(settings.topicsAllow, val),
-        });
-      }
-    });
-    filterRow.appendChild(input);
+    filterRow.appendChild(filterInput());
+    for (const value of retries) {
+      const retry = createStripButton('retry:' + value, 'Retry “' + value + '”', 'cm-filter-chip');
+      retry.addEventListener('click', () => submitTopic(value));
+      filterRow.appendChild(retry);
+    }
     bar.appendChild(filterRow);
   }
 
@@ -347,16 +395,16 @@ export function renderInPageStrip() {
         );
         actBtn.addEventListener('click', (e) => {
           e.stopPropagation();
-          const res = toggleChapterIgnore(ch, settings);
-          if (res.action === 'unignored') {
-            undoneChapterIds.add(ch.id);
-            skippedChapterIds.delete(ch.id);
-          }
-          void saveStripSettings({
-            topicsIgnore: res.topicsIgnore,
-            topicsCare: res.topicsCare,
-            topicsAllow: res.topicsAllow,
-          });
+          const videoId = state.meta?.videoId;
+          const action = rel.relevance === 'skip' ? 'unignored' : 'ignored';
+          void editStripTopics({ chapter: ch, action, matchedTopic: rel.matchedTopic }).then(() => {
+            if (action === 'unignored' && state.meta?.videoId === videoId) {
+              undoneChapterIds.add(ch.id);
+              skippedChapterIds.delete(ch.id);
+            }
+            renderTimelineOverlay();
+            renderInPageStrip();
+          }, topicFailure);
         });
 
         wrap.append(pill, actBtn);
@@ -377,7 +425,8 @@ export function renderInPageStrip() {
     const again = Array.from(shadow.querySelectorAll<HTMLElement>('[data-cm-id]')).find(
       (el) => el.dataset.cmId === focusedCmId
     );
-    again?.focus();
+    if (again) again.focus({ preventScroll: true });
+    else if (focusedCmId.startsWith('retry:') || focusedCmId.startsWith('topic:')) topicInput?.focus();
   }
 }
 
