@@ -241,7 +241,11 @@ export function openReader(root, label, now) {
       return channel.pull(after);
     } catch (error) {
       if (error.message === 'Denied') {
-        sql('UPDATE progress SET expires=0 WHERE scope=?').run(selected.scope);
+        // Invalidate staged reads in every tab, even before a first checkpoint exists.
+        atomic(() => {
+          sql('UPDATE progress SET expires=0 WHERE scope=?').run(selected.scope);
+          sql('UPDATE selection SET revision=revision+1 WHERE scope=?').run(selected.scope);
+        });
       }
       throw error;
     }
