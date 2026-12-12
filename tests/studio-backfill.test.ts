@@ -9,7 +9,8 @@ let lastAiSlot: string | undefined;
 vi.mock('../src/background/services/settings-store', () => ({
   loadSettings: async () => ({ ...DEFAULT_SETTINGS, frameArtifactsEnabled: true }),
 }));
-vi.mock('../src/shared/kb-storage', () => ({
+vi.mock('../src/shared/kb-storage', async (original) => ({
+  ...await original<typeof import('../src/shared/kb-storage')>(),
   getEntry: async (id: string) => entryStore.get(id) ?? null,
   getAllEntries: async () => Array.from(entryStore.values()),
   getActiveEntries: (list: KnowledgeEntry[]) => list.filter((e) => !e.trashedAt),
