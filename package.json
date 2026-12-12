@@ -10,7 +10,9 @@
     "typecheck:worker": "tsc --noEmit -p cloudflare-rag",
     "test": "vitest run",
     "test:e2e": "node scripts/e2e-test.mjs",
-    "test:e2e:offline": "node scripts/e2e-offline.mjs",
+    "test:e2e:offline": "node scripts/e2e-offline.mjs && npm run test:discovery",
+    "test:discovery": "node scripts/discovery/export.mjs && node scripts/discovery/inbox-check.mjs && node scripts/discovery/studio-check.mjs",
+    "preview:discovery": "node scripts/discovery/preview.mjs",
     "check": "npm run typecheck && npm run typecheck:worker && npm run test && node scripts/build.mjs"
   },
   "devDependencies": {
