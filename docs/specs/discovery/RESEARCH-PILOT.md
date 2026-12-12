@@ -25,6 +25,12 @@ Every invocation counts, including malformed requests and replays. The fifth att
 
 Each delivery, including a replay, consumes its actual UTF-8 excerpt bytes and serialized data bytes. The session ceilings are four calls, six distinct excerpts, 4,096 excerpt bytes and 16,384 data bytes. The last ceiling excludes the status and accounting envelope. A smaller owner allowance wins. A response that cannot fit is withheld in full. Ask for a narrower authorized selection. Audit entries contain only phase, fixed operation name or null, and authorization status. Drop the capability and abort the session to disable it. The CM-106 owner remains responsible for cancelling any independent job and preserving unresolved spend.
 
+## Disconnect and recovery (AC5)
+
+On disconnect, abort the research session to block release and replay. If an independent comparison is outstanding, the native owner also calls `cancel(spaceId, id)` with its CM-106 approval. Cancellation works during dispatch and after a lost reply. In both cases the ledger holds the full outstanding price across restart. Reopening the owner with the same ledger never resends the request.
+
+Only the native owner may pass a verified synthetic usage receipt to `reconcile(receipt)`. The Space, job ID, attempt, snapshot hash, destination, model, fixed credit price and exact output units must match the pending reservation. A mismatch, a duplicate or an older hold without recorded expected units returns false and leaves the ledger unchanged. A match charges the held credits once and adds that attempt’s usage. Cancelled jobs stay cancelled. Other unresolved jobs become failed. Late citations cannot create a draft. The read-only tools expose neither cancellation nor settlement.
+
 ## Evidence and pending study
 
 Run `npm test -- tests/discovery-research.test.ts` with Node 24. AC1–AC5 cover both native fixture formats, contradictory reports, instruction-like text, scope swaps, revoked replays, changed receipts, cumulative budgets and cancellation during a potentially billed fixture request. Fictional credits exercise the existing CM-106 ledger. No real money is spent.

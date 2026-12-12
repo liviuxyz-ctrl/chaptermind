@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { investigation, type Job, type Ledger } from '../src/shared/discovery/investigation';
+import { investigation, responseUnits, type Job, type Ledger, type Reply } from '../src/shared/discovery/investigation';
 import { fixtureAdapter, type Format } from '../src/shared/discovery/investigation-pilot';
 import { openResearch, type ResearchAccess } from '../src/shared/discovery/research';
 import { lectureResearch } from '../src/shared/discovery/research-pilot';
@@ -254,5 +254,62 @@ describe('CM-115 native read-only capability', () => {
     expect((await resumed.history('dev')).latest?.draft).toBeUndefined();
     await expect(resumed.run((await resumed.preview()).grant)).rejects.toThrow('Credit limit');
     expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('AC5 settles a cancelled request once and ignores valid output from an adapter that kept running', async () => {
+    const { engine, adapter, send, deps } = native(grant(), 'rows');
+    adapter.credits = 1;
+    const { grant: approval, request } = await engine.preview();
+    const late = await fixtureAdapter('rows').send(request, new AbortController().signal);
+    const receipt = { ...approval, attempt: 1, model: late.model, outputTokens: late.outputTokens };
+    let finish!: (reply: Reply) => void, entered!: () => void;
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    const waiting = new Promise<Reply>(resolve => { finish = resolve; });
+    send.mockImplementationOnce(() => { entered(); return waiting; });
+    const pending = engine.run(approval);
+    await started;
+    expect(await engine.reconcile(receipt)).toBe(false);
+    expect(await engine.cancel('dev', approval.id)).toBe(true);
+    expect(await pending).toMatchObject({ state: 'cancelled', reserved: 1, spent: 0 });
+    const resumed = investigation(deps);
+    expect(await resumed.reconcile(receipt)).toBe(true);
+    finish(late);
+    await waiting;
+    expect(await engine.reconcile(receipt)).toBe(false);
+    const history = await resumed.history('dev');
+    expect(history.latest).toMatchObject({ state: 'cancelled', spent: 1, reserved: 0, output: late.outputTokens });
+    expect(history.latest?.draft).toBeUndefined();
+    await expect(resumed.decide('dev', approval.id, 'retained')).rejects.toThrow('Stale');
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])('AC5 reconciles a lost critique across restart (cancel = %s)', async cancel => {
+    const { engine, adapter, send, deps } = native(grant(), 'json');
+    adapter.credits = 1;
+    deps.dailyCredits = deps.perRunCredits = 2;
+    const owner = investigation(deps);
+    const { grant: approval, request } = await owner.preview(true);
+    const outputTokens = responseUnits(request.excerpts);
+    const receipt = { ...approval, attempt: 2, model: request.model, outputTokens };
+    send.mockImplementationOnce(fixtureAdapter('json').send).mockRejectedValueOnce(new Error('Disconnected'));
+    expect(await owner.run(approval)).toMatchObject({
+      state: 'needs reconciliation', attempt: 2, spent: 1, reserved: 1, output: outputTokens,
+    });
+    const resumed = investigation(deps);
+    if (cancel) expect(await resumed.cancel('dev', approval.id)).toBe(true);
+    for (const mismatch of [
+      { spaceId: 'foreign' }, { id: 'foreign' }, { hash: 'changed' }, { attempt: 1 },
+      { destination: 'rows' }, { model: 'other' }, { credits: 0 }, { credits: 2 },
+      { outputTokens: NaN }, { outputTokens: outputTokens + 1 },
+    ]) expect(await resumed.reconcile({ ...receipt, ...mismatch })).toBe(false);
+    expect((await resumed.history('dev')).latest).toMatchObject({ reserved: 1, spent: 1, output: outputTokens });
+    await expect(resumed.run((await resumed.preview()).grant)).rejects.toThrow('Credit limit');
+    expect(await Promise.all([resumed.reconcile(receipt), engine.reconcile(receipt)])).toEqual([true, false]);
+    const history = await investigation(deps).history('dev');
+    expect(history.latest).toMatchObject({
+      state: cancel ? 'cancelled' : 'failed', reserved: 0, spent: 2, output: outputTokens * 2,
+    });
+    expect(history.latest?.draft).toBeUndefined();
+    expect(send).toHaveBeenCalledTimes(2);
   });
 });

@@ -68,12 +68,15 @@ export interface Job extends Grant {
   attempt: number;
   deadline: number;
   reserved: number;
+  expectedOutput?: number;
   spent: number;
   input: number;
   output: number;
   draft?: Excerpt[];
   decision?: 'retained' | 'discarded';
 }
+
+export type UsageReceipt = Pick<Job, 'spaceId' | 'id' | 'attempt' | 'hash' | 'destination' | 'credits'> & Pick<Reply, 'model' | 'outputTokens'>;
 
 export interface Ledger {
   /** Serialize synchronous edits across all Spaces and resolve only after commit. */
@@ -124,6 +127,14 @@ function expire(jobs: Job[], now: number) {
       j.reason = 'Deadline reached';
     }
   }
+}
+
+function settle(j: Job, outputTokens: number) {
+  j.spent += j.reserved;
+  j.reserved = 0;
+  delete j.expectedOutput;
+  // Preserve reported usage even when the draft must be rejected.
+  if (valid(outputTokens)) j.output += outputTokens;
 }
 
 function stop(j: Job, reason: string) {
@@ -236,6 +247,7 @@ export function investigation(deps: Dependencies) {
             j.attempt++;
             j.input += cost;
             j.reserved = grant.credits;
+            if (j.reserved) j.expectedOutput = expected;
           }
           return j;
         });
@@ -260,10 +272,7 @@ export function investigation(deps: Dependencies) {
             j.reason = 'Stopped by reviewer';
           } else if (!reply) stop(j, 'Missing adapter receipt');
           else {
-            j.spent += j.reserved;
-            j.reserved = 0;
-            // Keep reported usage even if the draft or receipt must be rejected.
-            if (valid(reply.outputTokens)) j.output += reply.outputTokens;
+            settle(j, reply.outputTokens);
             if (!authorize(grant, frozen)) stop(j, 'Evidence or authorization changed');
             else if (!validate(reply, request)) stop(j, 'Invalid evidence citation or response');
             else if (j.output > limits.output) stop(j, 'Output limit exceeded');
@@ -286,7 +295,7 @@ export function investigation(deps: Dependencies) {
     cancelled.set(id, spaceId);
     return ledger.edit(jobs => {
       const j = jobs.find(job => job.id === id && job.spaceId === spaceId);
-      if (j && active(j)) {
+      if (j && (active(j) || j.state === 'needs reconciliation')) {
         j.state = 'cancelled';
         j.reason = 'Stopped by reviewer';
         return true;
@@ -295,6 +304,24 @@ export function investigation(deps: Dependencies) {
     }).then(cancelled => {
       if (cancelled) controllers.get(id)?.abort();
       return cancelled;
+    });
+  }
+
+  /** Trusted owner only. A fixed-price fixture receipt can settle usage, never output. */
+  function reconcile(receipt: UsageReceipt) {
+    const { spaceId, id, attempt, hash, destination, model, credits, outputTokens } = receipt;
+    return ledger.edit(jobs => {
+      const j = jobs.find(job => job.id === id && job.spaceId === spaceId);
+      if (!j || (j.state !== 'cancelled' && j.state !== 'needs reconciliation') ||
+          !j.reserved || j.reserved !== credits || j.attempt !== attempt || j.hash !== hash ||
+          j.destination !== destination || j.model !== model || !valid(outputTokens) ||
+          j.expectedOutput !== outputTokens) return false;
+      settle(j, outputTokens);
+      if (j.state === 'needs reconciliation') {
+        j.state = 'failed';
+        j.reason = 'Usage reconciled without a draft';
+      }
+      return true;
     });
   }
 
@@ -317,5 +344,5 @@ export function investigation(deps: Dependencies) {
         used: jobs.filter(j => j.day === utcDay(t)).length };
     });
   }
-  return { preview, run, cancel, decide, history };
+  return { preview, run, cancel, reconcile, decide, history };
 }
