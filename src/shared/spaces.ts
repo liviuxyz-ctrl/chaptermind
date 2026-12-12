@@ -363,12 +363,13 @@ export async function getActiveSpaceId(storage: StorageLike | null = defaultStor
 }
 
 export async function setActiveSpaceId(spaceId: string, storage: StorageLike | null = defaultStorage()): Promise<string> {
-  const spaces = await loadSpaces(storage);
-  const resolved = spaces.some((s) => s.id === spaceId) ? spaceId : (spaces[0]?.id ?? DEFAULT_SPACE_ID);
-  if (storage) {
-    await storage.set({ [ACTIVE_SPACE_STORAGE_KEY]: resolved });
-  }
-  return resolved;
+  // Navigation must never overwrite a newer Space list or silently select a fallback.
+  if (!storage) throw new Error('Space storage is unavailable.');
+  const raw = (await storage.get(SPACES_STORAGE_KEY))[SPACES_STORAGE_KEY];
+  const spaces = raw === undefined ? DEFAULT_SPACES : Array.isArray(raw) ? raw.map(sanitizeSpace) : [];
+  if (!spaces.some((s) => s?.id === spaceId)) throw new Error('Space is no longer available.');
+  await storage.set({ [ACTIVE_SPACE_STORAGE_KEY]: spaceId });
+  return spaceId;
 }
 
 export interface CreateSpaceInput {
