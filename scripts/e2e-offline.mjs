@@ -2602,6 +2602,92 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
     clean();
   });
 
+  await step('Library opens empty Discovery, imports a local listing and preserves Space decisions after a bad file', async () => {
+    const { revisionOf } = await import('../src/shared/discovery/protocol.ts');
+    const channelId = 'UC' + 'a'.repeat(22);
+    const observedAt = '2026-12-10T08:00:00.000Z';
+    const itemId = 'cmPilot0001';
+    const row = {
+      feedId: 'youtube:' + channelId, publisherId: channelId, itemId, kind: 'video',
+      title: 'Paper workshop | Folding a tiny lighthouse', description: null,
+      canonicalUrl: 'https://www.youtube.com/watch?v=' + itemId, publishedAt: observedAt,
+      generation: 1, seq: 1, observedAt,
+    };
+    const snapshot = { schema: 'chaptermind.channel.v1', channelId, observedAt,
+      events: [{ ...row, revision: await revisionOf(row) }] };
+    // Read the complete Library directly. KB_LIST can purge expired trash.
+    const library = () => panel.evaluate(() => new Promise((resolve, reject) => {
+      const open = indexedDB.open('chaptermind_kb');
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const db = open.result;
+        const read = db.transaction('entries').objectStore('entries').getAll();
+        read.onsuccess = () => resolve(read.result);
+        read.onerror = () => reject(read.error);
+        db.close();
+      };
+    }));
+    await openLibrary();
+    const before = await library();
+    const requests = [];
+    const watchPage = (page) => page.on('request', (request) => {
+      if (/^https?:/.test(request.url())) requests.push(request.url());
+    });
+    const workerRequests = await sw.evaluate(() => self.__cmFetches.length);
+    context.on('page', watchPage);
+    let studio;
+    try {
+      const opened = context.waitForEvent('page');
+      await panel.getByRole('button', { name: 'Discovery', exact: true }).click();
+      studio = await opened;
+      await studio.waitForURL(`chrome-extension://${extensionId}/studio.html#discovery`);
+      const inbox = studio.locator('#discovery-root');
+      const button = (name) => inbox.getByRole('button', { name, exact: true });
+      const upload = async (data) => {
+        const picker = studio.waitForEvent('filechooser');
+        await button('Import snapshot').click();
+        await (await picker).setFiles({ name: 'channel.json', mimeType: 'application/json',
+          buffer: Buffer.from(JSON.stringify(data)) });
+      };
+      await studio.waitForSelector('.space-btn.active[data-space-id="dev"]');
+      await inbox.getByText('No snapshot imported yet.', { exact: true }).waitFor();
+      await shot(studio, '37-discovery-empty.png');
+      await upload(snapshot);
+      await inbox.getByRole('heading', { name: row.title }).waitFor();
+      assert.equal(await inbox.locator('article a').getAttribute('href'), row.canonicalUrl);
+      await button('Useful').click();
+      const useful = inbox.locator('article button[aria-pressed="true"]');
+      await useful.waitFor();
+      await shot(studio, '38-discovery-useful.png');
+      await button('Already known').click();
+      const hidden = inbox.getByText('All listings are already known in this Space.');
+      await hidden.waitFor();
+      await studio.reload();
+      await hidden.waitFor();
+      await studio.click('.space-btn[data-space-id="finance"]');
+      await studio.waitForSelector('.space-btn.active[data-space-id="finance"]');
+      await inbox.locator('article button[aria-pressed="false"]').waitFor();
+      assert.ok(await button('Undo last decision').isDisabled());
+      await studio.click('.space-btn[data-space-id="dev"]');
+      await studio.waitForSelector('.space-btn.active[data-space-id="dev"]');
+      await hidden.waitFor();
+      await button('Undo last decision').click();
+      await useful.waitFor();
+      await upload({ ...snapshot, events: [{ ...snapshot.events[0], title: 'Invalid revision' }] });
+      await inbox.locator('.channel-status').filter({ hasText: /Import rejected|Could not save this change/ }).waitFor();
+      await shot(studio, '39-discovery-rejected.png');
+      await studio.reload();
+      await useful.waitFor();
+      assert.equal(await inbox.locator('article h3').innerText(), row.title);
+      assert.deepEqual(await library(), before);
+      assert.deepEqual(requests, []);
+      assert.equal(await sw.evaluate(() => self.__cmFetches.length), workerRequests);
+    } finally {
+      context.off('page', watchPage);
+      await studio?.close();
+    }
+  });
+
   await yt.bringToFront();
   await shot(yt, '09-youtube-strip.png');
 }
