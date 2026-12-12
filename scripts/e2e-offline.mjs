@@ -2729,6 +2729,20 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       await panel.getByRole('button', { name: 'Discovery', exact: true }).click();
       studio = await opened;
       await studio.waitForURL(`chrome-extension://${extensionId}/studio.html#discovery`);
+      // A browser without persistent file access can still import snapshots.
+      const manual = await context.newPage();
+      try {
+        await manual.addInitScript(() => Object.defineProperty(window, 'showOpenFilePicker', { value: undefined }));
+        await manual.goto(studio.url());
+        const channel = manual.locator('#discovery-root');
+        const pick = channel.getByRole('button', { name: 'Import snapshot' });
+        await pick.waitFor();
+        assert.equal(await pick.getAttribute('aria-describedby'), 'channel-manual-updates');
+        assert.match(await channel.locator('#channel-manual-updates').innerText(), /Manual updates only.*Import snapshot again/);
+        assert.equal(await channel.getByRole('button', { name: /Follow file|Check now|Disconnect/ }).count(), 0);
+      } finally {
+        await manual.close();
+      }
       const inbox = studio.locator('#discovery-root');
       const button = (name) => inbox.getByRole('button', { name, exact: true });
       const upload = async (data) => {

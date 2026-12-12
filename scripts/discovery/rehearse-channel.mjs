@@ -113,7 +113,7 @@ async function rehearse({ runtime, work, output, verify, windowsPath }) {
         }
         assert.equal(lstatSync(target).ino, inode);
         if (!verify) {
-          console.log('In a disposable Chrome profile, open Library → Discovery → Follow file. Choose this file.');
+          console.log('In a disposable profile, open Library → Discovery. Choose Follow file if available, or Import snapshot for manual updates. Select this file.');
           console.log(target);
           if (windowsPath) console.log('Windows Chrome · Paste this path into the file picker\n%s', windowsPath);
           else if (windowsPath === null) console.log('Windows path unavailable. Use Linux Chrome or stop and run --verify.');
@@ -223,8 +223,8 @@ async function main() {
     rmSync(work, { recursive: true, force: true });
     if (!verify && output && !readdirSync(output).length) rmdirSync(output);
     else if (!verify && output) {
-      if (!process.exitCode) console.log('Choose Check now in Discovery. Look for two listings and two missed checks.');
-      console.log('Choose Disconnect in Discovery before removing this temporary folder.');
+      if (!process.exitCode) console.log('In Discovery, choose Check now if following the file. For manual updates, choose Import snapshot again and select the updated file at the same path. Look for two listings and two missed checks.');
+      console.log('If following the file, choose Disconnect in Discovery before removing this temporary folder.');
       console.log(output);
     }
   }
