@@ -25,12 +25,17 @@ import {
 } from '../shared/focus-filter';
 import { getFrameThumb } from '../shared/frame-thumbs';
 import { getAllEntries } from '../shared/kb-storage';
+import { WATCHLIST_REVISION_KEY } from '../shared/watchlist-scope';
 import { sanitizeFrameArtifacts, type FrameArtifact } from '../shared/frame-artifact';
 import { isMermaidSource, renderMermaidMiniSvg } from '../shared/mermaid-mini';
 import {
   DEFAULT_SPACES,
   STANCE_META,
   cloneDefaultSpaces,
+  assignedSpaceId,
+  readSpaceDirectory,
+  SPACES_STORAGE_KEY,
+  filterEntriesForSpaceAndStance,
   createSpace,
   setActiveSpaceId,
   updateSpace,
@@ -487,8 +492,10 @@ function renderReader() {
   const artifacts = sanitizeFrameArtifacts(entry.frameArtifacts);
   const cards = entry.knowledgeCards ?? [];
   const stanceMeta = entry.stance ? STANCE_META[entry.stance] : null;
-  const spaceOpts = spaces
-    .map((s) => `<option value="${esc(s.id)}" ${resolveEntrySpaceId(entry, spaces) === s.id ? 'selected' : ''}>${esc(s.name)}</option>`)
+  const currentSpaceId = assignedSpaceId(entry, spaces);
+  const placeholder = currentSpaceId === null ? '<option value="" selected disabled>Space unavailable · Choose a Space</option>' : '';
+  const spaceOpts = placeholder + spaces
+    .map((s) => `<option value="${esc(s.id)}" ${currentSpaceId === s.id ? 'selected' : ''}>${esc(s.name)}</option>`)
     .join('');
 
   let bodyHtml = '';
@@ -643,12 +650,24 @@ function renderReader() {
   pane.querySelector<HTMLButtonElement>('#reader-status-btn')?.addEventListener('click', () => void cycleWatchStatus(entry));
   pane.querySelector<HTMLButtonElement>('#reader-export-btn')?.addEventListener('click', () => openExportModal(entry));
   pane.querySelector<HTMLSelectElement>('#reader-space-select')?.addEventListener('change', async (ev) => {
-    const nextSpaceId = (ev.target as HTMLSelectElement).value;
-    entry.spaceId = nextSpaceId;
-    await sendMsg({ type: 'KB_SET_SPACE', videoId: entry.videoId, spaceId: nextSpaceId }).catch(() => {});
-    syncSpaceChrome();
-    renderLibrary();
-    showToast(`Moved to ${spaces.find((s) => s.id === nextSpaceId)?.name ?? nextSpaceId}`);
+    const select = ev.currentTarget as HTMLSelectElement;
+    const spaceId = select.value;
+    select.disabled = true;
+    try {
+      const result = await sendMsg<{ ok: boolean; entry?: KnowledgeEntry }>({
+        type: 'KB_SET_SPACE', videoId: entry.videoId, spaceId, expectedSpaceId: entry.spaceId ?? null,
+      });
+      if (!result.ok || result.entry?.spaceId !== spaceId) throw new Error('Space unavailable.');
+      entry.spaceId = spaceId;
+      syncSpaceChrome();
+      if (currentView === 'library') renderLibrary();
+      showToast(`Moved to ${spaces.find(s => s.id === spaceId)?.name ?? spaceId}`);
+    } catch {
+      select.value = currentSpaceId ?? '';
+      showToast('Could not confirm the move. Refresh the Library and choose a Space again.');
+    } finally {
+      select.disabled = false;
+    }
   });
   pane.querySelectorAll<HTMLButtonElement>('.rtab').forEach((b) => {
     b.onclick = () => {
@@ -1135,27 +1154,53 @@ function renderAsk() {
         : `<div class="brief-box">Ask any question across your saved videos in <strong>${askAllSpaces ? 'all Spaces' : esc(sp.name)}</strong>. Videos marked <strong>Adopt</strong> are prioritized, <strong>Disagree</strong> are treated strictly as counter-examples, and <strong>Low Signal</strong> are excluded.</div>`;
   }
 
+  void renderAskSources();
+}
+
+let askPreview = 0;
+async function renderAskSources() {
+  const request = ++askPreview;
+  const sp = curSpace();
+  const scope = askAllSpaces ? null : sp.id;
+  const msgs = askHistory.get(scope) ?? [];
   const lastAi = [...msgs].reverse().find((m) => m.role === 'ai');
   const sourcesEl = document.getElementById('ask-sources');
-  if (sourcesEl) {
-    const srcEntries = lastAi?.entries ?? (askAllSpaces ? activeEntries() : spaceEntries(sp.id)).filter((e) => e.stance !== 'exclude').slice(0, 6);
-    sourcesEl.innerHTML =
-      `<div class="sec-head" style="margin:0"><h4>${lastAi ? 'Cited Sources' : `Eligible in ${askAllSpaces ? 'all Spaces' : esc(sp.name)}`} (${srcEntries.length})</h4></div>` +
-      srcEntries
-        .map(
-          (e) => `
-          <div class="src-card" data-jump-vid="${esc(e.videoId)}">
-            <strong style="font-size:12.5px">${esc(e.title)}</strong>
-            <span style="font-size:11px;color:var(--muted)">${esc(e.channelName)}${e.stance ? ` · ${esc(STANCE_META[e.stance].label)}` : ''}</span>
-          </div>`
-        )
-        .join('');
-    sourcesEl.querySelectorAll<HTMLElement>('[data-jump-vid]').forEach((el) => {
-      el.onclick = () => {
-        openLibraryVideo(el.dataset.jumpVid ?? '');
-      };
-    });
+  if (!sourcesEl) return;
+  let srcEntries = lastAi?.entries ?? [];
+  if (!lastAi) {
+    // A second tab can move a video or remove a Space after Studio loaded.
+    sourcesEl.textContent = 'Checking eligible videos…';
+    try {
+      const [current, directory] = await Promise.all([
+        getAllEntries(), scope === null ? spaces : readSpaceDirectory(scope),
+      ]);
+      if (request !== askPreview || currentView !== 'ask') return;
+      if (!directory) throw new Error('Space unavailable.');
+      entries = current;
+      srcEntries = filterEntriesForSpaceAndStance(current, {
+        spaceId: scope ?? undefined, spaces: directory,
+      }).slice(0, 6);
+    } catch {
+      if (request === askPreview) sourcesEl.textContent = 'Could not verify available videos. Refresh the Library.';
+      return;
+    }
   }
+  sourcesEl.innerHTML =
+    `<div class="sec-head" style="margin:0"><h4>${lastAi ? 'Cited Sources' : `Eligible in ${askAllSpaces ? 'all Spaces' : esc(sp.name)}`} (${srcEntries.length})</h4></div>` +
+    srcEntries
+      .map(
+        (e) => `
+        <div class="src-card" data-jump-vid="${esc(e.videoId)}">
+          <strong style="font-size:12.5px">${esc(e.title)}</strong>
+          <span style="font-size:11px;color:var(--muted)">${esc(e.channelName)}${e.stance ? ` · ${esc(STANCE_META[e.stance].label)}` : ''}</span>
+        </div>`
+      )
+      .join('');
+  sourcesEl.querySelectorAll<HTMLElement>('[data-jump-vid]').forEach((el) => {
+    el.onclick = () => {
+      openLibraryVideo(el.dataset.jumpVid ?? '');
+    };
+  });
 }
 
 async function runAskQuery() {
@@ -1825,6 +1870,11 @@ async function loadStudioData() {
 }
 
 function bindEvents() {
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (currentView === 'ask' && area === 'local' && (changes[WATCHLIST_REVISION_KEY] || changes[SPACES_STORAGE_KEY])) {
+      void renderAskSources();
+    }
+  });
   document.querySelectorAll<HTMLButtonElement>('.nav-btn[data-view]').forEach((btn) => {
     btn.onclick = () => switchView(btn.dataset.view as StudioView);
   });

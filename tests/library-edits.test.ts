@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SPACES_STORAGE_KEY } from '../src/shared/spaces';
 import type { KnowledgeEntry } from '../src/shared/types';
 import { libraryHandlers as handlers } from '../src/background/handlers/library';
 
@@ -286,5 +287,50 @@ describe('concurrent Chrome Library edits', () => {
     expect((await saved).ok).toBe(true);
     const fields = kind === 'category' ? { category: 'Work' } : { tags: ['keep'], tagsOrigin: 'viewer' };
     expect(entries.get(videoId)).toMatchObject({ ...fields, myTake: 'Keep this' });
+  });
+});
+
+describe('Space assignments from a rendered Library', () => {
+  const move = (spaceId: string, expectedSpaceId: string | null = 'removed') =>
+    handlers.KB_SET_SPACE({ type: 'KB_SET_SPACE', videoId, spaceId, expectedSpaceId });
+  const directory = vi.fn();
+  beforeEach(() => {
+    entries.clear();
+    entries.set(videoId, { videoId, spaceId: 'removed', myTake: 'Keep me' });
+    persist.mockClear();
+    directory.mockReset().mockResolvedValue({});
+    vi.stubGlobal('chrome', { storage: { local: { get: directory } } });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each(['removed', 'all', '', ' dev ', 'dev'.padEnd(60)])('rejects an invalid destination %j without writing', async id => {
+    expect((await move(id)).ok).toBe(false);
+    expect(persist).not.toHaveBeenCalled();
+  });
+
+  it('uses the stored directory and never falls back from a broken or changed one', async () => {
+    const dev = { id: 'dev', name: 'Development' };
+    for (const raw of [[], null, [null], [{ ...dev, id: ' dev ' }], [dev, dev], [{ id: 'finance', name: 'Finance' }]]) {
+      directory.mockResolvedValueOnce({ [SPACES_STORAGE_KEY]: raw });
+      expect((await move('dev')).ok).toBe(false);
+    }
+    directory.mockRejectedValueOnce(new Error('offline'));
+    await expect(move('dev')).rejects.toThrow();
+    expect(persist).not.toHaveBeenCalled();
+  });
+
+  it('recovers an orphan only on explicit selection and rejects a stale second editor', async () => {
+    expect((await move('dev')).ok).toBe(true);
+    expect((await move('finance')).ok).toBe(false);
+    expect(entries.get(videoId)).toMatchObject({ spaceId: 'dev', myTake: 'Keep me' });
+    expect(persist).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows explicit assignment from legacy entries and protects trashed videos', async () => {
+    entries.set(videoId, { videoId, category: 'Stocks' });
+    expect((await move('dev', null)).ok).toBe(true);
+    entries.set(videoId, { ...entries.get(videoId), trashedAt: 123 });
+    expect((await move('finance', 'dev')).ok).toBe(false);
+    expect(persist).toHaveBeenCalledTimes(1);
   });
 });

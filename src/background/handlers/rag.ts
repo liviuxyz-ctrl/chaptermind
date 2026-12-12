@@ -7,9 +7,7 @@ import { buildRagQuestionPrompt, searchRag, searchSpaceRag, testRagConnection } 
 import {
   filterAndWeightRagHits,
   filterEntriesForSpaceAndStance,
-  DEFAULT_SPACES,
-  SPACES_STORAGE_KEY,
-  sanitizeSpace,
+  readSpaceDirectory,
   sortEntriesByStancePriority,
 } from '../../shared/spaces';
 import { addActivityLog } from '../services/logs';
@@ -27,13 +25,9 @@ async function askEntries(spaceId?: string) {
   if (spaceId === undefined || spaceId === 'all') {
     return { all, spaces: undefined, eligible: filterEntriesForSpaceAndStance(all) };
   }
-  const raw = (await chrome.storage.local.get(SPACES_STORAGE_KEY))[SPACES_STORAGE_KEY];
-  const spaces = raw === undefined ? DEFAULT_SPACES : Array.isArray(raw) ? raw.map(sanitizeSpace) : [];
-  if (!spaceId || spaces.some(s => !s) || new Set(spaces.map(s => s?.id)).size !== spaces.length ||
-      !spaces.some(s => s?.id === spaceId)) throw new Error('Space is unavailable.');
-  const directory = spaces.filter(s => s !== null);
-  const eligible = filterEntriesForSpaceAndStance(all, { spaceId, spaces: directory })
-    .filter(e => e.spaceId === undefined || e.spaceId === spaceId);
+  const directory = await readSpaceDirectory(spaceId);
+  if (!directory) throw new Error('Space is unavailable.');
+  const eligible = filterEntriesForSpaceAndStance(all, { spaceId, spaces: directory });
   return { all, spaces: directory, eligible };
 }
 

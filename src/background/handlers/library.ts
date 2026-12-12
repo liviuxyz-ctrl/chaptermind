@@ -24,6 +24,7 @@ import {
   getActiveSpaceId,
   loadSpaces,
   normalizeStance,
+  readSpaceDirectory,
   resolveEntrySpaceId,
   sanitizeKnowledgeCard,
   saveSpaces,
@@ -149,11 +150,15 @@ export const libraryHandlers = {
 
   KB_SET_SPACE: (msg) => editVideo(msg.videoId, async () => {
     const entry = await getEntry(msg.videoId);
-    if (!entry) return { ok: false, error: 'Library entry not found.' };
-    const spaceId = (msg.spaceId || '').trim().slice(0, 48);
+    if (!entry || entry.trashedAt) return { ok: false, error: 'Video is no longer in the active Library.' };
+    const { spaceId, expectedSpaceId } = msg;
+    if ((expectedSpaceId !== undefined && expectedSpaceId !== (entry.spaceId ?? null)) ||
+        !await readSpaceDirectory(spaceId)) {
+      return { ok: false, error: 'Space changed or unavailable. Refresh the Library and choose again.' };
+    }
     const updated: KnowledgeEntry = {
       ...entry,
-      spaceId: spaceId || undefined,
+      spaceId,
       updatedAt: Date.now(),
     };
     await saveEntry(updated);

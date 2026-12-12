@@ -654,7 +654,7 @@ export type RuntimeMessage =
   | { type: 'KB_SET_WATCH_STATUS'; videoId: string; watchStatus: WatchStatus }
   | { type: 'KB_UPDATE_WATCH_PROGRESS'; videoId: string; currentTimeSec: number; durationSec: number }
   | { type: 'KB_SET_STANCE'; videoId: string; stance?: import('./spaces').VideoStance; myTake?: string; expectedMyTake?: string }
-  | { type: 'KB_SET_SPACE'; videoId: string; spaceId: string }
+  | { type: 'KB_SET_SPACE'; videoId: string; spaceId: string; expectedSpaceId?: string | null }
   | { type: 'KB_SAVE_CARD'; videoId: string; card: import('./spaces').KnowledgeCard }
   | { type: 'KB_DELETE_CARD'; videoId: string; cardId: string }
   | { type: 'SPACES_GET' }
