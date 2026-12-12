@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleRequest, type AiLike, type D1Like, type D1StatementLike, type Env } from '../cloudflare-rag/src/index';
 import { BGE_QUERY_PREFIX, LIMITS, quantizeInt8 as quantizeVec } from '../cloudflare-rag/src/lib';
 import { resetCloudflareUsageCache } from '../cloudflare-rag/src/cf-analytics';
-import { deleteVideoFromRag, indexEntryToRag, pullCloudSync, pushCloudSync, searchRag } from '../src/shared/rag-client';
+import { deleteVideoFromRag, indexEntryToRag, pullCloudSync, pushCloudSync, searchRag, searchSpaceRag } from '../src/shared/rag-client';
 import type { KnowledgeEntry } from '../src/shared/types';
 
 /*
@@ -486,6 +486,46 @@ describe.skipIf(!DatabaseSync)('worker fetch handler (in-memory D1 + AI fakes)',
       const aiEnd = ai.timeline.indexOf('ai:end');
       expect(ai.timeline.indexOf('db:vectors')).toBeLessThan(aiEnd);
       expect(ai.timeline.indexOf('db:fts')).toBeLessThan(aiEnd);
+    });
+  });
+
+  describe('CM-117 scoped retrieval', () => {
+    const path = '/search/space-v1';
+    const body = { query: 'memory', topK: 12, contract: 'space-v1', videoIds: ['local1'] };
+
+    it('ranks the eligible hit before dense and FTS limits bury it under 12 foreign hits', async () => {
+      for (let n = 0; n < 4; n++) {
+        const id = 'away' + n;
+        await indexVideo(env, id, Array.from({ length: 8 }, (_, i) => chunk(id, i, 'memory')));
+      }
+      await indexVideo(env, 'local1', [chunk('local1', 0, 'memory clip startup')]);
+      const global = await call(env, '/search', { body: { query: body.query, topK: 12 } });
+      expect(global.json.hits).toHaveLength(12);
+      expect(global.json.hits.every((h: { chunk: { videoId: string } }) => h.chunk.videoId.startsWith('away'))).toBe(true);
+      const fetchFn: typeof fetch = async (url, init) => handleRequest(new Request(url, init), env, ctx);
+      const hits = await searchSpaceRag(BASE, API_KEY, body.query, {}, body.videoIds, async () => {}, fetchFn);
+      expect(hits).toMatchObject([{ vectorRank: 1, keywordRank: 1, chunk: { videoId: 'local1' } }]);
+      const filtered = await call(env, path, { body: { ...body, filters: { category: 'Cooking' } } });
+      expect(filtered.json).toEqual({ ok: true, contract: 'space-v1', hits: [] });
+    });
+
+    it('advertises only the contract without auth and rejects unsafe scopes before embedding', async () => {
+      expect((await call(env, path, { auth: null })).json).toEqual({ contract: 'space-v1' });
+      expect((await call(env, path, { auth: null, body })).res.status).toBe(401);
+      for (const invalid of [{}, { ...body, contract: 'future' }, ...[null, [], ['local1', 'local1'], ['bad:id'],
+        [42], Array.from({ length: 1025 }, (_, i) => 'foo-' + i)].map(videoIds => ({ ...body, videoIds }))]) {
+        expect((await call(env, path, { body: invalid })).res.status).toBe(400);
+      }
+      expect((await call(env, '/search', { body })).res.status).toBe(400);
+      expect(ai.calls).toHaveLength(0);
+    });
+
+    it('drops a replaced chunk between ranking and details', async () => {
+      await indexVideo(env, 'local1', [chunk('local1', 0, 'memory')]);
+      db.onAll = sql => {
+        if (sql.includes('WHERE id IN')) db.raw.exec("UPDATE chunks SET text='replaced', content_hash='new'");
+      };
+      expect((await call(env, path, { body })).json.hits).toEqual([]);
     });
   });
 

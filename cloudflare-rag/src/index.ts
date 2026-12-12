@@ -379,12 +379,37 @@ async function handleIndex(request: Request, env: Env): Promise<Response> {
   });
 }
 
-async function handleSearch(request: Request, env: Env): Promise<Response> {
+const spacePath = '/search/space-v1';
+const spaceContract = 'space-v1';
+
+async function handleSearch(request: Request, env: Env, scoped = false): Promise<Response> {
   const spec = resolveEmbeddingModel(env.EMBEDDING_MODEL);
-  const req = validateSearchRequest(await readJsonBody(request, LIMITS.maxSearchBodyBytes), spec);
+  const raw = await readJsonBody(request, LIMITS.maxSearchBodyBytes) as Record<string, unknown>;
+  const req = validateSearchRequest(raw, spec);
+  const marker = scoped ? { contract: spaceContract } : {};
+  const revision = scoped ? ', c.content_hash' : '';
+  const versions = new Map<string, string>();
+  // A chunk seen at two revisions during one search is unsafe to hydrate.
+  function remember(row: { id: string; content_hash?: string }) {
+    if (!scoped || !row.content_hash) return;
+    const previous = versions.get(row.id);
+    versions.set(row.id, previous === undefined || previous === row.content_hash ? row.content_hash : '');
+  }
   const minSimilarity = parseSimilarityFloor(env.MIN_DENSE_SIMILARITY);
   // R-12: the same filter SQL is applied to the dense and the BM25 branch.
   const filter = buildFilterSql(req.filters, 'c');
+  if (scoped) {
+    const ids = raw.videoIds;
+    if (raw.contract !== spaceContract || !Array.isArray(ids) || !ids.length || ids.length > 1024 ||
+        !ids.every(isValidVideoId) || new Set(ids).size !== ids.length) {
+      throw new HttpError(400, 'A valid Space video selection is required.');
+    }
+    // One bound value keeps the D1 parameter count independent of Library size.
+    filter.sql += ' AND c.video_id IN (SELECT value FROM json_each(?))';
+    filter.params.push(JSON.stringify(ids));
+  } else if ('videoIds' in raw || 'contract' in raw) {
+    throw new HttpError(400, 'Use the versioned Space search route.');
+  }
   const ftsQuery = sanitizeFtsQuery(req.query);
 
   const embedQuery = async (): Promise<Int8Array> => {
@@ -393,13 +418,14 @@ async function handleSearch(request: Request, env: Env): Promise<Response> {
     return quantizeInt8(vec);
   };
 
-  // R-3 stopgap: only id, video_id and the vector are read for scoring; text is fetched for the top K.
+  // Scoped scoring also pins the content hash. Only the final hits need text.
   const loadVectors = async (): Promise<VectorRow[]> => {
     const res = await env.DB.prepare(
-      `SELECT c.id AS id, c.video_id AS video_id, c.vec_int8 AS vec_int8 FROM chunks c WHERE c.dims = ?${filter.sql}`
+      `SELECT c.id AS id, c.video_id AS video_id, c.vec_int8 AS vec_int8${revision} FROM chunks c WHERE c.dims = ?${filter.sql}`
     )
       .bind(spec.dims, ...filter.params)
-      .all<VectorRow>();
+      .all<VectorRow & { content_hash?: string }>();
+    if (scoped) res.results?.forEach(remember);
     return res.results ?? [];
   };
 
@@ -407,13 +433,14 @@ async function handleSearch(request: Request, env: Env): Promise<Response> {
     if (!ftsQuery) return [];
     try {
       const res = await env.DB.prepare(
-        `SELECT c.id AS id, c.video_id AS video_id
+        `SELECT c.id AS id, c.video_id AS video_id${revision}
          FROM chunks_fts JOIN chunks c ON c.seq = chunks_fts.rowid
          WHERE chunks_fts MATCH ?${filter.sql}
          ORDER BY bm25(chunks_fts) LIMIT ${CANDIDATE_POOL}`
       )
         .bind(ftsQuery, ...filter.params)
-        .all<{ id: string; video_id: string }>();
+        .all<{ id: string; video_id: string; content_hash?: string }>();
+      if (scoped) res.results?.forEach(remember);
       return (res.results ?? []).map((r) => ({ id: r.id, videoId: r.video_id }));
     } catch (err) {
       // Keyword branch is best-effort: fall back to dense hits only.
@@ -437,19 +464,20 @@ async function handleSearch(request: Request, env: Env): Promise<Response> {
     topK: req.topK,
     maxPerVideo: MAX_CHUNKS_PER_VIDEO_RESULT,
   });
-  if (fused.length === 0) return jsonResponse({ ok: true, hits: [] });
+  if (fused.length === 0) return jsonResponse({ ok: true, ...marker, hits: [] });
 
   const detailRes = await env.DB.prepare(
-    `SELECT id, video_id, title, channel_name, kind, start_sec, end_sec, category, tags_json, text
-     FROM chunks WHERE id IN (${fused.map(() => '?').join(', ')})`
+    `SELECT id, video_id, title, channel_name, kind, start_sec, end_sec, category, tags_json, text${revision}
+     FROM chunks c WHERE id IN (${fused.map(() => '?').join(', ')})${scoped ? filter.sql : ''}`
   )
-    .bind(...fused.map((f) => f.id))
-    .all<ChunkDetailRow>();
-  const rowById = new Map<string, ChunkDetailRow>((detailRes.results ?? []).map((r) => [r.id, r]));
+    .bind(...fused.map((f) => f.id), ...(scoped ? filter.params : []))
+    .all<ChunkDetailRow & { content_hash?: string }>();
+  const rowById = new Map((detailRes.results ?? []).map((r) => [r.id, r]));
 
   const hits = fused.flatMap((item) => {
     const row = rowById.get(item.id);
-    if (!row) return [];
+    if (!row || row.video_id !== item.videoId ||
+        (scoped && (!row.content_hash || versions.get(row.id) !== row.content_hash))) return [];
     return [
       {
         score: Number(item.score.toFixed(6)),
@@ -472,7 +500,7 @@ async function handleSearch(request: Request, env: Env): Promise<Response> {
     ];
   });
 
-  return jsonResponse({ ok: true, hits });
+  return jsonResponse({ ok: true, ...marker, hits });
 }
 
 async function handleDeleteVideo(videoId: string, env: Env): Promise<Response> {
@@ -1120,8 +1148,8 @@ async function route(request: Request, env: Env, ctx: ExecutionContextLike, url:
   if (request.method === 'POST' && url.pathname === '/index') {
     return handleIndex(request, env);
   }
-  if (request.method === 'POST' && url.pathname === '/search') {
-    return handleSearch(request, env);
+  if (request.method === 'POST' && (url.pathname === '/search' || url.pathname === spacePath)) {
+    return handleSearch(request, env, url.pathname === spacePath);
   }
   if (request.method === 'POST' && url.pathname === '/frame-artifact') {
     return handleFrameArtifact(request, env);
@@ -1156,6 +1184,11 @@ export async function handleRequest(request: Request, env: Env, ctx: ExecutionCo
 
   if (request.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: corsHeaders });
+  }
+
+  // Public, constant discovery response only. No account data, binding access or inference.
+  if (request.method === 'GET' && new URL(request.url).pathname === spacePath) {
+    return withCors(jsonResponse({ contract: spaceContract }));
   }
 
   const authorized = await timingSafeBearerCheck(request.headers.get('Authorization'), env.RAG_API_KEY);

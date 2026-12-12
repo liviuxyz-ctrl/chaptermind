@@ -3,11 +3,13 @@
 import type { KnowledgeEntry } from '../../shared/types';
 import { buildKbQuestionPrompt } from '../../shared/prompts';
 import { getActiveEntries, getAllEntries, searchKnowledgeBase } from '../../shared/kb-storage';
-import { buildRagQuestionPrompt, searchRag, testRagConnection } from '../../shared/rag-client';
+import { buildRagQuestionPrompt, searchRag, searchSpaceRag, testRagConnection } from '../../shared/rag-client';
 import {
   filterAndWeightRagHits,
   filterEntriesForSpaceAndStance,
-  loadSpaces,
+  DEFAULT_SPACES,
+  SPACES_STORAGE_KEY,
+  sanitizeSpace,
   sortEntriesByStancePriority,
 } from '../../shared/spaces';
 import { addActivityLog } from '../services/logs';
@@ -16,6 +18,26 @@ import { runAi } from '../services/ai';
 import { ragAuthFrom, kbSync } from '../services/kb-sync';
 import { runJobAndWait } from '../services/bulk-jobs';
 import type { PartialHandlerRegistry } from '../router';
+
+// A storage failure or a removed explicit membership must never route to the first Space.
+async function askEntries(spaceId?: string) {
+  const all = getActiveEntries(await getAllEntries());
+  if (!all.length) throw new Error('Your Knowledge Base is empty. Save at least one video first.');
+  if (spaceId === undefined || spaceId === 'all') {
+    return { all, spaces: undefined, eligible: filterEntriesForSpaceAndStance(all) };
+  }
+  const raw = (await chrome.storage.local.get(SPACES_STORAGE_KEY))[SPACES_STORAGE_KEY];
+  const spaces = raw === undefined ? DEFAULT_SPACES : Array.isArray(raw) ? raw.map(sanitizeSpace) : [];
+  if (!spaceId || spaces.some(s => !s) || new Set(spaces.map(s => s?.id)).size !== spaces.length ||
+      !spaces.some(s => s?.id === spaceId)) throw new Error('Space is unavailable.');
+  const directory = spaces.filter(s => s !== null);
+  const eligible = filterEntriesForSpaceAndStance(all, { spaceId, spaces: directory })
+    .filter(e => e.spaceId === undefined || e.spaceId === spaceId);
+  return { all, spaces: directory, eligible };
+}
+
+const localOnly = (settings: Awaited<ReturnType<typeof loadSettings>>) =>
+  'aiLocalOnly' in settings && settings.aiLocalOnly === true;
 
 export const ragHandlers = {
   RAG_OUTBOX_STATUS: async () => {
@@ -58,17 +80,18 @@ export const ragHandlers = {
 
   ASK_KB_API: async (msg) => {
     const settings = await loadSettings();
-    const allEntries = getActiveEntries(await getAllEntries());
-    if (allEntries.length === 0) {
-      throw new Error('Your Knowledge Base is empty. Save at least one video first.');
+    const { all: allEntries, spaces, eligible: scopedEntries } = await askEntries(msg.spaceId);
+    const signature = (entries: KnowledgeEntry[]) => JSON.stringify(entries.map(e => [e.videoId, e.updatedAt, e.stance]));
+    const pinned = spaces ? signature(scopedEntries) : undefined;
+    async function recheck() {
+      if (!spaces) return;
+      const [current, fresh] = await Promise.all([askEntries(msg.spaceId), loadSettings()]);
+      if (pinned !== signature(current.eligible) || localOnly(fresh) !== localOnly(settings) ||
+          fresh.ragEnabled !== settings.ragEnabled || fresh.ragEndpointUrl !== settings.ragEndpointUrl ||
+          JSON.stringify(ragAuthFrom(fresh)) !== JSON.stringify(ragAuthFrom(settings))) {
+        throw new Error('Space or search settings changed. Ask again.');
+      }
     }
-
-    const spaces = msg.spaceId && msg.spaceId !== 'all' ? await loadSpaces() : undefined;
-    const scopedEntries = filterEntriesForSpaceAndStance(allEntries, {
-      spaceId: msg.spaceId,
-      spaces,
-      includeExcluded: false,
-    });
     if (scopedEntries.length === 0) {
       throw new Error('No eligible videos in this Space (check if videos are muted as Low Signal or in another Space).');
     }
@@ -78,19 +101,13 @@ export const ragHandlers = {
     let entries: KnowledgeEntry[] = [];
     let ragUsed = false;
 
-    if (settings.ragEnabled && settings.ragEndpointUrl.trim()) {
+    if (!localOnly(settings) && settings.ragEnabled && settings.ragEndpointUrl.trim()) {
       try {
-        const rawHits = await searchRag(
-          settings.ragEndpointUrl,
-          ragAuthFrom(settings),
-          msg.question,
-          {
-            category: msg.categoryFilter,
-            tag: msg.tagFilter,
-            entityType: msg.entityTypeFilter,
-          },
-          12
-        );
+        const filters = { category: msg.categoryFilter, tag: msg.tagFilter, entityType: msg.entityTypeFilter };
+        const auth = ragAuthFrom(settings);
+        const rawHits = spaces
+          ? await searchSpaceRag(settings.ragEndpointUrl, auth, msg.question, filters, scopedEntries.map(e => e.videoId), recheck)
+          : await searchRag(settings.ragEndpointUrl, auth, msg.question, filters, 12);
         const hits = filterAndWeightRagHits(rawHits, entryMap, {
           spaceId: msg.spaceId,
           spaces,
@@ -105,7 +122,7 @@ export const ragHandlers = {
         addActivityLog(
           'ai',
           'warn',
-          `RAG search fallback to local: ${err instanceof Error ? err.message : String(err)}`
+          spaces ? 'Space search unavailable. Using local retrieval.' : `RAG search fallback to local: ${err instanceof Error ? err.message : String(err)}`
         );
       }
     }
@@ -124,7 +141,9 @@ export const ragHandlers = {
       prompt = buildKbQuestionPrompt(msg.question, entries);
     }
 
+    await recheck();
     const { text: answer } = await runAi(settings, prompt, false, 'any', undefined, 'ragSynthesis');
+    await recheck();
     return { ok: true, answer, entries, ragUsed };
   },
 } satisfies PartialHandlerRegistry;
