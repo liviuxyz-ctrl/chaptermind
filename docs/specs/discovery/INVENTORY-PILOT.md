@@ -31,8 +31,19 @@ The test harness supplies `inventoryVault(destination, now)` with a target descr
 
 The [focused tests](../../../tests/discovery-inventory-cutover.test.mjs) use a synchronous freeze, stage and activate sequence. During the freeze no writer or consumer can access a live copy. Activation checks artifact retention again. The owner must issue a new reader after each transition. A failed stage invalidates any previous approval. To abort before activation, stage and explicitly activate the verified source with a fresh epoch. After a canary write, hand back the verified delta or stay paused.
 
+## AC8 · Two local installations
+
+Run `node scripts/discovery/inventory-installation-check.mjs` with Node 24 on Linux and the existing Playwright Chromium installation. This check also runs in `npm run test:discovery`. The [offline exercise](../../../scripts/discovery/inventory-installation-check.mjs) uses private browser contexts, the in-memory SQLite collector and temporary CM-109 capture stores. It blocks external requests and removes the temporary stores on exit.
+
+1. Review the same watch at feed sequences 2 and 4. Both profiles mute the feed with the same local action ID. Only the second undoes it. Lose the first profile's receipt after owner commit. Seal each synthetic journal separately, revoke old grants and close the original browser contexts.
+2. Advance the clock by 31 days after another edit. Compact the feed and reject both old cursors. Restore each pinned journal into its own empty browser profile. A crossed snapshot, missing grant or failed import cannot advance the new cursor.
+3. Bootstrap each fresh inbox. Expect only sequences 7–8, an explicit gap of 1–6 and incomplete coverage. Compare the complete prior journals, including review times, cutoffs and undo history. The first profile hides both new entries and the second hides neither.
+4. Re-enroll the capture device and reconcile by exact capture ID and link. A mismatched link, operation or installation fails before receipt access is granted. Repeating the lookup leaves one capture, one change and one receipt.
+
+The [fixture owner](../../../scripts/discovery/inventory-installation.mjs) trusts the synthetic source contexts and keeps its digest pins in memory. Only the journal enters the replacement browser state. The original inbox, grants, queue and cookies stay out. The owner holds the uncertain operation separately for reconciliation. This rehearsal has no watch scheduler, live enrollment or durable external backup.
+
 ## Limits
 
 Two matching reads establish repeatability only. They cannot detect a change that reverts between observations. The mock owner and destination share one process. Receipts and artifacts disappear when the instance is dropped. The clock, visibility descriptor and source readers are trusted test inputs. There is no independent durable digest service, encryption, physical purge, host-loss recovery or proof of real repository privacy.
 
-The Library inventory excludes discovery state, Space changes, grants, reservations, private edits and search indexes. Its receipt alone cannot authorize opening a restored installation. The separate AC4, AC5 and AC7 rehearsal uses trusted in-memory owner state and object identity for tokens. No durable external log, actual device enrollment, distributed failover, real dispatch, payment or reconciliation service is involved. AC6 host loss and AC8 installation recovery remain open. Drop the fixture to discard all rehearsal state.
+The Library inventory excludes discovery state, Space changes, grants, reservations, private edits and search indexes. Its receipt alone cannot authorize opening a restored installation. The separate AC4, AC5 and AC7 rehearsal uses trusted in-memory owner state and object identity for tokens. No durable external log, actual device enrollment, distributed failover, real dispatch, payment or reconciliation service is involved. AC6 host loss remains open. Drop the fixture to discard all rehearsal state.

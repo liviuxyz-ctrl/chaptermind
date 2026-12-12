@@ -150,11 +150,12 @@ export function openOwner(root, now) {
     revoke: ref => sql('UPDATE grants SET active=0 WHERE ref=?').run(ref),
     advance: () => sql('UPDATE authority SET epoch=epoch+1').run(),
     // Owner-only exact lookup. Never search by link alone or mint a new operation.
-    reconcile: (scope, capture, link) => atomic(() => {
+    reconcile: (scope, capture, link, expectedOperation) => atomic(() => {
       allow(scope, 'phone');
       check(uuid(capture), 'Quarantined');
       const row = sql('SELECT operation,payload FROM receipts JOIN inbox USING(capture) WHERE capture=?').get(capture);
-      check(row && row.payload === hash(preview(link)), 'Quarantined');
+      check(row && row.payload === hash(preview(link)) &&
+        (expectedOperation === undefined || row.operation === expectedOperation), 'Quarantined');
       sql('INSERT OR IGNORE INTO replacements VALUES (?,?)').run(scope.ref, row.operation);
       return receipt(scope, row.operation);
     }),
