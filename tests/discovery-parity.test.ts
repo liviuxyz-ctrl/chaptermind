@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BGE_QUERY_PREFIX, cosineInt8 } from '../cloudflare-rag/src/lib';
+import { BGE_QUERY_PREFIX, cosineInt8 } from '../src/shared/discovery/vectors';
 import {
   checkedBytes, compareParity, prepareInput, profileDigest, runParityDrill, syntheticParityFixture,
   type Capture,

@@ -5,6 +5,8 @@
   "type": "module",
   "description": "YouTube SponsorBlock, AI visual chapter navigation, transcript-only extraction, and local AI video knowledge base.",
   "scripts": {
+    "build:chrome": "tsc --noEmit -p tsconfig.chrome.json && node scripts/build.mjs",
+    "check:chrome": "node scripts/check-chrome.mjs",
     "build": "npm run typecheck && node scripts/build.mjs",
     "typecheck": "tsc --noEmit",
     "typecheck:worker": "tsc --noEmit -p cloudflare-rag",
