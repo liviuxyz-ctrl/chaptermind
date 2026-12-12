@@ -63,15 +63,33 @@
 
       <!-- TAB 1: NOW -->
       <section id="tab-watching" class="panel active" role="tabpanel" aria-labelledby="tabbtn-watching">
+        <section id="no-video-card" class="home-start hidden" aria-labelledby="home-start-title">
+          <div class="home-start-head">
+            <h2 id="home-start-title">Your YouTube Home</h2>
+            <span id="home-build"></span>
+          </div>
+          <p id="home-topic-help">Look for ★ Your topic on matching videos in your feed.</p>
+          <div id="home-topics" class="home-start-row"></div>
+          <div class="home-start-row">
+            <a class="btn btn-primary btn-md" href="https://www.youtube.com/" target="_blank" rel="noopener noreferrer">Open YouTube Home ↗</a>
+            <button type="button" class="btn btn-ghost btn-sm" id="home-edit-topics">Edit topics</button>
+          </div>
+          <div class="home-start-links">
+            <a href="studio.html#radar" target="_blank" rel="noopener noreferrer"><strong>Radar ↗</strong><span>Rank up to two open videos and your Discovery listings.</span></a>
+            <a href="studio.html#discovery" target="_blank" rel="noopener noreferrer"><strong>Discovery ↗</strong><span>Import a channel file or review recorded videos.</span></a>
+          </div>
+          <p>Play a video to see its chapters and transcript here.</p>
+        </section>
+
         <!-- U-1: first-run setup checklist -->
         <section id="setup-card" class="setup-card hidden" aria-labelledby="setup-card-title">
           <div class="setup-head">
-            <h2 id="setup-card-title" class="setup-title">Set up ChapterMind</h2>
+            <h2 id="setup-card-title" class="setup-title">AI setup</h2>
             <button id="setup-dismiss-btn" type="button" class="icon-btn icon-btn-sm" aria-label="Hide setup steps" title="Hide setup steps">
               <span data-icon="close"></span>
             </button>
           </div>
-          <p class="setup-sub">Sponsor skipping and transcripts already work. AI chapters and the Library need an AI engine.</p>
+          <p class="setup-sub">Connect an engine for AI chapters and summaries. Home badges, transcripts and saved videos work without a key.</p>
           <ol class="setup-steps">
             <li id="setup-step-engine" class="setup-step" data-done="false">
               <span class="setup-num" aria-hidden="true">1</span>
@@ -108,11 +126,6 @@
         <div id="open-tabs-bar" class="open-tabs-bar hidden">
           <div id="open-tabs-list" class="open-tabs-list" aria-label="Open YouTube video tabs"></div>
           <button id="queue-open-tabs-btn" class="btn btn-ghost btn-sm shrink-0" type="button" title="Queue every open YouTube tab that is not in the Library yet">Queue all</button>
-        </div>
-
-        <div id="no-video-card" class="empty-state hidden">
-          <p class="empty-title">Open any YouTube video</p>
-          <p class="empty-sub">Sponsor segments, the transcript and chapters load automatically.</p>
         </div>
 
         <div id="video-workspace" class="workspace hidden">
