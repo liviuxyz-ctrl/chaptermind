@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { WATCHLIST_REVISION_KEY } from '../src/shared/watchlist-scope';
 import { ACTIVE_SPACE_STORAGE_KEY, SPACES_STORAGE_KEY, cloneDefaultSpaces } from '../src/shared/spaces';
 import type { ExtensionSettings, KnowledgeEntry } from '../src/shared/types';
 import { DEFAULT_SETTINGS } from '../src/shared/types';
@@ -214,6 +215,13 @@ describe('WATCHLIST_SCORE handler', () => {
     stored = { [ACTIVE_SPACE_STORAGE_KEY]: 'finance' };
     h.getAll.mockRejectedValueOnce(new Error('unavailable'));
     expect((await score([video])).scores.aaaaaaaaaaa?.level).toBe('none');
+  });
+
+  it('drops cached scores after a move even if count and newest timestamp are unchanged', async () => {
+    expect((await getWatchlistLibraryIndex()).items).toHaveLength(1);
+    h.entries = [entry({ spaceId: 'finance' })];
+    stored[WATCHLIST_REVISION_KEY] = 'moved';
+    expect((await getWatchlistLibraryIndex()).items).toHaveLength(0);
   });
 
   it('isolates overlapping builds and discards a late result after switching', async () => {

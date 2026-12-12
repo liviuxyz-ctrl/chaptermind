@@ -50,7 +50,6 @@ import type { ProtectedSpan } from '../../shared/protected-spans';
 import type { NoveltyItem, NoveltyReport } from '../../shared/novelty';
 import { analyzeMessageType, isEphemeralEntry, type EphemeralEntry } from '../../shared/ephemeral-analysis';
 import type { ActiveVideoState, RuntimeMessage } from '../../shared/types';
-import type { WatchlistScoreView } from '../../shared/watchlist';
 import { analyzeButtonState, defaultWatchPreset, watchInPresets } from '../ui-logic';
 import {
   activeTabId,
@@ -82,7 +81,7 @@ import { showBanner, hideBanner, showErrorBanner } from '../components/banner';
 import { JOB_WAIT_MS, isJobCancelled, newJobId, runLongJob } from '../components/job-row';
 import { mountAskVideo, type AskVideoHandle } from '../components/ask-video';
 import { mountEphemeralBar, type EphemeralBarHandle } from '../components/ephemeral-bar';
-import { fetchWatchlistScores, renderWatchlistBadge } from '../components/watchlist-badge';
+import { createTabWatchlist, fetchWatchlistScores, renderWatchlistBadge } from '../components/watchlist-badge';
 import { openAiEngineSettings } from '../components/tab-nav';
 import { renderSetupCard } from '../components/setup-card';
 import { button, iconButton, setButtonLabel } from '../components/button';
@@ -146,8 +145,12 @@ let preparedForVideoId: string | null | undefined;
 const discardedEphemeral = new Set<string>();
 
 /** F2: watchlist scores for the open-tabs bar, fetched once per set of open videos and topics. */
-let watchlistScores: Record<string, WatchlistScoreView> = {};
-let watchlistKey = '';
+const tabWatchlist = createTabWatchlist();
+
+export function invalidateTabWatchlist() {
+  tabWatchlist.invalidate();
+  renderOpenTabsBar();
+}
 
 function cancelPanelJob(jobId: string) {
   void sendMessage({ type: 'CANCEL_JOB', jobId }).catch(() => {});
@@ -1424,7 +1427,7 @@ export function renderOpenTabsBar() {
     state.textContent = isBusy ? ' (analyzing)' : isSaved ? ' (in Library)' : '';
 
     tabPill.append(dot, label, state);
-    const badge = renderWatchlistBadge(watchlistScores[t.videoId]);
+    const badge = renderWatchlistBadge(tabWatchlist.score(t.videoId));
     if (badge) tabPill.appendChild(badge);
     tabPill.addEventListener('click', () => {
       setActiveTabId(t.id);
@@ -1468,14 +1471,7 @@ function refreshWatchlistScores() {
     settings.watchlistBadges === false ? 0 : 1,
     kbEntries.length,
   ].join('#');
-  if (key === watchlistKey) return;
-  watchlistKey = key;
-  void fetchWatchlistScores(videos, (msg) => sendMessageRaw(msg)).then((scores) => {
-    if (watchlistKey !== key) return;
-    const before = JSON.stringify(watchlistScores);
-    watchlistScores = scores;
-    if (JSON.stringify(scores) !== before) renderOpenTabsBar();
-  });
+  void tabWatchlist.refresh(key, () => fetchWatchlistScores(videos, (msg) => sendMessageRaw(msg)), renderOpenTabsBar);
 }
 
 function legendItem(cls: string, label: string): HTMLSpanElement {

@@ -77,6 +77,7 @@ let cardKindFilter: 'all' | KnowledgeCardKind = 'all';
 const cardShowCode: Record<string, boolean> = {};
 let vaultKindFilter: 'all' | 'diagram' | 'code' | 'slide' = 'all';
 let askAllSpaces = false;
+const askDrafts = new Map<string | null, string>();
 const askHistory = new Map<string | null, AskMessage[]>();
 
 function selectSpace(id: string) {
@@ -244,7 +245,7 @@ function syncSpaceChrome() {
   }
 }
 
-async function switchSpace(spaceId: string) {
+async function switchSpace(spaceId: string, videoId?: string) {
   if (!spaces.some((s) => s.id === spaceId)) return;
   selectSpace(spaceId);
   statusFilter = 'all';
@@ -252,7 +253,8 @@ async function switchSpace(spaceId: string) {
   readerTab = 'brief';
   const sp = curSpace();
   if (sp.mode !== 'full' && currentView === 'vault') currentView = 'library';
-  selectedVideoId = spaceEntries(sp.id)[0]?.videoId ?? null;
+  selectedVideoId = videoId ?? spaceEntries(sp.id)[0]?.videoId ?? null;
+  if (videoId) currentView = 'library';
   syncSpaceChrome();
   switchView(currentView);
   void sendMsg({ type: 'SPACES_SAVE', spaces, activeSpaceId }).catch(() => {});
@@ -999,6 +1001,22 @@ async function openVisualLightbox(videoId: string, artifactId: string) {
   openModal('lightbox-backdrop');
 }
 
+function openLibraryVideo(videoId: string) {
+  const entry = activeEntries().find((e) => e.videoId === videoId);
+  if (!entry) {
+    showToast('This source is no longer available.');
+    return;
+  }
+  const id = resolveEntrySpaceId(entry, spaces);
+  if (id !== activeSpaceId) {
+    void switchSpace(id, videoId);
+    return;
+  }
+  statusFilter = 'all';
+  selectedVideoId = videoId;
+  switchView('library');
+}
+
 function renderAsk() {
   const sp = curSpace();
   const bar = document.getElementById('ask-scope-bar');
@@ -1019,9 +1037,13 @@ function renderAsk() {
     });
   }
   const input = document.getElementById('ask-input') as HTMLInputElement | null;
-  if (input) input.placeholder = `Ask inside ${askAllSpaces ? 'all Spaces' : sp.name}...`;
+  const scope = askAllSpaces ? null : sp.id;
+  if (input) {
+    input.placeholder = `Ask inside ${askAllSpaces ? 'all Spaces' : sp.name}...`;
+    input.value = askDrafts.get(scope) ?? '';
+  }
 
-  const msgs = askHistory.get(askAllSpaces ? null : sp.id) ?? [];
+  const msgs = askHistory.get(scope) ?? [];
   const feed = document.getElementById('ask-feed');
   if (feed) {
     feed.innerHTML =
@@ -1052,8 +1074,7 @@ function renderAsk() {
         .join('');
     sourcesEl.querySelectorAll<HTMLElement>('[data-jump-vid]').forEach((el) => {
       el.onclick = () => {
-        selectedVideoId = el.dataset.jumpVid || null;
-        switchView('library');
+        openLibraryVideo(el.dataset.jumpVid ?? '');
       };
     });
   }
@@ -1071,6 +1092,7 @@ async function runAskQuery() {
   }
   const messages = askHistory.get(scope) ?? [];
   askHistory.set(scope, messages);
+  askDrafts.delete(scope);
   messages.push({ role: 'user', text: q });
   if (input) input.value = '';
   renderAsk();
@@ -1667,13 +1689,7 @@ function renderCmd(query = '') {
       kind: 'Video',
       title: v.title,
       sub: v.channelName,
-      run: () => {
-        const sid = resolveEntrySpaceId(v, spaces);
-        selectSpace(sid);
-        selectedVideoId = v.videoId;
-        syncSpaceChrome();
-        switchView('library');
-      },
+      run: () => openLibraryVideo(v.videoId),
     })),
     ...spaces.map((s) => ({
       kind: 'Space',
@@ -1816,6 +1832,9 @@ function bindEvents() {
   });
 
   document.getElementById('ask-send-btn')?.addEventListener('click', () => void runAskQuery());
+  document.getElementById('ask-input')?.addEventListener('input', (ev) => {
+    askDrafts.set(askAllSpaces ? null : curSpace().id, (ev.target as HTMLInputElement).value);
+  });
   document.getElementById('ask-input')?.addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter') void runAskQuery();
   });

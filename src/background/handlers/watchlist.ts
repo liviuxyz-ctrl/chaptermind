@@ -7,6 +7,7 @@ import {
   resolveEntrySpaceId,
   sanitizeSpace,
 } from '../../shared/spaces';
+import { WATCHLIST_REVISION_KEY } from '../../shared/watchlist-scope';
 import { getAllEntries, getLibrarySignature } from '../../shared/kb-storage';
 import {
   buildWatchlistLibraryIndex,
@@ -20,10 +21,10 @@ import {
 import { loadSettings } from '../services/settings-store';
 import type { PartialHandlerRegistry } from '../router';
 
-// Read both keys together. Only absent settings mean first use: a failed read or
+// Read scope and revision together. Only absent settings mean first use: a failed read or
 // a deleted selection must never silently select the first Space.
 async function readScope() {
-  const stored = await chrome.storage.local.get([SPACES_STORAGE_KEY, ACTIVE_SPACE_STORAGE_KEY]);
+  const stored = await chrome.storage.local.get([SPACES_STORAGE_KEY, ACTIVE_SPACE_STORAGE_KEY, WATCHLIST_REVISION_KEY]);
   const raw: unknown = stored[SPACES_STORAGE_KEY];
   if (raw !== undefined && !Array.isArray(raw)) return null;
   const spaces = raw === undefined ? cloneDefaultSpaces() : [];
@@ -37,7 +38,7 @@ async function readScope() {
   const id = selected === undefined ? spaces[0]?.id : typeof selected === 'string' && selected.trim();
   if (!id || id === 'all' || !spaces.some((space) => space.id === id)) return null;
   // Legacy resolution also depends on membership and which Space comes first.
-  return { id, spaces, key: JSON.stringify([id, spaces.map((space) => space.id)]) };
+  return { id, spaces, key: JSON.stringify([id, spaces.map((space) => space.id), stored[WATCHLIST_REVISION_KEY]]) };
 }
 
 let cachedIndex: WatchlistLibraryIndex | null = null;

@@ -30,7 +30,9 @@ import {
 } from '../src/content/hud/watchlist-badge';
 // @ts-ignore -- node:fs exists at runtime under vitest (see sidepanel-ui-logic.test.ts)
 import { readFileSync } from 'node:fs';
-import { fetchWatchlistScores, renderWatchlistBadge } from '../src/sidepanel/components/watchlist-badge';
+import { observeWatchlistScope, WATCHLIST_REVISION_KEY } from '../src/shared/watchlist-scope';
+import { ACTIVE_SPACE_STORAGE_KEY, SPACES_STORAGE_KEY } from '../src/shared/spaces';
+import { createTabWatchlist, fetchWatchlistScores, renderWatchlistBadge } from '../src/sidepanel/components/watchlist-badge';
 
 class FakeEl {
   className = '';
@@ -267,6 +269,7 @@ describe('thumbnail watchlist badges (content script)', () => {
     gone.isConnected = false;
     level = 'none'; // e.g. "rust" removed from the care topics
     ctl.invalidate();
+    expect(host.querySelector(`.${WATCHLIST_BADGE_CLASS}`)).toBeNull();
     expect(ctl.cacheSize()).toBe(0);
     await vi.advanceTimersByTimeAsync(WATCHLIST_DEBOUNCE_MS);
     expect(send).toHaveBeenCalledTimes(2);
@@ -416,4 +419,35 @@ describe('side panel watchlist pill', () => {
     }));
     expect(out).toEqual({});
   });
+});
+
+describe('watchlist scope changes', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([ACTIVE_SPACE_STORAGE_KEY, SPACES_STORAGE_KEY, WATCHLIST_REVISION_KEY])(
+    'clears warm panel titles and rejects delayed replies with the same tab key after %s changes',
+    async (key) => {
+      const addListener = vi.fn();
+      vi.stubGlobal('chrome', { storage: { local: { onChanged: { addListener } } } });
+      const tabs = createTabWatchlist();
+      const render = vi.fn();
+      observeWatchlistScope(tabs.invalidate);
+      const change = addListener.mock.calls[0]![0];
+      const old = { video: view({ reason: 'Dev-only title' }) };
+      await tabs.refresh('same', async () => old, render);
+      change({ unrelated: {} });
+      expect(tabs.score('video')?.reason).toBe('Dev-only title');
+      change({ [key]: {} });
+      expect(tabs.score('video')).toBeUndefined();
+      let release!: (scores: typeof old) => void;
+      const pending = new Promise<typeof old>((resolve) => { release = resolve; });
+      const late = tabs.refresh('same', () => pending, render);
+      change({ [key]: {} });
+      await tabs.refresh('same', async () => ({ video: view({ reason: 'Finance' }) }), render);
+      release(old);
+      await late;
+      expect(tabs.score('video')?.reason).toBe('Finance');
+      expect(render).toHaveBeenCalledTimes(2);
+    }
+  );
 });

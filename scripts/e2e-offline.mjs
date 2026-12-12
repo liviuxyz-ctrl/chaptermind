@@ -2142,7 +2142,7 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
           if (msg.spaceId === 'all') {
             window.finishAll = () => callback({
               ok: true, answer: 'Global answer',
-              entries: [{ title: 'Global citation', videoId: 'aaaaaaaaaaa', channelName: 'Fixture' }],
+              entries: [{ title: 'Global citation', videoId: 'mindSpeak01', channelName: 'Fixture' }],
             });
           } else {
             callback({ ok: true, answer: 'Scoped answer ' + msg.spaceId });
@@ -2153,11 +2153,21 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
         await studio.fill('#ask-input', question);
         await studio.click('#ask-send-btn');
       };
+      await studio.fill('#ask-input', 'Dev draft');
+      await studio.click('#ask-all-sp');
+      assert.equal(await studio.inputValue('#ask-input'), '');
+      await studio.fill('#ask-input', 'All draft');
+      await studio.click('#ask-only-sp');
+      assert.equal(await studio.inputValue('#ask-input'), 'Dev draft');
       await ask('Local question');
       await studio.click('#ask-all-sp');
+      assert.equal(await studio.inputValue('#ask-input'), 'All draft');
       await ask('Global question');
+      await studio.fill('#ask-input', 'Next global draft');
       await studio.click('.space-btn[data-space-id="mindset"]');
+      await studio.fill('#ask-input', 'Mindset draft');
       await studio.evaluate(() => window.finishAll());
+      assert.equal(await studio.inputValue('#ask-input'), 'Mindset draft');
       assert.equal(await studio.isVisible('#ask-only-sp.blue'), true, 'Space switch must reset All');
       assert.doesNotMatch(await studio.innerText('#ask-feed'), /Global|Local question/);
       assert.doesNotMatch(await studio.innerText('#ask-sources'), /Global citation/);
@@ -2167,12 +2177,19 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       assert.match(await studio.innerText('#ask-feed'), /Scoped answer dev/);
       assert.doesNotMatch(await studio.innerText('#ask-feed'), /Global|Mindset question/);
       await studio.click('#ask-all-sp');
+      assert.equal(await studio.inputValue('#ask-input'), 'Next global draft');
       assert.match(await studio.innerText('#ask-feed'), /Global answer/);
       assert.match(await studio.innerText('#ask-sources'), /Global citation/);
       await studio.click('#ask-only-sp');
       assert.doesNotMatch(await studio.innerText('#ask-sources'), /Global citation/);
 
-      await studio.click('.space-btn[data-space-id="mindset"]');
+      await studio.click('#ask-all-sp');
+      await studio.click('#ask-sources [data-jump-vid="mindSpeak01"]');
+      await studio.waitForSelector('.vrow.selected[data-vid="mindSpeak01"]', { timeout: 3000 });
+      const waitForActive = (id) => studio.waitForFunction(async (expected) =>
+        (await chrome.storage.local.get('chaptermind_active_space_v1')).chaptermind_active_space_v1 === expected,
+        id, { timeout: 3000 });
+      await waitForActive('mindset');
       await studio.waitForFunction(() => document.getElementById('nav-complexity-tag')?.textContent?.trim() === 'SIMPLE', null, { timeout: 3000 });
       assert.equal(await studio.$eval('#nav-vault-btn', (el) => getComputedStyle(el).display), 'none');
       await studio.click('.nav-btn[data-view="library"]');
@@ -2180,7 +2197,11 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       await shot(studio, '30-studio-mindset-simple.png');
 
       // 7) Back to Dev, open Disagree talk (bDeg7BJWVFU), test Ctrl+K, ? shortcuts, and Light theme
-      await studio.click('.space-btn[data-space-id="dev"]');
+      await studio.keyboard.press('Control+k');
+      await studio.fill('#cmd-input', 'all:Production Coding Agents');
+      await studio.click('#cmd-list .cmd-row');
+      await waitForActive('dev');
+      await studio.waitForSelector('.vrow.selected[data-vid="devAgentFlow1"]', { timeout: 3000 });
       await studio.waitForSelector('.vrow[data-vid="bDeg7BJWVFU"]', { timeout: 5000 });
       await studio.click('.vrow[data-vid="bDeg7BJWVFU"]');
       await studio.waitForSelector('.seg-btn.active[data-stance="disagree"]', { timeout: 3000 });

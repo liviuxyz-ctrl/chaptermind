@@ -69,3 +69,28 @@ export async function fetchWatchlistScores(
   }
   return out;
 }
+
+/** The tab key can stay identical across Spaces. Only the current request may publish scores. */
+export function createTabWatchlist() {
+  let scores: Record<string, WatchlistScoreView> = {};
+  let current: { key: string } | null = null;
+  return {
+    score(videoId: string) {
+      return scores[videoId];
+    },
+    invalidate() {
+      current = null;
+      scores = {};
+    },
+    async refresh(key: string, fetchScores: () => Promise<Record<string, WatchlistScoreView>>, render: () => void) {
+      if (current?.key === key) return;
+      const request = { key };
+      current = request;
+      const next = await fetchScores();
+      if (current !== request) return;
+      const changed = JSON.stringify(scores) !== JSON.stringify(next);
+      scores = next;
+      if (changed) render();
+    },
+  };
+}
