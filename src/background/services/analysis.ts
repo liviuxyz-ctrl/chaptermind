@@ -14,12 +14,12 @@ import { stripSponsorSegmentsFromTranscript } from '../../shared/sponsorblock';
 import { formatTranscriptForPrompt } from '../../shared/transcript';
 import { buildVideoAnalysisPrompt, parseAiAnalysisResponse } from '../../shared/prompts';
 import { formatHeatmapForPrompt } from '../../shared/heatmap';
-import { getEntry, normalizeCategoryPath } from '../../shared/kb-storage';
+import { normalizeCategoryPath } from '../../shared/kb-storage';
 import { getActiveSpaceId, loadSpaces, type Space } from '../../shared/spaces';
 import { addActivityLog } from './logs';
 import { isStrictValidAnalysisJson, runAi } from './ai';
 import { maybeAutoPushGithub } from './github';
-import { saveEntry } from './kb-sync';
+import { saveAnalysisUpdate } from './kb-sync';
 import { throwIfCancelled } from './jobs';
 
 export function buildKnowledgeEntryFromAnalysis(
@@ -128,8 +128,7 @@ export async function saveValidatedAnalysis(
 ): Promise<KnowledgeEntry> {
   throwIfCancelled(opts.signal);
   const entry = buildValidatedEntry(settings, input);
-  await persistAnalyzedEntry(settings, entry, opts);
-  return entry;
+  return persistAnalyzedEntry(settings, entry, opts);
 }
 
 /** Strict validation -> entry build -> aiFallbackSponsorDetection. No side effects. Throws on a non-analysis reply. */
@@ -156,35 +155,46 @@ export function buildValidatedEntry(settings: ExtensionSettings, input: Analysis
   return entry;
 }
 
-/**
- * A re-analysis rebuilds the entry from the AI reply; snapped-frame text and viewer opinion/stance
- * are not part of that reply, so keep the Library's existing user metadata for this video.
- */
-async function carryOverFrameArtifacts(entry: KnowledgeEntry): Promise<void> {
-  let existing: KnowledgeEntry | null = null;
-  try {
-    existing = await getEntry(entry.videoId);
-  } catch {
-    return;
+// Unmarked legacy cards may be manual edits, even when their ID looks generated.
+// Keep them and separately extracted cards ahead of generated suggestions on ID or capacity conflicts.
+function mergeAnalysis(entry: KnowledgeEntry, current?: KnowledgeEntry): KnowledgeEntry {
+  const kept = (current?.knowledgeCards ?? []).filter(card => card.origin !== 'analysis');
+  const ids = new Set(kept.map(card => card.id));
+  for (const card of entry.knowledgeCards ?? []) {
+    if (kept.length >= 40) break;
+    if (ids.has(card.id)) continue;
+    ids.add(card.id);
+    kept.push({ ...card, origin: 'analysis' });
   }
-  if (!existing) return;
-  if (!entry.frameArtifacts?.length && existing.frameArtifacts?.length) {
-    entry.frameArtifacts = existing.frameArtifacts;
-  }
-  if (!entry.stance && existing.stance) entry.stance = existing.stance;
-  if (!entry.myTake && existing.myTake) entry.myTake = existing.myTake;
-  if (!entry.spaceId && existing.spaceId) entry.spaceId = existing.spaceId;
+  const refreshed = { ...entry, knowledgeCards: kept.length ? kept : undefined };
+  if (!current) return refreshed;
+  return {
+    ...refreshed,
+    savedAt: current.savedAt ?? entry.savedAt,
+    updatedAt: Math.max(Date.now(), (current.updatedAt ?? 0) + 1),
+    category: current.category,
+    spaceId: current.spaceId,
+    trashedAt: current.trashedAt,
+    watchStatus: current.watchStatus,
+    watchedSec: current.watchedSec,
+    watchedPercent: current.watchedPercent,
+    stance: current.stance,
+    myTake: current.myTake,
+    frameArtifacts: current.frameArtifacts,
+  };
 }
 
-/** The normal save path: Library save (+ index outbox), push to YouTube tabs, broadcast, log, GitHub auto-push. */
+/** Publish exactly the snapshot committed by the Library transaction. */
 export async function persistAnalyzedEntry(
   settings: ExtensionSettings,
-  entry: KnowledgeEntry,
+  built: KnowledgeEntry,
   opts: SaveAnalysisOptions
-): Promise<void> {
+): Promise<KnowledgeEntry> {
   const startedAt = opts.startedAt ?? Date.now();
-  await carryOverFrameArtifacts(entry);
-  await saveEntry(entry, settings);
+  const entry = await saveAnalysisUpdate(built.videoId, current => {
+    throwIfCancelled(opts.signal);
+    return mergeAnalysis(built, current);
+  }, settings);
   await pushAnalysisToYouTubeTabs(entry, opts.preferredTabId);
   chrome.runtime
     .sendMessage({ type: opts.completedMessage ?? 'ANALYSIS_COMPLETED', entry })
@@ -198,6 +208,7 @@ export async function persistAnalyzedEntry(
   );
   // maybeAutoPushGithub never rejects; it logs its own failures.
   void maybeAutoPushGithub(settings);
+  return entry;
 }
 
 /**

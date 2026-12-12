@@ -34,6 +34,11 @@ vi.mock('../src/shared/kb-storage', async (importOriginal) => {
     ...actual,
     getEntry: async (id: string) => h.db.get(id) ?? null,
     getAllEntries: async () => [...h.db.values()],
+    updateEntryAtomic: async (id: string, update: (current?: KnowledgeEntry) => KnowledgeEntry) => {
+      const next = update(h.db.get(id) as KnowledgeEntry | undefined);
+      h.db.set(id, structuredClone(next));
+      return next;
+    },
     putEntry: async (e: { videoId: string }) => {
       h.db.set(e.videoId, structuredClone(e));
     },
@@ -409,6 +414,21 @@ describe('#18 one analyzeAndSave() for the API and the queue path (A-2, K15)', (
     transcript: captureMessage(videoId).transcript,
     youtubeChapters: [],
     sponsorSegments: [],
+  });
+
+  it('keeps edits made while the provider is still analyzing', async () => {
+    useTestAi();
+    const videoId = 'manualE2e01';
+    const reply = deferred<{ text: string; model: string; rateLimit: null }>();
+    h.aiReply.mockImplementationOnce(() => reply.promise);
+    const pending = send(apiMsg(videoId));
+    await vi.waitFor(() => expect(h.aiReply).toHaveBeenCalled());
+    const viewer = { savedAt: 123, category: 'mine', watchStatus: 'want', watchedSec: 0, watchedPercent: 0,
+      myTake: 'New note', stance: 'caveat', spaceId: 'finance', trashedAt: 999 };
+    h.db.set(videoId, { videoId, ...viewer, updatedAt: 998 });
+    reply.resolve({ text: VALID_ANALYSIS, model: 'm', rateLimit: null });
+    expect((await pending).ok).toBe(true);
+    expect(h.db.get(videoId)).toMatchObject({ ...viewer, tldr: JSON.parse(VALID_ANALYSIS).tldr });
   });
 
   it('API path: a reply that is JSON but not an analysis is rejected and nothing is saved', async () => {
@@ -895,6 +915,33 @@ describe('manual and bridge imports use the same validation + entry path as anal
     transcript: captureMessage(videoId).transcript,
     sponsorSegments: [],
     providerLabel: 'subscription:e2e',
+  });
+
+  it.each(['watched', 'want', 'tldr_only'])('manual reanalysis preserves %s and viewer cards', async watchStatus => {
+    const videoId = 'manualE2e01';
+    const model = { title: 'Model', body: 'Fresh', kind: 't1', origin: 'viewer', id: 'forged' };
+    const raw = JSON.stringify({ ...JSON.parse(VALID_ANALYSIS), knowledgeCards: [model] });
+    const first = (await send(manual(videoId, raw))).entry as KnowledgeEntry;
+    const generated = first.knowledgeCards![0]!;
+    expect(generated.id).not.toBe('forged');
+    const card = { ...generated, body: 'Viewer edit', origin: 'analysis' };
+    expect((await send({ type: 'KB_SAVE_CARD', videoId, card })).ok).toBe(true);
+    const legacy = { id: 'auto-card-2-77', title: 'Older note', body: 'Keep', kind: 't2' };
+    const viewer = { savedAt: 1, watchStatus, watchedSec: 600, watchedPercent: 100,
+      category: 'mine', spaceId: 'finance', stance: 'adopt', myTake: 'Keep this' };
+    const edited = h.db.get(videoId) as KnowledgeEntry;
+    h.db.set(videoId, { ...edited, ...viewer, knowledgeCards: [...edited.knowledgeCards!, legacy] });
+    const updated = JSON.stringify({ ...JSON.parse(raw), tldr: 'Changed summary from a new analysis.',
+      knowledgeCards: [model, { ...model, title: 'Another' }] });
+    const result = (await send(manual(videoId, updated))).entry as KnowledgeEntry;
+    expect(result).toMatchObject({ ...viewer, tldr: JSON.parse(updated).tldr });
+    expect(result.updatedAt).toBeGreaterThan(result.savedAt);
+    expect(result.knowledgeCards).toEqual([{ ...card, origin: 'viewer' }, legacy,
+      expect.objectContaining({ title: 'Another', origin: 'analysis' })]);
+    expect(h.db.get(videoId)).toEqual(result);
+    expect(generated.origin).toBe('analysis');
+    await send(manual(videoId, VALID_ANALYSIS));
+    expect((h.db.get(videoId) as KnowledgeEntry).knowledgeCards).toEqual(result.knowledgeCards!.slice(0, 2));
   });
 
   it('PARSE_MANUAL_ANALYSIS rejects a reply that is not an analysis and saves nothing', async () => {

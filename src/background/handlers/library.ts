@@ -133,6 +133,7 @@ export const libraryHandlers = {
     if (!entry) return { ok: false, error: 'Library entry not found.' };
     const clean = sanitizeKnowledgeCard(msg.card);
     if (!clean) return { ok: false, error: 'Invalid knowledge card.' };
+    clean.origin = 'viewer';
     const existing = entry.knowledgeCards ?? [];
     const idx = existing.findIndex((c) => c.id === clean.id);
     const nextCards = idx >= 0
@@ -223,7 +224,7 @@ export const libraryHandlers = {
       const key = clean.title.trim().toLowerCase();
       if (seenTitles.has(key)) continue;
       seenTitles.add(key);
-      extracted.push(clean);
+      extracted.push({ ...clean, origin: 'extraction' });
     }
     if (extracted.length === 0) {
       return { ok: false, error: 'No new cards could be extracted from this video.' };

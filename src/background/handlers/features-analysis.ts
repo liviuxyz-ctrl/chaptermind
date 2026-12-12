@@ -9,7 +9,6 @@ import {
   selectRelevantWindows,
 } from '../../shared/ask-video';
 import { markEphemeral, unmarkEphemeral } from '../../shared/ephemeral-analysis';
-import { getEntry } from '../../shared/kb-storage';
 import type { ExtensionSettings } from '../../shared/types';
 import { extractYouTubeVideoId } from '../../shared/youtube-url';
 import { addActivityLog } from '../services/logs';
@@ -89,9 +88,8 @@ export const featuresAnalysisHandlers = {
     // now (so a sync does not treat it as older than a remote copy or a tombstone), and savedAt
     // is the Library's existing value for this video, else now (so the digest files it this week).
     const now = Date.now();
-    const existing = await getEntry(msg.videoId).catch(() => null);
-    const entry = { ...unmarkEphemeral(held), savedAt: existing?.savedAt ?? now, updatedAt: now };
-    await persistAnalyzedEntry(settings, entry, { logScope: 'ai' });
+    const built = { ...unmarkEphemeral(held), savedAt: now, updatedAt: now };
+    const entry = await persistAnalyzedEntry(settings, built, { logScope: 'ai' });
     await deleteEphemeralEntry(msg.videoId);
     return { ok: true as const, entry };
   },
