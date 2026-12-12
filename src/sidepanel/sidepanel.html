@@ -729,11 +729,12 @@
           </summary>
           <div class="section-body">
             <p class="section-desc">Chapters about skip topics are marked Skip? in every video. Priority topics are highlighted.</p>
+            <p class="muted-small" id="topic-entry-hint">Separate topics with commas. Press Enter or choose Add.</p>
             <label class="switch-row"><input type="checkbox" id="set-autoskip-ignored" data-autosave="autoSkipIgnoredChapters" /><span>Skip chapters matching skip topics automatically</span></label>
             <div class="field">
               <label for="set-ignore-input" class="field-label">Skip topics</label>
               <div class="inline-add">
-                <input id="set-ignore-input" class="input" type="text" placeholder="e.g. image models, crypto" />
+                <input id="set-ignore-input" aria-describedby="topic-entry-hint" class="input" type="text" placeholder="e.g. image models, crypto" />
                 <button id="set-ignore-add-btn" type="button" class="btn btn-secondary btn-md">Add</button>
               </div>
               <div id="set-ignore-chips" class="token-row" role="list" aria-label="Skip topics"></div>
@@ -741,7 +742,7 @@
             <div class="field">
               <label for="set-care-input" class="field-label">Priority topics</label>
               <div class="inline-add">
-                <input id="set-care-input" class="input" type="text" placeholder="e.g. coding agents, reasoning" />
+                <input id="set-care-input" aria-describedby="topic-entry-hint" class="input" type="text" placeholder="e.g. coding agents, reasoning" />
                 <button id="set-care-add-btn" type="button" class="btn btn-secondary btn-md">Add</button>
               </div>
               <div id="set-care-chips" class="token-row" role="list" aria-label="Priority topics"></div>

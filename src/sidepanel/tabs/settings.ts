@@ -14,7 +14,7 @@ import {
   CATEGORY_COLORS,
   CATEGORY_LABELS,
 } from '../../shared/sponsorblock';
-import { addUniqueTopic, removeTopic } from '../../shared/interests';
+import { addTopicList, removeTopic } from '../../shared/interests';
 import { parseImportedSettingsJson } from '../../shared/settings-export';
 import { parseGithubRepo } from '../../shared/github-sync';
 import { applyOriginSecretPolicy } from '../../shared/settings-security';
@@ -910,48 +910,36 @@ function setInlineMsg(id: string, msg: string | null) {
 
 export function bindSettingsEvents() {
   bindSettingsUx();
-  // Settings Interest Profile add controls
-  const addSetIgnore = () => {
-    const input = document.getElementById('set-ignore-input') as HTMLInputElement | null;
-    const val = input?.value.trim() ?? '';
-    if (!val) return;
-    if (input) input.value = '';
-    void saveInterestUpdate({
-      topicsIgnore: addUniqueTopic(settings.topicsIgnore, val),
-      topicsCare: removeTopic(settings.topicsCare, val),
-    }).then(() => {
-      flashSaved('interests-save-status');
-      renderSectionSummaries();
+  // Each save replaces both lists. Base a rapid second submission on the first result.
+  let pendingTopics = Promise.resolve();
+  for (const kind of ['ignore', 'care'] as const) {
+    const input = document.querySelector<HTMLInputElement>('#set-' + kind + '-input');
+    if (!input) continue;
+    const add = () => {
+      const raw = input.value;
+      if (!raw.trim()) return;
+      input.value = '';
+      pendingTopics = pendingTopics.then(async () => {
+        const patch = addTopicList(settings, kind === 'care' ? 'topicsCare' : 'topicsIgnore', raw);
+        if (!patch) return;
+        try {
+          await saveInterestUpdate(patch);
+        } catch (error) {
+          input.value = input.value ? raw + ', ' + input.value : raw;
+          showErrorBanner(error, 'Could not save topics. Try again.');
+          return;
+        }
+        flashSaved('interests-save-status');
+        renderSectionSummaries();
+      });
+    };
+    document.getElementById('set-' + kind + '-add-btn')?.addEventListener('click', add);
+    input.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' || event.isComposing) return;
+      event.preventDefault();
+      add();
     });
-  };
-  document.getElementById('set-ignore-add-btn')?.addEventListener('click', addSetIgnore);
-  document.getElementById('set-ignore-input')?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      addSetIgnore();
-    }
-  });
-
-  const addSetCare = () => {
-    const input = document.getElementById('set-care-input') as HTMLInputElement | null;
-    const val = input?.value.trim() ?? '';
-    if (!val) return;
-    if (input) input.value = '';
-    void saveInterestUpdate({
-      topicsCare: addUniqueTopic(settings.topicsCare, val),
-      topicsIgnore: removeTopic(settings.topicsIgnore, val),
-    }).then(() => {
-      flashSaved('interests-save-status');
-      renderSectionSummaries();
-    });
-  };
-  document.getElementById('set-care-add-btn')?.addEventListener('click', addSetCare);
-  document.getElementById('set-care-input')?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      addSetCare();
-    }
-  });
+  }
 
   // Semantic RAG Settings
   document.getElementById('toggle-rag-key-btn')?.addEventListener('click', (e) => {
