@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildSync } from 'esbuild';
 import { openLeaseAuthority, runLeaseDrill } from './leases.mjs';
-import { restoreFixture, runRecoveryDrill, snapshotFixture } from './recovery.mjs';
+import { supportsPrivateRestore, restoreFixture, runRecoveryDrill, snapshotFixture } from './recovery.mjs';
 
 function isolated(run) {
   const directory = mkdtempSync(join(tmpdir(), 'cm-drill-'));
@@ -108,8 +108,12 @@ assert.equal(handback.sameJob && handback.replay, true);
 assert.equal(handback.checkpoint, 1);
 assert.equal(handback.budget.spent, 1);
 const interruptions = ['reserved', 'sent'].map(phase => isolated(dir => interrupt(dir, phase)));
-const recovery = isolated(runRecoveryDrill);
-assert.equal(recovery.paused && recovery.oldGrantRejected, true);
-assert.equal(recovery.replay.cursor, 4);
-console.log(JSON.stringify({ scope: 'offline single host', handback, interruptions, recovery,
-  corruptSnapshot: isolated(corrupt), parity: await parity() }, null, 2));
+let restore = { recovery: { skipped: 'Requires POSIX ownership checks' }, corruptSnapshot: 'skipped' };
+if (supportsPrivateRestore) {
+  const recovery = isolated(runRecoveryDrill);
+  assert.equal(recovery.paused && recovery.oldGrantRejected, true);
+  assert.equal(recovery.replay.cursor, 4);
+  restore = { recovery, corruptSnapshot: isolated(corrupt) };
+}
+console.log(JSON.stringify({ scope: 'offline single host', handback, interruptions, ...restore,
+  parity: await parity() }, null, 2));

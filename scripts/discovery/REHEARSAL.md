@@ -1,6 +1,6 @@
 # What if the scheduler dies halfway through a poll?
 
-Run `npm run test:rehearsal` with Node 24 on Linux or WSL after `npm ci`. The command exits nonzero on any failed assertion. For JSON alone use `node scripts/discovery/rehearsal.mjs`. Each scenario starts with an empty private temporary directory and deletes it on exit. The offline Chromium job also runs the command.
+Run `npm run test:rehearsal` with Node 24 on Linux or WSL after `npm ci`. The command exits nonzero on any failed assertion. For JSON alone use `node scripts/discovery/rehearsal.mjs`. Each scenario starts with an empty private temporary directory and deletes it on exit. The offline Chromium job also runs the command. On hosts without POSIX ownership checks, including native Windows, the recovery and corruption scenarios explicitly skip. Use WSL for the full run.
 
 ## One dispatch, two possible endings
 

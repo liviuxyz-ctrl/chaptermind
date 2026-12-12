@@ -19,7 +19,10 @@ function check(condition, reason) {
   if (!condition) throw new Error(reason);
 }
 
+export const supportsPrivateRestore = typeof process.getuid === 'function';
+
 function privateRoot(directory) {
+  check(supportsPrivateRestore, 'Restore requires POSIX ownership checks');
   const root = realpathSync(directory);
   const info = lstatSync(directory);
   check(root.startsWith(realpathSync(tmpdir()) + sep) && info.isDirectory() &&

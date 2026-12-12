@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { openCollector } from '../scripts/discovery/collector.mjs';
-import { restoreFixture, runRecoveryDrill, snapshotFixture } from '../scripts/discovery/recovery.mjs';
+import { supportsPrivateRestore, restoreFixture, runRecoveryDrill, snapshotFixture } from '../scripts/discovery/recovery.mjs';
 
 const roots = [];
 function temporary() {
@@ -32,7 +32,7 @@ function expectQuarantine(root, digest, failure) {
   expect(readdirSync(root).filter(name => name === 'restored' || name.startsWith('.verify-'))).toEqual([]);
 }
 
-describe('CM-112 same-host discovery recovery', () => {
+describe.skipIf(!supportsPrivateRestore)('CM-112 same-host discovery recovery', () => {
   it('replays the exact A → B → A sequence and lecture, with no active grants or dispatch on reopen', () => {
     const root = temporary();
     const evidence = runRecoveryDrill(root);
