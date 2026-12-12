@@ -78,3 +78,28 @@ describe('frozen cross-source mornings', () => {
     await expect(comparisonSample(3 as MorningDay, 'dev')).rejects.toThrow(RangeError);
   });
 });
+
+it('CM-161 keeps the independent startup test after Known and shows the sourced correction on Morning 2', async () => {
+  const first = await comparisonSample(1, 'dev');
+  const release = buildBrief(first).ranked.find(s => lead(s) === 'r1')!;
+  const mirror = release.members.find(m => m.itemId === 'rm')!;
+  expect(mirror.revision).not.toBe(release.lead.revision);
+  const known = { id: 'release-known', action: 'known' as const, spaceId: 'dev', watchId: first.watchId,
+    itemId: release.lead.itemId, revision: release.lead.revision, feedId: release.lead.feedId };
+  for (const day of [1, 2] as const) {
+    const input = await comparisonSample(day, 'dev');
+    const result = buildBrief({ ...input, feedback: [known] });
+    for (const order of [result.ranked, result.newest]) {
+      const evidence = order.find(story => story.members.some(e => e.itemId === 'b1'))!;
+      expect(evidence.members.map(e => e.itemId)).toEqual(day === 1 ? ['b1'] : ['r1', 'b1']);
+      expect(evidence.copies).toBe(0);
+      if (day === 2) {
+        expect(evidence.lead).toMatchObject({ feedId: 'rel', publisherId: 'rel', seq: 6,
+          title: 'Engine 1 memory cap correction' });
+        expect(evidence.lead.revision).not.toBe(known.revision);
+      }
+    }
+    const undo = { ...known, id: 'revert', targetId: known.id, action: 'undo' as const };
+    expect(buildBrief({ ...input, feedback: [known, undo] })).toEqual(buildBrief(input));
+  }
+});

@@ -58,11 +58,18 @@ export async function saveUsage(state: OpenRouterUsageState) {
   chrome.runtime.sendMessage({ type: 'OPENROUTER_USAGE_UPDATED' }).catch(() => {});
 }
 
-export async function getFreeModels(forceRefresh = false): Promise<{ models: OpenRouterModel[]; fetchedAt: number; stale: boolean }> {
+// Passive panel reads must never turn cache misses into network requests.
+// AI jobs retain their existing TTL-based lookup policy.
+type LookupMode = 'cache-only' | 'refresh' | 'auto';
+
+export async function getFreeModels(mode: LookupMode = 'auto'): Promise<{ models: OpenRouterModel[]; fetchedAt: number; stale: boolean }> {
   const stored = await chrome.storage.local.get(OR_MODELS_KEY);
   const cached = stored[OR_MODELS_KEY] as { models: OpenRouterModel[]; fetchedAt: number } | undefined;
-  if (!forceRefresh && cached && Date.now() - cached.fetchedAt < OR_MODELS_TTL_MS && cached.models?.length) {
+  if (mode !== 'refresh' && cached && Date.now() - cached.fetchedAt < OR_MODELS_TTL_MS && cached.models?.length) {
     return { ...cached, stale: false };
+  }
+  if (mode === 'cache-only') {
+    return { models: cached?.models ?? [], fetchedAt: cached?.fetchedAt ?? 0, stale: true };
   }
   try {
     const ranked = rankFreeModels(await fetchOpenRouterModels(guardedFetch())).slice(0, 40);
@@ -79,18 +86,19 @@ export function keyFingerprint(key: string): string {
   return `${key.length}:${key.slice(-6)}`;
 }
 
-export async function getKeyInfo(apiKey: string, forceRefresh = false): Promise<OpenRouterKeyInfo | null> {
+export async function getKeyInfo(apiKey: string, mode: LookupMode = 'auto'): Promise<OpenRouterKeyInfo | null> {
   const key = apiKey.trim();
   if (!key) return null;
   const fp = keyFingerprint(key);
   const keyInfoCache = getKeyInfoCache();
   if (
-    !forceRefresh &&
+    mode !== 'refresh' &&
     keyInfoCache?.keyFingerprint === fp &&
     Date.now() - keyInfoCache.info.fetchedAt < OR_KEYINFO_TTL_MS
   ) {
     return keyInfoCache.info;
   }
+  if (mode === 'cache-only') return null;
   const info = await fetchOpenRouterKeyInfo(key, guardedFetch());
   setKeyInfoCache({ keyFingerprint: fp, info });
   return info;
@@ -102,7 +110,7 @@ export async function buildOpenRouterStatus(apiKey: string, forceRefresh = false
   let keyInfo: OpenRouterKeyInfo | null = null;
   let keyError: string | undefined;
   try {
-    keyInfo = await getKeyInfo(apiKey, forceRefresh);
+    keyInfo = await getKeyInfo(apiKey, forceRefresh ? 'refresh' : 'cache-only');
   } catch (err) {
     keyError = err instanceof Error ? err.message : String(err);
   }
