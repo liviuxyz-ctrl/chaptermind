@@ -318,10 +318,10 @@ export function createRagOutbox(options: RagOutboxOptions) {
   }
 
   /** Queue status; with `origin` (the configured server), deletes for other servers are counted apart. */
-  function status(origin?: string): Promise<RagOutboxStatus> {
+  function status(origin?: string, deletesOnly = false): Promise<RagOutboxStatus> {
     return mutate((state) => {
       const recs = Object.values(state.records);
-      const sendable = forOrigin(recs, origin);
+      const sendable = forOrigin(recs, origin).filter((r) => !deletesOnly || r.op === 'delete');
       return {
         changed: false,
         result: {

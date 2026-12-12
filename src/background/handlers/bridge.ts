@@ -9,14 +9,26 @@ import { getActiveEntries, getAllEntries, searchKnowledgeBase } from '../../shar
 import { buildRagQuestionPrompt, searchRag } from '../../shared/rag-client';
 import { toBridgeTaskView } from '../../shared/sender-policy';
 import { addActivityLog } from '../services/logs';
+import { workerInferenceFetch } from '../services/worker-inference';
 import { loadSettings } from '../services/settings-store';
 import { setBridgeTask, getBridgeTask, openOrFocusSubscriptionTab } from '../services/bridge-store';
 import { ragAuthFrom } from '../services/kb-sync';
 import type { PartialHandlerRegistry } from '../router';
 
+async function publishTask(task: BridgeTask) {
+  if ((await loadSettings()).aiLocalOnly) throw new Error('Local-only AI blocks subscription tabs.');
+  await setBridgeTask(task);
+  if ((await loadSettings()).aiLocalOnly) {
+    await setBridgeTask(null, task.provider);
+    throw new Error('Local-only AI blocks subscription tabs.');
+  }
+  await openOrFocusSubscriptionTab(task.provider);
+}
+
 export const bridgeHandlers = {
   START_SUBSCRIPTION_BRIDGE: async (msg) => {
     const settings = await loadSettings();
+    if (settings.aiLocalOnly) throw new Error('Local-only AI blocks subscription tabs.');
     let prompt = '';
     let task: BridgeTask;
 
@@ -71,6 +83,7 @@ export const bridgeHandlers = {
       let ragUsed = false;
       if (settings.ragEnabled && settings.ragEndpointUrl.trim()) {
         try {
+          if ((await loadSettings()).aiLocalOnly) throw new Error('Local-only AI blocks subscription tabs.');
           const hits = await searchRag(
             settings.ragEndpointUrl,
             ragAuthFrom(settings),
@@ -80,7 +93,8 @@ export const bridgeHandlers = {
               tag: msg.tagFilter,
               entityType: msg.entityTypeFilter,
             },
-            10
+            10,
+            workerInferenceFetch
           );
           if (hits.length > 0) {
             prompt = buildRagQuestionPrompt(question, hits);
@@ -117,21 +131,18 @@ export const bridgeHandlers = {
         question,
         matchedVideoIds: targetEntries.map((e) => e.videoId),
       };
-      await setBridgeTask(task);
-      await openOrFocusSubscriptionTab(msg.provider);
+      await publishTask(task);
       return { ok: true, prompt, taskId: task.id, ragUsed };
     }
 
-    await setBridgeTask(task);
-    await openOrFocusSubscriptionTab(msg.provider);
+    await publishTask(task);
     return { ok: true, prompt, taskId: task.id };
   },
 
   GET_BRIDGE_TASK: async (msg, { bridgeProvider }) => {
-    const [task, settings] = await Promise.all([
-      getBridgeTask(bridgeProvider ?? msg.provider),
-      loadSettings(),
-    ]);
+    const task = await getBridgeTask(bridgeProvider ?? msg.provider);
+    const settings = await loadSettings();
+    if (settings.aiLocalOnly) return { task: null, bridgePillEnabled: false };
     // The bridge runs on a third-party site: send only what it needs, never meta/transcript.
     return { task: toBridgeTaskView(task), bridgePillEnabled: settings.bridgePillEnabled };
   },

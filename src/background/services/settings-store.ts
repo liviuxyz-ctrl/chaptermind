@@ -50,6 +50,7 @@ export async function loadSettings(): Promise<ExtensionSettings> {
 
 export function sanitizeSettingsPatch(partial: Partial<ExtensionSettings>): Partial<ExtensionSettings> {
   const out: Partial<ExtensionSettings> = { ...partial };
+  if (typeof out.aiLocalOnly !== 'boolean') delete out.aiLocalOnly;
   if (out.openrouterDailyCap !== undefined) {
     const n = Math.floor(Number(out.openrouterDailyCap));
     out.openrouterDailyCap = Number.isFinite(n) ? Math.min(Math.max(n, 0), 1000) : 0;
@@ -86,7 +87,18 @@ export function sanitizeSettingsPatch(partial: Partial<ExtensionSettings>): Part
   return out;
 }
 
-export async function saveSettings(
+// Concurrent forms must not overwrite a newer local-only decision with an old full snapshot.
+let writes = Promise.resolve();
+export function saveSettings(
+  rawPartial: Partial<ExtensionSettings>,
+  options: { secretsConfirmedForNewOrigin?: boolean; clearedSecrets?: string[] } = {}
+): Promise<ExtensionSettings> {
+  const saved = writes.then(() => persistSettings(rawPartial, options));
+  writes = saved.then(() => {}, () => {});
+  return saved;
+}
+
+async function persistSettings(
   rawPartial: Partial<ExtensionSettings>,
   options: { secretsConfirmedForNewOrigin?: boolean; clearedSecrets?: string[] } = {}
 ): Promise<ExtensionSettings> {

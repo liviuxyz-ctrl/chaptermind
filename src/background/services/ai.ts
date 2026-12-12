@@ -3,7 +3,7 @@
 import type { ExtensionSettings } from '../../shared/types';
 import { resolveTaskSettings, type AiTaskSlot } from '../../shared/ai-routing';
 import { parseAiAnalysisResponse } from '../../shared/prompts';
-import { AiProviderError, callAiProviderDetailed } from '../../shared/ai-client';
+import { AiProviderError, callAiProviderDetailed, requireLoopback } from '../../shared/ai-client';
 import {
   buildAutoFreeCandidates,
   checkBudget,
@@ -26,6 +26,18 @@ import { loadSettings } from './settings-store';
 import { getKeyInfoCache, setKeyInfoCache } from '../state';
 import { throwIfCancelled } from './jobs';
 import { recordProviderRateLimit } from './limits';
+
+// Re-read at each network boundary, including every provider retry after pacing or backoff.
+// A restriction present when the task started stays in force for that entire task.
+function guardedFetch(localOnly = false): typeof fetch {
+  return async (input, init) => {
+    if (localOnly || (await loadSettings()).aiLocalOnly) {
+      requireLoopback(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+      return fetch(input, { ...init, redirect: 'error' });
+    }
+    return fetch(input, init);
+  };
+}
 
 export const OR_USAGE_KEY = 'chaptermind_or_usage';
 export const OR_MODELS_KEY = 'chaptermind_or_free_models';
@@ -53,7 +65,7 @@ export async function getFreeModels(forceRefresh = false): Promise<{ models: Ope
     return { ...cached, stale: false };
   }
   try {
-    const ranked = rankFreeModels(await fetchOpenRouterModels()).slice(0, 40);
+    const ranked = rankFreeModels(await fetchOpenRouterModels(guardedFetch())).slice(0, 40);
     const fresh = { models: ranked, fetchedAt: Date.now() };
     await chrome.storage.local.set({ [OR_MODELS_KEY]: fresh });
     return { ...fresh, stale: false };
@@ -79,7 +91,7 @@ export async function getKeyInfo(apiKey: string, forceRefresh = false): Promise<
   ) {
     return keyInfoCache.info;
   }
-  const info = await fetchOpenRouterKeyInfo(key);
+  const info = await fetchOpenRouterKeyInfo(key, guardedFetch());
   setKeyInfoCache({ keyFingerprint: fp, info });
   return info;
 }
@@ -147,14 +159,16 @@ export async function runAi(
   signal?: AbortSignal,
   taskSlot?: AiTaskSlot
 ): Promise<{ text: string; label: string }> {
-  const resolved = await resolveTaskSettings(baseSettings, taskSlot);
+  const localOnly = Boolean(baseSettings.aiLocalOnly || (await loadSettings()).aiLocalOnly);
+  const send = guardedFetch(localOnly);
+  const resolved = await resolveTaskSettings({ ...baseSettings, aiLocalOnly: localOnly }, taskSlot, { fetchFn: send });
   if (resolved.fellBack && resolved.fallbackReason) {
     addActivityLog('ai', 'warn', resolved.fallbackReason);
   }
   const settings = resolved.settings;
 
   if (settings.apiProvider !== 'openrouter') {
-    const res = await callAiProviderDetailed(settings, prompt, expectJson, fetch, { signal });
+    const res = await callAiProviderDetailed(settings, prompt, expectJson, send, { signal });
     // Limits tab: keep the provider's rate-limit headers from this normal call (never a paid probe).
     void recordProviderRateLimit(res.headerLimits);
     return { text: res.text, label: `${settings.apiProvider}:${res.model}` };
@@ -214,7 +228,7 @@ export async function runAi(
         : rawChain;
 
     try {
-      const res = await callAiProviderDetailed(settings, prompt, expectJson, fetch, {
+      const res = await callAiProviderDetailed(settings, prompt, expectJson, send, {
         openrouterModels: chain,
         signal,
       });

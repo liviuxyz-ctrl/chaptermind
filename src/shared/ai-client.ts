@@ -90,6 +90,20 @@ export function validateBaseUrl(raw: string): string {
   return url.toString().replace(/\/+$/, '');
 }
 
+export const LOCAL_AI_REQUIRED =
+  'Local-only AI is on. Choose a Custom endpoint on localhost, 127.0.0.1 or [::1] in AI engine settings.';
+
+/** The broader LAN and Tailscale HTTP exceptions do not grant local-only inference. */
+export function requireLoopback(raw: string): void {
+  if (!raw || !LOCAL_HOSTS.has(new URL(validateBaseUrl(raw)).hostname)) throw new Error(LOCAL_AI_REQUIRED);
+}
+
+export function requireLocalProvider(settings: ExtensionSettings): void {
+  if (!settings.aiLocalOnly) return;
+  if (settings.apiProvider !== 'custom') throw new Error(LOCAL_AI_REQUIRED);
+  requireLoopback(settings.customBaseUrl);
+}
+
 /** Remove any occurrence of the secret from text we surface to the UI. */
 export function scrubSecret(text: string, secret: string): string {
   let out = text;
@@ -141,6 +155,7 @@ export async function callAiProviderDetailed(
   fetchFn: typeof fetch = fetch,
   options: AiCallOptions = {}
 ): Promise<AiCallResult> {
+  requireLocalProvider(settings);
   const provider = settings.apiProvider;
   const apiKey = (settings.apiKey ?? '').trim();
   const model = (settings.apiModel ?? '').trim();
@@ -295,6 +310,7 @@ export async function callAiProviderDetailed(
         }
       }
       return fetchFn(`${baseUrl}/chat/completions`, {
+        ...(settings.aiLocalOnly ? { redirect: 'error' as const } : {}),
         method: 'POST',
         headers,
         body: JSON.stringify(payload),

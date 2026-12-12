@@ -14,6 +14,8 @@ import {
   runBoundedSearches,
   searchableWindows,
 } from '../../shared/novelty-rag';
+import { workerInferenceFetch } from './worker-inference';
+import { loadSettings } from './settings-store';
 import { ragAuthFrom } from './kb-sync';
 
 /** At most this many `/search` calls in flight. */
@@ -40,7 +42,7 @@ export async function runSearchIndexNovelty(
   input: { meta: VideoMetadata; transcript: TranscriptCue[] },
   comparedCount: number
 ): Promise<SearchIndexNoveltyResult> {
-  if (!settings.ragEnabled) return { ok: false, reason: 'rag-disabled' };
+  if (settings.aiLocalOnly || !settings.ragEnabled) return { ok: false, reason: 'rag-disabled' };
   const url = settings.ragEndpointUrl?.trim();
   if (!url) return { ok: false, reason: 'rag-not-configured' };
   try {
@@ -58,7 +60,10 @@ export async function runSearchIndexNovelty(
   try {
     hitLists = await runBoundedSearches(
       searchable.map((w) => w.query),
-      (q) => searchRag(url, auth, q, {}, NOVELTY_RAG_DEFAULTS.topK),
+      async (q) => {
+        if ((await loadSettings()).aiLocalOnly) throw new Error('Local-only AI blocks Worker novelty search.');
+        return searchRag(url, auth, q, {}, NOVELTY_RAG_DEFAULTS.topK, workerInferenceFetch);
+      },
       { concurrency: NOVELTY_RAG_CONCURRENCY, deadlineMs: NOVELTY_RAG_DEADLINE_MS }
     );
   } catch (err) {

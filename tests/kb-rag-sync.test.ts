@@ -80,6 +80,24 @@ describe('isRagConfigured', () => {
 });
 
 describe('createKbRagSync', () => {
+  it('defers indexing without hot retries or starving deletes while Local-only AI is enabled', async () => {
+    const settings = { ...ON, aiLocalOnly: true };
+    const { sync, deps } = setup(settings);
+    expect(await (await sync.saveEntry(makeEntry())).rag).toBe('queued');
+    expect(await sync.retryNow()).toBe(0);
+    expect(await sync.outboxStatus()).toMatchObject({ pending: 1, nextAttemptAt: null });
+    deps.deleteFromIndex.mockRejectedValueOnce(new Error('offline'));
+    expect(await (await sync.removeEntry('v2')).rag).toBe('failed');
+    expect((await sync.outboxStatus()).nextAttemptAt).toEqual(expect.any(Number));
+    expect(await sync.retryNow()).toBe(1);
+    expect(deps.deleteFromIndex).toHaveBeenCalledTimes(2);
+    expect(deps.indexEntry).not.toHaveBeenCalled();
+    settings.aiLocalOnly = false;
+    expect(await sync.retryNow()).toBe(1);
+    expect(deps.indexEntry).toHaveBeenCalledTimes(1);
+    expect((await sync.outboxStatus()).pending).toBe(0);
+  });
+
   it('saveEntry persists first, then indexes', async () => {
     const { sync, calls } = setup();
     const { rag } = await sync.saveEntry(makeEntry());

@@ -4,6 +4,7 @@
  */
 
 import type { ExtensionSettings } from '../shared/types';
+import { requireLoopback } from '../shared/ai-client';
 
 // ---------------------------------------------------------------------------
 // WCAG contrast
@@ -99,15 +100,24 @@ export type AnalyzeButtonMode = 'analyzing' | 'setup' | 'ready';
  * falls back to http://localhost:11434/v1 when no base URL is set (see ai-client.ts).
  */
 export function isAiEngineConfigured(
-  s: Pick<ExtensionSettings, 'apiProvider' | 'apiKey' | 'providerKeys' | 'customBaseUrl'>
+  s: Pick<ExtensionSettings, 'apiProvider' | 'apiKey' | 'providerKeys' | 'customBaseUrl' | 'aiRouting' | 'aiLocalOnly'>
 ): boolean {
+  if (s.aiLocalOnly) {
+    const route = s.aiRouting?.routes?.chapters;
+    const node = s.aiRouting?.customNodes?.find(n => n.id === route?.nodeId && n.enabled !== false);
+    if (!route?.nodeId && (route?.provider ?? s.apiProvider) !== 'custom') return false;
+    try {
+      requireLoopback(route?.nodeId ? node?.baseUrl ?? '' : s.customBaseUrl);
+      return true;
+    } catch { return false; }
+  }
   if (s.apiProvider === 'custom') return true;
   const key = s.providerKeys?.[s.apiProvider] ?? s.apiKey ?? '';
   return Boolean(key.trim());
 }
 
 export function analyzeButtonState(
-  s: Pick<ExtensionSettings, 'apiProvider' | 'apiKey' | 'providerKeys' | 'customBaseUrl'>,
+  s: Pick<ExtensionSettings, 'apiProvider' | 'apiKey' | 'providerKeys' | 'customBaseUrl' | 'aiRouting' | 'aiLocalOnly'>,
   isAnalyzing: boolean
 ): { mode: AnalyzeButtonMode; label: string; disabled: boolean } {
   if (isAnalyzing) return { mode: 'analyzing', label: 'Analyzing...', disabled: true };

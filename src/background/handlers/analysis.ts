@@ -53,7 +53,8 @@ export const analysisHandlers = {
     }
 
     const related = findRelatedKeptEntries(msg.meta, msg.transcript, allActive, 5);
-    const hasApiKey = Boolean(settings.apiKey?.trim() || settings.providerKeys?.[settings.apiProvider]?.trim());
+    const hasApiKey = Boolean((settings.aiLocalOnly && settings.apiProvider === 'custom') ||
+      settings.apiKey?.trim() || settings.providerKeys?.[settings.apiProvider]?.trim());
 
     if (hasApiKey && related.length > 0) {
       try {

@@ -105,6 +105,29 @@ describe('CM-117 Ask Space', () => {
     expect(mock.fetch).not.toHaveBeenCalled();
   });
 
+  it.each(['dev', 'all'])('rechecks Local-only AI after host permission for %s', async space => {
+    vi.stubGlobal('chrome', { storage: { local: { get: mock.storage } }, permissions: {
+      contains: async () => {
+        mock.settings.mockResolvedValue({ ...settings, aiLocalOnly: true });
+        return true;
+      },
+    } });
+    if (space === 'dev') await expect(ask(space)).rejects.toThrow('changed');
+    else expect((await ask(space)).ragUsed).toBe(false);
+    expect(mock.fetch).not.toHaveBeenCalled();
+  });
+
+  it('prevents a scoped POST after enabling Local-only AI during the capability probe', async () => {
+    mock.fetch.mockImplementationOnce(async () => {
+      mock.settings.mockResolvedValue({ ...settings, aiLocalOnly: true });
+      return Response.json({ contract });
+    });
+    await expect(ask('dev')).rejects.toThrow('changed');
+    expect(mock.fetch).toHaveBeenCalledTimes(1);
+    expect(mock.fetch.mock.calls[0]![1].method).toBe('GET');
+    expect(mock.ai).not.toHaveBeenCalled();
+  });
+
   it('fails closed on unavailable, duplicate, deleted or empty Spaces', async () => {
     mock.storage.mockRejectedValueOnce(new Error('unavailable'))
       .mockResolvedValueOnce({ [SPACES_STORAGE_KEY]: [...DEFAULT_SPACES, DEFAULT_SPACES[0]] });

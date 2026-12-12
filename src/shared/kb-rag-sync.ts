@@ -18,7 +18,13 @@ import { endpointOrigin } from './settings-security';
  * `waitingForPreviousServer` in the status) and are sent if that server is configured again.
  */
 
-export type RagSettings = Pick<ExtensionSettings, 'ragEnabled' | 'ragAutoIndex' | 'ragEndpointUrl'>;
+export type RagSettings = Pick<ExtensionSettings, 'ragEnabled' | 'ragAutoIndex' | 'ragEndpointUrl' | 'aiLocalOnly'>;
+
+export class WorkerInferenceBlocked extends Error {
+  constructor() {
+    super('Local-only AI blocks Worker inference, including search indexing and Cloud Sync push.');
+  }
+}
 
 /** 'queued' = persisted in the outbox but not attempted now (RAG off / no permission / deferred). */
 export type RagSyncOutcome = 'indexed' | 'unchanged' | 'deleted' | 'noop' | 'failed' | 'queued';
@@ -148,6 +154,7 @@ export function createKbRagSync<S extends RagSettings>(deps: KbRagSyncDeps<S>) {
       }
       try {
         if (effectiveOp === 'index' && entry) {
+          if (settings.aiLocalOnly) return rev ? 'queued' : 'noop';
           const res = await deps.indexEntry(settings, entry);
           if (rev) await deps.outbox.ack(videoId, rev);
           if (res.skipped) return 'unchanged';
@@ -158,6 +165,7 @@ export function createKbRagSync<S extends RagSettings>(deps: KbRagSyncDeps<S>) {
         if (rev) await deps.outbox.ack(videoId, rev);
         return 'deleted';
       } catch (err) {
+        if (err instanceof WorkerInferenceBlocked) return rev ? 'queued' : 'noop';
         if (isPermissionError(err)) {
           await deps.outbox.setBlocked('permission');
           return rev ? 'queued' : 'failed';
@@ -256,7 +264,9 @@ export function createKbRagSync<S extends RagSettings>(deps: KbRagSyncDeps<S>) {
       // deletes for it stay queued.
       const origin = ragOrigin(settings);
       await deps.outbox.useOrigin(origin);
-      const due = (await deps.outbox.due(false, origin)).filter((r) => !immediate.has(r.videoId));
+      const due = (await deps.outbox.due(false, origin)).filter(
+        (r) => !immediate.has(r.videoId) && (!settings.aiLocalOnly || r.op === 'delete')
+      );
       const batch = due.slice(0, DRAIN_BATCH);
       for (const rec of batch) {
         await attempt(settings, rec.videoId, rec.op, rec.rev);
@@ -280,7 +290,7 @@ export function createKbRagSync<S extends RagSettings>(deps: KbRagSyncDeps<S>) {
 
   async function outboxStatus(): Promise<RagOutboxStatus> {
     const settings = await deps.loadSettings();
-    return deps.outbox.status(ragOrigin(settings));
+    return deps.outbox.status(ragOrigin(settings), settings.aiLocalOnly);
   }
 
   return { syncEntry, saveEntry, removeEntry, saveEntries, drainDue, retryNow, outboxStatus };

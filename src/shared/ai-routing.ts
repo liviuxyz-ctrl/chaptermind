@@ -6,7 +6,7 @@
  */
 
 import type { AiProvider, ExtensionSettings } from './types';
-import { isLocalOrTailscaleHost, scrubSecret, validateBaseUrl } from './ai-client';
+import { isLocalOrTailscaleHost, requireLocalProvider, requireLoopback, scrubSecret, validateBaseUrl } from './ai-client';
 
 export type AiTaskSlot = 'chapters' | 'deepScan' | 'visionOcr' | 'diagramSvg' | 'ragSynthesis';
 
@@ -160,13 +160,14 @@ export function parseDiscoveredModels(payload: unknown): string[] {
  */
 export async function pingCustomNode(
   baseUrl: string,
-  options: { apiKey?: string; timeoutMs?: number; fetchFn?: typeof fetch } = {}
+  options: { apiKey?: string; timeoutMs?: number; fetchFn?: typeof fetch; localOnly?: boolean } = {}
 ): Promise<NodePingResult> {
   const startedAt = Date.now();
   const apiKey = (options.apiKey ?? '').trim();
   let cleanBase: string;
   try {
     cleanBase = validateBaseUrl(baseUrl);
+    if (options.localOnly) requireLoopback(cleanBase);
   } catch (err) {
     return {
       ok: false,
@@ -184,6 +185,7 @@ export async function pingCustomNode(
   try {
     const res = await (options.fetchFn ?? fetch)(`${cleanBase}/models`, {
       method: 'GET',
+      ...(options.localOnly ? { redirect: 'error' as const } : {}),
       headers,
       signal: controller.signal,
     });
@@ -230,9 +232,10 @@ export async function probeLocalNodeHealth(
   baseUrl: string,
   timeoutMs = 800,
   fetchFn: typeof fetch = fetch,
-  apiKey?: string
+  apiKey?: string,
+  localOnly = false
 ): Promise<boolean> {
-  const res = await pingCustomNode(baseUrl, { timeoutMs, fetchFn, apiKey });
+  const res = await pingCustomNode(baseUrl, { timeoutMs, fetchFn, apiKey, localOnly });
   return res.ok;
 }
 
@@ -258,8 +261,8 @@ export function sanitizeCustomNode(raw: unknown): CustomAiNode | null {
 /**
  * Resolves the effective ExtensionSettings for a given AI task slot.
  * - Falls back cleanly to `baseSettings` if no override exists.
- * - If a Custom/Local Node is assigned and unreachable (asleep), falls back to `baseSettings`.
- * - Rejects text-only models on `visionOcr` and falls back cleanly.
+ * - Unavailable routes and incompatible vision overrides use the default engine
+ *   unless local-only mode requires the assigned route to succeed.
  */
 export async function resolveTaskSettings(
   baseSettings: ExtensionSettings,
@@ -269,12 +272,18 @@ export async function resolveTaskSettings(
     fetchFn?: typeof fetch;
   } = {}
 ): Promise<ResolvedTaskRoute> {
+  const unavailable = (reason: string): ResolvedTaskRoute => {
+    if (baseSettings.aiLocalOnly) throw new Error('Local-only AI blocked this task. ' + reason);
+    return { settings: baseSettings, routeLabel: 'default', fellBack: true, fallbackReason: reason };
+  };
   if (!slot) {
+    requireLocalProvider(baseSettings);
     return { settings: baseSettings, routeLabel: 'default', fellBack: false };
   }
   const routing = baseSettings.aiRouting;
   const override = routing?.routes?.[slot];
   if (!override) {
+    requireLocalProvider(baseSettings);
     return { settings: baseSettings, routeLabel: 'default', fellBack: false };
   }
 
@@ -285,32 +294,19 @@ export async function resolveTaskSettings(
   if (override.nodeId) {
     const node = (routing?.customNodes ?? []).find((n) => n.id === override.nodeId && n.enabled !== false);
     if (!node) {
-      return {
-        settings: baseSettings,
-        routeLabel: 'default',
-        fellBack: true,
-        fallbackReason: `Custom node "${override.nodeId}" is disabled or missing`,
-      };
+      return unavailable(`Custom node "${override.nodeId}" is disabled or missing`);
     }
     if (requiresVision && !isVisionCapableModel('custom', node.model, node)) {
-      return {
-        settings: baseSettings,
-        routeLabel: 'default',
-        fellBack: true,
-        fallbackReason: `Node "${node.name}" does not support Vision`,
-      };
+      return unavailable(`Node "${node.name}" does not support Vision`);
     }
+    if (baseSettings.aiLocalOnly) requireLoopback(node.baseUrl);
     const probe = options.checkNodeHealth
       ? options.checkNodeHealth
-      : (url: string) => probeLocalNodeHealth(url, 800, options.fetchFn ?? fetch, node.apiKey);
+      : (url: string) => probeLocalNodeHealth(url, 800, options.fetchFn ?? fetch, node.apiKey, baseSettings.aiLocalOnly);
     const healthy = await probe(node.baseUrl).catch(() => false);
     if (!healthy) {
-      return {
-        settings: baseSettings,
-        routeLabel: 'default',
-        fellBack: true,
-        fallbackReason: `Local node "${node.name}" is unreachable — fell back to ${baseSettings.apiProvider}`,
-      };
+      if (baseSettings.aiLocalOnly) throw new Error('Local AI node unavailable. Start the node and retry.');
+      return unavailable(`Local node "${node.name}" is unreachable — fell back to ${baseSettings.apiProvider}`);
     }
     return {
       settings: {
@@ -329,12 +325,7 @@ export async function resolveTaskSettings(
   const provider = override.provider ?? baseSettings.apiProvider;
   const model = override.model?.trim() ?? '';
   if (requiresVision && !isVisionCapableModel(provider, model || baseSettings.apiModel)) {
-    return {
-      settings: baseSettings,
-      routeLabel: 'default',
-      fellBack: true,
-      fallbackReason: `${provider}:${model || 'default'} is text-only and cannot handle Vision OCR`,
-    };
+    return unavailable(`${provider}:${model || 'default'} is text-only and cannot handle Vision OCR`);
   }
 
   const providerKey =
@@ -355,6 +346,7 @@ export async function resolveTaskSettings(
       : {}),
   };
 
+  requireLocalProvider(nextSettings);
   return {
     settings: nextSettings,
     routeLabel: `${provider}:${nextSettings.apiModel || 'auto'}`,
