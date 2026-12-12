@@ -1410,6 +1410,8 @@ svg.ic-sm {
 .morning { max-width: 1030px; margin: auto; overflow-wrap: anywhere; }
 .morning h2, .morning h3, .morning p { margin: 0; }
 .morning .morning-status { min-height: 28px; color: var(--fg-2); margin: 0 0 8px; }
+.morning-modes { margin-bottom: 14px; }
+.morning-modes button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
 .morning-body { display: grid; gap: 16px; }
 .morning-hero, .morning-story, .morning-replay {
   display: grid;

@@ -1,0 +1,86 @@
+import assert from 'node:assert/strict';
+
+/** Called from studio-check with a fresh browser profile and requests intercepted. */
+export async function checkComparison(page, url) {
+  const button = (key, p = page) => p.locator(`[data-compare="${key}"]`).first();
+  const enter = (key, p) => button(key, p).press('Enter');
+  const select = async (p = page) => {
+    await p.goto(url);
+    await p.locator('[data-morning="compare"]').press('Enter');
+    await p.locator('[data-compare="card"]').nth(4).waitFor();
+  };
+  const names = async (p = page) => p.locator('[data-compare="card"] h3').allTextContents();
+  async function shown(first, p = page) {
+    await p.waitForFunction(prefix =>
+      document.querySelector('[data-compare="card"] h3')?.textContent?.startsWith(prefix), first, { timeout: 5000 });
+  }
+  const neighbor = await page.context().newPage();
+  neighbor.setDefaultTimeout(5000);
+  // Race the same three empty inboxes in two pages.
+  await Promise.all([select(), select(neighbor)]);
+  const original = await names();
+  assert.deepEqual(original, await names(neighbor));
+  assert.equal(original.length, 5);
+  assert.match(original[0], /^Short clip/);
+  assert.equal(await page.locator('[data-compare="source"]').count(), 3);
+  assert.doesNotMatch((await names()).join(' '), /correction|Full lecture/);
+  await enter('priority');
+  assert.match((await names())[1], /Batch size/);
+  await enter('review');
+  await button('reviewed').waitFor();
+  await enter('known');
+  await shown('Batch size');
+  await shown('Configuration', neighbor);
+  await neighbor.close();
+  assert.equal((await names()).length, 5, 'Hidden first pick must be replaced');
+  await enter('day-2');
+  await shown('Engine 1 memory cap correction');
+  assert.doesNotMatch((await names()).join(' '), /Short clip/);
+  assert.equal(await page.locator('[data-compare="reviewed"]').count(), 0);
+  await enter('undo');
+  await page.getByRole('heading', { name: /^Short clip/ }).waitFor();
+  await enter('newest');
+  assert.match((await names())[1], /Full lecture/);
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await page.locator('.page-scroll').evaluate(el => el.scrollWidth <= el.clientWidth));
+  await page.reload();
+  await shown('Short clip');
+  assert.deepEqual(await names(), original);
+  assert.match(await button('reviewed').textContent(), /Short clip/);
+  await enter('mute');
+  await button('preview').waitFor();
+  await enter('cancel');
+  assert.deepEqual(await names(), original);
+  await enter('mute');
+  await enter('confirm');
+  await shown('Configuration');
+  await enter('day-2');
+  await shown('Engine 1 memory cap correction');
+  assert.doesNotMatch((await names()).join(' '), /Short clip|Full lecture/);
+  await page.selectOption('#space', 'finance');
+  await shown('Short clip');
+  assert.ok(await button('undo').isDisabled());
+  await page.selectOption('#space', 'dev');
+  await shown('Configuration');
+  await enter('undo');
+  await shown('Short clip');
+
+  // A suspended tab misses invalidation. Its older write must not erase the new decision.
+  const stale = await page.context().newPage();
+  stale.setDefaultTimeout(5000);
+  await stale.addInitScript(() => { window.BroadcastChannel = class { postMessage() {} close() {} }; });
+  await select(stale);
+  await enter('known');
+  await shown('Configuration');
+  await enter('useful', stale);
+  await button('retry', stale).waitFor();
+  await stale.close();
+  await page.reload();
+  await shown('Configuration');
+  await enter('undo');
+  await shown('Short clip');
+  await page.locator('[data-morning="pilot"]').press('Enter');
+  await page.locator('[data-morning="sort"]').waitFor();
+  assert.equal(await page.locator('.morning-story').count(), 2);
+  console.log('PASS three feeds, two mornings, simultaneous imports, cross-day decisions, stale write, undo and Space isolation.');
+}

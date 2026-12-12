@@ -2327,6 +2327,14 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       await morning.locator('[data-morning="step"]:disabled').waitFor();
       await refresh('morning');
       await morning.locator('.morning-story').nth(1).waitFor();
+      await action('compare').press('Enter');
+      await morning.locator('[data-compare="card"]').nth(4).waitFor();
+      await shot(studio, '44-comparison-first.png');
+      await morning.locator('[data-compare="day-2"]').press('Enter');
+      await morning.getByRole('heading', { name: 'Engine 1 memory cap correction' }).waitFor();
+      await shot(studio, '45-comparison-correction.png');
+      await action('pilot').press('Enter');
+      await morning.locator('[data-morning="sort"]').waitFor();
       assert.deepEqual(await library(), before, 'Morning demo preserves the personal Library and trash');
       assert.deepEqual(external, []);
       assert.equal(opened, 0);

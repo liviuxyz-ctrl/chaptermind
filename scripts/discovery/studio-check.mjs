@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { buildSync } from 'esbuild';
 import { chromium } from 'playwright-core';
 import { openCollector } from './collector.mjs';
+import { checkComparison } from './comparison-check.mjs';
 import { preview } from './preview.mjs';
 
 const day = 86400000;
@@ -95,7 +96,7 @@ try {
   const act = name => page.locator(`[data-morning="${name}"]`).first();
   const cards = page.locator('.morning-story');
   const ready = async count => {
-    await page.locator('#morning-root[aria-busy="true"]').waitFor({ state: 'detached' });
+    await page.locator('#morning-root [aria-busy="true"]').waitFor({ state: 'detached' });
     await page.waitForFunction(n => document.querySelectorAll('.morning-story').length === n, count);
   };
   await page.goto(app.url);
@@ -156,6 +157,7 @@ try {
   await act('reset').click();
   await page.getByText('0 / 4', { exact: true }).waitFor();
   assert.ok(await act('review').isDisabled());
+  await checkComparison(await profile(), app.url);
   assert.deepEqual(errors, []);
   assert.deepEqual(external, []);
   console.log('PASS review, two orders, stale tab, reload, undo, mute, Space switch, mobile, crash and reset. Zero external requests.');

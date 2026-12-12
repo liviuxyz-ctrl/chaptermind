@@ -2,6 +2,7 @@ import { buildBrief, type Feedback, type Story } from '../shared/discovery/brief
 import { DiscoveryInbox, type InboxSnapshot } from '../shared/discovery/inbox';
 import { pilotFeed, pilotTime, readPilotPage } from '../shared/discovery/pilot';
 import { latestAction, storeReview, type Review, type Change } from '../shared/discovery/reviews';
+import { mountComparison } from './comparison';
 
 const watchId = 'lecture-lab-v1';
 
@@ -29,8 +30,42 @@ function rank(spaceId: string, inbox: InboxSnapshot, feedback: Feedback[]) {
   });
 }
 
-/** PC shows a frozen morning. The independent rehearsal reader is safe to reset. */
+/** Keep the independent device replay and the cross-source review in separate stores. */
 export function mountMorning(root: HTMLElement, spaceId: string) {
+  const selector = el('div', '', 'morning-actions morning-modes');
+  selector.setAttribute('role', 'group');
+  selector.setAttribute('aria-label', 'Offline exercise');
+  const pilot = button('Two-video replay', 'pilot', () => show(false));
+  const compare = button('Compare sources', 'compare', () => show(true));
+  selector.append(pilot, compare);
+  const panel = el('div');
+  root.replaceChildren(selector, panel);
+  let dispose: (() => void) | undefined;
+  const preference = 'cm-morning-mode';
+  let selected = false;
+  try { selected = sessionStorage.getItem(preference) === 'compare'; } catch { /* Optional tab preference. */ }
+
+  function show(comparison: boolean) {
+    if (dispose && selected === comparison) return;
+    dispose?.();
+    selected = comparison;
+    pilot.setAttribute('aria-pressed', String(!selected));
+    compare.setAttribute('aria-pressed', String(selected));
+    try { sessionStorage.setItem(preference, selected ? 'compare' : 'pilot'); } catch { /* Browsing still works. */ }
+    // A previous view may still be closing IndexedDB requests. Give each view its own DOM.
+    const host = el('div');
+    panel.replaceChildren(host);
+    dispose = selected ? mountComparison(host, spaceId) : mountPilot(host, spaceId);
+  }
+  show(selected);
+  return () => {
+    dispose?.();
+    root.replaceChildren();
+  };
+}
+
+/** PC shows a frozen morning. The independent rehearsal reader is safe to reset. */
+function mountPilot(root: HTMLElement, spaceId: string) {
   const pc = new DiscoveryInbox('morning-pc', pilotFeed);
   const peer = new DiscoveryInbox('morning-vps', pilotFeed);
   let live = true;
