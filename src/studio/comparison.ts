@@ -1,5 +1,5 @@
 import { activeFeedback, buildBrief, type Feedback, type Story } from '../shared/discovery/brief';
-import { loadComparison, sourceFailures, type MorningDay, type Scenario } from '../shared/discovery/comparison';
+import { loadComparison, sourceFailures, withoutLecture, type MorningDay, type Scenario } from '../shared/discovery/comparison';
 import { inspectJournal, openJournal, updateJournal, type Journal } from '../shared/discovery/journal';
 import { latestAction, type Change } from '../shared/discovery/reviews';
 
@@ -47,6 +47,7 @@ export function mountComparison(root: HTMLElement, spaceId: string): () => void 
   let day: MorningDay = 1;
   let scenario: Scenario = 'normal';
   let order: Order = 'newest';
+  let withdrawn = false;
   let live = true;
   let busy = false;
   let refreshNeeded = false;
@@ -57,7 +58,7 @@ export function mountComparison(root: HTMLElement, spaceId: string): () => void 
   root.replaceChildren(status, content);
 
   function focus(selector: string) {
-    root.querySelector<HTMLButtonElement>(`[data-compare="${selector}"]:not(:disabled)`)?.focus();
+    root.querySelector<HTMLElement>(`[data-compare="${selector}"]:not(:disabled)`)?.focus();
   }
 
   async function run(work: () => Promise<Journal>, target: MorningDay, message: string, restore?: string) {
@@ -78,7 +79,7 @@ export function mountComparison(root: HTMLElement, spaceId: string): () => void 
       if (!live) return;
       status.textContent = 'Local data changed or could not be read. The last view may be stale. ';
       content.querySelectorAll('button').forEach(node => { node.disabled = true; });
-      status.append(button('Reload saved state', 'retry', () => load(target, true)));
+      status.append(button('Reload saved state', 'retry', () => load(target, `day-${target}`)));
       restore = 'retry';
     } finally {
       busy = false;
@@ -91,12 +92,16 @@ export function mountComparison(root: HTMLElement, spaceId: string): () => void 
     }
   }
 
-  function load(target: MorningDay, restore = false, focusKey?: string) {
+  function load(target: MorningDay, focusKey?: string, reload = false) {
     void run(async () => {
       const input = await loadComparison(target, spaceId, scenario);
-      return scenario !== 'normal' || sourceFailures(input).length ? inspectJournal(input) : openJournal(input);
+      const degraded = scenario !== 'normal' || sourceFailures(input).length > 0;
+      const reading = withdrawn && target === 2 && !reload;
+      const journal = degraded || reading ? await inspectJournal(input) : await openJournal(input);
+      if (reload && !degraded) withdrawn = false;
+      return journal;
     }, target,
-      `Morning ${target} · Fictional sources · No live feeds or model calls`, focusKey ?? (restore ? `day-${target}` : undefined));
+      `Morning ${target} · Fictional sources · No live feeds or model calls`, focusKey);
   }
 
   changes.onmessage = ({ data }) => {
@@ -105,8 +110,13 @@ export function mountComparison(root: HTMLElement, spaceId: string): () => void 
     else load(day);
   };
 
-  function draw(journal: Journal, selectedDay: MorningDay) {
-    const { input, feedback, reviewed } = journal;
+  function draw(saved: Journal, selectedDay: MorningDay) {
+    const withholding = selectedDay === 2 && withdrawn && scenario !== 'empty';
+    const journal: Journal = withholding ? {
+      input: withoutLecture(saved.input), feedback: saved.feedback, version: saved.version,
+      readOnly: saved.readOnly ?? { previouslyReviewed: !!saved.reviewed, reviewedAt: saved.reviewed?.reviewedAt },
+    } : saved;
+    const { input, feedback, reviewed, readOnly } = journal;
     const data = buildBrief({ ...input, feedback });
     const stories = order === 'priority' ? data.ranked : data.newest;
     const last = latestAction(feedback);
@@ -126,7 +136,7 @@ export function mountComparison(root: HTMLElement, spaceId: string): () => void 
     const heading = el('div', '', 'morning-line');
     const days = el('div', '', 'morning-actions');
     for (const d of [1, 2] as const) {
-      const choice = button(`Morning ${d}`, `day-${d}`, () => load(d, true));
+      const choice = button(`Morning ${d}`, `day-${d}`, () => load(d, `day-${d}`));
       choice.setAttribute('aria-pressed', String(selectedDay === d));
       days.append(choice);
     }
@@ -138,7 +148,8 @@ export function mountComparison(root: HTMLElement, spaceId: string): () => void 
     coverage.append(el('strong', `${data.coverage} · ${data.statuses.length} sources · ${data.pending} pending`));
     for (const s of data.statuses) {
       const row = el('div', '', 'morning-line', 'source');
-      const cutoff = s.cursor < s.floor ? 'No retained events' : `Events ${s.floor}–${s.cursor}`;
+      const cutoff = s.cursor < s.floor ? 'No retained events' :
+        withholding && s.feedId === 'lab' ? 'Events 1–3 · Event 4 withdrawn' : `Events ${s.floor}–${s.cursor}`;
       row.append(el('span', `${sourceName(s.feedId ?? 'Unknown')} · ${s.coverage}`), el('span',
         [cutoff, s.floor > 1 && `missing 1–${s.floor - 1}`, s.pending && `${s.pending} pending`,
           s.retryAt && `retry ${s.retryAt}`].filter(Boolean).join(' · ')));
@@ -152,16 +163,53 @@ export function mountComparison(root: HTMLElement, spaceId: string): () => void 
       ['outage', 'Lose all feeds'], ['empty', 'Successful empty poll']] as const) {
       const control = button(label, mode, () => {
         scenario = mode;
-        load(selectedDay, false, mode);
+        load(selectedDay, mode, mode === 'normal');
       });
       control.setAttribute('aria-pressed', String(mode === scenario));
       drills.append(control);
     }
     hero.append(coverage, drills);
-    if (journal.readOnly) {
-      const lastReview = journal.readOnly.reviewedAt ? 'Last reviewed ' + journal.readOnly.reviewedAt :
-        journal.readOnly.previouslyReviewed ? 'Prior review saved without a timestamp' : 'No review saved for this morning';
+
+    // Link the two eligible listings for inspection only. Neither scored order
+    // receives an extra story or a synthetic ranking signal.
+    if (selectedDay === 2 && scenario !== 'empty') {
+      const videos = data.ranked.map(s => s.lead).filter(e => e.feedId === 'lab' && e.kind === 'video');
+      const clip = videos.find(e => e.itemId === 'cmPilot0001');
+      const lecture = videos.find(e => e.itemId === 'cmPilot0002');
+      const evidence = el('details', '', '', 'duration');
+      const count = Number(!!clip) + Number(!!lecture);
+      const summary = el('summary', `Compare clip lengths · ${count} eligible ${count === 1 ? 'listing' : 'listings'}`, '', 'inspect-duration');
+      evidence.append(summary);
+      const supported = clip && lecture;
+      evidence.append(el('strong', supported ?
+        'Supported by the listings · The short clip finished and the lecture reportedly ran out of memory.' :
+        'Unresolved · Both listings are needed to compare durations.', '', 'answer'));
+      for (const event of [clip, lecture]) {
+        if (!event) continue;
+        const source = el('div', '', '', 'duration-source');
+        source.append(el('strong', event === clip ? 'Short clip' : 'Full lecture'),
+          el('p', event.description ?? 'Description unavailable'),
+          el('code', `Video lab · ${event.publishedAt?.slice(0, 10)} · Event ${event.seq} · Revision ${event.revision.slice(0, 12)}`));
+        evidence.append(source);
+      }
+      evidence.append(el('p', 'Actual GPU requirements remain unverified. Compare peak memory for both durations with identical settings.'));
+      const actions = el('div', '', 'morning-actions');
+      if (supported) actions.append(button('Withdraw lecture evidence', 'withdraw', () => {
+        withdrawn = true;
+        draw(journal, selectedDay);
+        status.textContent = 'Lecture evidence withdrawn. The duration comparison is unresolved.';
+        focus('inspect-duration');
+      }));
+      actions.append(button('Close comparison', 'close-duration', () => { evidence.open = false; summary.focus(); }));
+      evidence.append(actions);
+      evidence.open = withholding;
+      hero.append(evidence);
+    }
+    if (readOnly) {
+      const lastReview = readOnly.reviewedAt ? 'Last reviewed ' + readOnly.reviewedAt :
+        readOnly.previouslyReviewed ? 'Prior review saved without a timestamp' : 'No review saved for this morning';
       const reason = scenario === 'empty' ? 'Successful empty poll · No matching leads.' :
+        withholding ? 'Lecture evidence withdrawn · Read-only comparison.' :
         'Missing evidence · The conclusion remains unresolved.';
       hero.append(el('p', reason + ' ' + lastReview + '. Reload feeds to resume decisions.', 'morning-note', 'readonly'));
     }
@@ -177,7 +225,7 @@ export function mountComparison(root: HTMLElement, spaceId: string): () => void 
       tools.append(choice);
     }
     const reviewedNow = reviewed?.order === order && reviewed.actionCount === feedback.length;
-    if (!journal.readOnly) tools.append(button('Undo last action', 'undo', () => {
+    if (!readOnly) tools.append(button('Undo last action', 'undo', () => {
       if (last) decide({ ...last, action: 'undo', targetId: last.id, id: crypto.randomUUID() },
         'Last decision undone across both mornings.', order);
     }, !last), button(reviewedNow ? 'Reviewed' : 'Mark reviewed', 'review', () => {
@@ -233,17 +281,17 @@ export function mountComparison(root: HTMLElement, spaceId: string): () => void 
       actions.append(button(flagged ? 'Flagged useful' : 'Useful', 'useful',
         () => decide(action('useful'), 'Flagged for review without changing the order.'), flagged),
         button('Already known', 'known', () => decide(action('known'), 'Hidden this listing revision only.')), mute);
-      if (!journal.readOnly) card.append(actions);
+      if (!readOnly) card.append(actions);
       list.append(card);
     }
-    if (!stories.length && !journal.readOnly) list.append(el('p', data.coverage === 'Current' ? 'No matching leads.' :
+    if (!stories.length && !readOnly) list.append(el('p', data.coverage === 'Current' ? 'No matching leads.' :
       'No visible leads. Coverage is incomplete.'));
     const summary = el('section', '', 'morning-replay');
     summary.append(el('p', data.next ? `Next in priority · ${data.next.lead.title} · ${data.next.reason}` :
       data.coverage === 'Current' ? 'No further priority lead.' : 'Further leads may be missing.', '', 'next'),
       el('p', `${stories.length} shown · ${counts.belowCut} below cut · ${counts.copies} copies · ${counts.hidden} hidden · ` +
         `${counts.muted} muted · ${counts.noSignal} without a match · ${counts.invalid} invalid`, 'morning-reason', 'counts'));
-    if (reviewed && !journal.readOnly) {
+    if (reviewed && !readOnly) {
       const prior = el('details', '', '', 'reviewed');
       prior.append(el('summary', `Morning ${selectedDay} · Last reviewed order · ${reviewed.order}`),
         el('p', reviewed.titles.join(' → ') || 'No visible leads'));
@@ -252,7 +300,7 @@ export function mountComparison(root: HTMLElement, spaceId: string): () => void 
     content.replaceChildren(hero, tools,
       el('p', order === 'newest' ? 'Newest first uses the most recent publication in each group.' :
         'Priority puts stronger matches first, then possible updates and publication date.'),
-      el('p', journal.readOnly ? 'Read-only preview. Your saved morning is unchanged.' : 'Feedback applies to both mornings in this Space on this device. Reviews are saved separately by day.', 'morning-reason'),
+      el('p', readOnly ? 'Read-only preview. Your saved morning is unchanged.' : 'Feedback applies to both mornings in this Space on this device. Reviews are saved separately by day.', 'morning-reason'),
       list, summary);
   }
 

@@ -136,3 +136,14 @@ export async function loadComparison(day: MorningDay, spaceId: string, scenario:
 export function sourceFailures(input: BriefInput) {
   return [input, ...(input.additionalSources ?? [])].filter(source => source.incomplete).map(source => source.feedId!);
 }
+
+// A read-only withdrawal leaves the imported cursor intact. The missing event
+// makes coverage incomplete without claiming a pending download or a feed outage.
+export function withoutLecture(input: BriefInput): BriefInput {
+  const permitted = (event: FeedEvent) => event.itemId !== 'cmPilot0002';
+  const project = (source: BriefSource) => source.feedId !== 'lab' ? source : {
+    ...source, events: source.events.filter(permitted),
+    page: source.page && { ...source.page, items: source.page.items.filter(permitted) },
+  };
+  return { ...input, ...project(input), additionalSources: input.additionalSources?.map(project) };
+}
