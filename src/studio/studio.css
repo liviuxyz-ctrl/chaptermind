@@ -1541,3 +1541,17 @@ svg.ic-sm {
 .channel-actions a { margin-left: auto; color: inherit; font-size: 13px; text-underline-offset: 3px; }
 .channel-actions [aria-pressed="true"] { opacity: 1; background: var(--accent-soft); border-color: var(--accent); }
 .channel-list { display: grid; gap: 12px; }
+
+@media (max-width: 850px) {
+  .stage:has(#view-discovery.active) .stage-header { height: auto; padding: 10px 14px; flex-wrap: wrap; }
+  .stage:has(#view-discovery.active) .stage-title-wrap { flex-wrap: wrap; }
+  .stage:has(:is(#view-discovery, #view-radar).active) .header-actions { max-width: 100%; flex-wrap: wrap; }
+  #view-discovery .page-scroll { padding: 16px 12px 40px; }
+}
+@media (max-width: 630px) {
+  .app:has(:is(#view-discovery, #view-radar).active) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 24vh minmax(0, 1fr);
+  }
+  .app:has(#view-discovery.active) .stage { height: auto; }
+}

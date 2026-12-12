@@ -2411,6 +2411,13 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       assert.deepEqual(external, [], 'no external requests during demo');
       assert.equal(await sw.evaluate(() => self.__cmFetches.length), workerRequests);
       assert.equal(opened, 0, 'no tabs opened');
+      await studio.setViewportSize({ width: 320, height: 900 });
+      await studio.locator('[data-view="discovery"]').press('Enter');
+      await studio.waitForSelector('#discovery-root .channel-status');
+      for (const selector of ['#view-discovery .page-scroll', '#discovery-root']) {
+        assert.ok(await studio.locator(selector).evaluate(el =>
+          el.clientWidth > 200 && el.scrollWidth <= el.clientWidth + 1), selector + ' fits at 320px');
+      }
       await library('cleanup');
       await studio.setViewportSize({ width: 1366, height: 900 });
       await studio.click('[data-view="library"]');
