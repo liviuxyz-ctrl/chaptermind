@@ -37,6 +37,8 @@ import {
 } from './hud/thumbnails';
 import { startBridgeHandshake } from './capture/bridge';
 import { loadVideoContext } from './capture/video-context';
+import { observeWatchlistScope } from '../shared/watchlist-scope';
+import { invalidateWatchlistScores } from './hud/watchlist-badge';
 import { handleRuntimeMessage } from './runtime-messages';
 import { handleShortcutKeydown } from './shortcuts';
 import { contentLifecycle } from './lifecycle';
@@ -119,6 +121,7 @@ function checkNavigation() {
 startBridgeHandshake();
 
 chrome.runtime.onMessage.addListener(handleRuntimeMessage);
+if (!IS_HEADLESS_TAB) observeWatchlistScope(invalidateWatchlistScores);
 // #26: playback ticks over a port while the side panel holds one open; each new port gets one
 // full state broadcast at once (broadcasts are thinned out while a panel port is open).
 const tickHub = IS_HEADLESS_TAB ? null : initPlaybackTickPort(chrome.runtime, () => broadcastStateToPanel(true));
