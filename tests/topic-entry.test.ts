@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createTopicEditor } from '../src/sidepanel/topic-edits';
 import { addTopicList, matchTopics } from '../src/shared/interests';
 
 describe('Settings topic entry', () => {
@@ -30,4 +31,43 @@ describe('Settings topic entry', () => {
     expect(addTopicList(saved, 'topicsCare', '  orbital mechanics ')?.topicsCare.at(-1)).toBe('orbital mechanics');
     expect(addTopicList(saved, 'topicsIgnore', ' , ,   ,')).toBeUndefined();
   });
+});
+
+describe('Settings topic save order', () => {
+  for (const list of ['topicsCare', 'topicsIgnore'] as const) {
+    it.each([
+      ['add', false],
+      ['remove', false],
+      ['add', true],
+      ['remove', true],
+    ] as const)('serializes ' + list + ' with %s first and first save failure %s', async (first, fail) => {
+      const current = { topicsCare: ['Blue hour'], topicsIgnore: ['Legacy, unsplit'] };
+      const prior = current[list][0]!;
+      let release!: () => void;
+      const held = new Promise<void>(resolve => { release = resolve; });
+      let calls = 0;
+      const edit = createTopicEditor(() => current, async patch => {
+        if (++calls === 1) {
+          await held;
+          if (fail) throw new Error('Rejected save');
+        }
+        Object.assign(current, patch);
+      });
+      const add = { list, add: 'New entry, More entries' };
+      const remove = { list, remove: prior };
+      const pending = edit(first === 'add' ? add : remove);
+      const next = edit(first === 'add' ? remove : add);
+      await Promise.resolve();
+      expect(calls).toBe(1);
+      release();
+      if (fail) await expect(pending).rejects.toThrow('Rejected save');
+      else await pending;
+      await next;
+      expect(calls).toBe(2);
+      expect(current[list]).toEqual([
+        ...(fail && first === 'remove' ? [prior] : []),
+        ...(!fail || first === 'remove' ? ['New entry', 'More entries'] : []),
+      ]);
+    });
+  }
 });

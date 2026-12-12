@@ -14,7 +14,7 @@ import {
   CATEGORY_COLORS,
   CATEGORY_LABELS,
 } from '../../shared/sponsorblock';
-import { addTopicList, removeTopic } from '../../shared/interests';
+import { createTopicEditor } from '../topic-edits';
 import { parseImportedSettingsJson } from '../../shared/settings-export';
 import { parseGithubRepo } from '../../shared/github-sync';
 import { applyOriginSecretPolicy } from '../../shared/settings-security';
@@ -128,6 +128,12 @@ const keyDrafts: Partial<Record<AiProviderId, string>> = {};
 /** U-13: last OpenRouter model-list failure, shown in place of "Loading…". */
 let orModelsError: string | null = null;
 
+const editTopics = createTopicEditor(() => settings, patch => saveInterestUpdate(patch));
+
+function topicSaveFailed(error: unknown) {
+  showErrorBanner(error, 'Could not save topics. Try again.');
+}
+
 export function renderSettingsInterestChips() {
   const autoSkipEl = document.getElementById('set-autoskip-ignored') as HTMLInputElement | null;
   if (autoSkipEl) autoSkipEl.checked = settings.autoSkipIgnoredChapters;
@@ -135,10 +141,10 @@ export function renderSettingsInterestChips() {
   if (autoReturnEl) autoReturnEl.checked = settings.autoReturnAfterBridgeCapture;
 
   renderTopicChips('set-ignore-chips', settings.topicsIgnore, 'ignore', (topic) => {
-    void saveInterestUpdate({ topicsIgnore: removeTopic(settings.topicsIgnore, topic) });
+    void editTopics({ list: 'topicsIgnore', remove: topic }).catch(topicSaveFailed);
   });
   renderTopicChips('set-care-chips', settings.topicsCare, 'care', (topic) => {
-    void saveInterestUpdate({ topicsCare: removeTopic(settings.topicsCare, topic) });
+    void editTopics({ list: 'topicsCare', remove: topic }).catch(topicSaveFailed);
   });
 }
 
@@ -910,27 +916,19 @@ function setInlineMsg(id: string, msg: string | null) {
 
 export function bindSettingsEvents() {
   bindSettingsUx();
-  // Each save replaces both lists. Base a rapid second submission on the first result.
-  let pendingTopics = Promise.resolve();
   for (const kind of ['ignore', 'care'] as const) {
     const input = document.querySelector<HTMLInputElement>('#set-' + kind + '-input');
     if (!input) continue;
     const add = () => {
       const raw = input.value;
-      if (!raw.trim()) return;
+      if (!/[^,\s]/.test(raw)) return;
       input.value = '';
-      pendingTopics = pendingTopics.then(async () => {
-        const patch = addTopicList(settings, kind === 'care' ? 'topicsCare' : 'topicsIgnore', raw);
-        if (!patch) return;
-        try {
-          await saveInterestUpdate(patch);
-        } catch (error) {
-          input.value = input.value ? raw + ', ' + input.value : raw;
-          showErrorBanner(error, 'Could not save topics. Try again.');
-          return;
-        }
+      void editTopics({ list: kind === 'care' ? 'topicsCare' : 'topicsIgnore', add: raw }).then(() => {
         flashSaved('interests-save-status');
         renderSectionSummaries();
+      }, error => {
+        input.value = input.value ? raw + ', ' + input.value : raw;
+        topicSaveFailed(error);
       });
     };
     document.getElementById('set-' + kind + '-add-btn')?.addEventListener('click', add);
