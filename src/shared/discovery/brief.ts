@@ -89,11 +89,13 @@ function readSource(source: BriefSource, now: number) {
   const latest = Math.max(source.latestSeq ?? 0, page?.latestSeq ?? 0, page?.highWater ?? 0);
   const pending = Math.max(0, latest - cursor);
   const current = new Map<string, FeedEvent>();
+  const retained: FeedEvent[] = [];
   const seen = new Set<number>();
   if (!denied && feedId && generation) {
     for (const event of source.events) {
       if (event.feedId !== feedId || event.generation !== generation || event.seq < start || event.seq > cursor) continue;
       seen.add(event.seq);
+      retained.push(event);
       if ((current.get(event.itemId)?.seq ?? 0) < event.seq) current.set(event.itemId, event);
     }
   }
@@ -111,7 +113,7 @@ function readSource(source: BriefSource, now: number) {
   else coverage = 'Current';
 
   return {
-    current,
+    current, retained,
     status: { feedId, generation, floor, cursor, pending, coverage, retryAt: page?.retryAt ?? null },
   };
 }
@@ -173,6 +175,19 @@ function resolveCopies(items: Candidate[]) {
   for (const item of items) item.copyKey = root(item.copyKey);
 }
 
+// Grouping can connect independent reports. Propagate Known only across
+// direct copies of the same content, even when feed-specific hashes differ.
+function sameEdition(a: FeedEvent, b: FeedEvent, links: Map<string, string | null>) {
+  if (a.feedId === b.feedId && a.itemId === b.itemId) return false; // Another revision of the subject.
+  if (a.kind !== b.kind || a.title !== b.title || a.description !== b.description ||
+      a.publishedAt !== b.publishedAt) return false;
+  if (a.kind === 'video' && a.itemId !== b.itemId) return false;
+  if (a.kind !== 'video' && (!a.canonicalUrl || a.canonicalUrl !== b.canonicalUrl)) return false;
+  const left = links.get(subject(a));
+  const right = links.get(subject(b));
+  return left !== null && right !== null && (!left || !right || left === right);
+}
+
 /** CM-105 and CM-114. Call with the selected watch's authorized sources and a fixed clock. */
 export function buildBrief(input: BriefInput) {
   const { spaceId, spaces, now, topicsCare } = input;
@@ -204,8 +219,16 @@ export function buildBrief(input: BriefInput) {
   }
   const flagged = (e: FeedEvent, action: Feedback['action']) => flags.get(subject(e))?.has(action);
 
-  const links = new Map((input.upstream ?? []).filter(link => link.reference && link.version)
-    .map(link => [subject(link), JSON.stringify(['upstream', link.reference, link.version])]));
+  const links = new Map<string, string | null>();
+  for (const link of input.upstream ?? []) {
+    if (!link.reference.trim() || !link.version.trim()) continue;
+    const key = subject(link);
+    const value = JSON.stringify(['upstream', link.reference, link.version]);
+    links.set(key, links.has(key) && links.get(key) !== value ? null : value);
+  }
+  // An old mirror of A must stay hidden when the publisher moves on to B.
+  // Never recover evidence from a denied source or outside the active cutoff.
+  const known = windows.flatMap(w => w.retained.filter(event => flagged(event, 'known')));
   const candidates: Candidate[] = [];
   for (const { current } of windows) {
     for (const event of current.values()) {
@@ -215,7 +238,8 @@ export function buildBrief(input: BriefInput) {
         exclusions.invalid++;
         continue;
       }
-      if ((videoId && excluded.has(videoId)) || flagged(event, 'known') || flagged(event, 'wrongTopic')) {
+      if ((videoId && excluded.has(videoId)) || flagged(event, 'known') || flagged(event, 'wrongTopic') ||
+          known.some(previous => sameEdition(previous, event, links))) {
         exclusions.hidden++;
         continue;
       }
@@ -243,7 +267,7 @@ export function buildBrief(input: BriefInput) {
   candidates.sort(rank);
   for (const { event, copyKey } of candidates) {
     const link = links.get(subject(event));
-    if (!link) continue;
+    if (link === undefined) continue;
     const previous = linkedCopies.get(copyKey);
     // Conflicting version claims cannot establish a shared upstream identity.
     linkedCopies.set(copyKey, previous === undefined || previous === link ? link : null);

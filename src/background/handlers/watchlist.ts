@@ -7,6 +7,8 @@ import {
   resolveEntrySpaceId,
   sanitizeSpace,
 } from '../../shared/spaces';
+import { HOME_RADAR_KEY, homePicks } from '../../shared/home-radar';
+import { loadChannel } from '../../shared/channel';
 import { WATCHLIST_REVISION_KEY } from '../../shared/watchlist-scope';
 import { getAllEntries, getLibrarySignature } from '../../shared/kb-storage';
 import {
@@ -83,6 +85,30 @@ export function resetWatchlistIndexCache(): void {
 }
 
 export const watchlistHandlers = {
+  HOME_RADAR_GET: async (_msg, { sender, senderContext }) => {
+    if (senderContext.kind !== 'youtube' || sender.frameId !== 0 || !sender.tab || sender.tab.incognito) return [];
+    try {
+      for (const address of [sender.tab.url, sender.url ?? sender.tab.url]) {
+        const url = new URL(address ?? '');
+        if (url.origin !== 'https://www.youtube.com' || url.pathname !== '/' || url.searchParams.has('cm_headless')) return [];
+      }
+      const enabled = async () => (await chrome.storage.local.get(HOME_RADAR_KEY))[HOME_RADAR_KEY] === true;
+      if (!await enabled()) return [];
+      const scope = await readScope();
+      if (!scope) return [];
+      const allowsHome = (s: Awaited<ReturnType<typeof loadSettings>>) =>
+        s.inPageHudEnabled && s.watchlistBadges && (s.workFocusMode ?? 'off') === 'off';
+      if (!allowsHome(await loadSettings())) return [];
+      const source = await loadChannel(scope.id);
+      if ((await readScope())?.key !== scope.key || !await enabled()) return [];
+      const settings = await loadSettings();
+      if (!allowsHome(settings)) return [];
+      return homePicks(source, {
+        spaces: scope.spaces, spaceId: scope.id, now: Date.now(),
+        topicsCare: settings.topicsCare, topicsIgnore: settings.topicsIgnore,
+      });
+    } catch { return []; }
+  },
   WATCHLIST_SCORE: async (msg, ctx) => {
     // Only extension pages get the detailed reason, topic names and saved titles; anything sent
     // to a content script can end up in youtube.com's DOM.

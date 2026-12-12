@@ -1,8 +1,24 @@
 # CM-108 · Discovery and Studio specification index
 
-**Application baseline · dev at `7c34b2b`.** This index maps the contracts in this directory to application code, offline exercises and future work. The original CM-108 plan started with one application repository and proposed a scheduled Worker with a separate discovery D1 database. The local exercises now use SQLite and browser storage. The existing Library Worker has no scheduled discovery feed.
+**Chrome extension · dev baseline `67149bc`.** This index maps the contracts in this directory to application code, offline exercises and future work. The original CM-108 plan started with one application repository and proposed a scheduled Worker with a separate discovery D1 database. The local exercises now use SQLite and browser storage. The existing Library Worker has no scheduled discovery feed.
 
 The product question remains open. Does the ranked morning brief save someone time or surface better evidence than newest-first? Compare the same eligible items at the same cutoff, record useful picks, missed changes and elapsed review time, and keep the human verdict separate from automated checks.
+
+## Try the Chrome review candidate
+
+Open **Library → Discovery** in the existing extension. A normal build starts empty.
+In a fresh test profile, [CM-182](CM-182.md) runs two synthetic publications
+through the local Runtime and file exporter. Keep Discovery open while following
+the file. The browser may need a new read grant after a restart.
+
+- [CM-166](CM-166.md) preserves verified items and explains missed checks.
+- [CM-176](CM-176.md) puts topic matches and per-Space decisions in Morning brief.
+- [CM-172](CM-172.md) shows a coverage warning on the optional Home shelf.
+- [CM-184](CM-184.md) keeps storage change records out of the YouTube content script.
+
+These are draft changes. The test publishes no video, makes no publisher
+request and requires no production credentials. File readability alone cannot
+confirm that a publisher was checked.
 
 ## Choose a local exercise
 
@@ -31,7 +47,7 @@ CM-108 is this index. CM-102 is the Space isolation prerequisite, covered here b
 |---|---|---|
 | Shortlist | [CM-101 ranking](CM-101.md) and [CM-103 Studio review](CM-103.md) | The original [20-row example](radar.json) and [ranking tests](../../../tests/radar.test.ts) cover deterministic selection. User preference remains open. |
 | Feed and replay | [CM-104 collection](CM-104.md) and [CM-111 records](CM-111.md) | [Shared sweep](SWEEP-PILOT.md) across up to three approved inputs. SQLite and IndexedDB exercise the transactions. Hosted ingestion and device authentication require separate approval. |
-| Morning brief | [CM-105 grouping](CM-105.md) and [CM-114 workflow](CM-114.md) | [Coverage exercise](COVERAGE-PILOT.md) distinguishes failed, empty and recovered reads. A caught-up cursor alone cannot prove freshness. |
+| Morning brief | [CM-105 grouping](CM-105.md), [CM-161 known copies](CM-161.md) and [CM-114 workflow](CM-114.md) | [Coverage exercise](COVERAGE-PILOT.md) distinguishes failed, empty and recovered reads. A caught-up cursor alone cannot prove freshness. |
 | Exploration | [CM-107 optional discovery](CM-107.md) and [CM-126 failure check](CM-126.md) | [Synthetic provider](EXPLORATION-PILOT.md). CM-126 waits for a persisted failure before checking spend and reload. It changes the test, not the budget. |
 | Investigation | [CM-106 bounded comparison](CM-106.md) and [CM-115 research tools](CM-115.md) | [Draft approval](INVESTIGATION-PILOT.md) and [read-only tools](RESEARCH-PILOT.md) use fixtures. No external agent is enrolled. |
 | Capture and recovery | [CM-109 device boundaries](CM-109.md) and [CM-112 recovery](CM-112.md) | [Capture receipts](CAPTURE-PILOT.md) and [inventory checks](INVENTORY-PILOT.md) use local stores. Phone enrollment and independent-host recovery remain unproven. |
