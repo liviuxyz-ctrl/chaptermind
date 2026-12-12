@@ -103,3 +103,39 @@ describe('Independent panels editing shared settings', () => {
     expect(stored.topicsCare).toContain('Pear tree');
   });
 });
+
+describe('Chapter actions and Settings share the topic lock', () => {
+  const chapter = { id: 'one', title: 'Garden fruit', startTime: 0, endTime: 150, source: 'youtube' as const };
+
+  it.each(['ignored', 'cared'] as const)('keeps a simultaneous %s change with unrelated topics', async action => {
+    const current = { topicsCare: ['Pines'], topicsIgnore: ['Snow'], topicsAllow: ['Sunlight'] };
+    const panel = () => createTopicEditor(async () => structuredClone(current), async patch => {
+      await Promise.resolve();
+      Object.assign(current, patch);
+    });
+    const settings = panel(), now = panel();
+    await Promise.all([
+      settings({ list: 'topicsCare', add: 'Blue hour, Warm evening' }),
+      now({ chapter, action }),
+    ]);
+    const care = action === 'cared' ? ['Garden fruit'] : [];
+    expect(current).toEqual({
+      topicsCare: ['Pines', 'Blue hour', 'Warm evening', ...care],
+      topicsIgnore: action === 'ignored' ? ['Snow', 'Garden fruit'] : ['Snow'],
+      topicsAllow: ['Sunlight', ...care],
+    });
+    await expect(now({ chapter, action })).rejects.toThrow('changed');
+    await Promise.all([
+      now({ chapter, action: action === 'cared' ? 'cleared' : 'unignored', matchedTopic: 'Garden fruit' }),
+      settings({ list: 'topicsIgnore', add: 'Frost' }),
+    ]);
+    expect(current.topicsCare).toEqual(['Pines', 'Blue hour', 'Warm evening']);
+    expect(current.topicsIgnore).toEqual(['Snow', 'Frost']);
+  });
+
+  it('refuses to remove a different matching topic after a peer edit', async () => {
+    const now = createTopicEditor(async () => ({ topicsCare: ['Garden'], topicsIgnore: [] }),
+      async () => { throw new Error('unexpected save'); });
+    await expect(now({ chapter, action: 'cleared', matchedTopic: 'Garden fruit' })).rejects.toThrow('changed');
+  });
+});
