@@ -20,14 +20,14 @@ export const openrouterHandlers = {
   },
 
   OPENROUTER_MODELS: async (msg) => {
-    const res = await getFreeModels(Boolean(msg.forceRefresh));
+    const res = await getFreeModels(msg.forceRefresh === true ? 'refresh' : 'cache-only');
     return { ok: true, ...res };
   },
 
   OPENROUTER_STATUS: async (msg) => {
     const settings = await loadSettings();
     const key = msg.apiKey ?? settings.providerKeys.openrouter ?? (settings.apiProvider === 'openrouter' ? settings.apiKey : '');
-    return buildOpenRouterStatus(key ?? '', Boolean(msg.forceRefresh));
+    return buildOpenRouterStatus(key ?? '', msg.forceRefresh === true);
   },
 
   OPENROUTER_OAUTH_CONNECT: async () => {
