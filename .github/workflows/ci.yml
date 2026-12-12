@@ -12,8 +12,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
-    name: Typecheck, unit tests, build
+  build:
+    name: Build and verify extension
+    outputs:
+      digest: ${{ steps.fingerprint.outputs.digest }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -22,24 +24,84 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - name: Clean Chrome-only build and tests (offline)
-        run: npm run check:chrome
       - name: Typecheck (extension)
         run: npm run typecheck
-      - name: Typecheck (Worker)
-        run: npm run typecheck:worker
-      - name: Unit tests
-        run: npm test
       - name: Build
         run: node scripts/build.mjs
+      - name: Fingerprint the verified files
+        id: fingerprint
+        shell: bash
+        run: |
+          digest=$(find dist -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum)
+          echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: dist
           path: dist
+          if-no-files-found: error
+
+  chrome:
+    name: Clean Chrome-only build and tests (offline)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run check:chrome
+
+  integrated:
+    name: Worker typecheck and integrated unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck:worker
+      - run: npm test
+
+  discovery:
+    name: Discovery browser and recovery rehearsals
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Install Chromium
+        run: npx playwright-core install --with-deps chromium
+      - run: xvfb-run -a npm run test:discovery
+
+  # Preserve the required check even when an upstream job fails or is skipped.
+  check:
+    name: Typecheck, unit tests, build
+    needs: [build, chrome, integrated, discovery]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Require every prerequisite to succeed
+        env:
+          BUILD: ${{ needs.build.result }}
+          CHROME: ${{ needs.chrome.result }}
+          INTEGRATED: ${{ needs.integrated.result }}
+          DISCOVERY: ${{ needs.discovery.result }}
+        run: |
+          test "$BUILD" = success
+          test "$CHROME" = success
+          test "$INTEGRATED" = success
+          test "$DISCOVERY" = success
 
   e2e:
     name: E2E (extension in Chromium, no network)
-    needs: check
+    needs: build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -54,8 +116,15 @@ jobs:
           path: dist
       - name: Install Chromium
         run: npx playwright-core install --with-deps chromium
-      - name: Run offline E2E
-        run: xvfb-run -a npm run test:e2e:offline
+      - name: Verify the build handoff
+        env:
+          EXPECTED: ${{ needs.build.outputs.digest }}
+        shell: bash
+        run: |
+          digest=$(find dist -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum)
+          test "${digest%% *}" = "$EXPECTED"
+      - name: Run offline extension E2E
+        run: xvfb-run -a node scripts/e2e-offline.mjs
         env:
           E2E_OUT_DIR: e2e-shots
       - name: Upload screenshots
