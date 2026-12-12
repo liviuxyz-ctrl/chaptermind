@@ -39,6 +39,7 @@ beforeEach(() => {
   vi.stubGlobal('chrome', {
     runtime: { getURL: (name: string) => 'chrome-extension://fixture/' + name },
     storage: { local: {
+      setAccessLevel: async () => {},
       get: async (key: string) => ({ [key]: structuredClone(db[key]) }),
       set: async (values: Record<string, unknown>) => { Object.assign(db, structuredClone(values)); },
     } },
@@ -229,4 +230,72 @@ it('validates the missed marker and refuses a fork written by an older client', 
   await expect(loadChannel('dev')).rejects.toThrow();
   await expect(saveDecision('dev', first, prior.events[0]!.revision, 'known', 1)).rejects.toThrow();
   expect(db['cm.discovery.source.v2']).toEqual(data);
+});
+
+it('keeps new snapshots private while the policy is pending, missing, or unconfirmed', async () => {
+  const local = chrome.storage.local;
+  const data = await snapshot();
+  const write = vi.spyOn(local, 'set');
+  const policy = vi.fn();
+  Object.assign(local, { setAccessLevel: undefined });
+  await expect(importChannel(file(data))).rejects.toThrow(/trusted storage/);
+  Object.assign(local, { setAccessLevel: policy });
+  await expect(importChannel(file(data))).rejects.toThrow(/trusted storage/);
+  let release!: () => void;
+  policy.mockReturnValue(new Promise<void>(resolve => { release = resolve; }));
+  const importing = importChannel(file(data));
+  await vi.waitFor(() => expect(policy).toHaveBeenCalledTimes(2));
+  expect(policy).toHaveBeenLastCalledWith({ accessLevel: 'TRUSTED_CONTEXTS' });
+  expect(write).not.toHaveBeenCalled();
+  release();
+  expect(await importing).toBe(true);
+  expect(write).toHaveBeenCalledOnce();
+});
+
+it('rechecks protection for updates, decisions and Undo, keeping existing data readable', async () => {
+  const data = await snapshot();
+  const revision = data.events[0]!.revision;
+  await importChannel(file(data));
+  await saveDecision('dev', first, revision, 'useful', 1);
+  const old = structuredClone(db);
+  const write = vi.spyOn(chrome.storage.local, 'set');
+  const policy = vi.fn().mockRejectedValue(new Error('private details'));
+  Object.assign(chrome.storage.local, { setAccessLevel: policy });
+  await expect(importChannel(file(await snapshot(true)))).rejects.toThrow(/trusted storage/);
+  await expect(saveDecision('dev', first, revision, 'known', 1)).rejects.toThrow(/trusted storage/);
+  await expect(undo()).rejects.toThrow(/trusted storage/);
+  expect(policy).toHaveBeenCalledTimes(3);
+  expect(write).not.toHaveBeenCalled();
+  expect(db).toEqual(old);
+  expect((await loadChannel('dev'))?.items[0]?.useful).toBe(true);
+  policy.mockResolvedValue(undefined);
+  await undo();
+  expect((await loadChannel('dev'))?.canUndo).toBe(false);
+});
+
+it('releases the commit lock on timeout and ignores a late policy reply', async () => {
+  const data = await snapshot();
+  const write = vi.spyOn(chrome.storage.local, 'set');
+  let release!: () => void;
+  let entered!: () => void;
+  const waiting = new Promise<void>(resolve => { entered = resolve; });
+  const policy = vi.fn().mockImplementationOnce(() => new Promise<void>(resolve => {
+    release = resolve;
+    entered();
+  })).mockResolvedValue(undefined);
+  Object.assign(chrome.storage.local, { setAccessLevel: policy });
+  vi.useFakeTimers();
+  try {
+    const failed = expect(importChannel(file(data))).rejects.toThrow(/trusted storage/);
+    await waiting;
+    await vi.advanceTimersByTimeAsync(5000);
+    await failed;
+    release();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(write).not.toHaveBeenCalled();
+    expect(await importChannel(file(data))).toBe(true);
+    expect(write).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
 });

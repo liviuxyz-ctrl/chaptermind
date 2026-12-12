@@ -1,8 +1,10 @@
+import { policyNotice } from './channel-policy';
 import type { LinkStatus } from './channel-follow';
 
 export const FILE_ISSUE_KEY = 'cm.channel.file-issue.v1';
 
 const notices = {
+  policy: 'Updates paused. ' + policyNotice,
   permission: 'Updates paused. In Discovery, choose Follow file to restore read access.',
   unavailable: 'Updates paused. Make the file available, then choose Check now in Discovery.',
   invalid: 'Updates paused. Restore a valid file with the same history, then choose Check now in Discovery.',

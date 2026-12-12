@@ -150,6 +150,7 @@ async function rehearse({ runtime, work, output, verify, windowsPath }) {
     // Check the actual extension importer against isolated in-memory storage.
     const local = { 'cm.discovery.source.v1': structuredClone(baseline) };
     globalThis.chrome = { storage: { local: {
+      setAccessLevel: async options => assert.deepEqual(options, { accessLevel: 'TRUSTED_CONTEXTS' }),
       get: async key => ({ [key]: structuredClone(local[key]) }),
       set: async values => Object.assign(local, structuredClone(values)),
     } } };

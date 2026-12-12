@@ -1,3 +1,4 @@
+import { ChannelPolicyError } from '../src/shared/channel-policy';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { pickChannelFile, refreshChannelFile, supportsChannelLink, unlinkChannelFile } from '../src/shared/channel-link';
 
@@ -173,4 +174,15 @@ it('retains the live read handle only for its saved version and releases it on p
   await unlinkChannelFile();
   expect(await refreshChannelFile(view)).toBe('unlinked');
   expect(view.current).toBeUndefined();
+});
+
+it('reports protection failure separately from malformed input and retains the prior link', async () => {
+  const prior = handle();
+  picker.mockResolvedValueOnce([prior]).mockResolvedValueOnce([handle()]);
+  await pickChannelFile();
+  commit.mockRejectedValueOnce(new ChannelPolicyError()).mockRejectedValueOnce(new ChannelPolicyError());
+  await expect(pickChannelFile()).rejects.toThrow(/trusted storage/);
+  expect(await refreshChannelFile()).toBe('policy');
+  expect(await refreshChannelFile()).toBe('updated');
+  expect(prior.getFile).toHaveBeenCalledTimes(3);
 });

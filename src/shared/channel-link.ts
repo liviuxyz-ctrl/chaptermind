@@ -1,3 +1,4 @@
+import { ChannelPolicyError } from './channel-policy';
 import { importChannel } from './channel';
 
 type ReadHandle = Pick<FileSystemFileHandle, 'kind' | 'getFile'> & {
@@ -13,7 +14,7 @@ type Link = { version: string; handle?: ReadHandle };
 // An IndexedDB clone alone can lose the temporary read grant before the first
 // alarm. Always recheck the persisted version and permission before use.
 export type OpenChannelFile = { current?: Link };
-type Result = 'unlinked' | 'unchanged' | 'updated' | 'permission' | 'unavailable' | 'invalid';
+type Result = 'unlinked' | 'unchanged' | 'updated' | 'permission' | 'unavailable' | 'invalid' | 'policy';
 
 const lock = 'cm.discovery.file-link.v1';
 const dbName = 'cm.discovery.file-link';
@@ -56,6 +57,7 @@ async function ingest(handle: ReadHandle): Promise<Result> {
     try {
       return Boolean(await importChannel(file)) ? 'updated' : 'unchanged';
     } catch (error) {
+      if (error instanceof ChannelPolicyError) return 'policy';
       if (error instanceof DOMException) throw error;
       return 'invalid';
     }
@@ -84,12 +86,14 @@ export async function pickChannelFile(open?: OpenChannelFile): Promise<'linked' 
       if ((await link())?.version !== version) return 'cancelled';
       const handle = handles[0]!;
       const result = await ingest(handle);
+      if (result === 'policy') throw new ChannelPolicyError();
       if (result !== 'updated' && result !== 'unchanged') throw new Error();
       const saved = await link({ handle, version: crypto.randomUUID() });
       if (open) open.current = saved;
       return 'linked';
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof ChannelPolicyError) throw error;
     throw new Error('Could not link the file. Select a readable, valid channel snapshot.');
   }
 }

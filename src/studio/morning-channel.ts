@@ -1,3 +1,4 @@
+import { ChannelPolicyError, policyNotice } from '../shared/channel-policy';
 import { coverageNotice, readChannelReview, saveDecision } from '../shared/channel';
 import { watchFileIssue } from '../shared/channel-file-state';
 import { CHANNEL_MESSAGES } from '../shared/channel-follow';
@@ -87,8 +88,8 @@ function mountVerified(host: HTMLElement, spaceId: string, openDiscovery: () => 
       if (!closed) {
         message = success;
       }
-    } catch {
-      message = 'Decision not saved. Check the latest listing and try again.';
+    } catch (error) {
+      message = error instanceof ChannelPolicyError ? policyNotice : 'Decision not saved. Check the latest listing and try again.';
     } finally {
       saving = false;
       if (closed) channel.close();

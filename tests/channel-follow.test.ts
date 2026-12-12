@@ -52,7 +52,7 @@ it('checks only the local file, schedules once, and announces a changed snapshot
   expect(message).toHaveBeenCalledOnce();
 });
 
-it.each(['permission', 'unavailable', 'invalid', 'unlinked'] as const)('clears only its own alarm when %s', async state => {
+it.each(['permission', 'unavailable', 'invalid', 'policy', 'unlinked'] as const)('clears only its own alarm when %s', async state => {
   get.mockResolvedValue({ name: CHANNEL_ALARM });
   read.mockResolvedValue(state);
   expect(await checkChannelFile()).toBe(state);

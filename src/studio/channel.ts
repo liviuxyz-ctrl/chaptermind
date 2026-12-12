@@ -1,3 +1,4 @@
+import { ChannelPolicyError, policyNotice } from '../shared/channel-policy';
 import { coverageNotice, loadChannel, saveDecision, importChannel } from '../shared/channel';
 import { pickChannelFile, supportsChannelLink, unlinkChannelFile, type OpenChannelFile } from '../shared/channel-link';
 import { CHANNEL_MESSAGES, checkChannelFile, type LinkStatus } from '../shared/channel-follow';
@@ -9,6 +10,7 @@ const fileState: Record<LinkStatus, string> = {
   permission: 'Updates paused. Choose Follow file to allow read access again.',
   unavailable: 'Updates paused. Check the file is available, then choose Check now.',
   invalid: 'Update rejected. Checks paused. Restore a valid file with the same history, then choose Check now. Your last good snapshot is still here.',
+  policy: 'Updates paused. ' + policyNotice,
   manual: 'Background checks are unavailable. Use Check now to read the file.',
 };
 
@@ -90,8 +92,8 @@ export function mountChannel(root: HTMLElement, spaceId: string) {
       if (write) {
         try {
           notify = await write() !== 'cancelled';
-        } catch {
-          error = failure + ' ';
+        } catch (cause) {
+          error = (cause instanceof ChannelPolicyError ? policyNotice : failure) + ' ';
         }
       }
       if (supported && readFile) {

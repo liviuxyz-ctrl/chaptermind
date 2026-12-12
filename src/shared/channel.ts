@@ -1,3 +1,4 @@
+import { writeChannelData } from './channel-policy';
 import { revisionOf, type FeedEvent } from './discovery/protocol';
 
 export type ChannelSnapshot = {
@@ -138,7 +139,7 @@ export async function importChannel(file:File): Promise<boolean> {
           missed(next) === missed(saved)) return false;
     }
     const key = next.schema === 'chaptermind.channel.v2' ? recoveredKey : sourceKey;
-    await chrome.storage.local.set({[key]:next});
+    await writeChannelData(key, next);
     return true;
   });
 }
@@ -181,6 +182,6 @@ export async function saveDecision(spaceId:string,itemId:string,revision:string,
       ensure(!journal.some(d=>d.itemId===itemId && d.revision===revision && (d.action===action || d.action==='known')));
       journal.push({id:crypto.randomUUID(),itemId,revision,action});
     }
-    await chrome.storage.local.set({[key]:journal});
+    await writeChannelData(key, journal);
   });
 }
