@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ACTIVE_SPACE_STORAGE_KEY, SPACES_STORAGE_KEY, cloneDefaultSpaces } from '../src/shared/spaces';
 import type { ExtensionSettings, KnowledgeEntry } from '../src/shared/types';
 import { DEFAULT_SETTINGS } from '../src/shared/types';
 import { evaluateSenderPolicy, isMessageAllowed } from '../src/shared/sender-policy';
@@ -12,7 +13,7 @@ const h = vi.hoisted(() => ({
 
 vi.mock('../src/shared/kb-storage', () => ({
   getAllEntries: async () => {
-    h.getAll();
+    await h.getAll();
     return h.entries;
   },
   getLibrarySignature: async () => h.signature,
@@ -60,7 +61,14 @@ function score(videos: unknown, ctx: unknown = EXTENSION_CTX) {
   return watchlistHandlers.WATCHLIST_SCORE({ type: 'WATCHLIST_SCORE', videos } as never, ctx as never);
 }
 
+let stored: Record<string, unknown>;
+const storageGet = vi.fn(async () => ({ ...stored }));
+
+afterEach(() => { vi.unstubAllGlobals(); });
+
 beforeEach(() => {
+  stored = { [ACTIVE_SPACE_STORAGE_KEY]: 'dev' };
+  vi.stubGlobal('chrome', { storage: { local: { get: storageGet } } });
   resetWatchlistIndexCache();
   h.getAll.mockClear();
   h.entries = [entry({})];
@@ -156,6 +164,72 @@ describe('WATCHLIST_SCORE handler', () => {
     h.settings = { ...h.settings, watchlistBadges: false };
     const res = await score([{ videoId: 'aaaaaaaaaaa', title: 'coding agents' }]);
     expect(res.enabled).toBe(false);
+  });
+
+  const video = { videoId: 'aaaaaaaaaaa', title: 'GLM 5.4 talk' };
+
+  it('filters before indexing, resolves legacy categories and rejects orphaned IDs', async () => {
+    h.entries = [
+      entry({ title: 'Legacy' }),
+      entry({ title: 'Markets', category: 'finance' }),
+      entry({ title: 'Unknown', spaceId: 'deleted', category: 'finance' }),
+      entry({ title: 'Muted', stance: 'exclude' }),
+      entry({ title: 'Trash', trashedAt: 123 }),
+      entry({ title: 'Private', spaceId: 'mindset' }),
+    ];
+    expect((await getWatchlistLibraryIndex()).items.map((i) => i.title)).toEqual(['Legacy']);
+    stored[ACTIVE_SPACE_STORAGE_KEY] = 'finance';
+    expect((await getWatchlistLibraryIndex()).items.map((i) => i.title)).toEqual(['Markets']);
+    stored[SPACES_STORAGE_KEY] = cloneDefaultSpaces().reverse();
+    h.entries = [entry({ spaceId: 'dev' })];
+    h.signature = '1:101';
+    const result = await score([video], YOUTUBE_CTX);
+    expect(result.scores.aaaaaaaaaaa).toMatchObject({ level: 'none', mayUpdate: false, relatedTitles: [] });
+  });
+
+  it('ignores caller scope and invalidates on legacy default changes without a new signature', async () => {
+    const msg = { type: 'WATCHLIST_SCORE', videos: [video], spaceId: 'all' };
+    h.entries = [entry({}), entry({ spaceId: 'finance', title: 'Private' })];
+    const res = await watchlistHandlers.WATCHLIST_SCORE(msg as never, EXTENSION_CTX as never);
+    expect(res.scores.aaaaaaaaaaa?.relatedTitles).toEqual(['GLM 5.4 Release']);
+    stored[SPACES_STORAGE_KEY] = cloneDefaultSpaces().reverse();
+    expect((await getWatchlistLibraryIndex()).items).toEqual([]);
+  });
+
+  it('fails closed on missing selection targets and storage errors even with a warm cache', async () => {
+    await getWatchlistLibraryIndex();
+    stored[ACTIVE_SPACE_STORAGE_KEY] = 'deleted';
+    expect((await getWatchlistLibraryIndex()).items).toEqual([]);
+    storageGet.mockRejectedValueOnce(new Error('offline'));
+    expect((await getWatchlistLibraryIndex()).items).toEqual([]);
+  });
+
+  it('distinguishes first use from corrupt storage and never broadens a failed library read', async () => {
+    stored = {};
+    expect((await getWatchlistLibraryIndex()).items).toHaveLength(1);
+    stored[SPACES_STORAGE_KEY] = [{ id: 'dev' }];
+    expect((await getWatchlistLibraryIndex()).items).toEqual([]);
+    stored = { [ACTIVE_SPACE_STORAGE_KEY]: 'all' };
+    expect((await getWatchlistLibraryIndex()).items).toEqual([]);
+    stored = { [ACTIVE_SPACE_STORAGE_KEY]: 'finance' };
+    h.getAll.mockRejectedValueOnce(new Error('unavailable'));
+    expect((await score([video])).scores.aaaaaaaaaaa?.level).toBe('none');
+  });
+
+  it('isolates overlapping builds and discards a late result after switching', async () => {
+    h.entries = [entry({}), entry({ spaceId: 'finance', title: 'Markets' })];
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    h.getAll.mockReturnValueOnce(pending);
+    const old = getWatchlistLibraryIndex();
+    await vi.waitFor(() => expect(h.getAll).toHaveBeenCalledOnce());
+    stored[ACTIVE_SPACE_STORAGE_KEY] = 'finance';
+    const current = getWatchlistLibraryIndex();
+    await vi.waitFor(() => expect(h.getAll).toHaveBeenCalledTimes(2));
+    expect((await current).items.map((i) => i.title)).toEqual(['Markets']);
+    release();
+    expect((await old).items).toEqual([]);
+    expect(await getWatchlistLibraryIndex()).toBe(await current);
   });
 
   it('caches the Library index by version stamp and rebuilds when the Library changes', async () => {

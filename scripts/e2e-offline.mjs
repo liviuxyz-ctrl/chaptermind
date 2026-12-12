@@ -2133,6 +2133,45 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       await shot(studio, '29-studio-routes.png');
 
       // 6) Switch to Mindset & Speaking (SIMPLE): hides Diagrams & Slides Vault
+      // Hold the All response across a switch without contacting a model.
+      await studio.click('.nav-btn[data-view="ask"]');
+      await studio.evaluate(() => {
+        const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+        chrome.runtime.sendMessage = (msg, callback) => {
+          if (msg.type !== 'ASK_KB_API') return send(msg, callback);
+          if (msg.spaceId === 'all') {
+            window.finishAll = () => callback({
+              ok: true, answer: 'Global answer',
+              entries: [{ title: 'Global citation', videoId: 'aaaaaaaaaaa', channelName: 'Fixture' }],
+            });
+          } else {
+            callback({ ok: true, answer: 'Scoped answer ' + msg.spaceId });
+          }
+        };
+      });
+      const ask = async (question) => {
+        await studio.fill('#ask-input', question);
+        await studio.click('#ask-send-btn');
+      };
+      await ask('Local question');
+      await studio.click('#ask-all-sp');
+      await ask('Global question');
+      await studio.click('.space-btn[data-space-id="mindset"]');
+      await studio.evaluate(() => window.finishAll());
+      assert.equal(await studio.isVisible('#ask-only-sp.blue'), true, 'Space switch must reset All');
+      assert.doesNotMatch(await studio.innerText('#ask-feed'), /Global|Local question/);
+      assert.doesNotMatch(await studio.innerText('#ask-sources'), /Global citation/);
+      await ask('Mindset question');
+      assert.match(await studio.innerText('#ask-feed'), /Scoped answer mindset/);
+      await studio.click('.space-btn[data-space-id="dev"]');
+      assert.match(await studio.innerText('#ask-feed'), /Scoped answer dev/);
+      assert.doesNotMatch(await studio.innerText('#ask-feed'), /Global|Mindset question/);
+      await studio.click('#ask-all-sp');
+      assert.match(await studio.innerText('#ask-feed'), /Global answer/);
+      assert.match(await studio.innerText('#ask-sources'), /Global citation/);
+      await studio.click('#ask-only-sp');
+      assert.doesNotMatch(await studio.innerText('#ask-sources'), /Global citation/);
+
       await studio.click('.space-btn[data-space-id="mindset"]');
       await studio.waitForFunction(() => document.getElementById('nav-complexity-tag')?.textContent?.trim() === 'SIMPLE', null, { timeout: 3000 });
       assert.equal(await studio.$eval('#nav-vault-btn', (el) => getComputedStyle(el).display), 'none');

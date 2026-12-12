@@ -77,7 +77,12 @@ let cardKindFilter: 'all' | KnowledgeCardKind = 'all';
 const cardShowCode: Record<string, boolean> = {};
 let vaultKindFilter: 'all' | 'diagram' | 'code' | 'slide' = 'all';
 let askAllSpaces = false;
-const askMessagesBySpace: Record<string, AskMessage[]> = {};
+const askHistory = new Map<string | null, AskMessage[]>();
+
+function selectSpace(id: string) {
+  if (activeSpaceId !== id) askAllSpaces = false;
+  activeSpaceId = id;
+}
 const thumbCache = new Map<string, string | null>();
 const nodePingState: Record<string, { checking?: boolean; res?: NodePingResult }> = {};
 const nodePermState: Record<string, boolean> = {};
@@ -241,7 +246,7 @@ function syncSpaceChrome() {
 
 async function switchSpace(spaceId: string) {
   if (!spaces.some((s) => s.id === spaceId)) return;
-  activeSpaceId = spaceId;
+  selectSpace(spaceId);
   statusFilter = 'all';
   cardKindFilter = 'all';
   readerTab = 'brief';
@@ -1016,7 +1021,7 @@ function renderAsk() {
   const input = document.getElementById('ask-input') as HTMLInputElement | null;
   if (input) input.placeholder = `Ask inside ${askAllSpaces ? 'all Spaces' : sp.name}...`;
 
-  const msgs = askMessagesBySpace[sp.id] ?? [];
+  const msgs = askHistory.get(askAllSpaces ? null : sp.id) ?? [];
   const feed = document.getElementById('ask-feed');
   if (feed) {
     feed.innerHTML =
@@ -1027,15 +1032,15 @@ function renderAsk() {
                 `<div class="ask-msg ${m.role}">${esc(m.text)}</div>`
             )
             .join('')
-        : `<div class="brief-box">Ask any question across your saved videos in <strong>${esc(sp.name)}</strong>. Videos marked <strong>Adopt</strong> are prioritized, <strong>Disagree</strong> are treated strictly as counter-examples, and <strong>Low Signal</strong> are excluded.</div>`;
+        : `<div class="brief-box">Ask any question across your saved videos in <strong>${askAllSpaces ? 'all Spaces' : esc(sp.name)}</strong>. Videos marked <strong>Adopt</strong> are prioritized, <strong>Disagree</strong> are treated strictly as counter-examples, and <strong>Low Signal</strong> are excluded.</div>`;
   }
 
   const lastAi = [...msgs].reverse().find((m) => m.role === 'ai');
   const sourcesEl = document.getElementById('ask-sources');
   if (sourcesEl) {
-    const srcEntries = lastAi?.entries ?? spaceEntries(sp.id).filter((e) => e.stance !== 'exclude').slice(0, 6);
+    const srcEntries = lastAi?.entries ?? (askAllSpaces ? activeEntries() : spaceEntries(sp.id)).filter((e) => e.stance !== 'exclude').slice(0, 6);
     sourcesEl.innerHTML =
-      `<div class="sec-head" style="margin:0"><h4>${lastAi ? 'Cited Sources' : `Eligible in ${esc(sp.name)}`} (${srcEntries.length})</h4></div>` +
+      `<div class="sec-head" style="margin:0"><h4>${lastAi ? 'Cited Sources' : `Eligible in ${askAllSpaces ? 'all Spaces' : esc(sp.name)}`} (${srcEntries.length})</h4></div>` +
       srcEntries
         .map(
           (e) => `
@@ -1058,28 +1063,34 @@ async function runAskQuery() {
   const input = document.getElementById('ask-input') as HTMLInputElement | null;
   const q = input?.value.trim() ?? '';
   if (!q) return;
-  const sp = curSpace();
-  if (!askMessagesBySpace[sp.id]) askMessagesBySpace[sp.id] = [];
-  askMessagesBySpace[sp.id]!.push({ role: 'user', text: q });
+  // Keep the response and citations with the request even if the UI switches scope.
+  const scope = askAllSpaces ? null : curSpace().id;
+  if (scope === 'all') {
+    showToast('This Space ID is reserved. Choose another Space or explicitly select All Spaces.');
+    return;
+  }
+  const messages = askHistory.get(scope) ?? [];
+  askHistory.set(scope, messages);
+  messages.push({ role: 'user', text: q });
   if (input) input.value = '';
   renderAsk();
   try {
     const res = await sendMsg<{ ok?: boolean; answer?: string; entries?: KnowledgeEntry[]; ragUsed?: boolean; error?: string }>({
       type: 'ASK_KB_API',
       question: q,
-      spaceId: askAllSpaces ? 'all' : sp.id,
+      spaceId: scope ?? 'all',
     });
     if (!res.ok || !res.answer) {
       throw new Error(res.error || 'AI engine returned no answer.');
     }
-    askMessagesBySpace[sp.id]!.push({
+    messages.push({
       role: 'ai',
       text: res.answer,
       entries: res.entries ?? [],
       ragUsed: res.ragUsed,
     });
   } catch (err) {
-    askMessagesBySpace[sp.id]!.push({
+    messages.push({
       role: 'ai',
       text: `Error: ${err instanceof Error ? err.message : String(err)}`,
     });
@@ -1658,7 +1669,7 @@ function renderCmd(query = '') {
       sub: v.channelName,
       run: () => {
         const sid = resolveEntrySpaceId(v, spaces);
-        if (sid !== activeSpaceId) activeSpaceId = sid;
+        selectSpace(sid);
         selectedVideoId = v.videoId;
         syncSpaceChrome();
         switchView('library');
@@ -1700,7 +1711,7 @@ async function loadStudioData() {
     spaces = (spRes as { spaces: Space[] }).spaces;
   }
   if (typeof (spRes as { activeSpaceId?: string }).activeSpaceId === 'string') {
-    activeSpaceId = (spRes as { activeSpaceId: string }).activeSpaceId;
+    selectSpace((spRes as { activeSpaceId: string }).activeSpaceId);
   }
   entries = Array.isArray(kbRes.entries) ? kbRes.entries : [];
   if ((setRes as { settings?: ExtensionSettings }).settings) {
@@ -1750,7 +1761,7 @@ function bindEvents() {
       .filter(Boolean);
     const created = await createSpace({ name, mode, color, allowTopics: allow.length ? allow : [name] });
     spaces = created.spaces;
-    activeSpaceId = created.space.id;
+    selectSpace(created.space.id);
     await sendMsg({ type: 'SPACES_SAVE', spaces, activeSpaceId }).catch(() => {});
     (document.getElementById('ns-name') as HTMLInputElement).value = '';
     closeModal('new-space-backdrop');
