@@ -116,7 +116,7 @@ function readSource(source: BriefSource, now: number) {
   };
 }
 
-function activeFeedback(input: BriefInput) {
+export function activeFeedback(input: Pick<BriefInput, 'spaceId' | 'watchId' | 'feedback'>) {
   const active = new Map<string, Feedback>();
   const seen = new Set<string>();
   for (const f of input.feedback) {

@@ -1410,6 +1410,8 @@ svg.ic-sm {
 .morning { max-width: 1030px; margin: auto; overflow-wrap: anywhere; }
 .morning h2, .morning h3, .morning p { margin: 0; }
 .morning .morning-status { min-height: 28px; color: var(--fg-2); margin: 0 0 8px; }
+.morning-modes { margin-bottom: 14px; }
+.morning-modes button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
 .morning-body { display: grid; gap: 16px; }
 .morning-hero, .morning-story, .morning-replay {
   display: grid;
@@ -1478,3 +1480,8 @@ svg.ic-sm {
 .morning details .morning-actions { margin-top: 9px; }
 .morning summary:focus-visible { outline: 2px solid var(--space-color); }
 .morning small { color: var(--warn); }
+
+.morning [data-compare][aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--fg); }
+.morning [data-compare="coverage"] { display: grid; gap: 5px; }
+.morning [data-compare="preview"] { border-top: 1px solid var(--border); padding-top: 12px; }
+.morning [data-compare="source"] { gap: 2px 12px; }
