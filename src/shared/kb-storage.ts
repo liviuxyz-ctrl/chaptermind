@@ -1,9 +1,23 @@
 import type { KbSearchResult, KnowledgeEntry } from './types';
+import { importSnapshot, staleImport } from './kb-import';
 import { formatTimestamp } from './chapters';
 
 const DB_NAME = 'chaptermind_kb';
 const DB_VERSION = 1;
 const STORE_NAME = 'entries';
+
+// Acquire the shared import gate before the video lock, never in reverse.
+// A reviewed bulk replacement takes only the exclusive gate, regardless of batch size.
+const importGate = 'chaptermind:library:import';
+
+export async function editVideo<T>(videoId: string, edit: () => Promise<T>): Promise<T> {
+  return await navigator.locks.request(importGate, { mode: 'shared' }, async () =>
+    navigator.locks.request('chaptermind:library:edit:' + videoId, edit));
+}
+
+export async function editLibraryBatch<T>(edit: () => Promise<T>): Promise<T> {
+  return await navigator.locks.request(importGate, edit);
+}
 
 function openKbDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -72,6 +86,36 @@ export async function getEntry(videoId: string): Promise<KnowledgeEntry | null> 
   });
 }
 
+/** Read and replace under one write lock. Never fall back to overwriting on a read error. */
+export async function updateEntryAtomic(
+  videoId: string,
+  update: (current: KnowledgeEntry | undefined) => KnowledgeEntry
+): Promise<KnowledgeEntry> {
+  const db = await openKbDatabase();
+  try {
+    return await new Promise<KnowledgeEntry>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      const read = store.get(videoId);
+      let next: KnowledgeEntry;
+      read.onsuccess = () => {
+        try {
+          next = update(read.result);
+          if (next.videoId !== videoId) throw new Error('Library video changed during update');
+          store.put(next);
+        } catch (error) {
+          tx.abort();
+          reject(error);
+        }
+      };
+      tx.oncomplete = () => resolve(next);
+      tx.onabort = () => reject(tx.error ?? new Error('Library update aborted'));
+    });
+  } finally {
+    db.close();
+  }
+}
+
 export async function putEntry(entry: KnowledgeEntry): Promise<void> {
   const db = await openKbDatabase();
   return new Promise((resolve, reject) => {
@@ -92,6 +136,33 @@ export async function deleteEntry(videoId: string): Promise<void> {
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
+}
+
+/** Check the reviewed snapshot and commit every selected row in one transaction. */
+export async function commitImport(expected: Map<string, KnowledgeEntry | undefined>, writes: KnowledgeEntry[]): Promise<void> {
+  const db = await openKbDatabase();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      let stale = false;
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(stale ? new Error(staleImport) : tx.error ?? new Error('Import aborted.'));
+      for (const [id, prior] of expected) {
+        const read = store.get(id);
+        read.onsuccess = () => {
+          if (!stale && importSnapshot(read.result) !== importSnapshot(prior)) {
+            stale = true;
+            tx.abort();
+          }
+        };
+      }
+      // IndexedDB processes requests in issue order. An aborted comparison rolls back all puts.
+      for (const row of writes) store.put(row);
+    });
+  } finally {
+    db.close();
+  }
 }
 
 function tokenizeQuery(query: string): string[] {
@@ -163,15 +234,22 @@ export function normalizeTag(raw: string): string {
     .slice(0, 40);
 }
 
+// Viewer edits must not turn a programming language or a non-Latin label into another tag.
+// Keep the stricter normalization used by automatic tag generation separate.
+export function normalizeViewerTag(raw: string): string {
+  const tag = raw.trim().normalize('NFC').toLowerCase().replace(/^#+/, '').replace(/\s+/g, '-');
+  return /^[\p{L}\p{M}\p{N}._+#-]{1,40}$/u.test(tag) ? tag : '';
+}
+
 export function collectTagCounts(entries: KnowledgeEntry[]): Array<{ tag: string; count: number }> {
   const map = new Map<string, number>();
   for (const e of entries) {
     const seen = new Set<string>();
-    for (const raw of e.tags ?? []) {
-      const t = raw.trim().toLowerCase();
-      if (!t || seen.has(t)) continue;
-      seen.add(t);
-      map.set(t, (map.get(t) ?? 0) + 1);
+    // The global delete action sends this label back as the stored tag.
+    for (const tag of e.tags ?? []) {
+      if (!tag.trim() || seen.has(tag)) continue;
+      seen.add(tag);
+      map.set(tag, (map.get(tag) ?? 0) + 1);
     }
   }
   return Array.from(map.entries())

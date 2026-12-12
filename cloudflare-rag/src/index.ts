@@ -29,6 +29,7 @@ import {
   type ValidIndexRequest,
   type VectorRow,
 } from './lib';
+import { authenticateMember, restricted, type Membership, type MembershipConfig } from './membership';
 import { analyticsConfigured, getCloudflareUsage } from './cf-analytics';
 import { FRAME_LIMITS, extractFrameArtifactFromBody, type VisionAiLike } from './frame-artifact';
 
@@ -73,10 +74,10 @@ export interface R2BucketLike {
   delete(key: string): Promise<void>;
 }
 
-export interface Env {
+export interface Env extends MembershipConfig {
   DB: D1Like;
   AI: AiLike;
-  RAG_API_KEY: string;
+  RAG_API_KEY?: string;
   /** Optional R2 bucket for cross-device snapped frame WebP photos (frames/<videoId>/<artifactId>.webp). */
   FRAMES_BUCKET?: R2BucketLike;
   /** Optional: must be one of SUPPORTED_EMBEDDING_MODELS (lib.ts). Defaults to bge-base-en-v1.5. */
@@ -382,7 +383,7 @@ async function handleIndex(request: Request, env: Env): Promise<Response> {
 const spacePath = '/search/space-v1';
 const spaceContract = 'space-v1';
 
-async function handleSearch(request: Request, env: Env, scoped = false): Promise<Response> {
+async function handleSearch(request: Request, env: Env, scoped = false, member?: Membership): Promise<Response> {
   const spec = resolveEmbeddingModel(env.EMBEDDING_MODEL);
   const raw = await readJsonBody(request, LIMITS.maxSearchBodyBytes) as Record<string, unknown>;
   const req = validateSearchRequest(raw, spec);
@@ -398,11 +399,16 @@ async function handleSearch(request: Request, env: Env, scoped = false): Promise
   const minSimilarity = parseSimilarityFloor(env.MIN_DENSE_SIMILARITY);
   // R-12: the same filter SQL is applied to the dense and the BM25 branch.
   const filter = buildFilterSql(req.filters, 'c');
+  let selection: Set<string> | undefined;
   if (scoped) {
     const ids = raw.videoIds;
     if (raw.contract !== spaceContract || !Array.isArray(ids) || !ids.length || ids.length > 1024 ||
         !ids.every(isValidVideoId) || new Set(ids).size !== ids.length) {
       throw new HttpError(400, 'A valid Space video selection is required.');
+    }
+    if (member) {
+      member.authorize(raw, ids);
+      selection = new Set(ids);
     }
     // One bound value keeps the D1 parameter count independent of Library size.
     filter.sql += ' AND c.video_id IN (SELECT value FROM json_each(?))';
@@ -420,6 +426,7 @@ async function handleSearch(request: Request, env: Env, scoped = false): Promise
 
   // Scoped scoring also pins the content hash. Only the final hits need text.
   const loadVectors = async (): Promise<VectorRow[]> => {
+    member?.recheck();
     const res = await env.DB.prepare(
       `SELECT c.id AS id, c.video_id AS video_id, c.vec_int8 AS vec_int8${revision} FROM chunks c WHERE c.dims = ?${filter.sql}`
     )
@@ -431,6 +438,7 @@ async function handleSearch(request: Request, env: Env, scoped = false): Promise
 
   const keywordSearch = async (): Promise<RankedCandidate[]> => {
     if (!ftsQuery) return [];
+    member?.recheck();
     try {
       const res = await env.DB.prepare(
         `SELECT c.id AS id, c.video_id AS video_id${revision}
@@ -444,7 +452,7 @@ async function handleSearch(request: Request, env: Env, scoped = false): Promise
       return (res.results ?? []).map((r) => ({ id: r.id, videoId: r.video_id }));
     } catch (err) {
       // Keyword branch is best-effort: fall back to dense hits only.
-      console.error('[chaptermind-rag] FTS query failed', err);
+      if (!member) console.error('[chaptermind-rag] FTS query failed', err);
       return [];
     }
   };
@@ -452,6 +460,10 @@ async function handleSearch(request: Request, env: Env, scoped = false): Promise
   // R-16: the three independent steps run concurrently.
   const [queryVec, vectorRows, keywordHits] = await Promise.all([embedQuery(), loadVectors(), keywordSearch()]);
 
+  member?.recheck();
+  // Do not score a foreign row even if a stale adapter violates the SQL scope.
+  if (selection && (vectorRows.some(r => !selection.has(r.video_id)) ||
+      keywordHits.some(r => !selection.has(r.videoId)))) throw new HttpError(403, 'Access denied.');
   const { ranked: denseHits, skippedDims } = rankDense(queryVec, vectorRows, {
     minSimilarity,
     limit: CANDIDATE_POOL,
@@ -466,17 +478,20 @@ async function handleSearch(request: Request, env: Env, scoped = false): Promise
   });
   if (fused.length === 0) return jsonResponse({ ok: true, ...marker, hits: [] });
 
+  member?.recheck();
   const detailRes = await env.DB.prepare(
     `SELECT id, video_id, title, channel_name, kind, start_sec, end_sec, category, tags_json, text${revision}
      FROM chunks c WHERE id IN (${fused.map(() => '?').join(', ')})${scoped ? filter.sql : ''}`
   )
     .bind(...fused.map((f) => f.id), ...(scoped ? filter.params : []))
     .all<ChunkDetailRow & { content_hash?: string }>();
+  member?.recheck();
   const rowById = new Map((detailRes.results ?? []).map((r) => [r.id, r]));
 
   const hits = fused.flatMap((item) => {
     const row = rowById.get(item.id);
     if (!row || row.video_id !== item.videoId ||
+        (selection && (!selection.has(row.video_id) || !row.id.startsWith(row.video_id + ':'))) ||
         (scoped && (!row.content_hash || versions.get(row.id) !== row.content_hash))) return [];
     return [
       {
@@ -1168,6 +1183,17 @@ async function route(request: Request, env: Env, ctx: ExecutionContextLike, url:
 }
 
 export async function handleRequest(request: Request, env: Env, ctx: ExecutionContextLike): Promise<Response> {
+  if (restricted(env)) {
+    const res = await dispatch(request, env, ctx, true);
+    const headers = new Headers(res.headers);
+    headers.set('Cache-Control', 'private, no-store');
+    headers.set('Vary', 'Origin, Authorization');
+    return new Response(res.body, { status: res.status, headers });
+  }
+  return dispatch(request, env, ctx, false);
+}
+
+async function dispatch(request: Request, env: Env, ctx: ExecutionContextLike, members: boolean): Promise<Response> {
   const origin = request.headers.get('Origin');
   // S-4: only extension origins (and ALLOWED_ORIGINS) get CORS headers; others are refused outright.
   // Requests without an Origin (curl, GitHub Actions, extension service worker GETs) are unaffected.
@@ -1187,23 +1213,33 @@ export async function handleRequest(request: Request, env: Env, ctx: ExecutionCo
   }
 
   // Public, constant discovery response only. No account data, binding access or inference.
-  if (request.method === 'GET' && new URL(request.url).pathname === spacePath) {
+  const url = new URL(request.url);
+  if (request.method === 'GET' && url.pathname === spacePath && (!members || !url.search)) {
     return withCors(jsonResponse({ contract: spaceContract }));
   }
 
-  const authorized = await timingSafeBearerCheck(request.headers.get('Authorization'), env.RAG_API_KEY);
-  if (!authorized) {
-    return withCors(jsonResponse({ ok: false, error: 'Unauthorized' }, 401));
-  }
-
-  const url = new URL(request.url);
   const usage = { aiCalls: 0 };
   try {
+    const auth = request.headers.get('Authorization');
+    const owner = await timingSafeBearerCheck(auth, env.RAG_API_KEY ?? '');
+    if (members) {
+      if (owner) throw new HttpError(401, 'Unauthorized');
+      const member = await authenticateMember(env, auth);
+      if (request.method !== 'POST' || url.pathname !== spacePath || url.search) {
+        throw new HttpError(403, 'Access denied.');
+      }
+      // Never enter owner routing or its usage-counter write on a member request.
+      const result = await handleSearch(request, env, true, member);
+      member.recheck();
+      return withCors(result);
+    }
+    if (!owner || restricted(env)) throw new HttpError(401, 'Unauthorized');
     return withCors(await route(request, countingEnv(env, usage), ctx, url));
   } catch (err) {
-    if (err instanceof HttpError && err.status < 500) {
+    if (err instanceof HttpError && (members || err.status < 500)) {
       return withCors(jsonResponse({ ok: false, error: err.publicMessage }, err.status));
     }
+    if (members) return withCors(jsonResponse({ ok: false, error: 'Search unavailable.' }, 500));
     // S-14: log the detail, return a generic message plus a request id for correlation.
     const requestId = newRequestId();
     console.error(`[chaptermind-rag] ${requestId} ${request.method} ${url.pathname} failed:`, err);
