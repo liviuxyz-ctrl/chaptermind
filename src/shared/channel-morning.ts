@@ -1,4 +1,4 @@
-import type { readChannelReview } from './channel';
+import { channelUndo, type readChannelReview } from './channel';
 import { buildBrief, type Feedback } from './discovery/brief';
 import type { RadarInput } from './radar';
 
@@ -38,10 +38,9 @@ export function channelMorning(source: MorningSource, profile: Profile) {
     const right = b.lead.publishedAt ?? '';
     return left === right ? 0 : left < right ? 1 : -1;
   });
-  const last = feedback.at(-1);
-  const target = last && events.find(e => e.itemId === last.itemId && e.revision === last.revision);
+  const undo = channelUndo(snapshot, source.feedback);
   return {
     ...brief, newest, channelId, observedAt, ageDays, missedSlots, undoToken,
-    undoLabel: last && target ? 'Undo ' + (last.action === 'known' ? 'Already known' : 'Useful') + ' for ' + target.title : '',
+    undoLabel: undo.label, undoDescription: undo.description,
   };
 }

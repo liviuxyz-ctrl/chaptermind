@@ -1557,6 +1557,8 @@ svg.ic-sm {
 #discovery-root h3 { margin: 6px 0; font-size: 18px; line-height: 1.4; }
 #discovery-root p { margin: 4px 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
 #discovery-root .channel-status { margin: 20px 2px 12px; }
+.channel-undo-hint { overflow-wrap: anywhere; min-width: 0; }
+.channel-undo-hint:empty { display: none; }
 .channel-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
 .channel-actions a { margin-left: auto; color: inherit; font-size: 13px; text-underline-offset: 3px; }
 .channel-actions [aria-pressed="true"] { opacity: 1; background: var(--accent-soft); border-color: var(--accent); }

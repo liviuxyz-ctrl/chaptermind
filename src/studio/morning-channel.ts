@@ -66,9 +66,18 @@ function mountVerified(host: HTMLElement, spaceId: string, openDiscovery: () => 
   const newest = button('Newest', () => sort('newest'));
   const undo = button('Undo last decision', () => {});
   undo.disabled = true;
+  const undoHint = el('p', '', 'channel-undo-hint');
+  undoHint.id = 'morning-undo-hint';
+  function describeUndo(label = '', description = '') {
+    undoHint.textContent = description;
+    undo.setAttribute('aria-label', label || 'Undo last decision');
+    undo.title = label;
+    if (description) undo.setAttribute('aria-describedby', undoHint.id);
+    else undo.removeAttribute('aria-describedby');
+  }
   const open = button('Open Discovery', openDiscovery);
   controls.append(priority, newest, undo, open);
-  summary.append(title, fileIssue, source, status, controls);
+  summary.append(title, fileIssue, source, status, controls, undoHint);
   const list = el('div', '', 'morning-body');
   host.append(summary, list);
 
@@ -115,6 +124,7 @@ function mountVerified(host: HTMLElement, spaceId: string, openDiscovery: () => 
         title.textContent = 'Your morning brief';
         source.textContent = 'Import a trusted snapshot in Discovery to see your channel here.';
         status.textContent = 'No channel snapshot yet.';
+        describeUndo();
         undo.disabled = priority.disabled = newest.disabled = true;
         list.replaceChildren();
         return;
@@ -141,9 +151,8 @@ function mountVerified(host: HTMLElement, spaceId: string, openDiscovery: () => 
       message = '';
       priority.disabled = newest.disabled = count < 2;
       const token = view.undoToken;
-      undo.disabled = !token || !view.undoLabel;
-      undo.setAttribute('aria-label', view.undoLabel || 'Undo last decision');
-      undo.title = view.undoLabel;
+      undo.disabled = !token;
+      describeUndo(view.undoLabel, view.undoDescription);
       undo.onclick = () => {
         if (token) void act(() => saveDecision(spaceId, '', '', 'undo', token), 'Decision undone.',
           review.feedback.at(-1)?.itemId);
@@ -195,6 +204,7 @@ function mountVerified(host: HTMLElement, spaceId: string, openDiscovery: () => 
       source.textContent = 'Check your local source and Space settings in Discovery.';
       status.textContent = 'Could not verify the saved snapshot or load this Space.';
       list.replaceChildren();
+      describeUndo();
       undo.disabled = priority.disabled = newest.disabled = true;
     } finally {
       drawing = false;

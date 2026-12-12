@@ -16,7 +16,7 @@ const item = {
   description: 'First line. More.\n3:55 - Coding agents in practice', known: false, useful: true,
   seq: 1, revision: 'private-revision', canonicalUrl: 'ignored',
 };
-const channel = { missedSlots: 0, items: [item], observedAt: item.publishedAt, canUndo: true, undoToken: 'private', channelId: 'private' };
+const channel = { missedSlots: 0, items: [item], observedAt: item.publishedAt, canUndo: true, undoToken: 'private', undoDescription: 'private decision', channelId: 'private' };
 function read(url = 'https://www.youtube.com/', frameId = 0, incognito = false) {
   return watchlistHandlers.HOME_RADAR_GET({ type: 'HOME_RADAR_GET' },
     { sender: { tab: { url, incognito }, frameId }, senderContext: { kind: 'youtube' } } as HandlerContext);

@@ -61,6 +61,8 @@ export function mountChannel(root: HTMLElement, spaceId: string) {
   showFileState('unlinked');
   let undo = button('Undo last decision', () => {});
   undo.disabled = true;
+  const undoHint = el('p', '', 'channel-undo-hint');
+  undoHint.id = 'discovery-undo-hint';
   const status = el('p', '', 'channel-status');
   status.setAttribute('role', 'status');
   const body = el('div', '', 'channel-list');
@@ -71,7 +73,7 @@ export function mountChannel(root: HTMLElement, spaceId: string) {
   const source = el('p', 'Reading local channel data…');
   hero.append(el('h2', 'Channel inbox'), source,
     el('p', 'Already known hides a listing in this Space. Useful marks it for reference. Neither adds it to your Library.'),
-    controls);
+    controls, undoHint);
   if (!supported) {
     linkStatus.id = 'channel-manual-updates';
     linkStatus.textContent = 'Manual updates only. This browser can’t follow a file. When Runtime updates the snapshot, choose Import snapshot again and select the updated JSON file.';
@@ -90,6 +92,7 @@ export function mountChannel(root: HTMLElement, spaceId: string) {
     const priorUndo = undo;
     busy = controls.inert = body.inert = true;
     undo.disabled = true;
+    undoHint.textContent = '';
     status.textContent = 'Reading snapshot…';
     let error = '';
     try {
@@ -125,6 +128,8 @@ export function mountChannel(root: HTMLElement, spaceId: string) {
           'The review changed. Check the latest decisions before undoing.');
       });
       nextUndo.disabled = !snapshot.canUndo;
+      undoHint.textContent = snapshot.undoDescription;
+      if (token) nextUndo.setAttribute('aria-describedby', undoHint.id);
       undo.replaceWith(nextUndo);
       undo = nextUndo;
       const visible = snapshot.items.filter(item => !item.known)

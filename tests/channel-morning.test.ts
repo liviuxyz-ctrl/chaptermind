@@ -36,6 +36,11 @@ it('uses the Space journal without creating new feedback and keeps a correction 
   const updated = { ...first, seq: 3, revision: '3'.repeat(64), title: 'Paper workshop update' };
   const later = channelMorning({ ...review, snapshot: { ...snapshot, schema: 'chaptermind.channel.v2',
     events: [...snapshot.events, updated], missedSlots: 2, lastMissedAfterSeq: 2 } }, profile);
+  const hidden = channelMorning({ ...review, feedback: [known] }, profile);
+  expect(hidden.undoDescription).toBe('Undo will remove “Already known” from “Paper workshop”.');
+  const corrected = channelMorning({ ...source, feedback: [known],
+    snapshot: { ...snapshot, events: [...snapshot.events, updated] } }, profile);
+  expect(corrected.undoDescription).toBe('Undo will remove “Already known” from an earlier version of “Paper workshop”.');
   expect(later.missedSlots).toBe(2);
   expect(later.ranked.map(s => s.lead.title).sort()).toEqual([second.title, updated.title]);
   expect(review.feedback).toEqual([known, useful]);
