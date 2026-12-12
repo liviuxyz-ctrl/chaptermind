@@ -71,6 +71,9 @@ import { bindLimitsEvents } from './tabs/limits';
 
 /** Wires every tab and shared component; called once from init(). Order follows the old single bindEvents(). */
 function bindEvents() {
+  document.getElementById('open-discovery-btn')?.addEventListener('click', () => {
+    void chrome.tabs.create({ url: chrome.runtime.getURL('studio.html#discovery') });
+  });
   document.getElementById('open-studio-btn')?.addEventListener('click', () => {
     const url = chrome.runtime.getURL('studio.html');
     if (chrome.tabs?.query && chrome.tabs?.create) {
@@ -89,6 +92,16 @@ function bindEvents() {
       window.open(url, '_blank', 'noopener');
     }
   });
+  document.getElementById('home-edit-topics')?.addEventListener('click', () => {
+    document.getElementById('tabbtn-settings')?.click();
+    const card = document.querySelector<HTMLDetailsElement>('#interests-card');
+    if (!card) return;
+    card.open = true;
+    card.scrollIntoView({ block: 'start' });
+    document.getElementById(settings.watchlistBadges ? 'set-care-input' : 'set-watchlist-badges')?.focus();
+  });
+  const build = document.getElementById('home-build');
+  if (build) build.textContent = 'v' + chrome.runtime.getManifest().version;
   bindBannerEvents();
   bindTabNavigation();
   bindNowEvents();
@@ -250,6 +263,23 @@ const playbackPort = createPlaybackPortManager({
 // Follow the tab the panel inspects; no YouTube tab (null) closes the port.
 subscribe((key) => {
   if (key === 'activeTabId') playbackPort.setTarget(activeTabId);
+  if (key === 'settings') {
+    const topics = document.getElementById('home-topics');
+    const help = document.getElementById('home-topic-help');
+    if (!topics || !help) return;
+    const care = settings.topicsCare ?? [];
+    help.textContent = !settings.watchlistBadges
+      ? 'Topic badges are off. Choose Edit topics to enable them.'
+      : care.length ? 'Look for ★ Your topic on matching videos in your feed.'
+      : 'Choose Edit topics to start highlighting videos in your feed.';
+    const labels = care.slice(0, 4);
+    if (care.length > 4) labels.push('+' + (care.length - 4));
+    topics.replaceChildren(...labels.map(label => {
+      const tag = document.createElement('span');
+      tag.textContent = label;
+      return tag;
+    }));
+  }
 });
 window.addEventListener('pagehide', () => playbackPort.close());
 
