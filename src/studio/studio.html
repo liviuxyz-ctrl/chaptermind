@@ -68,6 +68,13 @@
             </span>
             <span class="nav-count">RAG</span>
           </button>
+          <button class="nav-btn" type="button" data-view="radar">
+            <span class="nav-btn-l">
+              <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="4" /><path d="M12 12L19 5"/></svg>
+              <span>Radar</span>
+            </span>
+            <span class="nav-count">DEMO</span>
+          </button>
         </nav>
 
         <nav class="nav-group" aria-label="Global controls">
@@ -106,6 +113,34 @@
             <button id="theme-toggle-btn" type="button" class="btn btn-ghost btn-sm">Light</button>
           </div>
         </header>
+
+        <section id="view-radar" class="view-wrap" aria-label="Offline Radar demo">
+          <div class="page-scroll">
+            <div class="radar-content">
+              <h2>Which five would you watch?</h2>
+              <p id="radar-profile"></p>
+              <p>Every Space starts with the same fictional profile. Dismissals stay in this Space until you reload or close Studio. Your Library stays unchanged.</p>
+              <div class="radar-feedback">
+                <span id="radar-status" role="status"></span>
+                <button type="button" class="btn btn-sm" id="radar-undo" disabled>Undo last dismissal</button>
+              </div>
+              <div class="radar-orders">
+                <section>
+                  <h3>Radar picks</h3>
+                  <p>Stronger matches first. Possible updates lead each group.</p>
+                  <ol id="radar-picks"></ol>
+                </section>
+                <section>
+                  <h3>Newest first</h3>
+                  <p>Same eligible videos, sorted by publication date.</p>
+                  <ol id="radar-newest"></ol>
+                </section>
+              </div>
+              <div id="radar-next"></div>
+              <p id="radar-counts"></p>
+            </div>
+          </div>
+        </section>
 
         <!-- VIEW 1: INBOX & BRIEF -->
         <section class="view-wrap active" id="view-library">
