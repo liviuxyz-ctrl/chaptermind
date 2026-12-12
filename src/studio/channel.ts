@@ -1,4 +1,16 @@
 import { loadChannel, saveDecision, importChannel } from '../shared/channel';
+import { pickChannelFile, supportsChannelLink, unlinkChannelFile } from '../shared/channel-link';
+import { CHANNEL_MESSAGES, checkChannelFile, type LinkStatus } from '../shared/channel-follow';
+
+const fileState: Record<LinkStatus, string> = {
+  unlinked: 'Follow a trusted file to check for new listings while Chrome is running. Read access only.',
+  updated: 'File updated. Chrome checks it about once a minute while access is granted.',
+  unchanged: 'Following this file. Chrome checks it about once a minute while access is granted.',
+  permission: 'Updates paused. Choose Follow file to allow read access again.',
+  unavailable: 'Updates paused. Check the file is available, then choose Check now.',
+  invalid: 'Update rejected. The file failed verification or conflicts with the saved history. Your last good snapshot is still here.',
+  manual: 'Background checks are unavailable. Use Check now to read the file.',
+};
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, text = '', cls = '') {
   const node = document.createElement(tag);
@@ -23,42 +35,65 @@ export function mountChannel(root: HTMLElement, spaceId: string) {
   let disposed = false;
   let busy = false;
   let refreshNeeded = false;
-  const changes = new BroadcastChannel('chaptermind:discovery');
+  const changes = new BroadcastChannel(CHANNEL_MESSAGES);
+  const supported = supportsChannelLink();
   const input = el('input');
   input.type = 'file';
   input.accept = '.json,application/json';
   input.hidden = true;
   const pick = button('Import snapshot', () => input.click());
-  pick.classList.add('btn-primary');
+  const follow = button('Follow file', () => void update(pickChannelFile,
+    'Could not follow that file. Choose a readable snapshot of the same channel.', true));
+  const check = button('Check now', () => void update(undefined, undefined, true));
+  const disconnect = button('Disconnect', () => void update(unlinkChannelFile,
+    'Could not disconnect the file. Try again.', true));
+  const linkStatus = el('p', '', 'channel-link-status');
+  linkStatus.setAttribute('role', 'status');
+  function showFileState(value: LinkStatus) {
+    linkStatus.textContent = fileState[value];
+    check.hidden = disconnect.hidden = value === 'unlinked';
+    follow.classList.toggle('btn-primary', value === 'unlinked' || value === 'permission');
+  }
+  showFileState('unlinked');
   const undo = button('Undo last decision', () => void update(() => saveDecision(spaceId, '', '', 'undo')));
   undo.disabled = true;
   const status = el('p', '', 'channel-status');
   status.setAttribute('role', 'status');
   const body = el('div', '', 'channel-list');
   const controls = el('div', '', 'channel-actions');
+  if (supported) controls.append(follow, check, disconnect);
   controls.append(input, pick, undo);
   const hero = el('div', '', 'channel-hero');
   const source = el('p', 'Reading local channel data…');
   hero.append(el('h2', 'Channel inbox'), source,
     el('p', 'Already known hides a listing in this Space. Useful marks it for reference. Neither adds it to your Library.'),
     controls);
+  if (supported) hero.append(linkStatus);
   root.replaceChildren(hero, status, body);
 
-  async function update(write?: () => Promise<void>) {
+  async function update(write?: () => Promise<unknown>,
+    failure = 'Could not save this decision. Check the latest listing and try again.', readFile = false) {
     if (disposed || busy) return;
-    busy = pick.disabled = body.inert = true;
+    busy = controls.inert = body.inert = true;
     undo.disabled = true;
     status.textContent = 'Reading snapshot…';
     let error = '';
     try {
+      let notify = false;
       if (write) {
         try {
-          await write();
-          if (!disposed) changes.postMessage('refresh');
+          notify = await write() !== 'cancelled';
         } catch {
-          error = 'Could not save this change. Check the snapshot and try again. ';
+          error = failure + ' ';
         }
       }
+      if (supported && readFile) {
+        const state = await checkChannelFile().catch(() => 'unavailable' as const);
+        if (!disposed) {
+          showFileState(state);
+          if (notify || state === 'updated') changes.postMessage({ type: 'channel-file', status: state });
+        }
+      } else if (notify && !disposed) changes.postMessage('refresh');
       const snapshot = await loadChannel(spaceId);
       if (disposed) return;
       body.replaceChildren();
@@ -67,7 +102,7 @@ export function mountChannel(root: HTMLElement, spaceId: string) {
         status.textContent = error + 'No snapshot imported yet.';
         return;
       }
-      source.textContent = 'These listings came from a recorded channel snapshot. Opening Discovery makes no request to YouTube.';
+      source.textContent = 'You’re reviewing a local snapshot. Opening Discovery makes no request to YouTube.';
       undo.disabled = !snapshot.canUndo;
       const visible = snapshot.items.filter(item => !item.known)
         .sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt));
@@ -103,7 +138,7 @@ export function mountChannel(root: HTMLElement, spaceId: string) {
       status.textContent = 'Could not verify the saved snapshot. Keep a backup before repairing local data.';
     } finally {
       if (!disposed) {
-        busy = pick.disabled = body.inert = false;
+        busy = controls.inert = body.inert = false;
         if (refreshNeeded) {
           refreshNeeded = false;
           void update();
@@ -115,13 +150,17 @@ export function mountChannel(root: HTMLElement, spaceId: string) {
   input.onchange = () => {
     const file = input.files?.[0];
     input.value = '';
-    if (file) void update(() => importChannel(file));
+    if (file) void update(() => importChannel(file),
+      'Import rejected. This snapshot is invalid, older or from another channel.');
   };
-  changes.onmessage = () => {
+  changes.onmessage = ({ data }) => {
+    if (supported && data?.type === 'channel-file' && Object.hasOwn(fileState, data.status)) {
+      showFileState(data.status as LinkStatus);
+    }
     if (busy) refreshNeeded = true;
     else void update();
   };
-  void update();
+  void update(undefined, undefined, true);
   return () => {
     disposed = true;
     changes.close();

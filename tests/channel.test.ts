@@ -80,8 +80,10 @@ it('extends a packaged prefix, rejects forks, rollback and channel changes, and 
   const initial = await snapshot();
   packaged = initial;
   const full = await snapshot(true);
-  await importChannel(file(full));
-  await importChannel(file(full));
+  expect(await importChannel(file(full))).toBe(true);
+  const write = vi.spyOn(chrome.storage.local, 'set');
+  expect(await importChannel(file(full))).toBe(false);
+  expect(write).not.toHaveBeenCalled();
   const fork = structuredClone(full);
   fork.events[0]!.title = 'Different history';
   fork.events[0]!.revision = await revisionOf(fork.events[0]!);

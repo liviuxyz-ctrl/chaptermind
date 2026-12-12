@@ -77,9 +77,9 @@ async function decisions(key:string) {
     typeof d.revision === 'string' && /^[a-f0-9]{64}$/.test(d.revision)));
   return values as Decision[];
 }
-export async function importChannel(file:File) {
+export async function importChannel(file:File): Promise<boolean> {
   const next = await verifySnapshot(await readFile(file));
-  await navigator.locks.request(lock, async () => {
+  return navigator.locks.request(lock, async () => {
     const saved = await current();
     if (saved) {
       ensure(saved.channelId === next.channelId && next.observedAt >= saved.observedAt);
@@ -87,8 +87,12 @@ export async function importChannel(file:File) {
         const updated=next.events[i];
         return updated?.revision === row.revision && updated.observedAt === row.observedAt;
       }));
+      // A file can be reread by multiple tabs and an alarm. Avoid writing a
+      // second copy of an already verified prefix or waking listeners for it.
+      if (next.observedAt === saved.observedAt && next.events.length === saved.events.length) return false;
     }
     await chrome.storage.local.set({[sourceKey]:next});
+    return true;
   });
 }
 export async function loadChannel(spaceId:string) {

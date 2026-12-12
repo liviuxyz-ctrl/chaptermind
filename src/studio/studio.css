@@ -1541,3 +1541,5 @@ svg.ic-sm {
 .channel-actions a { margin-left: auto; color: inherit; font-size: 13px; text-underline-offset: 3px; }
 .channel-actions [aria-pressed="true"] { opacity: 1; background: var(--accent-soft); border-color: var(--accent); }
 .channel-list { display: grid; gap: 12px; }
+#discovery-root .channel-actions [hidden] { display: none; }
+#discovery-root .channel-link-status { margin-top: 12px; }
