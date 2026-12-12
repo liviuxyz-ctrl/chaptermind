@@ -68,6 +68,13 @@
             </span>
             <span class="nav-count">RAG</span>
           </button>
+          <button class="nav-btn" type="button" data-view="morning">
+            <span class="nav-btn-l">
+              <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 17h20M5 21h14M12 2v3M3 7l2 2M21 7l-2 2M6 17a6 6 0 0 1 12 0"/></svg>
+              <span>Morning brief</span>
+            </span>
+            <span class="nav-count">LAB</span>
+          </button>
           <button class="nav-btn" type="button" data-view="radar">
             <span class="nav-btn-l">
               <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="4" /><path d="M12 12L19 5"/></svg>
@@ -113,6 +120,10 @@
             <button id="theme-toggle-btn" type="button" class="btn btn-ghost btn-sm">Light</button>
           </div>
         </header>
+
+        <section id="view-morning" class="view-wrap" aria-label="Offline morning brief">
+          <div class="page-scroll"><div class="morning" id="morning-root"></div></div>
+        </section>
 
         <section id="view-radar" class="view-wrap" aria-label="Offline Radar demo">
           <div class="page-scroll">

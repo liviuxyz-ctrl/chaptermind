@@ -1405,3 +1405,76 @@ svg.ic-sm {
   .radar-orders li div { flex-basis: 80%; }
   .radar-orders button { margin-left: 25px; }
 }
+
+/* The morning rehearsal is entirely local and uses the existing Studio theme. */
+.morning { max-width: 1030px; margin: auto; overflow-wrap: anywhere; }
+.morning h2, .morning h3, .morning p { margin: 0; }
+.morning .morning-status { min-height: 28px; color: var(--fg-2); margin: 0 0 8px; }
+.morning-body { display: grid; gap: 16px; }
+.morning-hero, .morning-story, .morning-replay {
+  display: grid;
+  align-content: start;
+  gap: 11px;
+  min-width: 0;
+  background: var(--surface);
+  padding: clamp(16px, 2.3vw, 26px);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-lg);
+}
+.morning-hero {
+  background: radial-gradient(ellipse at 86% -10%, var(--accent-soft), transparent 68%), var(--surface);
+  border-top: 3px solid var(--accent);
+}
+.morning h2 { font-size: clamp(24px, 3.2vw, 35px); letter-spacing: -.04em; line-height: 1.17; }
+.morning h3 { font-size: 19px; line-height: 1.26; letter-spacing: -.02em; }
+.morning p { color: var(--fg-2); font-size: 14px; }
+.morning .morning-reason { color: var(--muted); font-size: 13px; }
+.morning-line, .morning-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.morning-line { color: var(--muted); font-size: 13px; justify-content: space-between; }
+.morning-line h3 { color: var(--fg); }
+.morning-kicker {
+  color: var(--accent);
+  font: 700 12px/1.5 var(--font-mono);
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+[data-theme="light"] .morning-kicker { color: #047458; }
+.morning-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 315px), 1fr)); gap: 15px; }
+.morning summary { cursor: pointer; color: var(--fg-2); }
+.morning details { display: grid; gap: 4px; padding-top: 10px; border-top: 1px solid var(--border); }
+.morning details p, .morning code { font-size: 12.5px; color: var(--muted); }
+.morning .btn { padding: 8px 13px; font-size: 13px; }
+.morning button:disabled { color: var(--muted); cursor: default; }
+.morning button[data-morning="step"]:enabled, .morning button[data-morning="useful"]:enabled {
+  background: var(--accent-soft); border-color: var(--accent);
+}
+.morning [data-morning="crash"]:enabled { border-color: var(--warn); }
+.morning-track { display: grid; grid-template-columns: 114px repeat(4, 1fr) 56px; gap: 8px; align-items: center; }
+.morning-track span {
+  border-radius: 5px;
+  color: var(--muted);
+  font: 600 12px var(--font-mono);
+  text-align: center;
+  background: var(--surface-2);
+  padding: 7px 0;
+  border: 1px dashed var(--border-strong);
+}
+.morning-track .committed { background: var(--accent-soft); border: 1px solid var(--accent); color: var(--fg); }
+@media (max-width: 850px) {
+  .stage:has(#view-morning.active) .stage-header { height: auto; padding: 10px 14px; flex-wrap: wrap; }
+  .stage:has(#view-morning.active) .stage-title-wrap { flex-wrap: wrap; }
+  #view-morning .page-scroll { padding: 14px; }
+  .morning-track { grid-template-columns: 78px repeat(4, 1fr) 44px; gap: 4px; }
+  .morning-body { gap: 12px; }
+}
+@media (max-width: 630px) {
+  .app:has(#view-morning.active) { grid-template-columns: 1fr; grid-template-rows: 24vh minmax(0, 1fr); }
+  .app:has(#view-morning.active) .stage { height: auto; }
+}
+
+.morning-story { display: flex; flex-direction: column; }
+.morning-story .morning-reason { margin-top: auto; }
+.morning-note:empty { display: none; }
+.morning details .morning-actions { margin-top: 9px; }
+.morning summary:focus-visible { outline: 2px solid var(--space-color); }
+.morning small { color: var(--warn); }
