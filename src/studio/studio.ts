@@ -41,10 +41,11 @@ import {
   type VideoStance,
 } from '../shared/spaces';
 import { normalizeWatchStatus, WATCH_STATUSES } from '../shared/watch-status';
+import { mountChannel } from './channel';
 import { mountMorning } from './morning';
 import { renderRadarDemo } from './radar-demo';
 
-type StudioView = 'library' | 'cards' | 'vault' | 'ask' | 'focus' | 'routes' | 'radar' | 'morning';
+type StudioView = 'library' | 'cards' | 'vault' | 'ask' | 'focus' | 'routes' | 'radar' | 'morning' | 'discovery';
 
 interface AskMessage {
   role: 'user' | 'ai';
@@ -73,6 +74,7 @@ let activeSpaceId = DEFAULT_SPACES[0]!.id;
 let entries: KnowledgeEntry[] = [];
 let settings: ExtensionSettings = { ...DEFAULT_SETTINGS };
 
+let closeDiscovery: (() => void) | undefined;
 let closeMorning: (() => void) | undefined;
 let currentView: StudioView = 'library';
 let statusFilter: 'all' | WatchStatus = 'all';
@@ -275,9 +277,12 @@ async function switchSpace(spaceId: string, videoId?: string) {
 function switchView(view: StudioView) {
   const sp = curSpace();
   if (sp.mode !== 'full' && view === 'vault') view = 'library';
+  closeDiscovery?.();
+  closeDiscovery = undefined;
   closeMorning?.();
   closeMorning = undefined;
   currentView = view;
+  if (view === 'discovery' || location.hash === '#discovery') history.replaceState(null, '', '#' + view);
 
   const headers: Record<StudioView, [string, string]> = {
     library: [
@@ -287,6 +292,7 @@ function switchView(view: StudioView) {
         : `W Want · D Watched · T TL;DR · Clean summary & notes for ${sp.name}`,
     ],
     morning: ['Morning brief', 'Offline lab · Fictional sources'],
+    discovery: ['Discovery', 'Channel snapshot · Decisions in ' + sp.name],
     radar: ['Radar', 'Offline demo'],
     cards: [sp.cardsTabName, `Isolated to ${sp.name} · Exports to ${sp.exportName}`],
     vault: ['Diagrams & Slides Vault', 'Local HD frame photos paired with searchable OCR & Mermaid'],
@@ -308,6 +314,7 @@ function switchView(view: StudioView) {
 
   if (view === 'library') renderLibrary();
   else if (view === 'morning') closeMorning = mountMorning(document.getElementById('morning-root')!, sp.id);
+  else if (view === 'discovery') closeDiscovery = mountChannel(document.getElementById('discovery-root')!, sp.id);
   else if (view === 'radar') renderRadarDemo(sp.id);
   else if (view === 'cards') renderCards();
   else if (view === 'vault') void renderVault();
@@ -1744,7 +1751,7 @@ async function loadStudioData() {
   const [spRes, kbRes, setRes] = await Promise.all([
     sendMsg<{ ok?: boolean; spaces?: Space[]; activeSpaceId?: string }>({ type: 'SPACES_GET' }).catch(() => ({})),
     // Offline views use a read-only sidebar snapshot. KB_LIST can purge expired trash.
-    currentView === 'radar' || currentView === 'morning'
+    currentView === 'radar' || currentView === 'morning' || currentView === 'discovery'
       ? getAllEntries().then((entries) => ({ entries })).catch(() => ({ entries: [] }))
       : sendMsg<{ entries?: KnowledgeEntry[] }>({ type: 'KB_LIST' }).catch(() => ({ entries: [] })),
     sendMsg<{ settings?: ExtensionSettings }>({ type: 'SETTINGS_GET' }).catch(() => ({})),
@@ -1927,7 +1934,7 @@ function bindEvents() {
 }
 
 const initialHash = window.location.hash.replace(/^#/, '') as StudioView;
-if (['library', 'cards', 'vault', 'ask', 'focus', 'routes', 'radar', 'morning'].includes(initialHash)) {
+if (['library', 'cards', 'vault', 'ask', 'focus', 'routes', 'radar', 'morning', 'discovery'].includes(initialHash)) {
   currentView = initialHash;
 }
 bindEvents();
