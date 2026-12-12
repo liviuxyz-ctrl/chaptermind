@@ -280,7 +280,7 @@ export function mountComparison(root: HTMLElement, spaceId: string): () => void 
       const flagged = useful.some(f => f.feedId === item.feedId && f.itemId === item.itemId && f.revision === item.revision);
       actions.append(button(flagged ? 'Flagged useful' : 'Useful', 'useful',
         () => decide(action('useful'), 'Flagged for review without changing the order.'), flagged),
-        button('Already known', 'known', () => decide(action('known'), 'Hidden this listing revision only.')), mute);
+        button('Already known', 'known', () => decide(action('known'), 'Hidden this revision and matching mirrors in this Space.')), mute);
       if (!readOnly) card.append(actions);
       list.append(card);
     }

@@ -6,7 +6,7 @@
  */
 
 import type { ExtensionSettings, KnowledgeEntry } from '../../shared/types';
-import { getAllEntries, getEntry } from '../../shared/kb-storage';
+import { editVideo, getAllEntries, getEntry } from '../../shared/kb-storage';
 import { isRagConfigured } from '../../shared/kb-rag-sync';
 import {
   RagPermissionError,
@@ -212,16 +212,23 @@ export async function createFrameArtifact(msg: CreateInput): Promise<CreateReply
 
   const now = Date.now();
   const artifact: FrameArtifact = { id: newFrameArtifactId(now), timeSec, ...parsed, createdAt: now };
-  // Re-read: the entry may have changed while the vision model was working.
-  const base = (await getEntry(msg.videoId)) ?? minimalEntry(msg, now);
-  if (!base) return fail('not-in-library', FRAME_MESSAGES.notInLibrary);
-  const entry: KnowledgeEntry = {
-    ...base,
-    frameArtifacts: addFrameArtifact(base.frameArtifacts, artifact, FRAME_ARTIFACTS_PER_VIDEO),
-    updatedAt: now,
-  };
-  // saveEntry queues the re-index: the artifact becomes a 'frame' chunk (src/shared/chunker.ts).
-  await saveEntry(entry, settings);
+  // The model runs outside the lock. Only an originally absent video may use
+  // request metadata for a first save. A late reply cannot restore a deleted entry.
+  const entry = await editVideo(msg.videoId, async () => {
+    const current = await getEntry(msg.videoId);
+    if (current?.trashedAt || (existing && (!current || current.savedAt !== existing.savedAt))) return null;
+    const base = current ?? minimalEntry(msg, now);
+    if (!base) return null;
+    const updated: KnowledgeEntry = {
+      ...base,
+      frameArtifacts: addFrameArtifact(base.frameArtifacts, artifact, FRAME_ARTIFACTS_PER_VIDEO),
+      updatedAt: Date.now(),
+    };
+    await saveEntry(updated, settings);
+    await saveFrameThumb(artifact.id, msg.dataUrl).catch(() => {});
+    return updated;
+  });
+  if (!entry) return fail('not-in-library', 'This Library entry changed or was removed. Reopen it before capturing.');
 async function syncFramePhotoRemote(
   settings: ExtensionSettings,
   videoId: string,
@@ -266,8 +273,6 @@ async function syncFramePhotoRemote(
   return { r2, github };
 }
 
-  // Save the captured photo locally in IndexedDB, plus optional R2 / GitHub cross-device sync.
-  await saveFrameThumb(artifact.id, msg.dataUrl).catch(() => {});
   if ((settings.framePhotoSyncMode ?? 'off') !== 'off') {
     void syncFramePhotoRemote(settings, msg.videoId, artifact.id, msg.dataUrl);
   }
@@ -304,18 +309,20 @@ export const frameArtifactHandlers = {
   },
 
   FRAME_ARTIFACT_DELETE: async (msg): Promise<Failure | { ok: true; entry: KnowledgeEntry }> => {
-    const entry = typeof msg.videoId === 'string' ? await getEntry(msg.videoId) : null;
-    if (!entry || !(entry.frameArtifacts ?? []).some((a) => a.id === msg.artifactId)) {
-      return fail('not-found', 'That frame is no longer in the Library.');
-    }
-    const updated: KnowledgeEntry = {
-      ...entry,
-      frameArtifacts: removeFrameArtifact(entry.frameArtifacts, msg.artifactId),
-      updatedAt: Date.now(),
-    };
     const settings = await loadSettings();
-    await saveEntry(updated);
-    await deleteFrameThumb(msg.artifactId).catch(() => {});
+    const updated = typeof msg.videoId === 'string' && await editVideo(msg.videoId, async () => {
+      const entry = await getEntry(msg.videoId);
+      if (!entry?.frameArtifacts?.some(a => a.id === msg.artifactId)) return null;
+      const next: KnowledgeEntry = {
+        ...entry,
+        frameArtifacts: removeFrameArtifact(entry.frameArtifacts, msg.artifactId),
+        updatedAt: Date.now(),
+      };
+      await saveEntry(next);
+      await deleteFrameThumb(msg.artifactId).catch(() => {});
+      return next;
+    });
+    if (!updated) return fail('not-found', 'That frame is no longer in the Library.');
     const mode = settings.framePhotoSyncMode ?? 'off';
     if ((mode === 'r2' || mode === 'both') && isRagConfigured(settings)) {
       void deleteFramePhotoFromR2(settings.ragEndpointUrl, ragAuthFrom(settings), msg.videoId, msg.artifactId);
@@ -405,7 +412,7 @@ export const frameArtifactHandlers = {
     const entry = typeof msg.videoId === 'string' ? await getEntry(msg.videoId) : null;
     const artifacts = entry?.frameArtifacts ?? [];
     const idx = artifacts.findIndex((a) => a.id === msg.artifactId);
-    if (!entry || idx < 0) {
+    if (!entry || entry.trashedAt || idx < 0) {
       return { ok: false, error: 'Saved frame not found in Library.' };
     }
     const target = artifacts[idx]!;
@@ -438,14 +445,20 @@ export const frameArtifactHandlers = {
       kind: 'diagram',
       text: cleaned,
     };
-    const nextArtifacts = [...artifacts];
-    nextArtifacts[idx] = nextArt;
-    const updated: KnowledgeEntry = {
-      ...entry,
-      frameArtifacts: nextArtifacts,
-      updatedAt: Date.now(),
-    };
-    await saveEntry(updated, settings);
+    const updated = await editVideo(msg.videoId, async () => {
+      const current = await getEntry(msg.videoId);
+      if (!current || current.trashedAt || current.savedAt !== entry.savedAt) return null;
+      const frames = [...(current.frameArtifacts ?? [])];
+      const index = frames.findIndex(frame => frame.id === target.id);
+      const frame = frames[index];
+      if (!frame || frame.createdAt !== target.createdAt || frame.timeSec !== target.timeSec ||
+          frame.kind !== target.kind || frame.text !== target.text || frame.summary !== target.summary) return null;
+      frames[index] = nextArt;
+      const next = { ...current, frameArtifacts: frames, updatedAt: Date.now() };
+      await saveEntry(next, settings);
+      return next;
+    });
+    if (!updated) return { ok: false, error: 'The saved frame changed or was removed. Reload before converting.' };
     addActivityLog('ai', 'success', `Generated Mermaid diagram for frame (${label})`, entry.videoId);
     return { ok: true, artifact: nextArt, entry: updated, model: label };
   },

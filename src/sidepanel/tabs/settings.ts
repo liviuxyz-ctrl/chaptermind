@@ -14,7 +14,6 @@ import {
   CATEGORY_COLORS,
   CATEGORY_LABELS,
 } from '../../shared/sponsorblock';
-import { addUniqueTopic, removeTopic } from '../../shared/interests';
 import { parseImportedSettingsJson } from '../../shared/settings-export';
 import { parseGithubRepo } from '../../shared/github-sync';
 import { applyOriginSecretPolicy } from '../../shared/settings-security';
@@ -56,7 +55,7 @@ import {
 import { renderSetupCard, resetSetupCard } from '../components/setup-card';
 import {
   updateAnalyzeButtonState,
-  saveInterestUpdate,
+  editTopics,
   renderTopicChips,
   renderInterestFilterBar,
 } from './now';
@@ -128,6 +127,10 @@ const keyDrafts: Partial<Record<AiProviderId, string>> = {};
 /** U-13: last OpenRouter model-list failure, shown in place of "Loading…". */
 let orModelsError: string | null = null;
 
+function topicSaveFailed(error: unknown) {
+  showErrorBanner(error, 'Could not save topics. Try again.');
+}
+
 export function renderSettingsInterestChips() {
   const autoSkipEl = document.getElementById('set-autoskip-ignored') as HTMLInputElement | null;
   if (autoSkipEl) autoSkipEl.checked = settings.autoSkipIgnoredChapters;
@@ -135,10 +138,10 @@ export function renderSettingsInterestChips() {
   if (autoReturnEl) autoReturnEl.checked = settings.autoReturnAfterBridgeCapture;
 
   renderTopicChips('set-ignore-chips', settings.topicsIgnore, 'ignore', (topic) => {
-    void saveInterestUpdate({ topicsIgnore: removeTopic(settings.topicsIgnore, topic) });
+    void editTopics({ list: 'topicsIgnore', remove: topic }).catch(topicSaveFailed);
   });
   renderTopicChips('set-care-chips', settings.topicsCare, 'care', (topic) => {
-    void saveInterestUpdate({ topicsCare: removeTopic(settings.topicsCare, topic) });
+    void editTopics({ list: 'topicsCare', remove: topic }).catch(topicSaveFailed);
   });
 }
 
@@ -702,7 +705,7 @@ function renderModelsList() {
       retry.addEventListener('click', () => void loadOpenRouterModels(true));
       empty.appendChild(retry);
     } else {
-      empty.textContent = 'Loading free models from OpenRouter…';
+      empty.textContent = settings.aiLocalOnly ? 'Local-only AI is on.' : 'Select Refresh to load free models from OpenRouter.';
     }
     list.appendChild(empty);
   }
@@ -910,48 +913,28 @@ function setInlineMsg(id: string, msg: string | null) {
 
 export function bindSettingsEvents() {
   bindSettingsUx();
-  // Settings Interest Profile add controls
-  const addSetIgnore = () => {
-    const input = document.getElementById('set-ignore-input') as HTMLInputElement | null;
-    const val = input?.value.trim() ?? '';
-    if (!val) return;
-    if (input) input.value = '';
-    void saveInterestUpdate({
-      topicsIgnore: addUniqueTopic(settings.topicsIgnore, val),
-      topicsCare: removeTopic(settings.topicsCare, val),
-    }).then(() => {
-      flashSaved('interests-save-status');
-      renderSectionSummaries();
+  for (const kind of ['ignore', 'care'] as const) {
+    const input = document.querySelector<HTMLInputElement>('#set-' + kind + '-input');
+    if (!input) continue;
+    const add = () => {
+      const raw = input.value;
+      if (!/[^,\s]/.test(raw)) return;
+      input.value = '';
+      void editTopics({ list: kind === 'care' ? 'topicsCare' : 'topicsIgnore', add: raw }).then(() => {
+        flashSaved('interests-save-status');
+        renderSectionSummaries();
+      }, error => {
+        input.value = input.value ? raw + ', ' + input.value : raw;
+        topicSaveFailed(error);
+      });
+    };
+    document.getElementById('set-' + kind + '-add-btn')?.addEventListener('click', add);
+    input.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' || event.isComposing) return;
+      event.preventDefault();
+      add();
     });
-  };
-  document.getElementById('set-ignore-add-btn')?.addEventListener('click', addSetIgnore);
-  document.getElementById('set-ignore-input')?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      addSetIgnore();
-    }
-  });
-
-  const addSetCare = () => {
-    const input = document.getElementById('set-care-input') as HTMLInputElement | null;
-    const val = input?.value.trim() ?? '';
-    if (!val) return;
-    if (input) input.value = '';
-    void saveInterestUpdate({
-      topicsCare: addUniqueTopic(settings.topicsCare, val),
-      topicsIgnore: removeTopic(settings.topicsIgnore, val),
-    }).then(() => {
-      flashSaved('interests-save-status');
-      renderSectionSummaries();
-    });
-  };
-  document.getElementById('set-care-add-btn')?.addEventListener('click', addSetCare);
-  document.getElementById('set-care-input')?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      addSetCare();
-    }
-  });
+  }
 
   // Semantic RAG Settings
   document.getElementById('toggle-rag-key-btn')?.addEventListener('click', (e) => {

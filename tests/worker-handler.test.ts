@@ -489,6 +489,143 @@ describe.skipIf(!DatabaseSync)('worker fetch handler (in-memory D1 + AI fakes)',
     });
   });
 
+  describe('CM-158 read-only membership', () => {
+    const path = '/search/space-v1';
+    const a = 'cmPilot0001', b = 'cmPilot0002';
+    const body = { contract: 'space-v1', query: 'memory', videoIds: [a] };
+    const tokens = ['a'.repeat(43), 'b'.repeat(43)];
+    const grants = async () => Promise.all(tokens.map(async (token, i) => ({
+      principal: 'fixture-' + i, spaceId: 'space-' + i, videoIds: [i === 0 ? a : b],
+      keySha256: Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))),
+        byte => byte.toString(16).padStart(2, '0')).join(''),
+    })));
+    async function enable() {
+      env.RAG_ACCESS_MODE = 'members-v1';
+      env.RAG_MEMBERS_JSON = JSON.stringify(await grants());
+      ai.calls.length = db.sqlLog.length = 0;
+      db.batchCalls = 0;
+    }
+    function privateReply(res: Response) {
+      expect(res.headers.get('Cache-Control')).toBe('private, no-store');
+      expect(res.headers.get('Vary')).toContain('Authorization');
+    }
+
+    it('authenticates two principals on the same URL with the same query and restricts all three SQL reads', async () => {
+      for (const id of [a, b]) await indexVideo(env, id, [chunk(id, 0, 'memory ' + id)]);
+      await enable();
+      for (const [i, id] of [a, b].entries()) {
+        const { json, res, text } = await call(env, path, { auth: tokens[i], origin: EXT_ORIGIN,
+          body: { ...body, videoIds: [id], ...(i ? { spaceId: 'space-1' } : {}) } });
+        expect(res.status).toBe(200);
+        privateReply(res);
+        expect(json.hits).toMatchObject([{ keywordRank: 1, vectorRank: 1, chunk: { videoId: id } }]);
+        expect(text).not.toContain(i ? a : b);
+      }
+      expect(db.sqlLog).toHaveLength(6);
+      expect(db.sqlLog.every(sql => sql.includes('c.video_id IN (SELECT value FROM json_each(?))'))).toBe(true);
+      expect(db.batchCalls).toBe(0);
+    });
+
+    it('denies the owner, forged selections, broad reads and writes before D1 or AI', async () => {
+      await enable();
+      const auth = tokens[0];
+      for (const key of [null, API_KEY, 'z'.repeat(43)]) {
+        const r = await call(env, path, { auth: key, body });
+        expect(r.res.status).toBe(401);
+        privateReply(r.res);
+      }
+      for (const override of [{ videoIds: [b] }, { videoIds: [a, b] }, { principal: 'fixture-1' },
+        { spaceId: 'space-1' }, { filters: { videoIds: [b] } }]) {
+        const r = await call(env, path, { auth, body: { ...body, ...override } });
+        expect(r.res.status).toBe(403);
+        expect(r.json).toEqual({ ok: false, error: 'Access denied.' });
+        privateReply(r.res);
+      }
+      for (const route of ['/health', '/limits', '/sync/pull', '/sync/push', '/search', '/index',
+        '/frame-artifact', '/frame-image/' + b + '/test', '/video/' + a, '/export', path + '?spaceId=space-1']) {
+        for (const method of ['GET', 'POST', 'DELETE', 'PUT']) {
+          const r = await call(env, route, { method, auth, body: method === 'POST' ? body : undefined });
+          expect(r.res.status).toBe(403);
+        }
+      }
+      expect((await call(env, path, { auth: null })).json).toEqual({ contract: 'space-v1' });
+      expect(db.sqlLog).toEqual([]);
+      expect(db.batchCalls).toBe(0);
+      expect(ai.calls).toEqual([]);
+    });
+
+    it('fails closed on partial, malformed and ambiguous policies without exposing configuration', async () => {
+      const [x, y] = await grants();
+      const mode = 'members-v1';
+      for (const patch of [
+        { RAG_ACCESS_MODE: mode }, { RAG_MEMBERS_JSON: JSON.stringify([x]) },
+        { RAG_ACCESS_MODE: 'other', RAG_MEMBERS_JSON: JSON.stringify([x]) },
+        ...['', 'broken', 'null', '[]', ...[[x, x], [x, { ...y, principal: x!.principal }],
+          [x, { ...y, keySha256: x!.keySha256 }], [{ ...x, videoIds: [] }], [{ ...x, videoIds: [a, a] }],
+          [{ ...x, spaceId: 'all' }], [{ ...x, keySha256: 'bad' }], [{ ...x, videoIds: ['*'] }]]
+          .map(rows => JSON.stringify(rows))].map(RAG_MEMBERS_JSON => ({ RAG_ACCESS_MODE: mode, RAG_MEMBERS_JSON })),
+      ]) {
+        const r = await call({ ...env, ...patch }, path, { body, auth: tokens[0] });
+        expect(r.res.status).toBe(503);
+        expect(r.json).toEqual({ ok: false, error: 'Membership configuration unavailable.' });
+        privateReply(r.res);
+        expect((await call({ ...env, ...patch }, '/health')).res.status).not.toBe(200);
+      }
+      expect(db.sqlLog).toEqual([]);
+      expect(ai.calls).toEqual([]);
+    });
+
+    it('never scores foreign rows returned by a stale adapter', async () => {
+      for (const id of [a, b]) await indexVideo(env, id, [chunk(id, 0, 'memory ' + id)]);
+      await enable();
+      const prepare = db.prepare.bind(db);
+      db.prepare = sql => {
+        const statement = prepare(sql);
+        const bind = statement.bind.bind(statement);
+        statement.bind = (...params) => bind(...params.map(v => v === JSON.stringify([a]) ? JSON.stringify([b]) : v));
+        return statement;
+      };
+      const rejected = await call(env, path, { auth: tokens[0], body });
+      expect(rejected.res.status).toBe(403);
+      expect(rejected.text).not.toContain(b);
+      expect(db.sqlLog.some(sql => sql.includes('WHERE id IN'))).toBe(false);
+    });
+
+    it('refuses a reused owner key, removed member bindings and revoked ID grants', async () => {
+      await enable();
+      const auth = tokens[0];
+      expect((await call({ ...env, RAG_API_KEY: auth }, path, { auth, body })).res.status).toBe(401);
+      const [x] = await grants();
+      env.RAG_MEMBERS_JSON = JSON.stringify([{ ...x, videoIds: [b] }]);
+      expect((await call(env, path, { auth, body })).res.status).toBe(403);
+      delete env.RAG_MEMBERS_JSON;
+      expect((await call(env, path, { auth, body })).res.status).toBe(503);
+      expect(db.sqlLog).toEqual([]);
+      expect(ai.calls).toEqual([]);
+    });
+
+    it.each(['vec_int8', 'WHERE id IN'])('discards revoked grants during %s and refuses cached replay', async phase => {
+      await indexVideo(env, a, [chunk(a, 0, 'memory private')]);
+      await enable();
+      const search = () => call(env, path, { auth: tokens[0], body });
+      expect((await search()).json.hits).toHaveLength(1);
+      const remaining = JSON.stringify((await grants()).slice(1));
+      db.sqlLog.length = 0;
+      db.onAll = sql => { if (sql.includes(phase)) env.RAG_MEMBERS_JSON = remaining; };
+      const rejected = await search();
+      expect(rejected.res.status).toBe(403);
+      privateReply(rejected.res);
+      expect(rejected.json).toEqual({ ok: false, error: 'Access denied.' });
+      if (phase === 'vec_int8') expect(db.sqlLog.some(sql => sql.includes('WHERE id IN'))).toBe(false);
+      db.sqlLog.length = ai.calls.length = 0;
+      const replay = await search();
+      expect(replay.res.status).toBe(401);
+      privateReply(replay.res);
+      expect(db.sqlLog).toEqual([]);
+      expect(ai.calls).toEqual([]);
+    });
+  });
+
   describe('CM-117 scoped retrieval', () => {
     const path = '/search/space-v1';
     const body = { query: 'memory', topK: 12, contract: 'space-v1', videoIds: ['local1'] };
