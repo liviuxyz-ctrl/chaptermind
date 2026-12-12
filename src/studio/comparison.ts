@@ -1,6 +1,6 @@
 import { activeFeedback, buildBrief, type Feedback, type Story } from '../shared/discovery/brief';
-import { loadComparison, type MorningDay } from '../shared/discovery/comparison';
-import { openJournal, updateJournal, type Journal } from '../shared/discovery/journal';
+import { loadComparison, sourceFailures, type MorningDay, type Scenario } from '../shared/discovery/comparison';
+import { inspectJournal, openJournal, updateJournal, type Journal } from '../shared/discovery/journal';
 import { latestAction, type Change } from '../shared/discovery/reviews';
 
 const watchId = 'lecture-memory';
@@ -45,6 +45,7 @@ function attribution(story: Story) {
 
 export function mountComparison(root: HTMLElement, spaceId: string): () => void {
   let day: MorningDay = 1;
+  let scenario: Scenario = 'normal';
   let order: Order = 'newest';
   let live = true;
   let busy = false;
@@ -70,7 +71,9 @@ export function mountComparison(root: HTMLElement, spaceId: string): () => void 
       if (journal.input.spaceId !== spaceId || journal.input.watchId !== watchId) throw new Error('Wrong scope');
       draw(journal, target);
       day = target;
-      status.textContent = message;
+      const missing = sourceFailures(journal.input);
+      const prefix = missing.length === 3 ? 'Coverage unavailable' : 'Partial coverage';
+      status.textContent = missing.length ? prefix + ' · Missing ' + missing.map(sourceName).join(', ') : message;
     } catch {
       if (!live) return;
       status.textContent = 'Local data changed or could not be read. The last view may be stale. ';
@@ -88,9 +91,12 @@ export function mountComparison(root: HTMLElement, spaceId: string): () => void 
     }
   }
 
-  function load(target: MorningDay, restore = false) {
-    void run(async () => openJournal(await loadComparison(target, spaceId)), target,
-      `Morning ${target} · Fictional sources · No live feeds or model calls`, restore ? `day-${target}` : undefined);
+  function load(target: MorningDay, restore = false, focusKey?: string) {
+    void run(async () => {
+      const input = await loadComparison(target, spaceId, scenario);
+      return scenario !== 'normal' || sourceFailures(input).length ? inspectJournal(input) : openJournal(input);
+    }, target,
+      `Morning ${target} · Fictional sources · No live feeds or model calls`, focusKey ?? (restore ? `day-${target}` : undefined));
   }
 
   changes.onmessage = ({ data }) => {
@@ -138,7 +144,27 @@ export function mountComparison(root: HTMLElement, spaceId: string): () => void 
           s.retryAt && `retry ${s.retryAt}`].filter(Boolean).join(' · ')));
       coverage.append(row);
     }
-    hero.append(coverage);
+    const drills = el('div', '', 'morning-actions', 'scenarios');
+    drills.setAttribute('role', 'group');
+    drills.setAttribute('aria-label', 'Simulate feed coverage');
+    drills.append(el('strong', 'Test coverage'));
+    for (const [mode, label] of [['normal', 'Reload feeds'], ['missing-benchmarks', 'Lose benchmarks'],
+      ['outage', 'Lose all feeds'], ['empty', 'Successful empty poll']] as const) {
+      const control = button(label, mode, () => {
+        scenario = mode;
+        load(selectedDay, false, mode);
+      });
+      control.setAttribute('aria-pressed', String(mode === scenario));
+      drills.append(control);
+    }
+    hero.append(coverage, drills);
+    if (journal.readOnly) {
+      const lastReview = journal.readOnly.reviewedAt ? 'Last reviewed ' + journal.readOnly.reviewedAt :
+        journal.readOnly.previouslyReviewed ? 'Prior review saved without a timestamp' : 'No review saved for this morning';
+      const reason = scenario === 'empty' ? 'Successful empty poll · No matching leads.' :
+        'Missing evidence · The conclusion remains unresolved.';
+      hero.append(el('p', reason + ' ' + lastReview + '. Reload feeds to resume decisions.', 'morning-note', 'readonly'));
+    }
 
     const tools = el('div', '', 'morning-actions');
     for (const value of ['newest', 'priority'] as const) {
@@ -151,7 +177,7 @@ export function mountComparison(root: HTMLElement, spaceId: string): () => void 
       tools.append(choice);
     }
     const reviewedNow = reviewed?.order === order && reviewed.actionCount === feedback.length;
-    tools.append(button('Undo last action', 'undo', () => {
+    if (!journal.readOnly) tools.append(button('Undo last action', 'undo', () => {
       if (last) decide({ ...last, action: 'undo', targetId: last.id, id: crypto.randomUUID() },
         'Last decision undone across both mornings.', order);
     }, !last), button(reviewedNow ? 'Reviewed' : 'Mark reviewed', 'review', () => {
@@ -207,17 +233,17 @@ export function mountComparison(root: HTMLElement, spaceId: string): () => void 
       actions.append(button(flagged ? 'Flagged useful' : 'Useful', 'useful',
         () => decide(action('useful'), 'Flagged for review without changing the order.'), flagged),
         button('Already known', 'known', () => decide(action('known'), 'Hidden this listing revision only.')), mute);
-      card.append(actions);
+      if (!journal.readOnly) card.append(actions);
       list.append(card);
     }
-    if (!stories.length) list.append(el('p', data.coverage === 'Current' ? 'No matching leads.' :
+    if (!stories.length && !journal.readOnly) list.append(el('p', data.coverage === 'Current' ? 'No matching leads.' :
       'No visible leads. Coverage is incomplete.'));
     const summary = el('section', '', 'morning-replay');
     summary.append(el('p', data.next ? `Next in priority · ${data.next.lead.title} · ${data.next.reason}` :
-      'No further priority lead.', '', 'next'),
+      data.coverage === 'Current' ? 'No further priority lead.' : 'Further leads may be missing.', '', 'next'),
       el('p', `${stories.length} shown · ${counts.belowCut} below cut · ${counts.copies} copies · ${counts.hidden} hidden · ` +
         `${counts.muted} muted · ${counts.noSignal} without a match · ${counts.invalid} invalid`, 'morning-reason', 'counts'));
-    if (reviewed) {
+    if (reviewed && !journal.readOnly) {
       const prior = el('details', '', '', 'reviewed');
       prior.append(el('summary', `Morning ${selectedDay} · Last reviewed order · ${reviewed.order}`),
         el('p', reviewed.titles.join(' → ') || 'No visible leads'));
@@ -226,7 +252,7 @@ export function mountComparison(root: HTMLElement, spaceId: string): () => void 
     content.replaceChildren(hero, tools,
       el('p', order === 'newest' ? 'Newest first uses the most recent publication in each group.' :
         'Priority puts stronger matches first, then possible updates and publication date.'),
-      el('p', 'Feedback applies to both mornings in this Space on this device. Reviews are saved separately by day.', 'morning-reason'),
+      el('p', journal.readOnly ? 'Read-only preview. Your saved morning is unchanged.' : 'Feedback applies to both mornings in this Space on this device. Reviews are saved separately by day.', 'morning-reason'),
       list, summary);
   }
 

@@ -82,7 +82,11 @@ async function replay(day: MorningDay, expected: FeedPage): Promise<FeedPage> {
   }
 }
 
-async function sample(day: MorningDay, spaceId: string, persist: boolean): Promise<BriefInput> {
+export type Scenario = 'normal' | 'missing-benchmarks' | 'outage' | 'empty';
+
+type ReadFeed = (day: MorningDay, expected: FeedPage) => Promise<FeedPage>;
+
+async function sample(day: MorningDay, spaceId: string, scenario: Scenario, read: ReadFeed): Promise<BriefInput> {
   if ((day !== 1 && day !== 2) || !spaceId.trim() || spaceId !== spaceId.trim() || spaceId === 'all') {
     throw new RangeError('Choose a comparison morning and one Space');
   }
@@ -93,14 +97,27 @@ async function sample(day: MorningDay, spaceId: string, persist: boolean): Promi
   const bench = await listings('bench', benchmark);
   const rel = await listings('rel', day === 1 ? release : [...release, correction]);
   async function source(feedId: string, events: FeedEvent[]): Promise<BriefSource> {
-    const original = page(feedId, events, day);
-    const envelope = persist ? await replay(day, original) : original;
-    return { feedId, generation: 7, requestedStart: 1, events: envelope.items, cursor: envelope.next, floor: 1, page: envelope };
+    const original = page(feedId, scenario === 'empty' ? [] : events, day);
+    const scope = { feedId, generation: 7, requestedStart: 1, floor: 1 };
+    try {
+      if (scenario === 'outage' || (scenario === 'missing-benchmarks' && feedId === 'bench')) {
+        throw new Error('Simulated source outage');
+      }
+      // A simulated successful empty poll never replaces the actual frozen inbox.
+      const envelope = scenario === 'empty' ? original : await read(day, original);
+      return { ...scope, events: envelope.items, cursor: envelope.next, page: envelope };
+    } catch {
+      // Keep other feeds usable. Never substitute unverified bundled rows for a failed import.
+      return { ...scope, events: [], cursor: 0, page: null, incomplete: true };
+    }
   }
-  const upstream = [...bench, ...rel].filter(e => ['b1', 'r1', 'r2'].includes(e.itemId))
+  const [benchmarks, videos, releases] = await Promise.all([
+    source('bench', bench), source('lab', lab), source('rel', rel),
+  ]);
+  const upstream = [...benchmarks.events, ...releases.events].filter(e => ['b1', 'r1', 'r2'].includes(e.itemId))
     .map(({ feedId, itemId, revision }) => ({ feedId, itemId, revision, reference: 'engine', version: itemId === 'r2' ? '2' : '1' }));
   return {
-    ...await source('bench', bench), additionalSources: [await source('lab', lab), await source('rel', rel)], upstream,
+    ...benchmarks, additionalSources: [videos, releases], upstream,
     spaceId, watchId: 'lecture-memory', watchVersion: 1, timeZone: 'UTC', morning: '07:00',
     now: Date.parse(instant(10 + day, '07:15')), topicsCare: ['short clip', 'ran out of memory', 'memory cap', 'batch size'],
     topicsIgnore: ['giveaway'], feedback: [], entries: [],
@@ -108,9 +125,14 @@ async function sample(day: MorningDay, spaceId: string, persist: boolean): Promi
 }
 
 export async function comparisonSample(day: MorningDay, spaceId: string): Promise<BriefInput> {
-  return sample(day, spaceId, false);
+  return sample(day, spaceId, 'normal', async (_, original) => original);
 }
 
-export async function loadComparison(day: MorningDay, spaceId: string): Promise<BriefInput> {
-  return sample(day, spaceId, true);
+export async function loadComparison(day: MorningDay, spaceId: string, scenario: Scenario = 'normal',
+  read: ReadFeed = replay): Promise<BriefInput> {
+  return sample(day, spaceId, scenario, read);
+}
+
+export function sourceFailures(input: BriefInput) {
+  return [input, ...(input.additionalSources ?? [])].filter(source => source.incomplete).map(source => source.feedId!);
 }

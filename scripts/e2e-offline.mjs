@@ -2333,6 +2333,11 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       await morning.locator('[data-compare="day-2"]').press('Enter');
       await morning.getByRole('heading', { name: 'Engine 1 memory cap correction' }).waitFor();
       await shot(studio, '45-comparison-correction.png');
+      await morning.locator('[data-compare="missing-benchmarks"]').press('Enter');
+      await morning.locator('[data-compare="readonly"]').waitFor();
+      await shot(studio, '48-comparison-partial.png');
+      await morning.locator('[data-compare="normal"]').press('Enter');
+      await morning.locator('[data-compare="review"]:enabled').waitFor();
       await action('explore').press('Enter');
       await morning.locator('[data-explore="enable"]').press('Enter');
       await morning.locator('[data-explore="run"]:enabled').press('Enter');

@@ -38,4 +38,6 @@ Choose **Compare sources** in **Morning brief**. The tab remembers which exercis
 
 The comparison uses two fixed UTC cutoffs and one synthetic watch. Each cutoff gets three isolated, bounded inboxes. They contain 10 and 14 transitions in total, respectively. All three are checked before opening a review. A failed import may leave a valid inbox ready for a retry. The review store freezes each day's input and shares an ordered feedback log across both days of that Space and watch. Concurrent tabs check a version in the write transaction. A failed write leaves the old view visible with decisions disabled until reload.
 
-This exercise does not import live feeds, schedule mornings, expose a real Library or run a model. It covers the fixed sample only. Arbitrary multi-page feeds with a shared import budget, partial-source recovery, topic mute previews and automatic daily refresh remain future work. Human usefulness requires a separate blind comparison before seeing these orders.
+For missing inboxes and recovery, use the [coverage exercise](COVERAGE-PILOT.md).
+
+This exercise does not import live feeds, schedule mornings, expose a real Library or run a model. It covers the fixed sample only. Arbitrary multi-page feeds with a shared import budget, topic mute previews and automatic daily refresh remain future work. Human usefulness requires a separate blind comparison before seeing these orders.
