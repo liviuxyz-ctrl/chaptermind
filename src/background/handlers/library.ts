@@ -1,4 +1,4 @@
-import { invalidateEntryVersions } from '../services/entry-version';
+import { invalidateEntryVersions, versionForEntry, versionsForEntries } from '../services/entry-version';
 /** Library CRUD, trash, categories, tags, bulk import and clip highlights. */
 
 import { planImport, staleImport } from '../../shared/kb-import';
@@ -40,20 +40,31 @@ import { getActiveVideoIds, noteLibraryWrite } from '../services/library-ids';
 import { runJobAndWait } from '../services/bulk-jobs';
 import type { PartialHandlerRegistry } from '../router';
 
+const staleTrash = { ok: false, code: 'stale-trash', error: 'Trash changed. Review it again before continuing.' };
+
+async function matchesTrash(videoId: string, version: string, entry?: KnowledgeEntry | null) {
+  return !!entry?.trashedAt && typeof version === 'string' && version === await versionForEntry(videoId);
+}
+
 export const libraryHandlers = {
   KB_GET: async (msg) => {
     const entry = await getEntry(msg.videoId);
     return { entry };
   },
 
-  KB_LIST: async () => {
+  KB_LIST: async (msg) => {
     const settings = await loadSettings();
     await purgeExpiredTrash(settings.trashRetentionDays);
-    const entries = await getAllEntries();
-    return { entries };
+    if (!msg.withTrashVersions) return { entries: await getAllEntries() };
+    return editLibraryBatch(async () => {
+      const entries = await getAllEntries();
+      const trashVersions = await versionsForEntries(getTrashedEntries(entries).map(e => e.videoId));
+      return { entries, trashVersions };
+    });
   },
 
   KB_DELETE: (msg) => editVideo(msg.videoId, async () => {
+    if (!await matchesTrash(msg.videoId, msg.trashVersion, await getEntry(msg.videoId))) return staleTrash;
     await removeEntry(msg.videoId);
     await broadcastQueueUpdated();
     return { ok: true };
@@ -387,7 +398,7 @@ export const libraryHandlers = {
 
   KB_TRASH: (msg) => editVideo(msg.videoId, async () => {
     const entry = await getEntry(msg.videoId);
-    if (!entry) return { ok: false, error: 'Library entry not found.' };
+    if (!entry || entry.trashedAt) return staleTrash;
     const updated: KnowledgeEntry = {
       ...entry,
       trashedAt: Date.now(),
@@ -396,12 +407,12 @@ export const libraryHandlers = {
     // saveEntry removes trashed entries from the RAG index.
     await saveEntry(updated);
     await broadcastQueueUpdated();
-    return { ok: true, entry: updated };
+    return { ok: true, entry: updated, trashVersion: await versionForEntry(msg.videoId) };
   }),
 
   KB_RESTORE: (msg) => editVideo(msg.videoId, async () => {
     const entry = await getEntry(msg.videoId);
-    if (!entry) return { ok: false, error: 'Library entry not found.' };
+    if (!entry || !await matchesTrash(msg.videoId, msg.trashVersion, entry)) return staleTrash;
     const updated: KnowledgeEntry = { ...entry, updatedAt: Date.now() };
     delete updated.trashedAt;
     await saveEntry(updated);
@@ -409,10 +420,17 @@ export const libraryHandlers = {
     return { ok: true, entry: updated };
   }),
 
-  KB_EMPTY_TRASH: async () => {
-    const trashed = getTrashedEntries(await getAllEntries());
+  KB_EMPTY_TRASH: async ({ trashVersions }) => {
+    if (!trashVersions || typeof trashVersions !== 'object' || Array.isArray(trashVersions)) return staleTrash;
+    const trashed = await editLibraryBatch(async () => {
+      const rows = getTrashedEntries(await getAllEntries());
+      if (!rows.length || rows.length !== Object.keys(trashVersions).length) return null;
+      const current = await versionsForEntries(rows.map(row => row.videoId));
+      return rows.every(({ videoId }) => current[videoId] === trashVersions[videoId]) ? rows : null;
+    });
+    if (!trashed) return staleTrash;
     const settings = await loadSettings();
-    const deletedCount = await purgeTrashCandidates(trashed, settings);
+    const deletedCount = await purgeTrashCandidates(trashed, settings, trashVersions);
     await broadcastQueueUpdated();
     return { ok: true, deletedCount };
   },

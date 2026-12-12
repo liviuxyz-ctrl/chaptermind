@@ -46,7 +46,7 @@ import { downloadTextFile, preserveFocus, sanitizeFilename } from '../dom-utils'
 import { stickyScrollMargin } from '../ui-logic';
 import { S } from '../strings';
 import { icon } from '../icons';
-import { type BannerAction, showBanner, showErrorBanner, friendlyActionHandler } from '../components/banner';
+import { showBanner, showErrorBanner, friendlyActionHandler } from '../components/banner';
 import type { ImportPreview, ImportCounts } from '../../shared/kb-import';
 import { confirmAction, confirmDialog } from '../components/confirm-dialog';
 import { renderSetupCard } from '../components/setup-card';
@@ -86,6 +86,8 @@ let kbCategoryFilter = 'all';
 let kbTagFilter = 'all';
 let kbWatchFilter: 'all' | WatchStatus = 'all';
 let kbViewingTrash = false;
+// Keep session-only versions out of entries, exports and sync.
+let trashVersions: Record<string, string> = {};
 let addingCategory = false;
 let kbBulkMode = false;
 let queueOpen = false;
@@ -550,31 +552,39 @@ function renderBulkBar(categories: string[]) {
   }
 }
 
-/** Banner action that restores a just-trashed entry via the existing KB_RESTORE message (U-3). */
-function undoTrashAction(entry: KnowledgeEntry): BannerAction {
-  return {
-    label: 'Undo',
-    onClick: async () => {
-      try {
-        await sendMessage({ type: 'KB_RESTORE', videoId: entry.videoId });
-        await loadKb();
-        showBanner(S.restored(entry.title), 'success');
-      } catch (err) {
-        showErrorBanner(err, S.restoreFailed);
-      }
-    },
-  };
+type TrashRequest = Extract<RuntimeMessage, { type: 'KB_TRASH' | 'KB_RESTORE' | 'KB_DELETE' | 'KB_EMPTY_TRASH' }>;
+
+async function updateTrash(msg: TrashRequest) {
+  try {
+    const reply = await sendMessageRaw<{
+      ok: boolean; code?: string; error?: string; deletedCount?: number; trashVersion?: string;
+    }>(msg);
+    await loadKb();
+    if (reply?.ok) return reply;
+    if (reply?.code === 'stale-trash') showBanner('Trash changed. Review it again before continuing.', 'info');
+    else showErrorBanner(reply?.error, 'Could not update Trash.');
+  } catch (err) {
+    showErrorBanner(err, 'Could not update Trash. Refresh the Library.');
+  }
+}
+
+async function restoreTrash(entry: KnowledgeEntry, trashVersion: string) {
+  if (await updateTrash({ type: 'KB_RESTORE', videoId: entry.videoId, trashVersion })) {
+    showBanner(S.restored(entry.title), 'success');
+  }
 }
 
 async function moveToTrash(entry: KnowledgeEntry) {
   const retentionDays = settings.trashRetentionDays || 30;
-  await sendMessage({ type: 'KB_TRASH', videoId: entry.videoId });
-  await loadKb();
-  showBanner(S.movedToTrash(retentionDays), 'info', undoTrashAction(entry));
+  const reply = await updateTrash({ type: 'KB_TRASH', videoId: entry.videoId });
+  const version = reply?.trashVersion;
+  if (!version) return;
+  showBanner(S.movedToTrash(retentionDays), 'info', { label: 'Undo', onClick: () => restoreTrash(entry, version) });
   document.getElementById('kb-search-input')?.focus();
 }
 
 function renderTrashCard(entry: KnowledgeEntry, retentionDays: number): HTMLElement {
+  const trashVersion = trashVersions[entry.videoId] ?? '';
   const card = document.createElement('div');
   card.className = 'item-card lib-card is-trashed';
   card.dataset.videoId = entry.videoId;
@@ -600,11 +610,7 @@ function renderTrashCard(entry: KnowledgeEntry, retentionDays: number): HTMLElem
     icon: 'restore',
     variant: 'secondary',
     focusKey: `trash:${entry.videoId}:restore`,
-    onClick: async () => {
-      await sendMessage({ type: 'KB_RESTORE', videoId: entry.videoId });
-      await loadKb();
-      showBanner(S.restored(entry.title), 'success');
-    },
+    onClick: () => restoreTrash(entry, trashVersion),
   });
   restoreBtn.setAttribute('aria-label', S.restoreLabel(entry.title));
   const delBtn = button({
@@ -621,9 +627,9 @@ function renderTrashCard(entry: KnowledgeEntry, retentionDays: number): HTMLElem
         confirmLabel: S.deleteForever,
       });
       if (!ok) return;
-      await sendMessage({ type: 'KB_DELETE', videoId: entry.videoId });
-      await loadKb();
-      showBanner(S.deleted(entry.title), 'info');
+      if (await updateTrash({ type: 'KB_DELETE', videoId: entry.videoId, trashVersion })) {
+        showBanner(S.deleted(entry.title), 'info');
+      }
     },
   });
   delBtn.setAttribute('aria-label', S.deleteLabel(entry.title));
@@ -1285,12 +1291,15 @@ let kbSpaces: Space[] = cloneDefaultSpaces();
 
 export async function loadKb() {
   const [res, spRes] = await Promise.all([
-    sendMessage<{ entries: KnowledgeEntry[] }>({ type: 'KB_LIST' }),
+    sendMessage<{ entries: KnowledgeEntry[]; trashVersions: Record<string, string> }>({
+      type: 'KB_LIST', withTrashVersions: true,
+    }),
     sendMessage<{ spaces?: Space[] }>({ type: 'SPACES_GET' }).catch(() => ({ spaces: undefined })),
   ]);
   if (Array.isArray(spRes?.spaces) && spRes.spaces.length > 0) {
     kbSpaces = spRes.spaces;
   }
+  trashVersions = res.trashVersions ?? {};
   setKbEntries(res.entries ?? []);
   setKbLoaded(true);
   renderKbTab();
@@ -2185,6 +2194,7 @@ export function bindLibraryEvents() {
   });
 
   document.getElementById('kb-empty-trash-btn')?.addEventListener('click', async () => {
+    const reviewed = trashVersions;
     const count = getTrashedEntries(kbEntries).length;
     if (count === 0) {
       showBanner(S.emptyTrashAlready, 'info');
@@ -2197,9 +2207,8 @@ export function bindLibraryEvents() {
       confirmLabel: S.emptyTrashConfirm(count),
     });
     if (!ok) return;
-    const res = await sendMessage<{ ok: boolean; deletedCount: number }>({ type: 'KB_EMPTY_TRASH' });
-    await loadKb();
-    showBanner(S.emptiedTrash(res.deletedCount), 'info');
+    const res = await updateTrash({ type: 'KB_EMPTY_TRASH', trashVersions: reviewed });
+    if (res) showBanner(S.emptiedTrash(res.deletedCount ?? 0), 'info');
   });
 
   document.getElementById('import-json-input')?.addEventListener('change', async (e) => {

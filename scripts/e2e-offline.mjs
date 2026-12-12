@@ -505,6 +505,14 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
     return () => assert.deepEqual(panelProblems.slice(from), [], 'panel console errors / uncaught errors');
   };
   /** Opens the Library tab with its cards loaded. */
+  const removeFixture = (videoId) => panel.evaluate(async id => {
+    const { entry } = await chrome.runtime.sendMessage({ type: 'KB_GET', videoId: id });
+    if (!entry) return;
+    if (!entry.trashedAt) await chrome.runtime.sendMessage({ type: 'KB_TRASH', videoId: id });
+    const { trashVersions } = await chrome.runtime.sendMessage({ type: 'KB_LIST', withTrashVersions: true });
+    const result = await chrome.runtime.sendMessage({ type: 'KB_DELETE', videoId: id, trashVersion: trashVersions[id] });
+    if (!result.ok) throw new Error('Could not remove test fixture');
+  }, videoId);
   const openLibrary = async () => {
     await panel.bringToFront();
     await panel.click('.tab[data-tab="kb"]');
@@ -1059,6 +1067,28 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
     await panel.keyboard.press('Escape');
     await dialog.waitFor({ state: 'detached', timeout: 3000 });
     assert.equal(await trashCount(), 1, 'Esc must not delete');
+
+    // CM-171: the confirmation belongs to one trip to Trash, even if a
+    // different panel restores and re-trashes the same ID before confirmation.
+    await deleteBtn.click();
+    await dialog.waitFor();
+    const peer = await context.newPage();
+    try {
+      await peer.goto(`chrome-extension://${extensionId}/sidepanel.html`);
+      const changed = await peer.evaluate(async videoId => {
+        const send = msg => chrome.runtime.sendMessage(msg);
+        const { trashVersions } = await send({ type: 'KB_LIST', withTrashVersions: true });
+        const restored = await send({ type: 'KB_RESTORE', videoId, trashVersion: trashVersions[videoId] });
+        return restored.ok && (await send({ type: 'KB_TRASH', videoId })).ok;
+      }, VIDEO_ID);
+      assert.equal(changed, true, 'peer restored and re-trashed the fixture');
+    } finally {
+      await peer.close();
+      await panel.bringToFront();
+    }
+    await dialog.locator('button', { hasText: /^Delete$/ }).click();
+    await panel.locator('#banner').filter({ hasText: 'Trash changed' }).waitFor({ timeout: 5000 });
+    assert.equal(await trashCount(), 1, 'stale confirmation must not delete a newer trash entry');
 
     await deleteBtn.click();
     await dialog.waitFor({ timeout: 3000 });
@@ -1737,7 +1767,7 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       // Leave the fixture video as it was: drop it if Snap frame created it, else drop the new frames.
       const fixtureNow = (await panel.evaluate((id) => chrome.runtime.sendMessage({ type: 'KB_GET', videoId: id }), VIDEO_ID))?.entry;
       if (fixtureNow && !fixtureBefore) {
-        await panel.evaluate((id) => chrome.runtime.sendMessage({ type: 'KB_DELETE', videoId: id }), VIDEO_ID);
+        await removeFixture(VIDEO_ID);
       } else if (fixtureNow) {
         const keep = new Set((fixtureBefore.frameArtifacts ?? []).map((a) => a.id));
         for (const a of fixtureNow.frameArtifacts ?? []) {
@@ -1757,7 +1787,7 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
         ragEndpointUrl: before.ragEndpointUrl,
         ragAutoIndex: before.ragAutoIndex,
       });
-      await panel.evaluate((id) => chrome.runtime.sendMessage({ type: 'KB_DELETE', videoId: id }), frameVideoId);
+      await removeFixture(frameVideoId);
       await panel.click('.tab[data-tab="watching"]');
     }
     const restored = (await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'SETTINGS_GET' })))?.settings;
@@ -2245,7 +2275,7 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
     } finally {
       await studio.close().catch(() => {});
       for (const e of studioEntries) {
-        await panel.evaluate((id) => chrome.runtime.sendMessage({ type: 'KB_DELETE', videoId: id }), e.videoId).catch(() => {});
+        await removeFixture(e.videoId).catch(() => {});
       }
       // Restore default active space to 'dev'
       await panel
@@ -2599,7 +2629,7 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
           }),
         before
       );
-      await panel.evaluate((id) => chrome.runtime.sendMessage({ type: 'KB_DELETE', videoId: id }), v21Entry.videoId).catch(() => {});
+      await removeFixture(v21Entry.videoId).catch(() => {});
       await panel.click('.tab[data-tab="watching"]').catch(() => {});
     }
     clean();
