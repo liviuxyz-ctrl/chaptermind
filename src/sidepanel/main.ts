@@ -3,6 +3,7 @@
  * tab listeners, wires each tab, then loads settings / state. Views live in ./tabs and ./components,
  * shared state in ./store.
  */
+import { watchFileIssue } from '../shared/channel-file-state';
 import type { ExtensionSettings, RuntimeMessage } from '../shared/types';
 import {
   formProvider,
@@ -71,6 +72,11 @@ import { bindLimitsEvents } from './tabs/limits';
 
 /** Wires every tab and shared component; called once from init(). Order follows the old single bindEvents(). */
 function bindEvents() {
+  const fileIssue = document.getElementById('library-file-issue');
+  if (fileIssue) watchFileIssue(fileIssue);
+  document.getElementById('open-discovery-btn')?.addEventListener('click', () => {
+    void chrome.tabs.create({ url: chrome.runtime.getURL('studio.html#discovery') });
+  });
   document.getElementById('open-studio-btn')?.addEventListener('click', () => {
     const url = chrome.runtime.getURL('studio.html');
     if (chrome.tabs?.query && chrome.tabs?.create) {
