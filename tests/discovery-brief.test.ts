@@ -181,6 +181,9 @@ describe('CM-114 coverage and timing', () => {
     expect(brief({ latestSeq: 6 }).pending).toBe(2);
     expect(brief({ page: null, events: [], cursor: 0 }).coverage).toBe('Never checked');
     expect(brief({ page: { ...base.page!, missedSlots: 1 } }).coverage).toBe('Incomplete');
+    const recovered = { ...base.page!, missedSlots: 1, lastMissedAfterSeq: 1 };
+    expect(brief({ page: recovered, requestedStart: 2 }).coverage).toBe('Incomplete');
+    expect(brief({ page: recovered, requestedStart: 3 }).coverage).toBe('Current');
     for (const patch of [{ nextDueAt: null }, { nextDueAt: new Date(now).toISOString() }, { lastOutcome: null }]) {
       expect(brief({ page: { ...base.page!, ...patch } }).coverage).toBe('Delayed');
     }

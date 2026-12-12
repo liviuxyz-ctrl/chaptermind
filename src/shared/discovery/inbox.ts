@@ -63,6 +63,7 @@ async function verify(page: FeedPage, request: PageRequest) {
   requireValid(page && exactKeys(page, [
     'schema', 'feedId', 'generation', 'floor', 'after', 'highWater', 'latestSeq', 'items', 'next', 'hasMore',
     'coverageVersion', 'lastAttemptAt', 'lastSuccessAt', 'lastOutcome', 'nextDueAt', 'retryAt', 'missedSlots', 'historyGap',
+    ...(Object.hasOwn(page, 'lastMissedAfterSeq') ? ['lastMissedAfterSeq'] : []),
   ]) && page.schema === 'feed-page.v1' && page.feedId === request.feedId &&
     positive(page.generation) && positive(page.floor) && counter(page.after) &&
     counter(page.highWater) && counter(page.latestSeq) && page.latestSeq >= page.highWater &&
@@ -77,6 +78,7 @@ async function verify(page: FeedPage, request: PageRequest) {
     positive(gap[0]) && counter(gap[1]) && gap[0] <= gap[1] && gap[1] < page.floor)) &&
     (!request.bootstrap || page.floor === 1 || (gap?.[0] === 1 && gap[1] === page.floor - 1)), 'history gap');
   requireValid(counter(page.coverageVersion) && counter(page.missedSlots) &&
+    (page.lastMissedAfterSeq === undefined || (counter(page.lastMissedAfterSeq) && page.lastMissedAfterSeq <= page.latestSeq)) &&
     [page.lastAttemptAt, page.lastSuccessAt, page.nextDueAt, page.retryAt].every(nullableInstant) &&
     [null, 'ok', 'unchanged', 'failed'].includes(page.lastOutcome), 'coverage');
   requireValid(page.floor <= page.after + 1, 'retention floor');
@@ -142,6 +144,7 @@ function mergeHealth(previous: FeedPage | null, page: FeedPage): FeedPage {
     nextDueAt: health.nextDueAt,
     retryAt: health.retryAt,
     missedSlots: health.missedSlots,
+    lastMissedAfterSeq: health.lastMissedAfterSeq,
   };
 }
 

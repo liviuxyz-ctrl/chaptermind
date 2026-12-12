@@ -1,7 +1,7 @@
 import { buildBrief, type Feedback, type Story } from '../shared/discovery/brief';
 import { DiscoveryInbox, type InboxSnapshot } from '../shared/discovery/inbox';
 import { pilotFeed, pilotTime, readPilotPage } from '../shared/discovery/pilot';
-import { latestAction, storeReview, type Review } from '../shared/discovery/reviews';
+import { latestAction, storeReview, type Review, type Change } from '../shared/discovery/reviews';
 
 const watchId = 'lecture-lab-v1';
 
@@ -39,6 +39,13 @@ export function mountMorning(root: HTMLElement, spaceId: string) {
   let review: Review | undefined;
   let other: InboxSnapshot | undefined;
   let confirmMute = false;
+  const changes = new BroadcastChannel('cm-offline-morning-v1');
+  let refreshNeeded = false;
+  changes.onmessage = ({ data }) => {
+    if (!live || data?.spaceId !== spaceId || data.watchId !== watchId) return;
+    if (busy) refreshNeeded = true;
+    else void run(load);
+  };
   const status = el('p', 'Checking the local inbox…', 'morning-status');
   const messageBelow = el('p', '', 'morning-note');
   status.setAttribute('role', 'status');
@@ -67,11 +74,15 @@ export function mountMorning(root: HTMLElement, spaceId: string) {
       busy = false;
       content.inert = false;
       root.removeAttribute('aria-busy');
-      if (live && focus) root.querySelector<HTMLButtonElement>(`[data-morning="${focus}"]:not(:disabled)`)?.focus();
+      if (live && refreshNeeded) {
+        refreshNeeded = false;
+        void run(load);
+      } else if (live && focus) root.querySelector<HTMLButtonElement>(`[data-morning="${focus}"]:not(:disabled)`)?.focus();
     }
   }
 
   async function load() {
+    confirmMute = false;
     const saved = await pc.snapshot();
     const input = saved.page && saved.cursor === saved.latestSeq ? saved : await pc.pull(readPilotPage);
     if (!live) return '';
@@ -83,10 +94,14 @@ export function mountMorning(root: HTMLElement, spaceId: string) {
     return 'Offline lab · Two fictional videos · No model calls or live feeds';
   }
 
-  function decide(change: Feedback | 'seen', message: string, focus: string) {
+  function decide(change: Change, message: string, focus: string) {
     void run(async () => {
       if (!review) throw new Error('Missing morning');
       review = await storeReview(review, change);
+      // A late local commit must still invalidate other tabs after a Space switch.
+      const channel = live ? changes : new BroadcastChannel('cm-offline-morning-v1');
+      channel.postMessage({ spaceId, watchId });
+      if (!live) channel.close();
       confirmMute = false;
       return message;
     }, focus);
@@ -194,6 +209,9 @@ export function mountMorning(root: HTMLElement, spaceId: string) {
       el('p', 'Next check: compare clip length and peak memory under the same settings.'));
     const tools = el('div', '', 'morning-actions');
     const last = latestAction(feedback);
+    const reviewed = review.reviewed;
+    const unchanged = reviewed?.actionCount === feedback.length;
+    if (reviewed && !unchanged) hero.append(el('p', 'Decisions changed since the last review. Mark this version when ready.'));
     tools.append(button(newest ? 'Show priority order' : 'Show newest first', 'sort', () => {
       newest = !newest;
       draw();
@@ -201,8 +219,9 @@ export function mountMorning(root: HTMLElement, spaceId: string) {
     }), button('Undo last action', 'undo', () => {
       if (last) decide({ ...last, id: crypto.randomUUID(), action: 'undo', targetId: last.id },
         'Last decision undone.', 'sort');
-    }, !last), button(review.seenAt ? 'Reviewed' : 'Mark reviewed', 'review',
-      () => decide('seen', 'Saved the reviewed cutoff on this PC.', 'sort'), !!review.seenAt));
+    }, !last), button(unchanged ? 'Reviewed' : 'Mark reviewed', 'review',
+      () => decide({ action: 'seen', order: newest ? 'newest' : 'priority', ids: stories.map(s => s.id) },
+        'Saved the reviewed cutoff on this PC.', 'sort'), unchanged));
     const explanation = el('p', newest ? 'Newest first · The lecture was published a day later.' :
       'Priority order · “Short clip” matches a title. “Ran out of memory” appears in a description.');
     const list = el('div', '', 'morning-list');
@@ -219,6 +238,14 @@ export function mountMorning(root: HTMLElement, spaceId: string) {
     content.replaceChildren(hero, tools);
     if (stories.length > 1) content.append(explanation);
     content.append(list, footer);
+    if (reviewed) {
+      const prior = el('details');
+      prior.append(el('summary', 'Last reviewed order · ' + reviewed.order));
+      const frozen = rank(spaceId, input, feedback.slice(0, reviewed.actionCount));
+      const leads = new Map([...frozen.ranked, ...frozen.newest].map(s => [s.id, s.lead.title]));
+      prior.append(el('p', reviewed.ids.map(id => leads.get(id) ?? 'Unavailable').join(' → ') || 'No visible leads'));
+      content.append(prior);
+    }
     if (confirmMute && item) {
       const preview = el('div', '', 'morning-actions');
       preview.append(el('strong', `Mute this sample feed? Hides ${stories.length} visible leads and future revisions here.`),
@@ -237,6 +264,7 @@ export function mountMorning(root: HTMLElement, spaceId: string) {
   void run(load);
   return () => {
     live = false;
+    changes.close();
     root.replaceChildren();
     void Promise.allSettled([pc.close(), peer.close()]);
   };

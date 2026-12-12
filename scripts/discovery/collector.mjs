@@ -101,6 +101,9 @@ const schema = `
     installationId TEXT, feedId TEXT, grantId TEXT, scope TEXT, expiresAt TEXT, revokedAt TEXT,
     grantVersion INTEGER DEFAULT 1, PRIMARY KEY (installationId,feedId,grantId)
   );
+  CREATE TABLE IF NOT EXISTS last_gap (
+    feedId TEXT PRIMARY KEY, afterSeq INTEGER NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS usage_day (day TEXT PRIMARY KEY, requests INTEGER);
 `;
 
@@ -184,6 +187,8 @@ export function openCollector(path = ':memory:', { now = Date.now, maxEvents = 3
         AND checkpointVersion=? AND coverageVersion=?`;
       const result = transaction('BEGIN IMMEDIATE', () => {
         if (!one('SELECT 1 FROM feed_state ' + where, ...fence)) reject(409, 'stale_poll');
+        // A brief limited to a later interval does not inherit every old missed slot.
+        if (missed) run("INSERT OR REPLACE INTO last_gap VALUES ('lab',?)", expected.lastSeq);
         const changes = rows.filter(row => one(`SELECT revision FROM feed_current
           WHERE feedId='lab' AND generation=? AND itemId=?`, expected.generation, row.itemId)?.revision !== row.revision);
         if (!failure && one('SELECT count(*) AS n FROM feed_event').n + changes.length > maxEvents) {
@@ -281,6 +286,7 @@ export function openCollector(path = ':memory:', { now = Date.now, maxEvents = 3
         next, hasMore: next < highWater, coverageVersion: s.coverageVersion,
         lastAttemptAt: s.lastAttemptAt, lastSuccessAt: s.lastSuccessAt, lastOutcome: s.lastOutcome,
         nextDueAt: s.nextDueAt, retryAt: s.retryAt, missedSlots: s.missedSlots,
+        ...(s.missedSlots ? { lastMissedAfterSeq: one("SELECT afterSeq FROM last_gap WHERE feedId='lab'")?.afterSeq } : {}),
         historyGap: bootstrap && s.floor > 1 ? [1, s.floor - 1] : null,
       };
     });
@@ -309,6 +315,7 @@ export function openCollector(path = ':memory:', { now = Date.now, maxEvents = 3
   function replaceSubscription() {
     transaction('BEGIN IMMEDIATE', () => {
       run("UPDATE read_grant SET revokedAt=?,grantVersion=grantVersion+1 WHERE revokedAt IS NULL", iso(now()));
+      run('DELETE FROM last_gap');
       run('DELETE FROM feed_current');
       run('DELETE FROM feed_event');
       run('DELETE FROM feed_payload');

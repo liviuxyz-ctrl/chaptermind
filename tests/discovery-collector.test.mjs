@@ -173,6 +173,16 @@ describe('offline SQLite discovery', () => {
     expect(c.poll(ok(a)).lastSeq).toBe(1);
   });
 
+  it('keeps the missed interval anchored to its prior sequence on later success', () => {
+    const { c, advance, read } = harness();
+    c.poll(ok(a));
+    advance(12 * hour);
+    c.poll(ok(b));
+    advance(6 * hour);
+    c.poll(ok(a));
+    expect(read()).toMatchObject({ missedSlots: 1, lastMissedAfterSeq: 1, next: 3 });
+  });
+
   it('pins a sweep through its original high water and leaves the next sweep for new events', () => {
     const { c, read, advance } = harness();
     c.poll(ok(a, other));

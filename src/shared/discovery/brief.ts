@@ -99,10 +99,12 @@ function readSource(source: BriefSource, now: number) {
   }
 
   const gap = requestedStart < floor || (page?.historyGap && requestedStart <= page.historyGap[1]);
+  const missed = page?.missedSlots && (page.lastMissedAfterSeq === undefined ||
+    requestedStart <= page.lastMissedAfterSeq + 1);
   const missing = seen.size < cursor - start + 1;
   let coverage: Coverage;
   if (denied) coverage = 'Denied';
-  else if (pending || gap || missing || source.incomplete || page?.missedSlots) coverage = 'Incomplete';
+  else if (pending || gap || missing || source.incomplete || missed) coverage = 'Incomplete';
   else if (!page?.lastSuccessAt) coverage = 'Never checked';
   else if ((page.lastOutcome !== 'ok' && page.lastOutcome !== 'unchanged') ||
     !page.nextDueAt || !(Date.parse(page.nextDueAt) > now)) coverage = 'Delayed';

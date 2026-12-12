@@ -35,6 +35,8 @@ export interface FeedPage {
   nextDueAt: string | null;
   retryAt: string | null;
   missedSlots: number;
+  /** A missed poll follows this sequence. Absent on legacy envelopes. */
+  lastMissedAfterSeq?: number;
   historyGap: [number, number] | null;
 }
 
