@@ -13,7 +13,7 @@
     "test": "vitest run",
     "test:e2e": "node scripts/e2e-test.mjs",
     "test:e2e:offline": "node scripts/e2e-offline.mjs && npm run test:discovery",
-    "test:discovery": "node scripts/discovery/export.mjs && node scripts/discovery/inbox-check.mjs && node scripts/discovery/inventory-installation-check.mjs && node scripts/discovery/sweep-check.mjs && node scripts/discovery/studio-check.mjs && node scripts/discovery/platform-check.mjs && npm run test:rehearsal",
+    "test:discovery": "node scripts/discovery/spec-check.mjs && node scripts/discovery/export.mjs && node scripts/discovery/inbox-check.mjs && node scripts/discovery/inventory-installation-check.mjs && node scripts/discovery/sweep-check.mjs && node scripts/discovery/studio-check.mjs && node scripts/discovery/platform-check.mjs && npm run test:rehearsal",
     "test:rehearsal": "node scripts/discovery/rehearsal.mjs",
     "preview:local": "node scripts/discovery/platform.mjs",
     "preview:discovery": "node scripts/discovery/preview.mjs",

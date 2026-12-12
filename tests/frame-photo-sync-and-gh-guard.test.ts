@@ -67,8 +67,8 @@ describe('GitHub frame photo sync & empty-push safety guard', () => {
       topicsIgnore: [],
       topicsCare: [],
       videos: [
-        { videoId: 'remoteVid1', title: 'Remote Video 1', channelName: 'Ch1', updatedAt: 4000, contentHash: 'h1' },
-        { videoId: 'remoteVid2', title: 'Remote Video 2', channelName: 'Ch2', updatedAt: 4500, contentHash: 'h2' },
+        { videoId: 'remoteVid1', title: 'Remote Video 1', channelName: 'Ch1', updatedAt: 4000, contentHash: '1'.repeat(64) },
+        { videoId: 'remoteVid2', title: 'Remote Video 2', channelName: 'Ch2', updatedAt: 4500, contentHash: '2'.repeat(64) },
       ],
     };
     const files = new Map<string, { sha: string; text: string }>([

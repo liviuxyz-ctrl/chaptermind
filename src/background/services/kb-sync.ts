@@ -1,12 +1,15 @@
+import { invalidateEntryVersions, versionForEntry } from './entry-version';
 /** Library writes and the persisted RAG outbox (saveEntry / removeEntry / drain scheduling). */
 
 import type { ExtensionSettings, KnowledgeEntry } from '../../shared/types';
 import {
   deleteEntry,
+  editVideo,
   getAllEntries,
   getEntry,
   getExpiredTrashIds,
   putEntry,
+  updateEntryAtomic,
 } from '../../shared/kb-storage';
 import {
   assertRagOriginPermission,
@@ -41,21 +44,24 @@ export const ragOutbox = createRagOutbox({
   write: (state: OutboxState) => chrome.storage.local.set({ [RAG_OUTBOX_KEY]: state }),
 });
 
-async function notifyWatchlistWrite(): Promise<void> {
+export async function notifyWatchlistWrite(): Promise<void> {
   // Notification failure must not turn a committed Library write into a failed save.
   await chrome.storage.local.set({ [WATCHLIST_REVISION_KEY]: crypto.randomUUID() }).catch(() => {});
 }
 
+export async function commitLibraryWrite<T>(write: () => Promise<T>): Promise<T> {
+  let saved: T;
+  try {
+    saved = await write();
+  } finally {
+    noteLibraryWrite();
+  }
+  await notifyWatchlistWrite();
+  return saved;
+}
+
 export const kbSync = createKbRagSync<ExtensionSettings>({
-  // Every Library write passes here: drop the cached active-id list (library-ids.ts).
-  putEntry: async (entry) => {
-    try {
-      await putEntry(entry);
-    } finally {
-      noteLibraryWrite();
-    }
-    await notifyWatchlistWrite();
-  },
+  putEntry: (entry) => commitLibraryWrite(() => putEntry(entry)),
   deleteEntry: async (videoId) => {
     try {
       await deleteEntry(videoId);
@@ -121,20 +127,50 @@ export function scheduleRagOutboxDrain(): void {
   });
 }
 
+/** Schedule index and watchlist updates only for the committed snapshot. */
+export async function saveAnalysisUpdate(
+  videoId: string,
+  update: (current: KnowledgeEntry | undefined) => KnowledgeEntry,
+  settings: ExtensionSettings
+): Promise<KnowledgeEntry> {
+  const saved = await commitLibraryWrite(() => updateEntryAtomic(videoId, update));
+  void kbSync.syncEntry(saved, settings);
+  void kbSync.drainDue();
+  return saved;
+}
+
 export async function saveEntry(entry: KnowledgeEntry, settings?: ExtensionSettings): Promise<void> {
+  if (entry.trashedAt) await invalidateEntryVersions([entry.videoId]);
   await kbSync.saveEntry(entry, settings);
   void kbSync.drainDue();
 }
 
 export async function removeEntry(videoId: string, settings?: ExtensionSettings): Promise<void> {
+  await invalidateEntryVersions([videoId]);
   await kbSync.removeEntry(videoId, settings);
   void kbSync.drainDue();
 }
 
-export async function purgeExpiredTrash(retentionDays = 30): Promise<void> {
-  const entries = await getAllEntries();
-  const expiredIds = getExpiredTrashIds(entries, retentionDays);
-  for (const id of expiredIds) {
-    await removeEntry(id);
+/** A scan identifies candidates only. Recheck each trash timestamp under the
+ * same video lock used by restore, and hold it through the actual deletion. */
+export async function purgeTrashCandidates(
+  candidates: KnowledgeEntry[], settings?: ExtensionSettings, reviewed?: Record<string, string>
+): Promise<number> {
+  let deletedCount = 0;
+  for (const { videoId, trashedAt } of candidates) {
+    await editVideo(videoId, async () => {
+      const current = await getEntry(videoId);
+      if (!current?.trashedAt || current.trashedAt !== trashedAt) return;
+      if (reviewed && reviewed[videoId] !== await versionForEntry(videoId)) return;
+      await removeEntry(videoId, settings);
+      deletedCount++;
+    });
   }
+  return deletedCount;
+}
+
+export async function purgeExpiredTrash(retentionDays = 30): Promise<number> {
+  const entries = await getAllEntries();
+  const expiredIds = new Set(getExpiredTrashIds(entries, retentionDays));
+  return purgeTrashCandidates(entries.filter(entry => expiredIds.has(entry.videoId)));
 }

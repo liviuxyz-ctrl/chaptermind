@@ -13,6 +13,8 @@ export type KnowledgeCardKind = 't1' | 't2' | 't3' | 't4';
 export type VideoStance = 'adopt' | 'caveat' | 'disagree' | 'exclude';
 
 export interface KnowledgeCard {
+  /** Absent on legacy cards. Only analysis cards are replaced on reanalysis. */
+  origin?: 'viewer' | 'analysis' | 'extraction';
   id: string;
   kind: KnowledgeCardKind;
   title: string;
