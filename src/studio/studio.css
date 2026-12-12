@@ -1480,3 +1480,8 @@ svg.ic-sm {
 .morning details .morning-actions { margin-top: 9px; }
 .morning summary:focus-visible { outline: 2px solid var(--space-color); }
 .morning small { color: var(--warn); }
+
+.morning [data-compare][aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--fg); }
+.morning [data-compare="coverage"] { display: grid; gap: 5px; }
+.morning [data-compare="preview"] { border-top: 1px solid var(--border); padding-top: 12px; }
+.morning [data-compare="source"] { gap: 2px 12px; }
