@@ -801,19 +801,15 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
     btn.title = STANCE_META[stKey].ragHint;
     btn.addEventListener('click', async () => {
       const nextStance: VideoStance | undefined = entry.stance === stKey ? undefined : stKey;
-      entry.stance = nextStance;
-      renderKbTab();
       try {
-        const res = await sendMessage<{ entry?: KnowledgeEntry }>({
+        const res = await sendMessage<{ ok?: boolean; entry?: KnowledgeEntry; error?: string }>({
           type: 'KB_SET_STANCE',
           videoId: entry.videoId,
           stance: nextStance,
-          myTake: entry.myTake,
         });
-        if (res?.entry) {
-          setKbEntries(kbEntries.map((e) => (e.videoId === entry.videoId ? res.entry! : e)));
-          renderKbTab();
-        }
+        if (!res?.ok || !res.entry) throw new Error(res?.error || 'Could not save opinion');
+        setKbEntries(kbEntries.map((e) => (e.videoId === entry.videoId ? res.entry! : e)));
+        renderKbTab();
         showBanner(nextStance ? `Opinion: ${STANCE_META[nextStance].label}` : 'Opinion cleared', 'info');
       } catch (err) {
         showErrorBanner(err, 'Could not save opinion');

@@ -83,4 +83,29 @@ describe('concurrent Chrome Library edits', () => {
     expect(saved.ok).toBe(false);
     expect(entries.has(videoId)).toBe(false);
   });
+
+  it('clears only the note and preserves a newer stance', async () => {
+    await note();
+    await handlers.KB_SET_STANCE({ type: 'KB_SET_STANCE', videoId, stance: 'caveat' });
+    expect(entries.get(videoId)?.myTake).toBe('Keep this');
+    const result = await handlers.KB_SET_STANCE({
+      type: 'KB_SET_STANCE', videoId, expectedMyTake: 'Keep this', myTake: '',
+    });
+    expect(result.ok).toBe(true);
+    expect(entries.get(videoId)?.myTake).toBeUndefined();
+    expect(entries.get(videoId)?.stance).toBe('caveat');
+  });
+
+  it('rejects stale drafts and overlong notes without changing the saved text', async () => {
+    const save = (myTake: string, expectedMyTake: string) => handlers.KB_SET_STANCE({
+      type: 'KB_SET_STANCE', videoId, myTake, expectedMyTake,
+    });
+    const text = 'n'.repeat(600);
+    const [first, stale] = await Promise.all([save(text, ''), save('older tab', '')]);
+    expect(first.ok).toBe(true);
+    expect(stale.ok).toBe(false);
+    expect((await save(text + 'x', text)).ok).toBe(false);
+    expect(entries.get(videoId)?.myTake).toBe(text);
+    expect(persist).toHaveBeenCalledTimes(1);
+  });
 });

@@ -485,7 +485,7 @@ function renderReader() {
           </div>
         </div>
         <div style="display:flex;gap:7px">
-          <input id="my-take-input" type="text" class="select-sm" value="${esc(entry.myTake ?? '')}" placeholder="Why do you agree or disagree? (Guides RAG and reminds you later...)" />
+          <input id="my-take-input" type="text" class="select-sm" value="${esc(entry.myTake ?? '')}" placeholder="Why do you agree or disagree? (600 characters max)" aria-label="Opinion note, 600 characters max" />
           <button id="save-take-btn" type="button" class="btn btn-sm">Save Note</button>
           ${entry.stance === 'disagree' ? '<button id="save-counter-rule-btn" type="button" class="btn btn-sm">Save Counter-Rule</button>' : ''}
         </div>
@@ -632,24 +632,60 @@ function renderReader() {
     };
   });
 
-  pane.querySelectorAll<HTMLButtonElement>('[data-stance]').forEach((b) => {
+  const takeEl = pane.querySelector<HTMLInputElement>('#my-take-input');
+  const saveTake = pane.querySelector<HTMLButtonElement>('#save-take-btn');
+  const stanceButtons = pane.querySelectorAll<HTMLButtonElement>('[data-stance]');
+  const setOpinionBusy = (busy: boolean) => {
+    stanceButtons.forEach(button => { button.disabled = busy; });
+    if (saveTake) saveTake.disabled = busy;
+    if (takeEl) takeEl.readOnly = busy;
+  };
+  type OpinionResult = { ok?: boolean; entry?: KnowledgeEntry; error?: string };
+  stanceButtons.forEach((b) => {
     b.onclick = async () => {
       const picked = b.dataset.stance as VideoStance;
       const nextStance = entry.stance === picked ? undefined : picked;
-      const takeEl = pane.querySelector<HTMLInputElement>('#my-take-input');
-      entry.stance = nextStance;
-      entry.myTake = takeEl?.value.trim() || undefined;
-      await sendMsg({ type: 'KB_SET_STANCE', videoId: entry.videoId, stance: nextStance, myTake: entry.myTake }).catch(() => {});
-      renderLibrary();
-      showToast(nextStance ? `Stance: ${STANCE_META[nextStance].label}` : 'Stance cleared');
+      const draft = takeEl?.value;
+      const dirty = draft !== undefined && draft !== (entry.myTake ?? '');
+      setOpinionBusy(true);
+      try {
+        const res = await sendMsg<OpinionResult>({ type: 'KB_SET_STANCE', videoId: entry.videoId, stance: nextStance });
+        if (!res.ok || !res.entry) return showToast(res.error || 'Could not save stance');
+        entry.stance = res.entry.stance;
+        // Keep the draft and its original comparison value together.
+        if (!dirty) entry.myTake = res.entry.myTake;
+        if (selectedVideoId === entry.videoId && b.isConnected) {
+          renderLibrary();
+          const input = pane.querySelector<HTMLInputElement>('#my-take-input');
+          if (dirty && input) input.value = draft;
+        }
+        showToast(nextStance ? `Stance: ${STANCE_META[nextStance].label}` : 'Stance cleared');
+      } catch {
+        showToast('Could not save stance');
+      } finally {
+        setOpinionBusy(false);
+      }
     };
   });
 
-  pane.querySelector<HTMLButtonElement>('#save-take-btn')?.addEventListener('click', async () => {
-    const takeEl = pane.querySelector<HTMLInputElement>('#my-take-input');
-    entry.myTake = takeEl?.value.trim() || undefined;
-    await sendMsg({ type: 'KB_SET_STANCE', videoId: entry.videoId, stance: entry.stance, myTake: entry.myTake }).catch(() => {});
-    showToast('Saved opinion note');
+  saveTake?.addEventListener('click', async () => {
+    if (!takeEl) return;
+    const myTake = takeEl.value.trim();
+    if (myTake.length > 600) return showToast('Note exceeds 600 characters. Shorten it before saving.');
+    setOpinionBusy(true);
+    try {
+      const res = await sendMsg<OpinionResult>({
+        type: 'KB_SET_STANCE', videoId: entry.videoId, myTake, expectedMyTake: entry.myTake ?? '',
+      });
+      if (!res.ok || !res.entry) return showToast(res.error || 'Could not save opinion note');
+      entry.myTake = res.entry.myTake;
+      takeEl.value = entry.myTake ?? '';
+      showToast('Saved opinion note');
+    } catch {
+      showToast('Could not save opinion note');
+    } finally {
+      setOpinionBusy(false);
+    }
   });
 
   pane.querySelector<HTMLButtonElement>('#save-counter-rule-btn')?.addEventListener('click', async () => {

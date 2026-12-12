@@ -108,8 +108,17 @@ export const libraryHandlers = {
   KB_SET_STANCE: (msg) => editVideo(msg.videoId, async () => {
     const entry = await getEntry(msg.videoId);
     if (!entry) return { ok: false, error: 'Library entry not found.' };
-    const stance = normalizeStance(msg.stance);
-    const myTake = typeof msg.myTake === 'string' ? msg.myTake.trim().slice(0, 600) : entry.myTake;
+    // A note-only edit carries its original text. Chrome drops undefined
+    // properties in messages, so an explicit empty string means clear.
+    const noteOnly = msg.expectedMyTake !== undefined;
+    if (noteOnly && (typeof msg.myTake !== 'string' || (entry.myTake ?? '') !== msg.expectedMyTake)) {
+      return { ok: false, error: 'Note changed elsewhere. Copy your draft and reload before saving.' };
+    }
+    const stance = noteOnly ? entry.stance : normalizeStance(msg.stance);
+    const myTake = typeof msg.myTake === 'string' ? msg.myTake.trim() : entry.myTake;
+    if (typeof msg.myTake === 'string' && myTake && myTake.length > 600) {
+      return { ok: false, error: 'Note exceeds 600 characters. Shorten it before saving.' };
+    }
     const updated: KnowledgeEntry = {
       ...entry,
       stance,
