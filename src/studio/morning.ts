@@ -3,6 +3,7 @@ import { DiscoveryInbox, type InboxSnapshot } from '../shared/discovery/inbox';
 import { pilotFeed, pilotTime, readPilotPage } from '../shared/discovery/pilot';
 import { latestAction, storeReview, type Review, type Change } from '../shared/discovery/reviews';
 import { mountComparison } from './comparison';
+import { mountExploration } from './exploration';
 
 const watchId = 'lecture-lab-v1';
 
@@ -30,34 +31,38 @@ function rank(spaceId: string, inbox: InboxSnapshot, feedback: Feedback[]) {
   });
 }
 
-/** Keep the independent device replay and the cross-source review in separate stores. */
+/** Each offline exercise owns its storage and releases its listeners when hidden. */
 export function mountMorning(root: HTMLElement, spaceId: string) {
+  const modes = [
+    { key: 'pilot', label: 'Two-video replay', mount: mountPilot },
+    { key: 'compare', label: 'Compare sources', mount: mountComparison },
+    { key: 'explore', label: 'Find new creators', mount: mountExploration },
+  ];
   const selector = el('div', '', 'morning-actions morning-modes');
   selector.setAttribute('role', 'group');
   selector.setAttribute('aria-label', 'Offline exercise');
-  const pilot = button('Two-video replay', 'pilot', () => show(false));
-  const compare = button('Compare sources', 'compare', () => show(true));
-  selector.append(pilot, compare);
+  const controls = modes.map(mode => button(mode.label, mode.key, () => show(mode)));
+  selector.append(...controls);
   const panel = el('div');
   root.replaceChildren(selector, panel);
-  let dispose: (() => void) | undefined;
   const preference = 'cm-morning-mode';
-  let selected = false;
-  try { selected = sessionStorage.getItem(preference) === 'compare'; } catch { /* Optional tab preference. */ }
+  let saved: string | null = null;
+  try { saved = sessionStorage.getItem(preference); } catch { /* Optional tab preference. */ }
+  let selected: typeof modes[number] | undefined;
+  let dispose: (() => void) | undefined;
 
-  function show(comparison: boolean) {
-    if (dispose && selected === comparison) return;
+  function show(mode: typeof modes[number]) {
+    if (selected === mode) return;
     dispose?.();
-    selected = comparison;
-    pilot.setAttribute('aria-pressed', String(!selected));
-    compare.setAttribute('aria-pressed', String(selected));
-    try { sessionStorage.setItem(preference, selected ? 'compare' : 'pilot'); } catch { /* Browsing still works. */ }
+    selected = mode;
+    controls.forEach(control => control.setAttribute('aria-pressed', String(control.dataset.morning === mode.key)));
+    try { sessionStorage.setItem(preference, mode.key); } catch { /* Browsing still works. */ }
     // A previous view may still be closing IndexedDB requests. Give each view its own DOM.
     const host = el('div');
     panel.replaceChildren(host);
-    dispose = selected ? mountComparison(host, spaceId) : mountPilot(host, spaceId);
+    dispose = mode.mount(host, spaceId);
   }
-  show(selected);
+  show(modes.find(mode => mode.key === saved) ?? modes[0]!);
   return () => {
     dispose?.();
     root.replaceChildren();
