@@ -256,6 +256,13 @@ export function resolveEntrySpaceId(entry: Pick<KnowledgeEntry, 'spaceId' | 'cat
   return spaces?.[0]?.id ?? DEFAULT_SPACE_ID;
 }
 
+// Keep the Library fallback available for recovery, but never present it as
+// an explicit assignment. Only legacy records may infer their membership.
+export function assignedSpaceId(entry: Pick<KnowledgeEntry, 'spaceId' | 'category'>, spaces?: readonly Space[]): string | null {
+  if (entry.spaceId === undefined) return resolveEntrySpaceId(entry, spaces);
+  return !spaces || spaces.some(s => s.id === entry.spaceId) ? entry.spaceId : null;
+}
+
 export function stanceRagMultiplier(stance?: VideoStance): number {
   if (!stance) return 1.0;
   return STANCE_META[stance]?.weight ?? 1.0;
@@ -270,7 +277,7 @@ export function filterEntriesForSpaceAndStance(
     if (entry.trashedAt) return false;
     if (!includeExcluded && entry.stance === 'exclude') return false;
     if (spaceId && spaceId !== 'all') {
-      return resolveEntrySpaceId(entry, spaces) === spaceId;
+      return assignedSpaceId(entry, spaces) === spaceId;
     }
     return true;
   });
@@ -304,7 +311,7 @@ export function filterAndWeightRagHits(
     if (entry) {
       if (entry.trashedAt) continue;
       if (entry.stance === 'exclude') continue;
-      if (spaceId && spaceId !== 'all' && resolveEntrySpaceId(entry, spaces) !== spaceId) {
+      if (spaceId && spaceId !== 'all' && assignedSpaceId(entry, spaces) !== spaceId) {
         continue;
       }
     } else if (spaceId && spaceId !== 'all') {
@@ -327,6 +334,19 @@ function defaultStorage(): StorageLike | null {
     };
   }
   return null;
+}
+
+// A read failure, a malformed directory or a removed choice cannot authorize
+// a scoped operation. Only installations with no directory use the defaults.
+export async function readSpaceDirectory(
+  spaceId: string, storage: StorageLike | null = defaultStorage()
+): Promise<Space[] | null> {
+  if (!storage || !spaceId || spaceId === 'all') return null;
+  const raw = (await storage.get(SPACES_STORAGE_KEY))[SPACES_STORAGE_KEY];
+  const spaces = raw === undefined ? DEFAULT_SPACES : Array.isArray(raw) ? raw.map(sanitizeSpace) : [];
+  if (spaces.some((s, i) => !s || (Array.isArray(raw) && raw[i].id !== s.id)) ||
+      new Set(spaces.map(s => s?.id)).size !== spaces.length || !spaces.some(s => s?.id === spaceId)) return null;
+  return spaces.filter(s => s !== null);
 }
 
 export async function loadSpaces(storage: StorageLike | null = defaultStorage()): Promise<Space[]> {

@@ -9,7 +9,7 @@ import {
 import {
   STANCE_META,
   cloneDefaultSpaces,
-  resolveEntrySpaceId,
+  assignedSpaceId,
   type Space,
   type VideoStance,
 } from '../../shared/spaces';
@@ -783,19 +783,34 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
   const spaceSel = document.createElement('select');
   spaceSel.id = `kb-space-${entry.videoId}`;
   spaceSel.className = 'input kb-cat-select kb-space-select';
-  const currentSpaceId = resolveEntrySpaceId(entry, kbSpaces);
+  const currentSpaceId = assignedSpaceId(entry, kbSpaces);
+  if (currentSpaceId === null) {
+    const missing = new Option('Space unavailable · Choose a Space', '');
+    missing.disabled = true;
+    spaceSel.add(missing);
+  }
   for (const sp of kbSpaces) {
     const opt = document.createElement('option');
     opt.value = sp.id;
     opt.textContent = `${sp.name} (${sp.mode === 'full' ? 'Full' : 'Simple'})`;
     spaceSel.appendChild(opt);
   }
-  spaceSel.value = currentSpaceId;
+  spaceSel.value = currentSpaceId ?? '';
   spaceSel.addEventListener('change', async () => {
     const nextId = spaceSel.value;
-    entry.spaceId = nextId;
-    await sendMessage({ type: 'KB_SET_SPACE', videoId: entry.videoId, spaceId: nextId });
-    await loadKb();
+    spaceSel.disabled = true;
+    try {
+      const result = await sendMessage<{ ok: boolean }>({
+        type: 'KB_SET_SPACE', videoId: entry.videoId, spaceId: nextId, expectedSpaceId: entry.spaceId ?? null,
+      });
+      if (!result.ok) throw new Error('Space unavailable.');
+      await loadKb();
+    } catch {
+      spaceSel.value = currentSpaceId ?? '';
+      showBanner('Could not confirm the move. Refresh the Library and choose a Space again.', 'error');
+    } finally {
+      spaceSel.disabled = false;
+    }
   });
   spaceRow.append(spaceLabel, spaceSel);
   detail.appendChild(spaceRow);
