@@ -9,6 +9,7 @@ const persist = vi.fn(async (entry: KnowledgeEntry) => {
 
 vi.mock('../src/shared/kb-storage', async (original) => ({
   ...await original<typeof import('../src/shared/kb-storage')>(),
+  getAllEntries: async () => structuredClone([...entries.values()]),
   getEntry: async (id: string) => structuredClone(entries.get(id) ?? null),
   putEntry: (entry: KnowledgeEntry) => persist(entry),
 }));
@@ -16,6 +17,9 @@ vi.mock('../src/background/services/kb-sync', () => ({
   saveEntry: (entry: KnowledgeEntry) => persist(entry),
   removeEntry: async (id: string) => { await Promise.resolve(); entries.delete(id); },
 }));
+vi.mock('../src/background/services/settings-store', () => ({ loadSettings: async () => ({}) }));
+vi.mock('../src/background/services/logs', () => ({ addActivityLog: () => {} }));
+vi.mock('../src/background/services/github', () => ({ maybeAutoPushGithub: async () => {} }));
 vi.mock('../src/background/services/queue', () => ({ broadcastQueueUpdated: async () => {} }));
 
 const videoId = 'sampleA';
@@ -32,6 +36,70 @@ describe('concurrent Chrome Library edits', () => {
     entries.clear();
     for (const id of [videoId, 'sampleB']) entries.set(id, { videoId: id, title: 'Unchanged' });
     persist.mockClear();
+  });
+
+  const editTag = (action: 'add' | 'remove', tag: string) =>
+    handlers.KB_EDIT_TAG({ type: 'KB_EDIT_TAG', videoId, action, tag });
+
+  it.each([
+    { tags: ['c++', 'c#', 'c'], remove: 'c++', remaining: ['c#', 'c'] },
+    { tags: ['c#', 'c'], remove: 'c++', remaining: ['c#', 'c'] },
+    { tags: ['東京', 'rust'], remove: '東京', remaining: ['rust'] },
+    { tags: ['AI', 'ai'], remove: 'AI', remaining: ['ai'] },
+  ])('removes only the clicked tag $remove from $tags, including stale clicks', async ({ tags, remove, remaining }) => {
+    entries.set(videoId, { videoId, tags });
+    expect((await editTag('remove', remove)).ok).toBe(true);
+    expect(entries.get(videoId)?.tags).toEqual(remaining);
+    expect(persist).toHaveBeenCalledTimes(tags.includes(remove) ? 1 : 0);
+  });
+
+  it('deletes only the selected literal tag globally and tolerates a stale per-video removal', async () => {
+    entries.set(videoId, { videoId, tags: ['c++', 'c#', '東京'] });
+    entries.set('sampleB', { videoId: 'sampleB', tags: ['c#', '東京'] });
+    const removeEverywhere = (tag: string) => handlers.KB_DELETE_TAG_GLOBAL({ type: 'KB_DELETE_TAG_GLOBAL', tag });
+    expect((await removeEverywhere('c++')).updatedCount).toBe(1);
+    expect((await editTag('remove', 'c++')).ok).toBe(true);
+    expect((await removeEverywhere('c++')).updatedCount).toBe(0);
+    expect((await removeEverywhere('東京')).updatedCount).toBe(2);
+    for (const entry of entries.values()) expect(entry.tags).toEqual(['c#']);
+    expect(persist).toHaveBeenCalledTimes(3);
+  });
+
+  it('merges tag edits from stale panels without dropping a concurrent note or reviving removed tags', async () => {
+    entries.set(videoId, { videoId, tags: ['old', 'keep'] });
+    const results = await Promise.all([
+      editTag('add', '#New Tag'), editTag('remove', 'old'), note(), editTag('add', 'another'),
+    ]);
+    expect(results.every(r => r.ok)).toBe(true);
+    expect(entries.get(videoId)).toMatchObject({
+      tags: ['keep', 'new-tag', 'another'], tagsOrigin: 'viewer', myTake: 'Keep this',
+    });
+    expect((await editTag('add', 'NEW TAG')).ok).toBe(true);
+    expect((await editTag('remove', 'old')).ok).toBe(true);
+    expect(persist).toHaveBeenCalledTimes(4);
+  });
+
+  it('checks the tag limit on the latest entry and permits retry after removal', async () => {
+    const tags = Array.from({ length: 19 }, (_, i) => 'tag' + i);
+    entries.set(videoId, { videoId, tags });
+    const [first, second] = await Promise.all([editTag('add', 'last'), editTag('add', 'extra')]);
+    expect(first.ok).toBe(true);
+    expect(second).toMatchObject({ ok: false, error: expect.stringContaining('20 tags') });
+    expect(entries.get(videoId)?.tags).toEqual([...tags, 'last']);
+    expect((await editTag('remove', 'last')).ok).toBe(true);
+    expect((await editTag('add', 'extra')).ok).toBe(true);
+    expect(entries.get(videoId)?.tags).toEqual([...tags, 'extra']);
+  });
+
+  it('records an intentional empty list and refuses a late edit to a trashed or missing video', async () => {
+    entries.set(videoId, { videoId, tags: ['only'] });
+    expect((await editTag('remove', 'only')).ok).toBe(true);
+    expect(entries.get(videoId)).toMatchObject({ tags: [], tagsOrigin: 'viewer' });
+    entries.set(videoId, { videoId, tags: [], trashedAt: 123 });
+    expect((await editTag('add', 'late')).ok).toBe(false);
+    entries.delete(videoId);
+    expect((await editTag('add', 'late')).ok).toBe(false);
+    expect(persist).toHaveBeenCalledTimes(1);
   });
 
   it('keeps both cards, a note, a category and watch status from separate messages', async () => {
@@ -107,5 +175,32 @@ describe('concurrent Chrome Library edits', () => {
     expect((await save(text + 'x', text)).ok).toBe(false);
     expect(entries.get(videoId)?.myTake).toBe(text);
     expect(persist).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['category', 'tag'])('serializes bulk %s updates with a note on the same video', async kind => {
+    entries.set(videoId, { videoId, tags: ['old', 'keep'] });
+    let started!: () => void;
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const writing = new Promise<void>(resolve => { started = resolve; });
+    persist.mockImplementationOnce(async entry => {
+      started();
+      await pending;
+      entries.set(entry.videoId, entry);
+    });
+    const bulk = kind === 'category'
+      ? handlers.KB_BULK_SET_CATEGORY({ type: 'KB_BULK_SET_CATEGORY', videoIds: [videoId, 'missing'], category: 'Work' })
+      : handlers.KB_DELETE_TAG_GLOBAL({ type: 'KB_DELETE_TAG_GLOBAL', tag: 'old' });
+    await writing;
+    const saved = note();
+    try {
+      await category('sampleB');
+    } finally {
+      release();
+    }
+    expect(await bulk).toMatchObject({ ok: true, updatedCount: 1 });
+    expect((await saved).ok).toBe(true);
+    const fields = kind === 'category' ? { category: 'Work' } : { tags: ['keep'], tagsOrigin: 'viewer' };
+    expect(entries.get(videoId)).toMatchObject({ ...fields, myTake: 'Keep this' });
   });
 });

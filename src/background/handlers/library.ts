@@ -1,3 +1,4 @@
+import { invalidateEntryVersions } from '../services/entry-version';
 /** Library CRUD, trash, categories, tags, bulk import and clip highlights. */
 
 import { planImport, staleImport } from '../../shared/kb-import';
@@ -33,7 +34,7 @@ import { addActivityLog } from '../services/logs';
 import { runAi } from '../services/ai';
 import { loadSettings } from '../services/settings-store';
 import { maybeAutoPushGithub } from '../services/github';
-import { kbSync, notifyWatchlistWrite, saveEntry, removeEntry, purgeExpiredTrash } from '../services/kb-sync';
+import { kbSync, notifyWatchlistWrite, saveEntry, removeEntry, purgeExpiredTrash, purgeTrashCandidates } from '../services/kb-sync';
 import { broadcastQueueUpdated } from '../services/queue';
 import { getActiveVideoIds, noteLibraryWrite } from '../services/library-ids';
 import { runJobAndWait } from '../services/bulk-jobs';
@@ -225,35 +226,49 @@ export const libraryHandlers = {
     } catch {
       return { ok: false, error: 'Could not parse AI cards JSON.' };
     }
-    const existing = entry.knowledgeCards ?? [];
-    const seenTitles = new Set(existing.map((c) => c.title.trim().toLowerCase()));
-    const rawList = Array.isArray(parsed.cards) ? parsed.cards : [];
-    const extracted: KnowledgeCard[] = [];
-    for (let i = 0; i < rawList.length && extracted.length < 5; i++) {
-      const candidate = rawList[i];
-      if (!candidate || typeof candidate !== 'object') continue;
-      const obj = { ...(candidate as Record<string, unknown>) };
-      if (!obj.id) obj.id = `ext_${Date.now()}_${i}`;
-      if (isSimple) delete obj.code;
-      const clean = sanitizeKnowledgeCard(obj);
-      if (!clean) continue;
-      const key = clean.title.trim().toLowerCase();
-      if (seenTitles.has(key)) continue;
-      seenTitles.add(key);
-      extracted.push({ ...clean, origin: 'extraction' });
-    }
-    if (extracted.length === 0) {
-      return { ok: false, error: 'No new cards could be extracted from this video.' };
-    }
-    const updated: KnowledgeEntry = {
-      ...entry,
-      spaceId: sp.id,
-      knowledgeCards: [...existing, ...extracted],
-      updatedAt: Date.now(),
-    };
-    await saveEntry(updated, settings);
-    addActivityLog('ai', 'success', `Auto-extracted ${extracted.length} card(s) (${label})`, entry.videoId);
-    return { ok: true, added: extracted.length, entry: updated, model: label };
+    // Keep inference outside the lock. Reject a changed source, but merge
+    // unrelated edits and deduplicate against the latest cards at commit.
+    return editVideo(entry.videoId, async () => {
+      const current = await getEntry(entry.videoId);
+      if (!current || current.trashedAt || current.spaceId !== entry.spaceId ||
+          resolveEntrySpaceId(current, allSpaces) !== spId || current.savedAt !== entry.savedAt ||
+          current.title !== entry.title || current.channelName !== entry.channelName || current.tldr !== entry.tldr ||
+          JSON.stringify(current.chapters) !== JSON.stringify(entry.chapters) ||
+          JSON.stringify(current.keyTakeaways) !== JSON.stringify(entry.keyTakeaways)) {
+        return { ok: false, error: 'Video changed during extraction. Reload it before trying again.' };
+      }
+      const existing = current.knowledgeCards ?? [];
+      const seenTitles = new Set(existing.map((c) => c.title.trim().toLowerCase()));
+      const seenIds = new Set(existing.map(c => c.id));
+      const rawList = Array.isArray(parsed.cards) ? parsed.cards : [];
+      const extracted: KnowledgeCard[] = [];
+      for (let i = 0; i < rawList.length && extracted.length < 5; i++) {
+        const candidate = rawList[i];
+        if (!candidate || typeof candidate !== 'object') continue;
+        const obj = { ...(candidate as Record<string, unknown>) };
+        if (!obj.id) obj.id = `ext_${Date.now()}_${i}`;
+        if (isSimple) delete obj.code;
+        const clean = sanitizeKnowledgeCard(obj);
+        if (!clean) continue;
+        const key = clean.title.trim().toLowerCase();
+        if (seenTitles.has(key) || seenIds.has(clean.id)) continue;
+        seenIds.add(clean.id);
+        seenTitles.add(key);
+        extracted.push({ ...clean, origin: 'extraction' });
+      }
+      if (extracted.length === 0) {
+        return { ok: false, error: 'No new cards could be extracted from this video.' };
+      }
+      const updated: KnowledgeEntry = {
+        ...current,
+        spaceId: sp.id,
+        knowledgeCards: [...existing, ...extracted],
+        updatedAt: Date.now(),
+      };
+      await saveEntry(updated, settings);
+      addActivityLog('ai', 'success', `Auto-extracted ${extracted.length} card(s) (${label})`, entry.videoId);
+      return { ok: true, added: extracted.length, entry: updated, model: label };
+    });
   },
 
   SPACES_GET: async () => {
@@ -268,6 +283,30 @@ export const libraryHandlers = {
       : await getActiveSpaceId();
     return { ok: true, spaces, activeSpaceId };
   },
+
+  // The sidepanel may have rendered before another tab edited this video.
+  KB_EDIT_TAG: (msg) => editVideo(msg.videoId, async () => {
+    const entry = await getEntry(msg.videoId);
+    if (!entry || entry.trashedAt) return { ok: false, error: 'Video is no longer in the active Library.' };
+    const adding = msg.action === 'add';
+    // Generated and imported tags can contain characters stripped by the add form.
+    const tag = adding && typeof msg.tag === 'string' ? normalizeTag(msg.tag) : msg.tag;
+    if (typeof tag !== 'string' || !tag || (!adding && msg.action !== 'remove')) {
+      return { ok: false, error: 'Invalid tag edit.' };
+    }
+    const tags = entry.tags ?? [];
+    if (adding ? tags.some(value => normalizeTag(value) === tag) : !tags.includes(tag)) return { ok: true };
+    if (adding && tags.length >= 20) {
+      return { ok: false, error: 'This video has 20 tags. Remove a tag and try again.' };
+    }
+    await saveEntry({
+      ...entry,
+      tags: adding ? [...tags, tag] : tags.filter(value => value !== tag),
+      tagsOrigin: 'viewer',
+      updatedAt: Date.now(),
+    });
+    return { ok: true };
+  }),
 
   KB_SET_TAGS: (msg) => editVideo(msg.videoId, async () => {
     const entry = await getEntry(msg.videoId);
@@ -288,18 +327,14 @@ export const libraryHandlers = {
   KB_BULK_SET_CATEGORY: async (msg) => {
     const category = normalizeCategoryPath(msg.category);
     let updatedCount = 0;
-    const now = Date.now();
     const settings = await loadSettings();
     for (const vid of msg.videoIds ?? []) {
-      const entry = await getEntry(vid);
-      if (!entry) continue;
-      const updated = {
-        ...entry,
-        category: category || undefined,
-        updatedAt: now,
-      };
-      await saveEntry(updated, settings);
-      updatedCount += 1;
+      await editVideo(vid, async () => {
+        const entry = await getEntry(vid);
+        if (!entry || entry.trashedAt) return;
+        await saveEntry({ ...entry, category: category || undefined, updatedAt: Date.now() }, settings);
+        updatedCount += 1;
+      });
     }
     return { ok: true, updatedCount };
   },
@@ -325,25 +360,21 @@ export const libraryHandlers = {
   },
 
   KB_DELETE_TAG_GLOBAL: async (msg) => {
-    const target = normalizeTag(msg.tag);
-    if (!target) return { ok: true, updatedCount: 0 };
+    const target = msg.tag;
+    if (typeof target !== 'string' || !target) return { ok: true, updatedCount: 0 };
     const settings = await loadSettings();
     const active = getActiveEntries(await getAllEntries());
     let updatedCount = 0;
-    const now = Date.now();
-    for (const entry of active) {
-      const nextTags = (entry.tags ?? []).filter((t) => normalizeTag(t) !== target);
-      if (nextTags.length === (entry.tags ?? []).length) continue;
-      await saveEntry(
-        {
-          ...entry,
-          tags: nextTags,
-          tagsOrigin: 'viewer',
-          updatedAt: now,
-        },
-        settings
-      );
-      updatedCount += 1;
+    for (const { videoId, tags } of active) {
+      if (!tags?.includes(target)) continue;
+      await editVideo(videoId, async () => {
+        const current = await getEntry(videoId);
+        if (!current || current.trashedAt) return;
+        const nextTags = (current.tags ?? []).filter(t => t !== target);
+        if (nextTags.length === (current.tags ?? []).length) return;
+        await saveEntry({ ...current, tags: nextTags, tagsOrigin: 'viewer', updatedAt: Date.now() }, settings);
+        updatedCount += 1;
+      });
     }
     if (updatedCount > 0) {
       addActivityLog('system', 'info', `Removed #${target} from ${updatedCount} video(s)`);
@@ -379,11 +410,9 @@ export const libraryHandlers = {
   KB_EMPTY_TRASH: async () => {
     const trashed = getTrashedEntries(await getAllEntries());
     const settings = await loadSettings();
-    for (const item of trashed) {
-      await removeEntry(item.videoId, settings);
-    }
+    const deletedCount = await purgeTrashCandidates(trashed, settings);
     await broadcastQueueUpdated();
-    return { ok: true, deletedCount: trashed.length };
+    return { ok: true, deletedCount };
   },
 
   KB_IMPORT_BULK: async (msg) => {
@@ -399,6 +428,7 @@ export const libraryHandlers = {
         await kbSync.saveEntries(writes, await loadSettings(), async () => {
           // Space configuration is in Chrome storage, outside the IndexedDB transaction.
           if (JSON.stringify(await readSpaces()) !== JSON.stringify(raw)) throw new Error(staleImport);
+          await invalidateEntryVersions(writes.map(row => row.videoId));
           await commitImport(expected, writes);
           noteLibraryWrite();
           await notifyWatchlistWrite();

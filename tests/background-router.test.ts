@@ -70,8 +70,8 @@ function makeStorageArea(store: Record<string, unknown>) {
     set: async (items: Record<string, unknown>) => {
       Object.assign(store, structuredClone(items));
     },
-    remove: async (key: string) => {
-      delete store[key];
+    remove: async (key: string | string[]) => {
+      for (const id of Array.isArray(key) ? key : [key]) delete store[id];
     },
   };
 }
@@ -188,6 +188,60 @@ describe('Library writes keep the RAG index in step (R-1, R-7, G-13)', () => {
     expect(await send({ type: 'KB_DELETE', videoId: 'v1' })).toEqual({ ok: true });
     await vi.waitFor(() => expect(deletedIds()).toEqual(['v1']));
     expect(h.db.has('v1')).toBe(false);
+  });
+
+  it.each([
+    ['KB_EMPTY_TRASH', false], ['KB_EMPTY_TRASH', true],
+    ['KB_LIST', false], ['KB_LIST', true],
+  ] as const)('%s skips a later trash candidate restored during cleanup (retrash: %s)', async (type, retrash) => {
+    const storage = await import('../src/shared/kb-storage');
+    h.db.set('t1', makeEntry({ videoId: 't1', trashedAt: 20 }));
+    h.db.set('t2', makeEntry({ videoId: 't2', trashedAt: 10 }));
+    const started = deferred<void>();
+    const resume = deferred<void>();
+    const deletion = vi.spyOn(storage, 'deleteEntry').mockImplementationOnce(async id => {
+      started.resolve();
+      await resume.promise;
+      h.db.delete(id);
+    });
+    const cleanup = send({ type });
+    try {
+      await started.promise;
+      expect((await send({ type: 'KB_RESTORE', videoId: 't2' })).ok).toBe(true);
+      if (retrash) expect((await send({ type: 'KB_TRASH', videoId: 't2' })).ok).toBe(true);
+      const changed = h.db.get('t2');
+      expect(changed).toBeDefined();
+      resume.resolve();
+      const result = await cleanup;
+      expect(h.db.has('t1')).toBe(false);
+      expect(h.db.get('t2')).toEqual(changed);
+      expect(deletion.mock.calls).toEqual([['t1']]);
+      if (type === 'KB_EMPTY_TRASH') expect(result).toEqual({ ok: true, deletedCount: 1 });
+      else expect(result.entries).toEqual([changed]);
+    } finally {
+      resume.resolve();
+      await cleanup;
+      deletion.mockRestore();
+    }
+  });
+
+  it('holds the video gate through deletion and does not count a concurrent manual delete twice', async () => {
+    const storage = await import('../src/shared/kb-storage');
+    h.db.set('t1', makeEntry({ videoId: 't1', trashedAt: 20 }));
+    h.db.set('t2', makeEntry({ videoId: 't2', trashedAt: 10 }));
+    const deletion = vi.spyOn(storage, 'deleteEntry').mockImplementationOnce(async id => {
+      const locks = await navigator.locks.query();
+      expect(locks.held?.some(lock => lock.name === 'chaptermind:library:edit:' + id)).toBe(true);
+      expect(await send({ type: 'KB_DELETE', videoId: 't2' })).toEqual({ ok: true });
+      h.db.delete(id);
+    });
+    try {
+      expect(await send({ type: 'KB_EMPTY_TRASH' })).toEqual({ ok: true, deletedCount: 1 });
+      expect(deletion.mock.calls).toEqual([['t1'], ['t2']]);
+      expect(h.db.size).toBe(0);
+    } finally {
+      deletion.mockRestore();
+    }
   });
 
   it('KB_EMPTY_TRASH removes every trashed video from the RAG index', async () => {
@@ -482,16 +536,98 @@ describe('#18 one analyzeAndSave() for the API and the queue path (A-2, K15)', (
     sponsorSegments: [],
   });
 
-  it('keeps edits made while the provider is still analyzing', async () => {
+  it.each(['delete', 'trash', 'replace', 'older backup', 'title only', 'channel only', 'trash and restore', 'delete and import', 'same date import', 'edit'])('checks the original Library target after delayed API reply: %s', async change => {
+    useTestAi();
+    const videoId = 'manualE2e01';
+    const original = makeEntry({ videoId, myTake: 'before' });
+    h.db.set(videoId, original);
+    const reply = deferred<{ text: string; model: string; rateLimit: null }>();
+    h.aiReply.mockImplementationOnce(() => reply.promise);
+    const pending = send(apiMsg(videoId));
+    await vi.waitFor(() => expect(h.aiReply).toHaveBeenCalled());
+    if (change === 'delete') await send({ type: 'KB_DELETE', videoId });
+    if (change === 'trash') await send({ type: 'KB_TRASH', videoId });
+    if (change === 'replace') h.db.set(videoId, { ...original, savedAt: original.savedAt + 1 });
+    if (change === 'older backup') h.db.set(videoId, { ...original, tldr: 'Restored analysis' });
+    if (change === 'title only') h.db.set(videoId, { ...original, title: 'Corrected title' });
+    if (change === 'channel only') h.db.set(videoId, { ...original, channelName: 'Corrected channel' });
+    if (change === 'trash and restore') {
+      expect((await send({ type: 'KB_TRASH', videoId })).ok).toBe(true);
+      expect((await send({ type: 'KB_RESTORE', videoId })).ok).toBe(true);
+    }
+    if (change === 'delete and import' || change === 'same date import') {
+      if (change === 'delete and import') expect((await send({ type: 'KB_DELETE', videoId })).ok).toBe(true);
+      const restored = change === 'delete and import' ? original : { ...original, watchedSec: 8 };
+      const request = { type: 'KB_IMPORT_BULK', entries: [restored] };
+      const preview = await send({ ...request, preview: true });
+      expect(await send({ ...request, replace: true, token: preview.token })).toMatchObject({ ok: true, count: 1 });
+      expect(h.db.get(videoId)).toEqual(restored);
+    }
+    if (change === 'edit') await send({ type: 'KB_SET_STANCE', videoId, myTake: 'Keep my note' });
+    const before = structuredClone(h.db.get(videoId));
+    reply.resolve({ text: VALID_ANALYSIS, model: 'm', rateLimit: null });
+    const result = await pending;
+    if (change === 'edit') {
+      expect(result.ok).toBe(true);
+      expect(h.db.get(videoId)).toMatchObject({ myTake: 'Keep my note', tldr: JSON.parse(VALID_ANALYSIS).tldr });
+    } else {
+      expect(h.db.get(videoId)).toEqual(before);
+      expect(result.ok).toBe(false);
+      expect(result.error).toMatch(/Library/);
+    }
+  });
+
+  it('does not resurrect a queued video deleted during transcript capture', async () => {
+    useTestAi();
+    const videoId = 'queueNoSpon';
+    h.db.set(videoId, makeEntry({ videoId }));
+    h.aiReply.mockImplementationOnce(async () => ({ text: VALID_ANALYSIS, model: 'm', rateLimit: null }));
+    h.tabsCreate.mockClear();
+    expect((await send({ type: 'QUEUE_ADD', urlOrId: videoId })).ok).toBe(true);
+    await vi.waitFor(() => expect(h.tabsCreate).toHaveBeenCalled());
+    await send({ type: 'KB_DELETE', videoId });
+    expect((await send(captureMessage(videoId), headlessTab(videoId))).ok).toBe(true);
+    await vi.waitFor(() => expect(['done', 'error']).toContain(queueJob(videoId)?.status));
+    expect(h.db.has(videoId)).toBe(false);
+    expect(queueJob(videoId)?.status).toBe('error');
+  });
+
+  it.each(['analysis', 'clip', 'trash'])('checks what arrived during a first save: %s', async arrival => {
     useTestAi();
     const videoId = 'manualE2e01';
     const reply = deferred<{ text: string; model: string; rateLimit: null }>();
     h.aiReply.mockImplementationOnce(() => reply.promise);
     const pending = send(apiMsg(videoId));
     await vi.waitFor(() => expect(h.aiReply).toHaveBeenCalled());
-    const viewer = { savedAt: 123, category: 'mine', watchStatus: 'want', watchedSec: 0, watchedPercent: 0,
-      myTake: 'New note', stance: 'caveat', spaceId: 'finance', trashedAt: 999 };
-    h.db.set(videoId, { videoId, ...viewer, updatedAt: 998 });
+    if (arrival === 'clip') {
+      await send({ type: 'SAVE_CLIP_HIGHLIGHT', meta: captureMessage(videoId).meta, text: 'My clip', timestampSec: 8 });
+    } else {
+      h.db.set(videoId, makeEntry({ videoId, trashedAt: arrival === 'trash' ? 999 : undefined }));
+    }
+    const before = structuredClone(h.db.get(videoId));
+    reply.resolve({ text: VALID_ANALYSIS, model: 'm', rateLimit: null });
+    const result = await pending;
+    if (arrival === 'clip') {
+      expect(result.ok).toBe(true);
+      expect(h.db.get(videoId)).toMatchObject({ tldr: JSON.parse(VALID_ANALYSIS).tldr,
+        keyTakeaways: expect.arrayContaining([expect.objectContaining({ text: 'My clip' })]) });
+    } else {
+      expect(result.ok).toBe(false);
+      expect(h.db.get(videoId)).toEqual(before);
+    }
+  });
+
+  it('keeps edits made while the provider is still analyzing', async () => {
+    useTestAi();
+    const videoId = 'manualE2e01';
+    h.db.set(videoId, makeEntry({ videoId, savedAt: 123 }));
+    const reply = deferred<{ text: string; model: string; rateLimit: null }>();
+    h.aiReply.mockImplementationOnce(() => reply.promise);
+    const pending = send(apiMsg(videoId));
+    await vi.waitFor(() => expect(h.aiReply).toHaveBeenCalled());
+    const viewer: Partial<KnowledgeEntry> = { savedAt: 123, category: 'mine', watchStatus: 'want', watchedSec: 0, watchedPercent: 0,
+      myTake: 'New note', stance: 'caveat', spaceId: 'finance' };
+    h.db.set(videoId, makeEntry({ videoId, ...viewer, updatedAt: 998 }));
     reply.resolve({ text: VALID_ANALYSIS, model: 'm', rateLimit: null });
     expect((await pending).ok).toBe(true);
     expect(h.db.get(videoId)).toMatchObject({ ...viewer, tldr: JSON.parse(VALID_ANALYSIS).tldr });
@@ -1135,6 +1271,16 @@ describe('manual and bridge imports use the same validation + entry path as anal
     return started.taskId as string;
   }
 
+  it('rejects a delayed bridge reply when its original Library entry has been deleted', async () => {
+    const videoId = 'bridgeBad01';
+    h.db.set(videoId, makeEntry({ videoId }));
+    const taskId = await startBridge(videoId);
+    await send({ type: 'KB_DELETE', videoId });
+    const result = await send({ type: 'IMPORT_BRIDGE_RESPONSE', taskId, rawText: VALID_ANALYSIS }, chatgptTab);
+    expect(h.db.has(videoId)).toBe(false);
+    expect(result.ok).toBe(false);
+  });
+
   it('IMPORT_BRIDGE_RESPONSE rejects a non-analysis reply, saves nothing, and keeps the task', async () => {
     const taskId = await startBridge('bridgeBad01');
     const res = await send({ type: 'IMPORT_BRIDGE_RESPONSE', taskId, rawText: '{"foo":"bar"}' }, chatgptTab);
@@ -1258,6 +1404,52 @@ describe('persisted bulk jobs through the router (#23)', () => {
     expect(String(res.error)).toContain('server in Settings changed');
     const urls = h.indexEntryToRag.mock.calls.map((c: unknown[]) => c[0]);
     expect(urls).toEqual(['https://rag.example.workers.dev']);
+  });
+
+  it.each(['KB_AUTO_TAG_ALL', 'KB_AUTO_CATEGORIZE_ALL'])('%s keeps edits made during inference', async type => {
+    useTestAi({ kbCategories: ['Work'] });
+    h.db.set('a1', makeEntry({ videoId: 'a1' }));
+    h.db.set('a2', makeEntry({ videoId: 'a2' }));
+    h.aiReply.mockImplementation(async () => {
+      await send({ type: 'KB_SET_STANCE', videoId: 'a1', myTake: 'Saved during inference' });
+      await send({ type: 'KB_SET_CATEGORY', videoId: 'a2', category: 'Manual' });
+      await send({ type: 'KB_SET_TAGS', videoId: 'a2', tags: ['mine'] });
+      return {
+        text: JSON.stringify({ tags: { a1: ['new'], a2: ['new'] }, assignments: { a1: 'Work', a2: 'Work' } }),
+        model: 'm', rateLimit: null,
+      };
+    });
+    const result = await send({ type });
+    expect(result.ok).toBe(true);
+    const patch = type === 'KB_AUTO_TAG_ALL' ? { tags: ['new'] } : { category: 'Work' };
+    expect(h.db.get('a1')).toMatchObject({ ...patch, myTake: 'Saved during inference' });
+    expect(h.db.get('a2')).toMatchObject({ category: 'Manual', tags: ['mine'] });
+  });
+
+  it('adds extracted cards to the current record without losing viewer edits', async () => {
+    useTestAi();
+    h.db.set('a1', makeEntry({ videoId: 'a1' }));
+    h.aiReply.mockImplementation(async () => {
+      await send({ type: 'KB_SET_STANCE', videoId: 'a1', myTake: 'Keep my note' });
+      await send({ type: 'KB_SAVE_CARD', videoId: 'a1', card: { id: 'mine', title: 'Viewer card', body: 'Preserve' } });
+      return { text: '{"cards":[{"id":"new","title":"Generated","body":"Idea"}]}', model: 'm', rateLimit: null };
+    });
+    expect(await send({ type: 'KB_EXTRACT_CARDS', videoId: 'a1' })).toMatchObject({ ok: true, added: 1 });
+    expect(h.db.get('a1')).toMatchObject({ myTake: 'Keep my note', knowledgeCards: [{ id: 'mine' }, { id: 'new' }] });
+  });
+
+  it.each(['remove', 'move', 'change'])('rejects extracted cards after a source %s', async action => {
+    useTestAi();
+    h.db.set('a1', makeEntry({ videoId: 'a1', spaceId: 'dev' }));
+    h.aiReply.mockImplementation(async () => {
+      if (action === 'remove') h.db.delete('a1');
+      else h.db.set('a1', makeEntry({ videoId: 'a1', spaceId: action === 'move' ? 'finance' : 'dev',
+        ...(action === 'change' ? { tldr: 'Changed summary' } : {}) }));
+      return { text: '{"cards":[{"id":"new","title":"Generated","body":"Idea"}]}', model: 'm', rateLimit: null };
+    });
+    expect((await send({ type: 'KB_EXTRACT_CARDS', videoId: 'a1' })).ok).toBe(false);
+    expect(h.db.has('a1')).toBe(action !== 'remove');
+    expect((h.db.get('a1') as KnowledgeEntry | undefined)?.knowledgeCards?.length ?? 0).toBe(0);
   });
 
   it('KB_AUTO_TAG_ALL runs through the runner and keeps its reply shape', async () => {

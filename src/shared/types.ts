@@ -375,6 +375,8 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
 };
 
 export interface BridgeTask {
+  /** Local save guard. Never sent to a subscription tab. */
+  analysisTarget?: string | null;
   id: string;
   kind: 'analyze_video' | 'ask_kb';
   provider: SubscriptionProvider;
@@ -653,6 +655,7 @@ export type RuntimeMessage =
   | { type: 'KB_DELETE_CARD'; videoId: string; cardId: string }
   | { type: 'SPACES_GET' }
   | { type: 'SPACES_SAVE'; spaces: import('./spaces').Space[]; activeSpaceId?: string }
+  | { type: 'KB_EDIT_TAG'; videoId: string; action: 'add' | 'remove'; tag: string }
   | { type: 'KB_SET_TAGS'; videoId: string; tags: string[] }
   | { type: 'KB_BULK_SET_CATEGORY'; videoIds: string[]; category: string }
   | { type: 'KB_TRASH'; videoId: string }

@@ -14,12 +14,13 @@ import { stripSponsorSegmentsFromTranscript } from '../../shared/sponsorblock';
 import { formatTranscriptForPrompt } from '../../shared/transcript';
 import { buildVideoAnalysisPrompt, parseAiAnalysisResponse } from '../../shared/prompts';
 import { formatHeatmapForPrompt } from '../../shared/heatmap';
-import { editVideo, normalizeCategoryPath } from '../../shared/kb-storage';
+import { editVideo, getEntry, normalizeCategoryPath } from '../../shared/kb-storage';
 import { getActiveSpaceId, loadSpaces, type Space } from '../../shared/spaces';
 import { addActivityLog } from './logs';
 import { isStrictValidAnalysisJson, runAi } from './ai';
 import { maybeAutoPushGithub } from './github';
 import { saveAnalysisUpdate } from './kb-sync';
+import { versionForEntry } from './entry-version';
 import { throwIfCancelled } from './jobs';
 
 export function buildKnowledgeEntryFromAnalysis(
@@ -105,7 +106,34 @@ export interface AnalysisReplyInput {
   activeSpaceId?: string;
 }
 
+const changedTarget = 'The Library entry changed or was removed. Reopen the video and try again.';
+
+// updatedAt also moves on a viewer edit. Pin the saved record and the analysis
+// being replaced instead, including restores that kept the same savedAt.
+function analysisSource(entry: KnowledgeEntry | null | undefined): string | null {
+  if (!entry) return null;
+  if (entry.trashedAt) throw new Error(changedTarget);
+  return JSON.stringify([entry.videoId, entry.savedAt, entry.url, entry.title, entry.channelName,
+    entry.channelUrl, entry.durationSec, entry.aiProviderUsed, entry.tldr, entry.chapters, entry.entities,
+    entry.cleanedTranscript, entry.sponsorBlockCount, entry.sponsorTimeStrippedSec, entry.aiSponsors]);
+}
+
+async function sourceDigest(version: string, source: string | null): Promise<string> {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([version, source])));
+  return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('');
+}
+
+export async function captureAnalysisTarget(videoId: string): Promise<string> {
+  return editVideo(videoId, async () => {
+    const source = analysisSource(await getEntry(videoId));
+    const version = await versionForEntry(videoId);
+    return (source === null ? 'new.' : 'saved.') + await sourceDigest(version, source);
+  });
+}
+
 export interface SaveAnalysisOptions {
+  /** Captured when the request starts. Legacy unversioned replies must be retried. */
+  analysisTarget?: string | null;
   logScope: LogScope;
   startedAt?: number;
   /** Cancelled jobs stop here, before anything is saved. */
@@ -205,10 +233,24 @@ export async function persistAnalyzedEntry(
   opts: SaveAnalysisOptions
 ): Promise<KnowledgeEntry> {
   const startedAt = opts.startedAt ?? Date.now();
-  const entry = await editVideo(built.videoId, () => saveAnalysisUpdate(built.videoId, current => {
-    throwIfCancelled(opts.signal);
-    return mergeAnalysis(built, current);
-  }, settings));
+  const entry = await editVideo(built.videoId, async () => {
+    const prior = await getEntry(built.videoId);
+    const source = analysisSource(prior);
+    if (opts.analysisTarget !== undefined) {
+      const version = await versionForEntry(built.videoId);
+      const first = opts.analysisTarget?.startsWith('new.');
+      // A viewer may save a clip or frame during a first analysis.
+      const partial = prior?.aiProviderUsed === 'clip-highlight' || prior?.aiProviderUsed === 'frame-artifact';
+      if (first && prior && !partial) throw new Error(changedTarget);
+      const target = (first ? 'new.' : 'saved.') + await sourceDigest(version, first ? null : source);
+      if (opts.analysisTarget !== target) throw new Error(changedTarget);
+    }
+    return saveAnalysisUpdate(built.videoId, current => {
+      throwIfCancelled(opts.signal);
+      if (analysisSource(current) !== source) throw new Error(changedTarget);
+      return mergeAnalysis(built, current);
+    }, settings);
+  });
   await pushAnalysisToYouTubeTabs(entry, opts.preferredTabId);
   chrome.runtime
     .sendMessage({ type: opts.completedMessage ?? 'ANALYSIS_COMPLETED', entry })
@@ -233,11 +275,13 @@ export async function persistAnalyzedEntry(
 export async function analyzeAndSave(
   settings: ExtensionSettings,
   input: AnalyzeInput,
-  opts: { logScope: LogScope; startedAt?: number; signal?: AbortSignal }
+  opts: SaveAnalysisOptions
 ): Promise<KnowledgeEntry> {
   const startedAt = opts.startedAt ?? Date.now();
+  const analysisTarget = opts.analysisTarget === undefined
+    ? await captureAnalysisTarget(input.meta.videoId) : opts.analysisTarget;
   const reply = await requestAnalysisReply(settings, input, opts.signal);
-  return saveValidatedAnalysis(settings, reply, { logScope: opts.logScope, startedAt, signal: opts.signal });
+  return saveValidatedAnalysis(settings, reply, { ...opts, startedAt, analysisTarget });
 }
 
 /**

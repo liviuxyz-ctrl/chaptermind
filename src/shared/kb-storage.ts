@@ -238,11 +238,11 @@ export function collectTagCounts(entries: KnowledgeEntry[]): Array<{ tag: string
   const map = new Map<string, number>();
   for (const e of entries) {
     const seen = new Set<string>();
-    for (const raw of e.tags ?? []) {
-      const t = raw.trim().toLowerCase();
-      if (!t || seen.has(t)) continue;
-      seen.add(t);
-      map.set(t, (map.get(t) ?? 0) + 1);
+    // The global delete action sends this label back as the stored tag.
+    for (const tag of e.tags ?? []) {
+      if (!tag.trim() || seen.has(tag)) continue;
+      seen.add(tag);
+      map.set(tag, (map.get(tag) ?? 0) + 1);
     }
   }
   return Array.from(map.entries())

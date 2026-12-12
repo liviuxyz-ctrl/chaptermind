@@ -7,7 +7,7 @@
 
 import type { ExtensionSettings, KnowledgeEntry } from '../../shared/types';
 import { fenceUntrusted, UNTRUSTED_DATA_NOTICE } from '../../shared/prompts';
-import { getActiveEntries, getAllEntries, getEntry, normalizeCategoryPath, normalizeTag } from '../../shared/kb-storage';
+import { editVideo, getActiveEntries, getAllEntries, getEntry, normalizeCategoryPath, normalizeTag } from '../../shared/kb-storage';
 import { indexEntryToRag, pushCloudSyncBatch } from '../../shared/rag-client';
 import { JobFatalError, type JobFailedItem, type JobKind, type JobView } from '../../shared/job-store';
 import { addActivityLog } from './logs';
@@ -71,6 +71,26 @@ async function activeEntriesFor(ids: string[]): Promise<KnowledgeEntry[]> {
     if (e && !e.trashedAt) out.push(e);
   }
   return out;
+}
+
+// A batch can spend minutes in inference. Re-read inside the per-video
+// lock and discard suggestions whose input or target changed meanwhile.
+async function commitSuggestion(
+  source: KnowledgeEntry,
+  fields: Pick<KnowledgeEntry, 'category'> | Pick<KnowledgeEntry, 'tags' | 'tagsOrigin'>,
+  settings: ExtensionSettings,
+  signal: AbortSignal
+): Promise<boolean> {
+  return editVideo(source.videoId, async () => {
+    const current = await getEntry(source.videoId);
+    if (signal.aborted || !current || current.trashedAt || current.savedAt !== source.savedAt ||
+        current.spaceId !== source.spaceId || current.title !== source.title ||
+        current.channelName !== source.channelName || current.tldr !== source.tldr ||
+        current.category !== source.category || current.tagsOrigin !== source.tagsOrigin ||
+        JSON.stringify(current.tags) !== JSON.stringify(source.tags)) return false;
+    await saveEntry({ ...current, ...fields, updatedAt: Date.now() }, settings);
+    return true;
+  });
 }
 
 function parseJsonObject(raw: string): Record<string, unknown> | null {
@@ -281,7 +301,6 @@ export const autoTagAllExecutor: JobExecutor = {
     const parsed = parseJsonObject(raw);
     if (!parsed) return { failed: items.map((id) => ({ id, error: NO_JSON })) };
     const tagMap = (parsed.tags && typeof parsed.tags === 'object' ? parsed.tags : parsed) as Record<string, unknown>;
-    const now = Date.now();
     let updated = 0;
     for (const entry of batch) {
       if (signal.aborted) break;
@@ -292,8 +311,7 @@ export const autoTagAllExecutor: JobExecutor = {
       const prevKey = [...(entry.tags ?? [])].sort().join(',');
       const nextKey = [...cleanTags].sort().join(',');
       if (prevKey === nextKey) continue;
-      await saveEntry({ ...entry, tags: cleanTags, tagsOrigin: 'analysis', updatedAt: now }, settings);
-      updated += 1;
+      if (await commitSuggestion(entry, { tags: cleanTags, tagsOrigin: 'analysis' }, settings, signal)) updated += 1;
     }
     return { stats: { updated, missing: items.length - batch.length } };
   },
@@ -358,7 +376,6 @@ export const autoCategorizeAllExecutor: JobExecutor = {
     const assignments = (
       parsed.assignments && typeof parsed.assignments === 'object' ? parsed.assignments : parsed
     ) as Record<string, unknown>;
-    const now = Date.now();
     let categorized = 0;
     for (const entry of batch) {
       if (signal.aborted) break;
@@ -367,8 +384,7 @@ export const autoCategorizeAllExecutor: JobExecutor = {
       const norm = normalizeCategoryPath(rawCat);
       const matched = categoryMap.get(norm.toLowerCase()) ?? norm;
       if (!matched || matched === entry.category) continue;
-      await saveEntry({ ...entry, category: matched, updatedAt: now }, settings);
-      categorized += 1;
+      if (await commitSuggestion(entry, { category: matched }, settings, signal)) categorized += 1;
     }
     return { stats: { categorized, missing: items.length - batch.length } };
   },
