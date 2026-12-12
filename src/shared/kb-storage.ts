@@ -234,6 +234,13 @@ export function normalizeTag(raw: string): string {
     .slice(0, 40);
 }
 
+// Viewer edits must not turn a programming language or a non-Latin label into another tag.
+// Keep the stricter normalization used by automatic tag generation separate.
+export function normalizeViewerTag(raw: string): string {
+  const tag = raw.trim().normalize('NFC').toLowerCase().replace(/^#+/, '').replace(/\s+/g, '-');
+  return /^[\p{L}\p{M}\p{N}._+#-]{1,40}$/u.test(tag) ? tag : '';
+}
+
 export function collectTagCounts(entries: KnowledgeEntry[]): Array<{ tag: string; count: number }> {
   const map = new Map<string, number>();
   for (const e of entries) {

@@ -12,7 +12,7 @@ import {
   getEntry,
   getTrashedEntries,
   normalizeCategoryPath,
-  normalizeTag,
+  normalizeViewerTag,
   putEntry,
 } from '../../shared/kb-storage';
 import { computeWatchProgressUpdate, normalizeWatchStatus } from '../../shared/watch-status';
@@ -289,13 +289,13 @@ export const libraryHandlers = {
     const entry = await getEntry(msg.videoId);
     if (!entry || entry.trashedAt) return { ok: false, error: 'Video is no longer in the active Library.' };
     const adding = msg.action === 'add';
-    // Generated and imported tags can contain characters stripped by the add form.
-    const tag = adding && typeof msg.tag === 'string' ? normalizeTag(msg.tag) : msg.tag;
+    const tag = adding && typeof msg.tag === 'string' ? normalizeViewerTag(msg.tag) : msg.tag;
     if (typeof tag !== 'string' || !tag || (!adding && msg.action !== 'remove')) {
-      return { ok: false, error: 'Invalid tag edit.' };
+      return { ok: false, error: 'Use up to 40 letters, numbers, spaces or . _ + # - in a tag.' };
     }
     const tags = entry.tags ?? [];
-    if (adding ? tags.some(value => normalizeTag(value) === tag) : !tags.includes(tag)) return { ok: true };
+    // Only normalize new input. Existing labels are also the exact removal keys.
+    if (tags.includes(tag) === adding) return { ok: true };
     if (adding && tags.length >= 20) {
       return { ok: false, error: 'This video has 20 tags. Remove a tag and try again.' };
     }
@@ -311,9 +311,11 @@ export const libraryHandlers = {
   KB_SET_TAGS: (msg) => editVideo(msg.videoId, async () => {
     const entry = await getEntry(msg.videoId);
     if (!entry) return { ok: false, error: 'Library entry not found.' };
-    const cleanTags = Array.from(
-      new Set((msg.tags ?? []).map((t) => normalizeTag(String(t))).filter(Boolean))
-    ).slice(0, 20);
+    if (entry.trashedAt || !Array.isArray(msg.tags)) return { ok: false, error: 'Invalid tag edit.' };
+    const cleanTags = Array.from(new Set(msg.tags.map(t => typeof t === 'string' ? normalizeViewerTag(t) : '')));
+    if (cleanTags.includes('') || cleanTags.length > 20) {
+      return { ok: false, error: 'Enter up to 20 valid tags. Your existing tags were kept.' };
+    }
     const updated: KnowledgeEntry = {
       ...entry,
       tags: cleanTags,

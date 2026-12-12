@@ -22,7 +22,6 @@ import {
   getCategoryLeaf,
   getTrashedEntries,
   normalizeCategoryPath,
-  normalizeTag,
   searchKnowledgeBase,
 } from '../../shared/kb-storage';
 import type { ActivityLogEntry, QueueJob } from '../../shared/types';
@@ -666,8 +665,11 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
       const result = await sendMessageRaw<{ ok: boolean; error?: string }>({
         type: 'KB_EDIT_TAG', videoId: entry.videoId, action, tag,
       });
+      if (!result?.ok) {
+        showBanner(result?.error || 'Could not change the tag. Try again.', 'error');
+        return;
+      }
       await loadKb();
-      if (!result?.ok) showBanner(result?.error || 'Could not change the tag. Try again.', 'error');
     } catch (error) {
       showErrorBanner(error, 'Could not confirm the tag edit. Refresh the Library and try again.');
     }
@@ -701,11 +703,9 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
   addTagInput.placeholder = '+ tag';
   addTagInput.dataset.focusKey = `card:${entry.videoId}:tag-add`;
   addTagInput.addEventListener('keydown', async (e) => {
-    if (e.key !== 'Enter') return;
+    if (e.key !== 'Enter' || e.isComposing) return;
     e.preventDefault();
-    const clean = normalizeTag(addTagInput.value);
-    addTagInput.value = '';
-    if (clean) await editTag('add', clean);
+    if (addTagInput.value.trim()) await editTag('add', addTagInput.value);
   });
   tagWrap.append(addLabel, addTagInput);
   detail.appendChild(tagWrap);
