@@ -50,7 +50,8 @@ export const planHandlers = {
 
     let rankings = rankSegmentsLocally(candidates, msg.goalPrompt, msg.transcript, msg.heatmapPeaks);
     let usedAi = false;
-    const hasApiKey = Boolean(settings.apiKey?.trim() || settings.providerKeys?.[settings.apiProvider]?.trim());
+    const hasApiKey = Boolean((settings.aiLocalOnly && settings.apiProvider === 'custom') ||
+      settings.apiKey?.trim() || settings.providerKeys?.[settings.apiProvider]?.trim());
     if (hasApiKey) {
       try {
         const prompt = buildWatchPlanRankingPrompt(

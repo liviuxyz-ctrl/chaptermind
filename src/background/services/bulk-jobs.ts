@@ -11,6 +11,8 @@ import { getActiveEntries, getAllEntries, getEntry, normalizeCategoryPath, norma
 import { indexEntryToRag, pushCloudSyncBatch } from '../../shared/rag-client';
 import { JobFatalError, type JobFailedItem, type JobKind, type JobView } from '../../shared/job-store';
 import { addActivityLog } from './logs';
+import { WorkerInferenceBlocked } from '../../shared/kb-rag-sync';
+import { workerInferenceFetch } from './worker-inference';
 import { loadSettings } from './settings-store';
 import { runAi } from './ai';
 import { maybeAutoPushGithub } from './github';
@@ -104,12 +106,17 @@ function requireAiEngine(settings: ExtensionSettings): void {
   if (!hasAiEngineForJob(settings)) throw new JobFatalError(NO_AI_ENGINE_FOR_JOB);
 }
 
+function requireWorkerInference(settings: ExtensionSettings): void {
+  if (settings.aiLocalOnly) throw new JobFatalError(new WorkerInferenceBlocked().message);
+}
+
 export const ragIndexAllExecutor: JobExecutor = {
   kind: 'rag-index-all',
   label: 'Search indexing',
   batchSize: 1,
   async plan() {
     const settings = await loadSettings();
+    requireWorkerInference(settings);
     if (!settings.ragEndpointUrl.trim()) throw new Error(RAG_NOT_CONFIGURED);
     const origin = endpointOrigin(settings.ragEndpointUrl);
     if (!origin) throw new Error(RAG_NOT_CONFIGURED);
@@ -118,6 +125,7 @@ export const ragIndexAllExecutor: JobExecutor = {
   },
   async runBatch({ job, items }): Promise<JobBatchOutcome> {
     const settings = await settingsForOrigin(job.origin);
+    requireWorkerInference(settings);
     const stats = { indexed: 0, skipped: 0, totalChunks: 0, missing: 0 };
     const failed: JobFailedItem[] = [];
     for (const id of items) {
@@ -127,12 +135,12 @@ export const ragIndexAllExecutor: JobExecutor = {
         continue;
       }
       try {
-        const res = await indexEntryToRag(settings.ragEndpointUrl, ragAuthFrom(settings), entry);
+        const res = await indexEntryToRag(settings.ragEndpointUrl, ragAuthFrom(settings), entry, workerInferenceFetch);
         if (res.skipped) stats.skipped += 1;
         else stats.indexed += 1;
         stats.totalChunks += res.chunkCount;
       } catch (err) {
-        if (isPermissionError(err)) throw new JobFatalError(errMessage(err));
+        if (err instanceof WorkerInferenceBlocked || isPermissionError(err)) throw new JobFatalError(errMessage(err));
         failed.push({ id, error: errMessage(err) });
       }
     }
@@ -156,6 +164,7 @@ export const cloudSyncPushExecutor: JobExecutor = {
   batchSize: 3,
   async plan() {
     const settings = await loadSettings();
+    requireWorkerInference(settings);
     if (!settings.ragEndpointUrl.trim()) throw new Error(CLOUD_NOT_CONFIGURED);
     const origin = endpointOrigin(settings.ragEndpointUrl);
     if (!origin) throw new Error(CLOUD_NOT_CONFIGURED);
@@ -165,6 +174,7 @@ export const cloudSyncPushExecutor: JobExecutor = {
   },
   async runBatch({ job, items }): Promise<JobBatchOutcome> {
     const settings = await settingsForOrigin(job.origin);
+    requireWorkerInference(settings);
     const entries: KnowledgeEntry[] = [];
     for (const id of items) {
       const e = await getEntry(id);
@@ -172,7 +182,7 @@ export const cloudSyncPushExecutor: JobExecutor = {
     }
     if (entries.length === 0) return { stats: { missing: items.length } };
     try {
-      const part = await pushCloudSyncBatch(settings.ragEndpointUrl, ragAuthFrom(settings), entries);
+      const part = await pushCloudSyncBatch(settings.ragEndpointUrl, ragAuthFrom(settings), entries, {}, workerInferenceFetch);
       return {
         stats: {
           syncedCount: part.syncedCount ?? 0,
@@ -182,17 +192,18 @@ export const cloudSyncPushExecutor: JobExecutor = {
         },
       };
     } catch (err) {
-      if (isPermissionError(err)) throw new JobFatalError(errMessage(err));
+      if (err instanceof WorkerInferenceBlocked || isPermissionError(err)) throw new JobFatalError(errMessage(err));
       throw err;
     }
   },
   /** The profile and the GitHub backup request go with the final request, once all entries are in. */
   async finalize({ job }) {
     const settings = await settingsForOrigin(job.origin);
+    requireWorkerInference(settings);
     const part = await pushCloudSyncBatch(settings.ragEndpointUrl, ragAuthFrom(settings), [], {
       profile: cloudProfile(settings),
       backupToGithub: true,
-    });
+    }, workerInferenceFetch);
     return {
       stats: {
         syncedCount: part.syncedCount ?? 0,

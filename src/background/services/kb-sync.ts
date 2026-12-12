@@ -16,6 +16,7 @@ import {
 import { createKbRagSync } from '../../shared/kb-rag-sync';
 import { createRagOutbox, type OutboxState } from '../../shared/rag-outbox';
 import { addActivityLog } from './logs';
+import { workerInferenceFetch } from './worker-inference';
 import { loadSettings } from './settings-store';
 import { WATCHLIST_REVISION_KEY } from '../../shared/watchlist-scope';
 import { noteLibraryWrite } from './library-ids';
@@ -65,7 +66,7 @@ export const kbSync = createKbRagSync<ExtensionSettings>({
   },
   getEntry,
   loadSettings,
-  indexEntry: (settings, entry) => indexEntryToRag(settings.ragEndpointUrl, ragAuthFrom(settings), entry),
+  indexEntry: (settings, entry) => indexEntryToRag(settings.ragEndpointUrl, ragAuthFrom(settings), entry, workerInferenceFetch),
   deleteFromIndex: (settings, videoId) =>
     deleteVideoFromRag(settings.ragEndpointUrl, ragAuthFrom(settings), videoId),
   log: (level, message, videoId) => addActivityLog('ai', level, message, videoId),

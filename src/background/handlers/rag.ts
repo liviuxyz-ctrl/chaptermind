@@ -14,6 +14,7 @@ import {
 } from '../../shared/spaces';
 import { addActivityLog } from '../services/logs';
 import { loadSettings } from '../services/settings-store';
+import { workerInferenceFetch } from '../services/worker-inference';
 import { runAi } from '../services/ai';
 import { ragAuthFrom, kbSync } from '../services/kb-sync';
 import { runJobAndWait } from '../services/bulk-jobs';
@@ -35,9 +36,6 @@ async function askEntries(spaceId?: string) {
     .filter(e => e.spaceId === undefined || e.spaceId === spaceId);
   return { all, spaces: directory, eligible };
 }
-
-const localOnly = (settings: Awaited<ReturnType<typeof loadSettings>>) =>
-  'aiLocalOnly' in settings && settings.aiLocalOnly === true;
 
 export const ragHandlers = {
   RAG_OUTBOX_STATUS: async () => {
@@ -86,7 +84,7 @@ export const ragHandlers = {
     async function recheck() {
       if (!spaces) return;
       const [current, fresh] = await Promise.all([askEntries(msg.spaceId), loadSettings()]);
-      if (pinned !== signature(current.eligible) || localOnly(fresh) !== localOnly(settings) ||
+      if (pinned !== signature(current.eligible) || Boolean(fresh.aiLocalOnly) !== Boolean(settings.aiLocalOnly) ||
           fresh.ragEnabled !== settings.ragEnabled || fresh.ragEndpointUrl !== settings.ragEndpointUrl ||
           JSON.stringify(ragAuthFrom(fresh)) !== JSON.stringify(ragAuthFrom(settings))) {
         throw new Error('Space or search settings changed. Ask again.');
@@ -101,13 +99,16 @@ export const ragHandlers = {
     let entries: KnowledgeEntry[] = [];
     let ragUsed = false;
 
-    if (!localOnly(settings) && settings.ragEnabled && settings.ragEndpointUrl.trim()) {
+    if (!settings.aiLocalOnly && settings.ragEnabled && settings.ragEndpointUrl.trim()) {
       try {
         const filters = { category: msg.categoryFilter, tag: msg.tagFilter, entityType: msg.entityTypeFilter };
         const auth = ragAuthFrom(settings);
         const rawHits = spaces
-          ? await searchSpaceRag(settings.ragEndpointUrl, auth, msg.question, filters, scopedEntries.map(e => e.videoId), recheck)
-          : await searchRag(settings.ragEndpointUrl, auth, msg.question, filters, 12);
+          ? await searchSpaceRag(
+              settings.ragEndpointUrl, auth, msg.question, filters,
+              scopedEntries.map(e => e.videoId), recheck, workerInferenceFetch
+            )
+          : await searchRag(settings.ragEndpointUrl, auth, msg.question, filters, 12, workerInferenceFetch);
         const hits = filterAndWeightRagHits(rawHits, entryMap, {
           spaceId: msg.spaceId,
           spaces,

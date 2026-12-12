@@ -575,6 +575,11 @@
           </summary>
           <div class="section-body">
             <p class="section-desc">The AI that writes chapters, summaries and plans. Keys stay in this browser.</p>
+            <label class="switch-row">
+              <input type="checkbox" id="set-ai-local-only" aria-describedby="local-ai-scope" />
+              <span class="switch-text"><b>Local-only AI</b><small>Use a Custom server on localhost, 127.0.0.1 or [::1]. Block hosted models, subscription tabs and cloud fallback when a node sleeps. Saves immediately for this browser.</small></span>
+            </label>
+            <p id="local-ai-scope" class="field-hint">Blocks Worker frame analysis, remote search, indexing and Cloud Sync push. Queued indexing can resume when switched off. Backups, sync pull and photo uploads still have separate controls. Use a trusted local server.</p>
             <div class="provider-grid" id="provider-grid" role="radiogroup" aria-label="AI provider">
               <button type="button" class="provider-card" data-provider="openrouter" role="radio">
                 <span class="pv-name">OpenRouter</span>

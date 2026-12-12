@@ -39,7 +39,7 @@ import {
   type OpenRouterModel,
   type OpenRouterUsageState,
 } from '../../shared/openrouter';
-import { DATA_DISCLOSURE, matchesSettingsQuery, originPatternForUrl, parseThemePreference } from '../ui-logic';
+import { DATA_DISCLOSURE, isAiEngineConfigured, matchesSettingsQuery, originPatternForUrl, parseThemePreference } from '../ui-logic';
 import { S } from '../strings';
 import { icon } from '../icons';
 import { getThemePreference, setThemePreference } from '../theme';
@@ -797,6 +797,7 @@ async function pickOpenRouterModel(modelId: string | null) {
 }
 
 function engineLabel(): { text: string; ready: boolean } {
+  if (settings.aiLocalOnly) return { text: 'Local-only AI', ready: isAiEngineConfigured(settings) };
   const p = settings.apiProvider;
   const hasKey = p === 'custom' || Boolean((settings.providerKeys?.[p] ?? settings.apiKey ?? '').trim());
   if (!hasKey) return { text: 'Set up AI', ready: false };
@@ -810,6 +811,8 @@ function engineLabel(): { text: string; ready: boolean } {
 }
 
 export function renderEngineChip() {
+  const localOnly = document.getElementById('set-ai-local-only') as HTMLInputElement | null;
+  if (localOnly) localOnly.checked = Boolean(settings.aiLocalOnly);
   const { text, ready } = engineLabel();
   const chip = document.getElementById('engine-chip');
   const label = document.getElementById('engine-chip-label');
@@ -817,7 +820,9 @@ export function renderEngineChip() {
   chip?.classList.toggle('not-ready', !ready);
   const hint = document.getElementById('analyze-engine-hint');
   if (hint) {
-    hint.textContent = ready
+    hint.textContent = settings.aiLocalOnly
+      ? 'Local-only AI · Choose a loopback Custom server or task node. No hosted fallback.'
+      : ready
       ? `Using ${settings.apiProvider === 'openrouter' ? 'OpenRouter' : PROVIDER_META[settings.apiProvider].label} · ${
           settings.apiProvider === 'openrouter' && settings.openrouterAutoFree
             ? 'auto-picked free models'
@@ -1470,6 +1475,17 @@ function filterSettingsSections(query: string) {
 }
 
 function bindSettingsUx() {
+  const localOnly = document.getElementById('set-ai-local-only') as HTMLInputElement | null;
+  localOnly?.addEventListener('change', async () => {
+    localOnly.disabled = true;
+    try {
+      await autosave({ aiLocalOnly: localOnly.checked }, localOnly);
+    } finally {
+      localOnly.disabled = false;
+      renderEngineChip();
+    }
+  });
+
   // Simple toggles and selects save on change.
   document.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-autosave]').forEach((el) => {
     el.addEventListener('change', () => {

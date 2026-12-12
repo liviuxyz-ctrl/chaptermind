@@ -39,7 +39,8 @@ export const settingsHandlers = {
         // Proceed in test environments where permissions.contains may throw
       }
     }
-    return pingCustomNode(baseUrl, { apiKey, timeoutMs: 1500 });
+    const localOnly = current.aiLocalOnly || (await loadSettings()).aiLocalOnly;
+    return pingCustomNode(baseUrl, { apiKey, timeoutMs: 1500, localOnly });
   },
 
   SETTINGS_GET: async (_msg, { fromExtensionPage }) => {

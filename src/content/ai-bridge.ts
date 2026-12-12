@@ -246,9 +246,18 @@ function mountBridgePill(task: BridgeTask) {
   pasteBtn.textContent = '1. Paste Prompt';
   pasteBtn.addEventListener('click', async () => {
     if (!currentTask) return;
-    const inserted = insertPromptIntoComposer(currentTask.prompt);
+    // A pill can outlive the task or a local-only setting change in another tab.
+    const latest = await sendRuntimeMessage<{ task: BridgeTask | null; bridgePillEnabled?: boolean }>({
+      type: 'GET_BRIDGE_TASK', provider: detectBridgeProvider(),
+    }).catch(() => null);
+    if (!latest?.task || latest.bridgePillEnabled === false || latest.task.id !== task.id ||
+        Date.now() - latest.task.createdAt >= 15 * 60 * 1000) {
+      status.textContent = 'This task is no longer available. Check AI engine settings.';
+      return;
+    }
+    const inserted = insertPromptIntoComposer(latest.task.prompt);
     try {
-      await navigator.clipboard.writeText(currentTask.prompt);
+      await navigator.clipboard.writeText(latest.task.prompt);
     } catch {
       // ignore clipboard permission issues
     }

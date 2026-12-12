@@ -167,6 +167,8 @@ export interface ExtensionSettings {
   stripSponsorsFromAi: boolean;
   aiFallbackSponsorDetection: boolean;
   categoryRules: Record<SponsorCategory, CategoryRule>;
+  /** Installation-only opt-in. Absent by default and excluded from portable settings. */
+  aiLocalOnly?: boolean;
   aiMode: 'api' | 'subscription';
   apiProvider: AiProvider;
   apiKey: string;

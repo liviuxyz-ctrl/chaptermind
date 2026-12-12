@@ -1371,7 +1371,7 @@ function renderRoutesView() {
     <div class="box-card">
       <div class="reader-head-row">
         <strong>Local / Tailscale Custom AI Nodes (Ollama, LM Studio, vLLM)</strong>
-        <span class="mono subtle-note">800ms /models ping · auto-fallback to cloud if asleep</span>
+        <span class="mono subtle-note">800ms /models ping · Local-only AI blocks fallback if asleep</span>
       </div>
       <div class="subtle-note">Supports localhost, Tailscale IPs (100.x.y.z), MagicDNS (*.ts.net), private LAN, or HTTPS endpoints. Chrome asks permission only for the exact host you add.</div>
       <div style="display:grid;grid-template-columns:1fr 1.35fr 1fr 0.9fr auto auto;gap:8px;align-items:center">
@@ -1397,7 +1397,7 @@ function renderRoutesView() {
                     : pState?.res?.ok
                       ? `<span class="pill watched">Online · ${pState.res.latencyMs}ms (${pState.res.models.length} models)</span>`
                       : pState?.res
-                        ? `<span class="pill disagree">Offline · cloud fallback</span>`
+                        ? `<span class="pill disagree">Offline · check fallback policy</span>`
                         : permKnown
                           ? permOk
                             ? '<span class="pill blue">Access OK</span>'
@@ -1541,7 +1541,7 @@ function renderRoutesView() {
       showToast(
         res.ok
           ? `${node.name} online (${res.latencyMs}ms · ${res.models.length} models)`
-          : `${node.name} unreachable — will auto-fallback`
+          : `${node.name} unreachable. Local-only AI blocks fallback.`
       );
     };
   });

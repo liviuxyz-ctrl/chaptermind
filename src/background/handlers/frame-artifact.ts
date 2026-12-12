@@ -35,6 +35,7 @@ import { captureScreenshotFrame } from '../services/frame-screenshot';
 import { deleteFrameThumb, getFrameThumb, saveFrameThumb } from '../../shared/frame-thumbs';
 import { addActivityLog } from '../services/logs';
 import { runAi } from '../services/ai';
+import { workerInferenceFetch } from '../services/worker-inference';
 import { loadSettings } from '../services/settings-store';
 import { ragAuthFrom, saveEntry } from '../services/kb-sync';
 import type { MessageOf, PartialHandlerRegistry } from '../router';
@@ -60,6 +61,7 @@ const VIDEO_ID_RE = /^[A-Za-z0-9_-]{4,32}$/;
 const MAX_TIME_SEC = 48 * 3600;
 
 export const FRAME_MESSAGES = {
+  localOnly: 'Local-only AI blocks Worker frame analysis. Save a photo note without AI instead.',
   disabled: 'Snap frame is off. Turn it on in Settings, Search index.',
   notConfigured: 'Snap frame needs the search index. Set up your Worker in Settings, Search index.',
   notInLibrary: 'Save this video to the Library first, then snap frames.',
@@ -98,6 +100,7 @@ type CreateReply = Failure | { ok: true; artifact: FrameArtifact; entry: Knowled
 async function frameGate(): Promise<{ failure: Failure | null; settings: Awaited<ReturnType<typeof loadSettings>> }> {
   const settings = await loadSettings();
   if (!settings.frameArtifactsEnabled) return { failure: fail('disabled', FRAME_MESSAGES.disabled), settings };
+  if (settings.aiLocalOnly) return { failure: fail('disabled', FRAME_MESSAGES.localOnly), settings };
   if (!isRagConfigured(settings)) return { failure: fail('not-configured', FRAME_MESSAGES.notConfigured), settings };
   return { failure: null, settings };
 }
@@ -135,6 +138,7 @@ export async function createFrameArtifact(msg: CreateInput): Promise<CreateReply
   const mode = msg.mode ?? 'ocr';
   const settings = await loadSettings();
   if (!settings.frameArtifactsEnabled) return fail('disabled', FRAME_MESSAGES.disabled);
+  if (mode !== 'note' && settings.aiLocalOnly) return fail('disabled', FRAME_MESSAGES.localOnly);
   if (mode !== 'note' && !isRagConfigured(settings)) {
     return fail('not-configured', FRAME_MESSAGES.notConfigured);
   }
@@ -167,12 +171,13 @@ export async function createFrameArtifact(msg: CreateInput): Promise<CreateReply
   } else {
     let reply: unknown;
     try {
+      if ((await loadSettings()).aiLocalOnly) return fail('disabled', FRAME_MESSAGES.localOnly);
       reply = await extractFrameArtifact(settings.ragEndpointUrl, ragAuthFrom(settings), {
         videoId: msg.videoId,
         timeSec,
         dataUrl: msg.dataUrl,
         title,
-      });
+      }, workerInferenceFetch);
     } catch (err) {
       if (err instanceof RagPermissionError) return fail('permission', err.message);
       const text = err instanceof Error ? err.message : String(err);
