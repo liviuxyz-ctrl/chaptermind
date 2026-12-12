@@ -132,6 +132,41 @@ describe('CM-113 SQLite scheduling rehearsal', () => {
     expect(a.snapshot().jobs.map(j => j.state)).toEqual(['failed', 'queued']);
   });
 
+  it.each(['queued', 'waiting', 'reserved', 'sent'])(
+    'retires superseded catch-up work across a slot boundary (%s)', phase => {
+      let time = sixHours - minute;
+      const a = openLeaseAuthority(':memory:', { now: () => time });
+      cleanup.push(a.close);
+      const leader = a.acquire('worker');
+      a.tick(leader);
+      if (phase !== 'queued') {
+        const first = a.claim(leader, 'worker');
+        if (phase !== 'reserved') a.dispatch(leader, first);
+        if (phase === 'waiting') a.transient(first, 3);
+      }
+      time = sixHours;
+      const latest = a.tick(leader);
+      if (phase === 'reserved' || phase === 'sent') {
+        expect(a.claim(leader, 'worker')).toBeNull();
+        time += minute;
+      }
+      if (phase === 'waiting') {
+        expect(a.claim(leader, 'worker')).toBeNull();
+        time += 15 * minute;
+      }
+      const current = phase === 'waiting' ? a.acquire('vps') : leader;
+      const next = a.claim(current, 'worker');
+      expect(next.jobId).toBe(latest.jobId);
+      a.dispatch(current, next);
+      a.complete(next, receipt);
+      expect(a.claim(current, 'worker')).toBeNull();
+      const state = a.snapshot();
+      expect(state.jobs[0].state).toBe(phase === 'sent' ? 'reconciliation-required' : 'cancelled');
+      expect(state.pending).toEqual(phase === 'sent' ? [1] : []);
+      expect(state.checkpoint).toBe(1);
+    },
+  );
+
   it('requires the current epoch for dispatch but accepts a live completion after handback', () => {
     const { a, worker, at } = setup();
     at(150000);

@@ -72,10 +72,18 @@ export function openLeaseAuthority(path, { now, firstDue = 0, dailyLimit = 8 }) 
     run('UPDATE jobs SET state=? WHERE jobId=?', next, a.jobId);
   }
 
+  // Single-watch rehearsal. A newer slot supersedes a catch-up poll even if
+  // its unsent claim expires later. Leave live attempts and uncertain usage alone.
+  function retireSuperseded() {
+    run(`UPDATE jobs SET state='cancelled' WHERE state IN ('queued','waiting')
+      AND scheduledFor < (SELECT max(scheduledFor) FROM jobs)`);
+  }
+
   function recover(t) {
     const expired = db.prepare(`SELECT a.* FROM attempts a WHERE phase IN ('reserved','sent')
       AND (expiresAt<=? OR (phase='reserved' AND day<>?))`).all(t, dayOf(t));
     for (const a of expired) retire(a, 'queued');
+    if (expired.length) retireSuperseded();
     run("UPDATE jobs SET state='failed' WHERE state IN ('queued','waiting') AND deadline<=?", t);
   }
 
@@ -90,6 +98,7 @@ export function openLeaseAuthority(path, { now, firstDue = 0, dailyLimit = 8 }) 
       recover(t);
       db.exec('SAVEPOINT operation');
       const output = action(t);
+      retireSuperseded();
       db.exec('COMMIT');
       return output;
     } catch (error) {
