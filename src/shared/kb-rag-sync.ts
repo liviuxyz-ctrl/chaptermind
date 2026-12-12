@@ -240,7 +240,7 @@ export function createKbRagSync<S extends RagSettings>(deps: KbRagSyncDeps<S>) {
     const s = settings ?? (await deps.loadSettings());
     let saved = 0;
     let queued = 0;
-    // JSON restore uses one checked transaction. Ordinary sync retains per-entry writes.
+    // Reviewed restores and remote pulls commit the checked batch before queuing index updates.
     if (commitBatch) await commitBatch();
     for (const entry of entries) {
       if (!entry?.videoId) continue;
