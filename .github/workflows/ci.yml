@@ -62,3 +62,55 @@ jobs:
         with:
           name: e2e-screenshots
           path: e2e-shots
+
+  gitguardian:
+    name: GitGuardian PR scan
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Require a trusted same-repository PR
+        env:
+          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+          DEPENDABOT: ${{ github.event.pull_request.user.login == 'dependabot[bot]' || github.actor == 'dependabot[bot]' || github.triggering_actor == 'dependabot[bot]' }}
+        run: |
+          if [[ "$SAME_REPO" != true || "$DEPENDABOT" != false ]]; then
+            echo "::error::Unscanned fork or Dependabot PR. See docs/review/gitguardian.md."
+            exit 1
+          fi
+      - name: Require scan key
+        env:
+          GITGUARDIAN_API_KEY: ${{ secrets.GITGUARDIAN_API_KEY }}
+        run: |
+          if [[ ! "$GITGUARDIAN_API_KEY" =~ [^[:space:]] ]]; then
+            echo "::error::Configure GITGUARDIAN_API_KEY before scanning."
+            exit 1
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify PR history and freeze the base for ggshield
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$(git show -s --format=%P HEAD)" == "$BASE $HEAD_SHA" ]]
+          count=$(git rev-list --count "$BASE..$HEAD_SHA")
+          if (( count == 0 )); then
+            echo "::error::Empty PR commit range."
+            exit 1
+          fi
+          echo "Scanning $count PR commits ($BASE..$HEAD_SHA) plus merge $GITHUB_SHA"
+          # ggshield resolves GITHUB_BASE_REF locally when no remote exists.
+          git remote remove origin
+          git update-ref "refs/heads/$GITHUB_BASE_REF" "$BASE"
+          [[ "$(git rev-parse "$GITHUB_BASE_REF")" == "$BASE" ]]
+          # Only Git history is needed. Keep PR config and dotenv files out of the scanner.
+          git rm -rfq -- .
+      - name: Scan PR commits with GitGuardian
+        uses: GitGuardian/ggshield-action@60b8b0ad58c307757756e0aa127e23170ef73c2f # v1.57.0
+        env:
+          GITGUARDIAN_API_KEY: ${{ secrets.GITGUARDIAN_API_KEY }}
