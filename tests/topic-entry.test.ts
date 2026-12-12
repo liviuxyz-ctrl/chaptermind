@@ -46,8 +46,11 @@ describe('Settings topic save order', () => {
       let release!: () => void;
       const held = new Promise<void>(resolve => { release = resolve; });
       let calls = 0;
-      const edit = createTopicEditor(() => current, async patch => {
+      let started!: () => void;
+      const saving = new Promise<void>(resolve => { started = resolve; });
+      const edit = createTopicEditor(async () => structuredClone(current), async patch => {
         if (++calls === 1) {
+          started();
           await held;
           if (fail) throw new Error('Rejected save');
         }
@@ -57,7 +60,7 @@ describe('Settings topic save order', () => {
       const remove = { list, remove: prior };
       const pending = edit(first === 'add' ? add : remove);
       const next = edit(first === 'add' ? remove : add);
-      await Promise.resolve();
+      await saving;
       expect(calls).toBe(1);
       release();
       if (fail) await expect(pending).rejects.toThrow('Rejected save');
@@ -70,4 +73,33 @@ describe('Settings topic save order', () => {
       ]);
     });
   }
+});
+
+describe('Independent panels editing shared settings', () => {
+  it.each(['topicsCare', 'topicsIgnore'] as const)('retains a concurrent addition to %s', async list => {
+    const stored = { topicsCare: ['Old'], topicsIgnore: [] as string[] };
+    const panel = () => createTopicEditor(async () => structuredClone(stored), async patch => {
+      await Promise.resolve();
+      Object.assign(stored, patch);
+    });
+    const first = panel(), second = panel();
+    await Promise.all([
+      first({ list: 'topicsCare', add: 'Blue hour, Warm evening' }),
+      second({ list, add: 'Sea glass' }),
+    ]);
+    expect(stored.topicsCare).toContain('Blue hour');
+    expect(stored[list]).toContain('Sea glass');
+    await Promise.all([
+      first({ list: 'topicsCare', remove: 'Old' }),
+      second({ list, add: 'Violet orchard' }),
+    ]);
+    expect(stored.topicsCare).not.toContain('Old');
+    expect(stored[list]).toContain('Violet orchard');
+    await Promise.all([
+      second({ list: 'topicsCare', add: 'Pear tree' }),
+      first({ quickIgnore: 'Legacy, unsplit' }),
+    ]);
+    expect(stored.topicsIgnore).toContain('Legacy, unsplit');
+    expect(stored.topicsCare).toContain('Pear tree');
+  });
 });

@@ -14,7 +14,6 @@ import {
   CATEGORY_COLORS,
   CATEGORY_LABELS,
 } from '../../shared/sponsorblock';
-import { createTopicEditor } from '../topic-edits';
 import { parseImportedSettingsJson } from '../../shared/settings-export';
 import { parseGithubRepo } from '../../shared/github-sync';
 import { applyOriginSecretPolicy } from '../../shared/settings-security';
@@ -56,7 +55,7 @@ import {
 import { renderSetupCard, resetSetupCard } from '../components/setup-card';
 import {
   updateAnalyzeButtonState,
-  saveInterestUpdate,
+  editTopics,
   renderTopicChips,
   renderInterestFilterBar,
 } from './now';
@@ -127,8 +126,6 @@ let orStatus: OpenRouterStatus | null = null;
 const keyDrafts: Partial<Record<AiProviderId, string>> = {};
 /** U-13: last OpenRouter model-list failure, shown in place of "Loading…". */
 let orModelsError: string | null = null;
-
-const editTopics = createTopicEditor(() => settings, patch => saveInterestUpdate(patch));
 
 function topicSaveFailed(error: unknown) {
   showErrorBanner(error, 'Could not save topics. Try again.');

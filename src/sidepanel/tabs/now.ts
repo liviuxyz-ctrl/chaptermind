@@ -21,10 +21,9 @@ import {
 } from '../../shared/chapters';
 import { annotateHeatmapPeaks, peakReelDurationSec } from '../../shared/heatmap';
 import type { QueueJob } from '../../shared/types';
+import { createTopicEditor } from '../topic-edits';
 import {
-  addUniqueTopic,
   evaluateChapterRelevance,
-  removeTopic,
   toggleChapterCare,
   toggleChapterIgnore,
 } from '../../shared/interests';
@@ -2379,6 +2378,11 @@ function renderFooter() {
   }
 }
 
+export const editTopics = createTopicEditor(
+  async () => (await sendMessage<{ settings: ExtensionSettings }>({ type: 'SETTINGS_GET' })).settings,
+  saveInterestUpdate
+);
+
 export async function saveInterestUpdate(partial: Partial<ExtensionSettings>) {
   const res = await sendMessage<{ settings: ExtensionSettings }>({
     type: 'SETTINGS_SAVE',
@@ -2429,7 +2433,8 @@ export function renderInterestFilterBar() {
   const hideEl = document.getElementById('hide-skipped-toggle') as HTMLInputElement | null;
   if (hideEl) hideEl.checked = settings.hideIgnoredChapters;
   renderTopicChips('quick-ignore-chips', settings.topicsIgnore, 'ignore', (topic) => {
-    void saveInterestUpdate({ topicsIgnore: removeTopic(settings.topicsIgnore, topic) });
+    void editTopics({ list: 'topicsIgnore', remove: topic })
+      .catch(error => showErrorBanner(error, 'Could not save topics. Try again.'));
   });
 }
 
@@ -2557,12 +2562,12 @@ export function bindNowEvents() {
     const val = input?.value.trim() ?? '';
     if (!val) return;
     if (input) input.value = '';
-    void saveInterestUpdate({
-      topicsIgnore: addUniqueTopic(settings.topicsIgnore, val),
-      topicsCare: removeTopic(settings.topicsCare, val),
-    }).then(() => {
+    void editTopics({ quickIgnore: val }).then(() => {
       showBanner(S.skipTopicAdded(val), 'success');
       input?.focus();
+    }, error => {
+      if (input && !input.value) input.value = val;
+      showErrorBanner(error, 'Could not save topics. Try again.');
     });
   };
   document.getElementById('quick-ignore-add-btn')?.addEventListener('click', addQuickIgnore);
