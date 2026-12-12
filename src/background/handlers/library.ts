@@ -262,6 +262,7 @@ export const libraryHandlers = {
     const updated: KnowledgeEntry = {
       ...entry,
       tags: cleanTags,
+      tagsOrigin: 'viewer',
       updatedAt: Date.now(),
     };
     await saveEntry(updated);
@@ -321,6 +322,7 @@ export const libraryHandlers = {
         {
           ...entry,
           tags: nextTags,
+          tagsOrigin: 'viewer',
           updatedAt: now,
         },
         settings
@@ -379,17 +381,18 @@ export const libraryHandlers = {
     const existing = await getEntry(msg.meta.videoId);
     const now = Date.now();
     const takeaway = {
+      origin: 'viewer' as const,
       text: msg.text.trim(),
       timestampSec: Math.max(0, Math.round(msg.timestampSec)),
     };
     if (existing) {
-      const already = existing.keyTakeaways.some(
-        (t) => Math.abs(t.timestampSec - takeaway.timestampSec) <= 3 && t.text === takeaway.text
-      );
-      if (!already) {
+      const matches = (t: KnowledgeEntry['keyTakeaways'][number]) =>
+        Math.abs(t.timestampSec - takeaway.timestampSec) <= 3 && t.text === takeaway.text;
+      // Saving a quote already suggested by the model makes it a viewer highlight.
+      if (!existing.keyTakeaways.some(t => t.origin !== 'analysis' && matches(t))) {
         await saveEntry({
           ...existing,
-          keyTakeaways: [...existing.keyTakeaways, takeaway],
+          keyTakeaways: [...existing.keyTakeaways.filter(t => !matches(t)), takeaway],
           updatedAt: now,
         });
       }

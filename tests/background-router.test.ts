@@ -944,6 +944,56 @@ describe('manual and bridge imports use the same validation + entry path as anal
     expect((h.db.get(videoId) as KnowledgeEntry).knowledgeCards).toEqual(result.knowledgeCards!.slice(0, 2));
   });
 
+  const highlight = (videoId: string, text: string, timestampSec: number) =>
+    send({ type: 'SAVE_CLIP_HIGHLIGHT', meta: captureMessage(videoId).meta, text, timestampSec });
+  const analyzeWith = async (videoId: string, text: string) => {
+    const reply = { ...JSON.parse(VALID_ANALYSIS), tags: [text], tagsOrigin: 'viewer',
+      keyTakeaways: [{ text, timestampSec: 30, origin: 'viewer' }] };
+    return (await send(manual(videoId, JSON.stringify(reply)))).entry as KnowledgeEntry;
+  };
+
+  it('keeps a clip saved before the first analysis while refreshing later model text', async () => {
+    const id = 'manualE2e01';
+    expect((await highlight(id, 'Viewer quote', 10)).ok).toBe(true);
+    const first = h.db.get(id) as KnowledgeEntry;
+    await analyzeWith(id, 'older');
+    const fresh = await analyzeWith(id, 'newer');
+    expect(fresh.savedAt).toBe(first.savedAt);
+    expect(fresh.tldr).toBe(JSON.parse(VALID_ANALYSIS).tldr);
+    expect(fresh.keyTakeaways).toEqual([
+      { text: 'Viewer quote', timestampSec: 10, origin: 'viewer' },
+      { text: 'newer', timestampSec: 30, origin: 'analysis' },
+    ]);
+  });
+
+  it('keeps mixed highlights including viewer saves of a matching generated quote, and explicit tag edits', async () => {
+    const id = 'manualE2e01';
+    await analyzeWith(id, 'first');
+    const second = await analyzeWith(id, 'second');
+    expect(second.tags).toEqual(['second']);
+    await highlight(id, 'second', 32);
+    await highlight(id, 'second', 32);
+    await highlight(id, 'other', 70);
+    await send({ type: 'KB_SET_TAGS', videoId: id, tags: ['mine'] });
+    const overlap = await analyzeWith(id, 'second');
+    expect(overlap.keyTakeaways).toHaveLength(2);
+    const fresh = await analyzeWith(id, 'third');
+    expect(fresh.keyTakeaways.map(t => t.text)).toEqual(['second', 'other', 'third']);
+    expect(fresh.tags).toEqual(['mine']);
+    await send({ type: 'KB_DELETE_TAG_GLOBAL', tag: 'mine' });
+    expect((await analyzeWith(id, 'fourth')).tags).toEqual([]);
+  });
+
+  it('conservatively retains unmarked legacy takeaways and tags without accumulating new model text', async () => {
+    const id = 'manualE2e01';
+    const old = { text: 'unknown', timestampSec: 20 };
+    h.db.set(id, makeEntry({ videoId: id, keyTakeaways: [old], tags: ['legacy'] }));
+    await analyzeWith(id, 'new');
+    const fresh = await analyzeWith(id, 'latest');
+    expect(fresh.tags).toEqual(['legacy']);
+    expect(fresh.keyTakeaways).toEqual([old, { text: 'latest', timestampSec: 30, origin: 'analysis' }]);
+  });
+
   it('PARSE_MANUAL_ANALYSIS rejects a reply that is not an analysis and saves nothing', async () => {
     const res = await send(manual('manualBad01', '{"foo":"bar"}'));
     expect(res.ok).toBe(false);

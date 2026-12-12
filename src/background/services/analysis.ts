@@ -166,7 +166,21 @@ function mergeAnalysis(entry: KnowledgeEntry, current?: KnowledgeEntry): Knowled
     ids.add(card.id);
     kept.push({ ...card, origin: 'analysis' });
   }
-  const refreshed = { ...entry, knowledgeCards: kept.length ? kept : undefined };
+  // Legacy clips and ordinary model takeaways shared the same shape. Keep ambiguous
+  // rows and apply SAVE_CLIP_HIGHLIGHT's three-second tolerance to incoming suggestions.
+  const highlights = (current?.keyTakeaways ?? []).filter(t => t.origin !== 'analysis');
+  const suggestions = entry.keyTakeaways
+    .filter(t => !highlights.some(h => h.text === t.text && Math.abs(h.timestampSec - t.timestampSec) <= 3))
+    .map(t => ({ ...t, origin: 'analysis' as const }));
+  const keepTags = current && (current.tagsOrigin === 'viewer' ||
+    (!current.tagsOrigin && current.tags?.length));
+  const refreshed: KnowledgeEntry = {
+    ...entry,
+    knowledgeCards: kept.length ? kept : undefined,
+    keyTakeaways: [...highlights, ...suggestions],
+    tags: keepTags ? current.tags : entry.tags,
+    tagsOrigin: keepTags ? current.tagsOrigin : 'analysis',
+  };
   if (!current) return refreshed;
   return {
     ...refreshed,
@@ -235,7 +249,8 @@ export async function buildAnalyzedEntry(
   input: AnalyzeInput,
   signal?: AbortSignal
 ): Promise<KnowledgeEntry> {
-  return buildValidatedEntry(settings, await requestAnalysisReply(settings, input, signal));
+  const entry = buildValidatedEntry(settings, await requestAnalysisReply(settings, input, signal));
+  return mergeAnalysis(entry); // Session previews carry the same provenance as a first save.
 }
 
 /** Sponsor strip (per settings) -> prompt -> AI call with the strict 'analysis' schema. */
