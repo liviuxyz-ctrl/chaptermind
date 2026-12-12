@@ -288,20 +288,20 @@ export const libraryHandlers = {
   KB_EDIT_TAG: (msg) => editVideo(msg.videoId, async () => {
     const entry = await getEntry(msg.videoId);
     if (!entry || entry.trashedAt) return { ok: false, error: 'Video is no longer in the active Library.' };
-    const tag = typeof msg.tag === 'string' ? normalizeTag(msg.tag) : '';
-    if (!tag || (msg.action !== 'add' && msg.action !== 'remove')) {
+    const adding = msg.action === 'add';
+    // Generated and imported tags can contain characters stripped by the add form.
+    const tag = adding && typeof msg.tag === 'string' ? normalizeTag(msg.tag) : msg.tag;
+    if (typeof tag !== 'string' || !tag || (!adding && msg.action !== 'remove')) {
       return { ok: false, error: 'Invalid tag edit.' };
     }
     const tags = entry.tags ?? [];
-    const matches = (value: string) => normalizeTag(value) === tag;
-    const adding = msg.action === 'add';
-    if (tags.some(matches) === adding) return { ok: true };
+    if (adding ? tags.some(value => normalizeTag(value) === tag) : !tags.includes(tag)) return { ok: true };
     if (adding && tags.length >= 20) {
       return { ok: false, error: 'This video has 20 tags. Remove a tag and try again.' };
     }
     await saveEntry({
       ...entry,
-      tags: adding ? [...tags, tag] : tags.filter(value => !matches(value)),
+      tags: adding ? [...tags, tag] : tags.filter(value => value !== tag),
       tagsOrigin: 'viewer',
       updatedAt: Date.now(),
     });
@@ -360,17 +360,17 @@ export const libraryHandlers = {
   },
 
   KB_DELETE_TAG_GLOBAL: async (msg) => {
-    const target = normalizeTag(msg.tag);
-    if (!target) return { ok: true, updatedCount: 0 };
+    const target = msg.tag;
+    if (typeof target !== 'string' || !target) return { ok: true, updatedCount: 0 };
     const settings = await loadSettings();
     const active = getActiveEntries(await getAllEntries());
     let updatedCount = 0;
     for (const { videoId, tags } of active) {
-      if (!tags?.some(t => normalizeTag(t) === target)) continue;
+      if (!tags?.includes(target)) continue;
       await editVideo(videoId, async () => {
         const current = await getEntry(videoId);
         if (!current || current.trashedAt) return;
-        const nextTags = (current.tags ?? []).filter(t => normalizeTag(t) !== target);
+        const nextTags = (current.tags ?? []).filter(t => t !== target);
         if (nextTags.length === (current.tags ?? []).length) return;
         await saveEntry({ ...current, tags: nextTags, tagsOrigin: 'viewer', updatedAt: Date.now() }, settings);
         updatedCount += 1;
