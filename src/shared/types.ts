@@ -470,9 +470,9 @@ export type RuntimeMessage =
   | { type: 'RAG_OUTBOX_RETRY' }
   | { type: 'FETCH_SPONSORBLOCK'; videoId: string; forceRefresh?: boolean }
   | { type: 'KB_GET'; videoId: string }
-  | { type: 'KB_LIST' }
+  | { type: 'KB_LIST'; withTrashVersions?: boolean }
   | { type: 'KB_SAVE'; entry: KnowledgeEntry }
-  | { type: 'KB_DELETE'; videoId: string }
+  | { type: 'KB_DELETE'; videoId: string; trashVersion: string }
   | { type: 'KB_AUTO_CATEGORIZE_ALL'; onlyUncategorized?: boolean }
   | { type: 'KB_AUTO_TAG_ALL' }
   | { type: 'KB_DELETE_TAG_GLOBAL'; tag: string }
@@ -660,8 +660,8 @@ export type RuntimeMessage =
   | { type: 'KB_SET_TAGS'; videoId: string; tags: string[] }
   | { type: 'KB_BULK_SET_CATEGORY'; videoIds: string[]; category: string }
   | { type: 'KB_TRASH'; videoId: string }
-  | { type: 'KB_RESTORE'; videoId: string }
-  | { type: 'KB_EMPTY_TRASH' }
+  | { type: 'KB_RESTORE'; videoId: string; trashVersion: string }
+  | { type: 'KB_EMPTY_TRASH'; trashVersions: Record<string, string> }
   | { type: 'LOGS_GET' }
   | { type: 'LOGS_CLEAR' }
   // Tab-targeted messages

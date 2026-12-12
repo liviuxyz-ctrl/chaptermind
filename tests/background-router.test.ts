@@ -4,6 +4,7 @@
  * and that the per-origin sender policy is enforced (S-9, S-10).
  */
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { versionForEntry, versionsForEntries } from '../src/background/services/entry-version';
 import type { KnowledgeEntry } from '../src/shared/types';
 
 const RUNTIME_ID = 'cmtestextensionid';
@@ -66,7 +67,9 @@ let listener: Listener;
 
 function makeStorageArea(store: Record<string, unknown>) {
   return {
-    get: async (key: string) => (key in store ? { [key]: store[key] } : {}),
+    get: async (key: string | string[]) => Object.fromEntries(
+      (Array.isArray(key) ? key : [key]).filter(id => id in store).map(id => [id, store[id]])
+    ),
     set: async (items: Record<string, unknown>) => {
       Object.assign(store, structuredClone(items));
     },
@@ -132,6 +135,13 @@ function send(msg: Record<string, unknown>, sender: unknown = panel): Promise<Re
   });
 }
 
+async function reviewedTrash(type: 'KB_DELETE' | 'KB_RESTORE', videoId: string) {
+  if (type === 'KB_DELETE' && !(h.db.get(videoId) as KnowledgeEntry)?.trashedAt) {
+    expect((await send({ type: 'KB_TRASH', videoId })).ok).toBe(true);
+  }
+  return send({ type, videoId, trashVersion: await versionForEntry(videoId) });
+}
+
 function makeEntry(overrides: Partial<KnowledgeEntry> = {}): KnowledgeEntry {
   return {
     videoId: 'v1',
@@ -183,9 +193,67 @@ beforeEach(() => {
 });
 
 describe('Library writes keep the RAG index in step (R-1, R-7, G-13)', () => {
+  it.each(['KB_DELETE', 'KB_RESTORE', 'KB_EMPTY_TRASH'])('%s rejects an unversioned pre-upgrade action', async type => {
+    const row = makeEntry({ trashedAt: Date.now() });
+    h.db.set('v1', row);
+    expect(await send({ type, videoId: 'v1' })).toMatchObject({ ok: false });
+    expect(h.db.get('v1')).toEqual(row);
+    expect(deletedIds()).toEqual([]);
+  });
+
+  it('keeps an acknowledged watch edit safe from old trash confirmations', async () => {
+    h.db.set('v1', makeEntry({ trashedAt: Date.now() }));
+    const version = await versionForEntry('v1');
+    expect(await send({ type: 'KB_SET_WATCH_STATUS', videoId: 'v1', watchStatus: 'watched' }))
+      .toMatchObject({ ok: true, entry: { watchStatus: 'watched' } });
+    for (const type of ['KB_DELETE', 'KB_RESTORE', 'KB_EMPTY_TRASH']) {
+      expect(await send({ type, videoId: 'v1', trashVersion: version, trashVersions: { v1: version } }))
+        .toMatchObject({ ok: false, code: 'stale-trash' });
+    }
+    expect(h.db.get('v1')).toMatchObject({ watchStatus: 'watched' });
+    expect(deletedIds()).toEqual([]);
+  });
+
+  it('rejects stale permanent delete, Restore and Undo after restore and identical re-trash', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1800000000000);
+    try {
+      h.db.set('v1', makeEntry());
+      const trash = () => send({ type: 'KB_TRASH', videoId: 'v1' });
+      const version = (await trash()).trashVersion;
+      const click = (type: string) => send({ type, videoId: 'v1', trashVersion: version });
+      expect((await click('KB_RESTORE')).ok).toBe(true);
+      expect((await click('KB_DELETE')).ok).toBe(false);
+      expect((h.db.get('v1') as KnowledgeEntry).trashedAt).toBeUndefined();
+      const again = await trash();
+      expect(again.trashVersion).not.toEqual(version);
+      expect((await click('KB_RESTORE')).ok).toBe(false);
+      expect((await click('KB_DELETE')).ok).toBe(false);
+      expect(h.db.get('v1')).toEqual(again.entry);
+      expect((await send({ type: 'KB_RESTORE', videoId: 'v1', trashVersion: again.trashVersion })).ok).toBe(true);
+    } finally { now.mockRestore(); }
+  });
+
+  it('refuses to empty a changed set including equal-count trash replacements', async () => {
+    h.db.set('v1', makeEntry());
+    h.db.set('v2', makeEntry({ videoId: 'v2' }));
+    const first = await send({ type: 'KB_TRASH', videoId: 'v1' });
+    const panelList = () => send({ type: 'KB_LIST', withTrashVersions: true });
+    const reviewed = (await panelList()).trashVersions;
+    const empty = () => send({ type: 'KB_EMPTY_TRASH', trashVersions: reviewed });
+    await send({ type: 'KB_TRASH', videoId: 'v2' });
+    expect((await empty()).ok).toBe(false);
+    expect(h.db.size).toBe(2);
+    expect((await send({ type: 'KB_RESTORE', videoId: 'v1', trashVersion: first.trashVersion })).ok).toBe(true);
+    expect((await empty()).ok).toBe(false);
+    expect(h.db.size).toBe(2);
+    expect(await send({ type: 'KB_EMPTY_TRASH', trashVersions: (await panelList()).trashVersions }))
+      .toEqual({ ok: true, deletedCount: 1 });
+    expect([...h.db.keys()]).toEqual(['v1']);
+  });
+
   it('KB_DELETE (permanent delete) removes the video from the RAG index', async () => {
     h.db.set('v1', makeEntry({ trashedAt: 5 }));
-    expect(await send({ type: 'KB_DELETE', videoId: 'v1' })).toEqual({ ok: true });
+    expect(await reviewedTrash('KB_DELETE', 'v1')).toEqual({ ok: true });
     await vi.waitFor(() => expect(deletedIds()).toEqual(['v1']));
     expect(h.db.has('v1')).toBe(false);
   });
@@ -204,11 +272,19 @@ describe('Library writes keep the RAG index in step (R-1, R-7, G-13)', () => {
       await resume.promise;
       h.db.delete(id);
     });
-    const cleanup = send({ type });
+    const cleanup = send(type === 'KB_EMPTY_TRASH'
+      ? { type, trashVersions: await versionsForEntries(['t1', 't2']) } : { type });
     try {
       await started.promise;
-      expect((await send({ type: 'KB_RESTORE', videoId: 't2' })).ok).toBe(true);
-      if (retrash) expect((await send({ type: 'KB_TRASH', videoId: 't2' })).ok).toBe(true);
+      expect((await reviewedTrash('KB_RESTORE', 't2')).ok).toBe(true);
+      if (retrash) {
+        // A manual batch must also skip a newer trip to Trash at the very
+        // same timestamp. The retention sweep uses the real expiration date.
+        const clock = type === 'KB_EMPTY_TRASH' ? vi.spyOn(Date, 'now').mockReturnValue(10) : null;
+        try {
+          expect((await send({ type: 'KB_TRASH', videoId: 't2' })).ok).toBe(true);
+        } finally { clock?.mockRestore(); }
+      }
       const changed = h.db.get('t2');
       expect(changed).toBeDefined();
       resume.resolve();
@@ -225,6 +301,24 @@ describe('Library writes keep the RAG index in step (R-1, R-7, G-13)', () => {
     }
   });
 
+  it('skips a watch edit accepted while Empty Trash deletes the preceding item', async () => {
+    const storage = await import('../src/shared/kb-storage');
+    h.db.set('t1', makeEntry({ videoId: 't1', trashedAt: 20 }));
+    h.db.set('t2', makeEntry({ videoId: 't2', trashedAt: 10 }));
+    const deletion = vi.spyOn(storage, 'deleteEntry').mockImplementationOnce(async id => {
+      expect(await send({ type: 'KB_SET_WATCH_STATUS', videoId: 't2', watchStatus: 'watched' }))
+        .toMatchObject({ ok: true });
+      h.db.delete(id);
+    });
+    try {
+      const trashVersions = await versionsForEntries(['t1', 't2']);
+      expect(await send({ type: 'KB_EMPTY_TRASH', trashVersions })).toEqual({ ok: true, deletedCount: 1 });
+      expect(h.db.get('t2')).toMatchObject({ watchStatus: 'watched' });
+    } finally {
+      deletion.mockRestore();
+    }
+  });
+
   it('holds the video gate through deletion and does not count a concurrent manual delete twice', async () => {
     const storage = await import('../src/shared/kb-storage');
     h.db.set('t1', makeEntry({ videoId: 't1', trashedAt: 20 }));
@@ -232,11 +326,11 @@ describe('Library writes keep the RAG index in step (R-1, R-7, G-13)', () => {
     const deletion = vi.spyOn(storage, 'deleteEntry').mockImplementationOnce(async id => {
       const locks = await navigator.locks.query();
       expect(locks.held?.some(lock => lock.name === 'chaptermind:library:edit:' + id)).toBe(true);
-      expect(await send({ type: 'KB_DELETE', videoId: 't2' })).toEqual({ ok: true });
+      expect(await reviewedTrash('KB_DELETE', 't2')).toEqual({ ok: true });
       h.db.delete(id);
     });
     try {
-      expect(await send({ type: 'KB_EMPTY_TRASH' })).toEqual({ ok: true, deletedCount: 1 });
+      expect(await send({ type: 'KB_EMPTY_TRASH', trashVersions: await versionsForEntries(['t1', 't2']) })).toEqual({ ok: true, deletedCount: 1 });
       expect(deletion.mock.calls).toEqual([['t1'], ['t2']]);
       expect(h.db.size).toBe(0);
     } finally {
@@ -248,14 +342,14 @@ describe('Library writes keep the RAG index in step (R-1, R-7, G-13)', () => {
     h.db.set('t1', makeEntry({ videoId: 't1', trashedAt: 5 }));
     h.db.set('t2', makeEntry({ videoId: 't2', trashedAt: 6 }));
     h.db.set('a1', makeEntry({ videoId: 'a1' }));
-    expect(await send({ type: 'KB_EMPTY_TRASH' })).toEqual({ ok: true, deletedCount: 2 });
+    expect(await send({ type: 'KB_EMPTY_TRASH', trashVersions: await versionsForEntries(['t1', 't2']) })).toEqual({ ok: true, deletedCount: 2 });
     await vi.waitFor(() => expect(deletedIds().sort()).toEqual(['t1', 't2']));
     expect(indexedIds()).toEqual([]);
   });
 
   it('KB_RESTORE re-indexes the restored video', async () => {
     h.db.set('v1', makeEntry({ trashedAt: 5 }));
-    await send({ type: 'KB_RESTORE', videoId: 'v1' });
+    await reviewedTrash('KB_RESTORE', 'v1');
     await vi.waitFor(() => expect(indexedIds()).toEqual(['v1']));
     expect((h.indexEntryToRag.mock.calls[0]![2] as KnowledgeEntry).trashedAt).toBeUndefined();
   });
@@ -362,8 +456,8 @@ describe('Library writes keep the RAG index in step (R-1, R-7, G-13)', () => {
   it('does nothing with RAG when it is not configured', async () => {
     h.local.chaptermind_settings = { ragEnabled: false, ragEndpointUrl: '' };
     h.db.set('v1', makeEntry({ trashedAt: 5 }));
-    await send({ type: 'KB_RESTORE', videoId: 'v1' });
-    await send({ type: 'KB_DELETE', videoId: 'v1' });
+    await reviewedTrash('KB_RESTORE', 'v1');
+    await reviewedTrash('KB_DELETE', 'v1');
     await new Promise((r) => setTimeout(r, 20));
     expect(h.indexEntryToRag).not.toHaveBeenCalled();
     expect(h.deleteVideoFromRag).not.toHaveBeenCalled();
@@ -372,7 +466,7 @@ describe('Library writes keep the RAG index in step (R-1, R-7, G-13)', () => {
   it('a failing RAG delete does not fail the permanent delete', async () => {
     h.deleteVideoFromRag.mockRejectedValueOnce(new Error('offline'));
     h.db.set('v1', makeEntry({ trashedAt: 5 }));
-    expect(await send({ type: 'KB_DELETE', videoId: 'v1' })).toEqual({ ok: true });
+    expect(await reviewedTrash('KB_DELETE', 'v1')).toEqual({ ok: true });
     await vi.waitFor(() => expect(h.deleteVideoFromRag).toHaveBeenCalled());
     expect(h.db.has('v1')).toBe(false);
   });
@@ -545,7 +639,7 @@ describe('#18 one analyzeAndSave() for the API and the queue path (A-2, K15)', (
     h.aiReply.mockImplementationOnce(() => reply.promise);
     const pending = send(apiMsg(videoId));
     await vi.waitFor(() => expect(h.aiReply).toHaveBeenCalled());
-    if (change === 'delete') await send({ type: 'KB_DELETE', videoId });
+    if (change === 'delete') await reviewedTrash('KB_DELETE', videoId);
     if (change === 'trash') await send({ type: 'KB_TRASH', videoId });
     if (change === 'replace') h.db.set(videoId, { ...original, savedAt: original.savedAt + 1 });
     if (change === 'older backup') h.db.set(videoId, { ...original, tldr: 'Restored analysis' });
@@ -553,10 +647,10 @@ describe('#18 one analyzeAndSave() for the API and the queue path (A-2, K15)', (
     if (change === 'channel only') h.db.set(videoId, { ...original, channelName: 'Corrected channel' });
     if (change === 'trash and restore') {
       expect((await send({ type: 'KB_TRASH', videoId })).ok).toBe(true);
-      expect((await send({ type: 'KB_RESTORE', videoId })).ok).toBe(true);
+      expect((await reviewedTrash('KB_RESTORE', videoId)).ok).toBe(true);
     }
     if (change === 'delete and import' || change === 'same date import') {
-      if (change === 'delete and import') expect((await send({ type: 'KB_DELETE', videoId })).ok).toBe(true);
+      if (change === 'delete and import') expect((await reviewedTrash('KB_DELETE', videoId)).ok).toBe(true);
       const restored = change === 'delete and import' ? original : { ...original, watchedSec: 8 };
       const request = { type: 'KB_IMPORT_BULK', entries: [restored] };
       const preview = await send({ ...request, preview: true });
@@ -585,7 +679,7 @@ describe('#18 one analyzeAndSave() for the API and the queue path (A-2, K15)', (
     h.tabsCreate.mockClear();
     expect((await send({ type: 'QUEUE_ADD', urlOrId: videoId })).ok).toBe(true);
     await vi.waitFor(() => expect(h.tabsCreate).toHaveBeenCalled());
-    await send({ type: 'KB_DELETE', videoId });
+    await reviewedTrash('KB_DELETE', videoId);
     expect((await send(captureMessage(videoId), headlessTab(videoId))).ok).toBe(true);
     await vi.waitFor(() => expect(['done', 'error']).toContain(queueJob(videoId)?.status));
     expect(h.db.has(videoId)).toBe(false);
@@ -689,7 +783,7 @@ describe('#17 persisted RAG outbox in the service worker', () => {
   it('a failed delete is persisted, reported by RAG_OUTBOX_STATUS, and retried on the next save', async () => {
     h.deleteVideoFromRag.mockRejectedValueOnce(new Error('offline'));
     h.db.set('v1', makeEntry({ trashedAt: 5 }));
-    await send({ type: 'KB_DELETE', videoId: 'v1' });
+    await reviewedTrash('KB_DELETE', 'v1');
     await vi.waitFor(() =>
       expect(outboxRec('v1')?.attempts).toBe(1)
     );
@@ -700,7 +794,7 @@ describe('#17 persisted RAG outbox in the service worker', () => {
     // No chrome.alarms here: the next Library save drains whatever is due.
     outboxRec('v1')!.nextAttemptAt = 0;
     h.db.set('a1', makeEntry({ videoId: 'a1', trashedAt: 9 }));
-    await send({ type: 'KB_RESTORE', videoId: 'a1' });
+    await reviewedTrash('KB_RESTORE', 'a1');
     await vi.waitFor(() => expect(deletedIds()).toEqual(['v1', 'v1']));
     await vi.waitFor(() => expect((h.local[OUTBOX_KEY] as StoredOutbox).records).toEqual({}));
   });
@@ -708,7 +802,7 @@ describe('#17 persisted RAG outbox in the service worker', () => {
   it('keeps operations queued while RAG is turned off (endpoint still set)', async () => {
     enableRag({ ragEnabled: false });
     h.db.set('v1', makeEntry({ trashedAt: 5 }));
-    await send({ type: 'KB_DELETE', videoId: 'v1' });
+    await reviewedTrash('KB_DELETE', 'v1');
     await vi.waitFor(() => expect(outboxRec('v1')?.op).toBe('delete'));
     expect(h.deleteVideoFromRag).not.toHaveBeenCalled();
     const status = (await send({ type: 'RAG_OUTBOX_STATUS' })) as { status: Record<string, unknown> };
@@ -1275,7 +1369,7 @@ describe('manual and bridge imports use the same validation + entry path as anal
     const videoId = 'bridgeBad01';
     h.db.set(videoId, makeEntry({ videoId }));
     const taskId = await startBridge(videoId);
-    await send({ type: 'KB_DELETE', videoId });
+    await reviewedTrash('KB_DELETE', videoId);
     const result = await send({ type: 'IMPORT_BRIDGE_RESPONSE', taskId, rawText: VALID_ANALYSIS }, chatgptTab);
     expect(h.db.has(videoId)).toBe(false);
     expect(result.ok).toBe(false);

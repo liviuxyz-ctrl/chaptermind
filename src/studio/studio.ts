@@ -335,12 +335,19 @@ function switchView(view: StudioView) {
 async function cycleWatchStatus(entry: KnowledgeEntry) {
   const cur = normalizeWatchStatus(entry.watchStatus);
   const next: WatchStatus = WATCH_STATUSES[(WATCH_STATUSES.indexOf(cur) + 1) % WATCH_STATUSES.length]!;
-  entry.watchStatus = next;
-  if (next === 'watched') entry.watchedPercent = 100;
-  if (next === 'unwatched') entry.watchedPercent = 0;
-  renderLibrary();
+  await setWatchStatus(entry, next);
+}
+
+async function setWatchStatus(entry: KnowledgeEntry, next: WatchStatus) {
   try {
-    await sendMsg({ type: 'KB_SET_WATCH_STATUS', videoId: entry.videoId, watchStatus: next });
+    const result = await sendMsg<{ ok: boolean; entry?: KnowledgeEntry }>({
+      type: 'KB_SET_WATCH_STATUS', videoId: entry.videoId, watchStatus: next,
+    });
+    if (!result.ok || result.entry?.videoId !== entry.videoId) throw new Error('Watch update failed');
+    entry.watchStatus = result.entry.watchStatus;
+    entry.watchedPercent = result.entry.watchedPercent;
+    entry.watchedSec = result.entry.watchedSec;
+    if (currentView === 'library') renderLibrary();
     showToast(`Marked as ${STATUS_LABEL[next]}`);
   } catch {
     showToast('Could not update watch status');
@@ -1968,11 +1975,7 @@ function bindEvents() {
       const k = ev.key.toLowerCase();
       if (k === 'w' || k === 'd' || k === 't') {
         const next: WatchStatus = k === 'w' ? 'want' : k === 'd' ? 'watched' : 'tldr_only';
-        entry.watchStatus = next;
-        if (next === 'watched') entry.watchedPercent = 100;
-        renderLibrary();
-        void sendMsg({ type: 'KB_SET_WATCH_STATUS', videoId: entry.videoId, watchStatus: next }).catch(() => {});
-        showToast(`Marked as ${STATUS_LABEL[next]}`);
+        void setWatchStatus(entry, next);
       }
     }
   });

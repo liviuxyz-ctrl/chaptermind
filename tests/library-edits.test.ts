@@ -13,6 +13,7 @@ vi.mock('../src/shared/kb-storage', async (original) => ({
   getEntry: async (id: string) => structuredClone(entries.get(id) ?? null),
   putEntry: (entry: KnowledgeEntry) => persist(entry),
 }));
+vi.mock('../src/background/services/entry-version', () => ({ versionForEntry: async () => 'reviewed' }));
 vi.mock('../src/background/services/kb-sync', () => ({
   saveEntry: (entry: KnowledgeEntry) => persist(entry),
   removeEntry: async (id: string) => { await Promise.resolve(); entries.delete(id); },
@@ -173,8 +174,9 @@ describe('concurrent Chrome Library edits', () => {
   });
 
   it('cannot resurrect a deleted entry from an overlapping card save', async () => {
+    entries.set(videoId, { videoId, trashedAt: Date.now() });
     const [deleted, saved] = await Promise.all([
-      handlers.KB_DELETE({ type: 'KB_DELETE', videoId }), card('late'),
+      handlers.KB_DELETE({ type: 'KB_DELETE', videoId, trashVersion: 'reviewed' }), card('late'),
     ]);
     expect(deleted.ok).toBe(true);
     expect(saved.ok).toBe(false);

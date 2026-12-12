@@ -1,4 +1,4 @@
-import { invalidateEntryVersions } from './entry-version';
+import { invalidateEntryVersions, versionForEntry } from './entry-version';
 /** Library writes and the persisted RAG outbox (saveEntry / removeEntry / drain scheduling). */
 
 import type { ExtensionSettings, KnowledgeEntry } from '../../shared/types';
@@ -153,12 +153,15 @@ export async function removeEntry(videoId: string, settings?: ExtensionSettings)
 
 /** A scan identifies candidates only. Recheck each trash timestamp under the
  * same video lock used by restore, and hold it through the actual deletion. */
-export async function purgeTrashCandidates(candidates: KnowledgeEntry[], settings?: ExtensionSettings): Promise<number> {
+export async function purgeTrashCandidates(
+  candidates: KnowledgeEntry[], settings?: ExtensionSettings, reviewed?: Record<string, string>
+): Promise<number> {
   let deletedCount = 0;
   for (const { videoId, trashedAt } of candidates) {
     await editVideo(videoId, async () => {
       const current = await getEntry(videoId);
       if (!current?.trashedAt || current.trashedAt !== trashedAt) return;
+      if (reviewed && reviewed[videoId] !== await versionForEntry(videoId)) return;
       await removeEntry(videoId, settings);
       deletedCount++;
     });
