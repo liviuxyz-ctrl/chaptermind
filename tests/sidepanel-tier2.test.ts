@@ -42,9 +42,20 @@ describe('setupCardState (U-1)', () => {
     expect(html).toContain('id="setup-card"');
     expect(html).toContain('id="analyze-api-btn"');
     expect(html).toContain('id="no-video-card"');
-    // The card sits inside the Now panel, before the normal content.
+    // The setup checklist still precedes the active video workspace.
     expect(html.indexOf('id="setup-card"')).toBeGreaterThan(html.indexOf('id="tab-watching"'));
-    expect(html.indexOf('id="setup-card"')).toBeLessThan(html.indexOf('id="no-video-card"'));
+    expect(html.indexOf('id="setup-card"')).toBeLessThan(html.indexOf('id="video-workspace"'));
+  });
+
+  it('offers Home and Studio shortcuts before the optional AI setup in keyboard order', () => {
+    const start = html.indexOf('id="no-video-card"');
+    expect(start).toBeGreaterThan(html.indexOf('id="tab-watching"'));
+    const card = html.slice(start, html.indexOf('</section>', start));
+    expect(start + card.length).toBeLessThan(html.indexOf('id="setup-card"'));
+    expect(card).toContain('id="home-edit-topics"');
+    for (const url of ['https://www.youtube.com/', 'studio.html#radar', 'studio.html#discovery']) {
+      expect(card).toContain(`href="${url}" target="_blank" rel="noopener noreferrer"`);
+    }
   });
 });
 

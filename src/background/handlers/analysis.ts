@@ -15,7 +15,7 @@ import { addActivityLog } from '../services/logs';
 import { loadSettings } from '../services/settings-store';
 import { runAi } from '../services/ai';
 import { setBridgeTask, getBridgeTask } from '../services/bridge-store';
-import { analyzeAndSave, saveValidatedAnalysis } from '../services/analysis';
+import { analyzeAndSave, captureAnalysisTarget, saveValidatedAnalysis } from '../services/analysis';
 import { runCancellable, throwIfCancelled } from '../services/jobs';
 import { runSearchIndexNovelty } from '../services/novelty-rag';
 import { clearSavedDeepScan, getSavedDeepScan, saveDeepScan } from '../services/deep-scan-store';
@@ -182,6 +182,7 @@ export const analysisHandlers = {
 
   ANALYZE_VIDEO_API: (msg) => runCancellable(msg.jobId, async (signal) => {
     const startedAt = Date.now();
+    const analysisTarget = await captureAnalysisTarget(msg.meta.videoId);
     const settings = await loadSettings();
     try {
       const entry = await analyzeAndSave(
@@ -193,7 +194,7 @@ export const analysisHandlers = {
           sponsorSegments: msg.sponsorSegments,
           heatmapPeaks: msg.heatmapPeaks,
         },
-        { logScope: 'ai', startedAt, signal }
+        { logScope: 'ai', startedAt, signal, analysisTarget }
       );
       return { ok: true, entry };
     } catch (err) {
@@ -209,6 +210,7 @@ export const analysisHandlers = {
   }),
 
   PARSE_MANUAL_ANALYSIS: async (msg) => {
+    const analysisTarget = await captureAnalysisTarget(msg.meta.videoId);
     const settings = await loadSettings();
     const stripped = settings.stripSponsorsFromAi
       ? stripSponsorSegmentsFromTranscript(msg.transcript, msg.sponsorSegments)
@@ -225,7 +227,7 @@ export const analysisHandlers = {
         rawReply: msg.rawText,
         label: msg.providerLabel || 'subscription-manual',
       },
-      { logScope: 'ai' }
+      { logScope: 'ai', analysisTarget }
     );
     return { ok: true, entry };
   },
@@ -237,6 +239,7 @@ export const analysisHandlers = {
     }
 
     if (task.kind === 'analyze_video' && task.meta) {
+      if (task.analysisTarget === undefined) throw new Error('Restart this older analysis task before saving.');
       const settings = await loadSettings();
       // An invalid reply throws here and keeps the task, so the reply can be captured again.
       const entry = await saveValidatedAnalysis(
@@ -249,7 +252,7 @@ export const analysisHandlers = {
           rawReply: msg.rawText,
           label: `subscription:${task.provider}`,
         },
-        { logScope: 'ai', completedMessage: 'BRIDGE_ANALYSIS_READY', preferredTabId: task.tabId }
+        { logScope: 'ai', analysisTarget: task.analysisTarget, completedMessage: 'BRIDGE_ANALYSIS_READY', preferredTabId: task.tabId }
       );
       await setBridgeTask(null, task.provider);
       if (settings.autoReturnAfterBridgeCapture && task.tabId) {

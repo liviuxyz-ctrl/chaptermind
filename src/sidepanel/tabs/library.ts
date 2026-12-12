@@ -9,12 +9,14 @@ import {
 import {
   STANCE_META,
   cloneDefaultSpaces,
-  resolveEntrySpaceId,
+  assignedSpaceId,
+  spaceEditPrecondition,
   type Space,
   type VideoStance,
 } from '../../shared/spaces';
 import {
   collectTagCounts,
+  filterByTag,
   exportAllToMarkdown,
   exportEntryToMarkdown,
   getActiveEntries,
@@ -22,7 +24,6 @@ import {
   getCategoryLeaf,
   getTrashedEntries,
   normalizeCategoryPath,
-  normalizeTag,
   searchKnowledgeBase,
 } from '../../shared/kb-storage';
 import type { ActivityLogEntry, QueueJob } from '../../shared/types';
@@ -42,13 +43,14 @@ import {
   setQueueJobs,
   setActivityLogs,
 } from '../store';
-import { sendMessage, openOrSeekVideo } from '../messaging';
+import { sendMessage, sendMessageRaw, openOrSeekVideo } from '../messaging';
 import { downloadTextFile, preserveFocus, sanitizeFilename } from '../dom-utils';
 import { stickyScrollMargin } from '../ui-logic';
 import { S } from '../strings';
 import { icon } from '../icons';
-import { type BannerAction, showBanner, showErrorBanner, friendlyActionHandler } from '../components/banner';
-import { confirmAction } from '../components/confirm-dialog';
+import { showBanner, showErrorBanner, friendlyActionHandler } from '../components/banner';
+import type { ImportPreview, ImportCounts } from '../../shared/kb-import';
+import { confirmAction, confirmDialog } from '../components/confirm-dialog';
 import { renderSetupCard } from '../components/setup-card';
 import { button, iconButton } from '../components/button';
 import { chip, pill, removableChip, setChipPressed } from '../components/chip';
@@ -83,9 +85,11 @@ const expandedKbIds = new Set<string>();
 let kbSearch = '';
 let kbEntityFilter = 'all';
 let kbCategoryFilter = 'all';
-let kbTagFilter = 'all';
+let kbTagFilter: string | undefined;
 let kbWatchFilter: 'all' | WatchStatus = 'all';
 let kbViewingTrash = false;
+// Keep session-only versions out of entries, exports and sync.
+let trashVersions: Record<string, string> = {};
 let addingCategory = false;
 let kbBulkMode = false;
 let queueOpen = false;
@@ -286,7 +290,7 @@ function renderFilterRow(activeEntries: KnowledgeEntry[], trashedCount: number) 
         });
         tokens.appendChild(t);
       }
-      if (kbTagFilter !== 'all') {
+      if (kbTagFilter !== undefined) {
         const label = `#${kbTagFilter}`;
         tokens.appendChild(
           removableChip({
@@ -294,7 +298,7 @@ function renderFilterRow(activeEntries: KnowledgeEntry[], trashedCount: number) 
             removeLabel: S.clearFilter(label),
             tone: 'info',
             onRemove: () => {
-              kbTagFilter = 'all';
+              kbTagFilter = undefined;
               renderKbTab();
               document.getElementById('kb-filter-btn')?.focus();
             },
@@ -306,7 +310,7 @@ function renderFilterRow(activeEntries: KnowledgeEntry[], trashedCount: number) 
   }
 
   const filterBtn = document.getElementById('kb-filter-btn');
-  const moreActive = kbEntityFilter !== 'all' || kbTagFilter !== 'all' || kbCategoryFilter === 'uncategorized';
+  const moreActive = kbEntityFilter !== 'all' || kbTagFilter !== undefined || kbCategoryFilter === 'uncategorized';
   filterBtn?.classList.toggle('active', moreActive);
   void activeEntries;
 }
@@ -364,7 +368,7 @@ function filterMenuEntries(): MenuEntry[] {
     });
   }
 
-  const counts = collectTagCounts(activeEntries).slice(0, 14);
+  const counts = collectTagCounts(activeEntries);
   if (counts.length > 0) {
     entries.push({ group: S.tags });
     for (const { tag, count } of counts) {
@@ -376,27 +380,29 @@ function filterMenuEntries(): MenuEntry[] {
         title: S.filterTag(tag),
         onSelect: () => {
           kbViewingTrash = false;
-          kbTagFilter = kbTagFilter === tag ? 'all' : tag;
+          kbTagFilter = kbTagFilter === tag ? undefined : tag;
           renderKbTab();
         },
       });
     }
-    if (kbTagFilter !== 'all') {
-      const n = counts.find((c) => c.tag === kbTagFilter)?.count ?? 0;
+    if (kbTagFilter !== undefined) {
       const tag = kbTagFilter;
+      const ids = filterByTag(activeEntries, tag).map(entry => entry.videoId);
+      if (!ids.length) return entries;
       entries.push({ separator: true });
       entries.push({
-        label: S.removeTagEverywhere(tag, n),
+        label: S.removeTagEverywhere(tag, ids.length),
         icon: 'trash',
         danger: true,
-        onSelect: () => void removeTagEverywhere(tag, n),
+        onSelect: () => void removeTagEverywhere(tag, ids),
       });
     }
   }
   return entries;
 }
 
-async function removeTagEverywhere(tag: string, count: number) {
+async function removeTagEverywhere(tag: string, expectedVideoIds: string[]) {
+  const count = expectedVideoIds.length;
   if (
     count > 1 &&
     !(await confirmAction({
@@ -408,10 +414,13 @@ async function removeTagEverywhere(tag: string, count: number) {
     return;
   }
   try {
-    const res = await sendMessage<{ updatedCount: number }>({ type: 'KB_DELETE_TAG_GLOBAL', tag });
-    if (kbTagFilter === tag) kbTagFilter = 'all';
+    const res = await sendMessageRaw<{ ok: boolean; updatedCount: number; error?: string }>({
+      type: 'KB_DELETE_TAG_GLOBAL', tag, expectedVideoIds,
+    });
+    if (res?.ok && kbTagFilter === tag) kbTagFilter = undefined;
     await loadKb();
-    showBanner(S.removedTag(tag, res.updatedCount), 'info');
+    if (res?.ok) showBanner(S.removedTag(tag, res.updatedCount), 'info');
+    else showBanner(res?.error || S.removeTagFailed, 'error');
   } catch (err) {
     showErrorBanner(err, S.removeTagFailed);
   }
@@ -550,31 +559,39 @@ function renderBulkBar(categories: string[]) {
   }
 }
 
-/** Banner action that restores a just-trashed entry via the existing KB_RESTORE message (U-3). */
-function undoTrashAction(entry: KnowledgeEntry): BannerAction {
-  return {
-    label: 'Undo',
-    onClick: async () => {
-      try {
-        await sendMessage({ type: 'KB_RESTORE', videoId: entry.videoId });
-        await loadKb();
-        showBanner(S.restored(entry.title), 'success');
-      } catch (err) {
-        showErrorBanner(err, S.restoreFailed);
-      }
-    },
-  };
+type TrashRequest = Extract<RuntimeMessage, { type: 'KB_TRASH' | 'KB_RESTORE' | 'KB_DELETE' | 'KB_EMPTY_TRASH' }>;
+
+async function updateTrash(msg: TrashRequest) {
+  try {
+    const reply = await sendMessageRaw<{
+      ok: boolean; code?: string; error?: string; deletedCount?: number; trashVersion?: string;
+    }>(msg);
+    await loadKb();
+    if (reply?.ok) return reply;
+    if (reply?.code === 'stale-trash') showBanner('Trash changed. Review it again before continuing.', 'info');
+    else showErrorBanner(reply?.error, 'Could not update Trash.');
+  } catch (err) {
+    showErrorBanner(err, 'Could not update Trash. Refresh the Library.');
+  }
+}
+
+async function restoreTrash(entry: KnowledgeEntry, trashVersion: string) {
+  if (await updateTrash({ type: 'KB_RESTORE', videoId: entry.videoId, trashVersion })) {
+    showBanner(S.restored(entry.title), 'success');
+  }
 }
 
 async function moveToTrash(entry: KnowledgeEntry) {
   const retentionDays = settings.trashRetentionDays || 30;
-  await sendMessage({ type: 'KB_TRASH', videoId: entry.videoId });
-  await loadKb();
-  showBanner(S.movedToTrash(retentionDays), 'info', undoTrashAction(entry));
+  const reply = await updateTrash({ type: 'KB_TRASH', videoId: entry.videoId });
+  const version = reply?.trashVersion;
+  if (!version) return;
+  showBanner(S.movedToTrash(retentionDays), 'info', { label: 'Undo', onClick: () => restoreTrash(entry, version) });
   document.getElementById('kb-search-input')?.focus();
 }
 
 function renderTrashCard(entry: KnowledgeEntry, retentionDays: number): HTMLElement {
+  const trashVersion = trashVersions[entry.videoId] ?? '';
   const card = document.createElement('div');
   card.className = 'item-card lib-card is-trashed';
   card.dataset.videoId = entry.videoId;
@@ -600,11 +617,7 @@ function renderTrashCard(entry: KnowledgeEntry, retentionDays: number): HTMLElem
     icon: 'restore',
     variant: 'secondary',
     focusKey: `trash:${entry.videoId}:restore`,
-    onClick: async () => {
-      await sendMessage({ type: 'KB_RESTORE', videoId: entry.videoId });
-      await loadKb();
-      showBanner(S.restored(entry.title), 'success');
-    },
+    onClick: () => restoreTrash(entry, trashVersion),
   });
   restoreBtn.setAttribute('aria-label', S.restoreLabel(entry.title));
   const delBtn = button({
@@ -621,9 +634,9 @@ function renderTrashCard(entry: KnowledgeEntry, retentionDays: number): HTMLElem
         confirmLabel: S.deleteForever,
       });
       if (!ok) return;
-      await sendMessage({ type: 'KB_DELETE', videoId: entry.videoId });
-      await loadKb();
-      showBanner(S.deleted(entry.title), 'info');
+      if (await updateTrash({ type: 'KB_DELETE', videoId: entry.videoId, trashVersion })) {
+        showBanner(S.deleted(entry.title), 'info');
+      }
     },
   });
   delBtn.setAttribute('aria-label', S.deleteLabel(entry.title));
@@ -660,6 +673,20 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
   }
 
   // Tags: click filters the Library, x removes the tag from this video, input adds one.
+  const editTag = async (action: 'add' | 'remove', tag: string) => {
+    try {
+      const result = await sendMessageRaw<{ ok: boolean; error?: string }>({
+        type: 'KB_EDIT_TAG', videoId: entry.videoId, action, tag,
+      });
+      if (!result?.ok) {
+        showBanner(result?.error || 'Could not change the tag. Try again.', 'error');
+        return;
+      }
+      await loadKb();
+    } catch (error) {
+      showErrorBanner(error, 'Could not confirm the tag edit. Refresh the Library and try again.');
+    }
+  };
   const tagWrap = document.createElement('div');
   tagWrap.className = 'token-row';
   entry.tags.forEach((tag, i) => {
@@ -672,10 +699,7 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
         kbTagFilter = tag;
         renderKbTab();
       },
-      onRemove: async () => {
-        await sendMessage({ type: 'KB_SET_TAGS', videoId: entry.videoId, tags: entry.tags.filter((x) => x !== tag) });
-        await loadKb();
-      },
+      onRemove: () => void editTag('remove', tag),
     });
     const rm = t.querySelector<HTMLElement>('.token-remove');
     if (rm) rm.dataset.focusKey = `card:${entry.videoId}:tag:${i}`;
@@ -692,13 +716,9 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
   addTagInput.placeholder = '+ tag';
   addTagInput.dataset.focusKey = `card:${entry.videoId}:tag-add`;
   addTagInput.addEventListener('keydown', async (e) => {
-    if (e.key !== 'Enter') return;
+    if (e.key !== 'Enter' || e.isComposing) return;
     e.preventDefault();
-    const clean = normalizeTag(addTagInput.value);
-    addTagInput.value = '';
-    if (!clean || entry.tags.includes(clean)) return;
-    await sendMessage({ type: 'KB_SET_TAGS', videoId: entry.videoId, tags: [...entry.tags, clean] });
-    await loadKb();
+    if (addTagInput.value.trim()) await editTag('add', addTagInput.value);
   });
   tagWrap.append(addLabel, addTagInput);
   detail.appendChild(tagWrap);
@@ -764,19 +784,35 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
   const spaceSel = document.createElement('select');
   spaceSel.id = `kb-space-${entry.videoId}`;
   spaceSel.className = 'input kb-cat-select kb-space-select';
-  const currentSpaceId = resolveEntrySpaceId(entry, kbSpaces);
+  const currentSpaceId = assignedSpaceId(entry, kbSpaces);
+  if (currentSpaceId === null) {
+    const missing = new Option('Space unavailable · Choose a Space', '');
+    missing.disabled = true;
+    spaceSel.add(missing);
+  }
   for (const sp of kbSpaces) {
+    if (sp.id === 'all') continue;
     const opt = document.createElement('option');
     opt.value = sp.id;
     opt.textContent = `${sp.name} (${sp.mode === 'full' ? 'Full' : 'Simple'})`;
     spaceSel.appendChild(opt);
   }
-  spaceSel.value = currentSpaceId;
+  spaceSel.value = currentSpaceId ?? '';
   spaceSel.addEventListener('change', async () => {
     const nextId = spaceSel.value;
-    entry.spaceId = nextId;
-    await sendMessage({ type: 'KB_SET_SPACE', videoId: entry.videoId, spaceId: nextId });
-    await loadKb();
+    spaceSel.disabled = true;
+    try {
+      const result = await sendMessage<{ ok: boolean }>({
+        type: 'KB_SET_SPACE', videoId: entry.videoId, spaceId: nextId, expectedSpaceId: spaceEditPrecondition(entry),
+      });
+      if (!result.ok) throw new Error('Space unavailable.');
+      await loadKb();
+    } catch {
+      spaceSel.value = currentSpaceId ?? '';
+      showBanner('Could not confirm the move. Refresh the Library and choose a Space again.', 'error');
+    } finally {
+      spaceSel.disabled = false;
+    }
   });
   spaceRow.append(spaceLabel, spaceSel);
   detail.appendChild(spaceRow);
@@ -801,19 +837,15 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
     btn.title = STANCE_META[stKey].ragHint;
     btn.addEventListener('click', async () => {
       const nextStance: VideoStance | undefined = entry.stance === stKey ? undefined : stKey;
-      entry.stance = nextStance;
-      renderKbTab();
       try {
-        const res = await sendMessage<{ entry?: KnowledgeEntry }>({
+        const res = await sendMessage<{ ok?: boolean; entry?: KnowledgeEntry; error?: string }>({
           type: 'KB_SET_STANCE',
           videoId: entry.videoId,
           stance: nextStance,
-          myTake: entry.myTake,
         });
-        if (res?.entry) {
-          setKbEntries(kbEntries.map((e) => (e.videoId === entry.videoId ? res.entry! : e)));
-          renderKbTab();
-        }
+        if (!res?.ok || !res.entry) throw new Error(res?.error || 'Could not save opinion');
+        setKbEntries(kbEntries.map((e) => (e.videoId === entry.videoId ? res.entry! : e)));
+        renderKbTab();
         showBanner(nextStance ? `Opinion: ${STANCE_META[nextStance].label}` : 'Opinion cleared', 'info');
       } catch (err) {
         showErrorBanner(err, 'Could not save opinion');
@@ -1230,7 +1262,7 @@ export function renderKbTab() {
                   kbSearch = '';
                   kbEntityFilter = 'all';
                   kbCategoryFilter = 'all';
-                  kbTagFilter = 'all';
+                  kbTagFilter = undefined;
                   kbWatchFilter = 'all';
                   const input = document.getElementById('kb-search-input') as HTMLInputElement | null;
                   if (input) input.value = '';
@@ -1282,12 +1314,15 @@ let kbSpaces: Space[] = cloneDefaultSpaces();
 
 export async function loadKb() {
   const [res, spRes] = await Promise.all([
-    sendMessage<{ entries: KnowledgeEntry[] }>({ type: 'KB_LIST' }),
+    sendMessage<{ entries: KnowledgeEntry[]; trashVersions: Record<string, string> }>({
+      type: 'KB_LIST', withTrashVersions: true,
+    }),
     sendMessage<{ spaces?: Space[] }>({ type: 'SPACES_GET' }).catch(() => ({ spaces: undefined })),
   ]);
   if (Array.isArray(spRes?.spaces) && spRes.spaces.length > 0) {
     kbSpaces = spRes.spaces;
   }
+  trashVersions = res.trashVersions ?? {};
   setKbEntries(res.entries ?? []);
   setKbLoaded(true);
   renderKbTab();
@@ -1809,7 +1844,7 @@ function onJobFinished(job: JobView) {
   if (announcedJobIds.has(job.id)) return;
   announcedJobIds.add(job.id);
   if (job.kind === 'kb-auto-tag-all' || job.kind === 'kb-auto-categorize-all') {
-    if (job.kind === 'kb-auto-tag-all' && job.state === 'done') kbTagFilter = 'all';
+    if (job.kind === 'kb-auto-tag-all' && job.state === 'done') kbTagFilter = undefined;
     void loadKb().catch(() => {});
   }
   if (job.state === 'done') showBanner(jobDoneBanner(job), job.failedCount > 0 ? 'info' : 'success');
@@ -2182,6 +2217,7 @@ export function bindLibraryEvents() {
   });
 
   document.getElementById('kb-empty-trash-btn')?.addEventListener('click', async () => {
+    const reviewed = trashVersions;
     const count = getTrashedEntries(kbEntries).length;
     if (count === 0) {
       showBanner(S.emptyTrashAlready, 'info');
@@ -2194,9 +2230,8 @@ export function bindLibraryEvents() {
       confirmLabel: S.emptyTrashConfirm(count),
     });
     if (!ok) return;
-    const res = await sendMessage<{ ok: boolean; deletedCount: number }>({ type: 'KB_EMPTY_TRASH' });
-    await loadKb();
-    showBanner(S.emptiedTrash(res.deletedCount), 'info');
+    const res = await updateTrash({ type: 'KB_EMPTY_TRASH', trashVersions: reviewed });
+    if (res) showBanner(S.emptiedTrash(res.deletedCount ?? 0), 'info');
   });
 
   document.getElementById('import-json-input')?.addEventListener('change', async (e) => {
@@ -2205,11 +2240,30 @@ export function bindLibraryEvents() {
     if (!file) return;
     try {
       const text = await file.text();
-      const parsed = JSON.parse(text) as KnowledgeEntry[];
-      if (!Array.isArray(parsed)) throw new Error(S.jsonExpected);
-      await sendMessage({ type: 'KB_IMPORT_BULK', entries: parsed });
-      await loadKb();
-      showBanner(S.jsonImported(parsed.length), 'success');
+      const entries: unknown = JSON.parse(text);
+      if (!Array.isArray(entries)) throw new Error(S.jsonExpected);
+      const request = { type: 'KB_IMPORT_BULK' as const, entries };
+      const preview = await sendMessage<ImportPreview>({ ...request, preview: true });
+      const { confirmed, checked } = await confirmDialog({
+        title: 'Review JSON import',
+        message: 'Default result. ' + S.jsonImported(preview),
+        details: [
+          'Only import trusted backups. Existing entries stay unchanged by default.',
+          'The first valid row for each video wins. Repeated IDs and unchanged entries count as duplicates.',
+          ...(preview.destinations.length ? ['Destination Spaces: ' + preview.destinations.join(', ')] : []),
+          ...(preview.conflicts ? ['Conflicts by Space and video ID: ' + preview.conflictIds.join(', ')] : []),
+          ...(preview.blocked ? [preview.blocked + ' skipped due to missing or different Spaces.'] : []),
+        ],
+        checkbox: preview.conflicts ? {
+          label: 'Replace ' + preview.conflicts + ' conflicting entries in full, including newer notes, cards, progress and analysis.',
+        } : undefined,
+        confirmLabel: 'Import',
+        danger: Boolean(preview.conflicts),
+      });
+      if (!confirmed) return;
+      const result = await sendMessage<ImportCounts>({ ...request, token: preview.token, replace: checked });
+      if (result.created || result.replaced) await loadKb();
+      showBanner(S.jsonImported(result), result.created || result.replaced ? 'success' : 'info');
     } catch (err) {
       showErrorBanner(err, S.jsonImportFailed);
     } finally {

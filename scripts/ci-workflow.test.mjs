@@ -47,6 +47,7 @@ it('keeps both halves of the local offline suite and the nested recovery rehears
     return job.match(/run: xvfb-run -a (.+)/)[1];
   });
   expect(commands.join(' && ')).toBe(scripts['test:e2e:offline']);
+  expect(scripts['test:discovery']).toContain('node scripts/discovery/spec-check.mjs &&');
   expect(scripts['test:discovery']).toContain('npm run test:rehearsal');
 });
 

@@ -152,6 +152,10 @@ async function installRoutes(context) {
     if (url.protocol === 'chrome-extension:') return route.continue();
     if (url.hostname === 'www.youtube.com') served.push(url.pathname);
 
+    if (url.hostname === 'www.youtube.com' && url.pathname === '/') {
+      return route.fulfill({ contentType: 'text/html', body:
+        '<html dark><body><ytd-browse page-subtype="home"><ytd-rich-grid-renderer>Feed</ytd-rich-grid-renderer></ytd-browse></body></html>' });
+    }
     if (url.hostname === 'www.youtube.com' && url.pathname === '/watch') {
       return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: html });
     }
@@ -356,6 +360,54 @@ async function run() {
   let ytTabId;
 
   try {
+    await step('Now keeps a long topic inside the idle panel after reopening', async () => {
+      const idle = await context.newPage();
+      idle.setDefaultTimeout(5000);
+      await idle.goto(`chrome-extension://${extensionId}/sidepanel.html`);
+      const chip = idle.locator('#home-topics span').first();
+      await idle.locator('#no-video-card').waitFor();
+      const original = await idle.evaluate(async () =>
+        (await chrome.runtime.sendMessage({ type: 'SETTINGS_GET' })).settings.topicsCare);
+      const setTopics = topicsCare => idle.evaluate(topicsCare =>
+        chrome.runtime.sendMessage({ type: 'SETTINGS_SAVE', settings: { topicsCare } }), topicsCare);
+      const topic = 'Automating large-scale engineering workflows with multi-agent orchestration';
+      try {
+        await setTopics([topic]);
+        await idle.reload();
+        await chip.waitFor();
+        assert.equal(await chip.textContent(), topic);
+        for (const width of [320, 360, 361, 430]) {
+          await idle.setViewportSize({ width, height: 900 });
+          const fits = await idle.locator('#no-video-card').evaluate(card =>
+            card.scrollWidth <= card.clientWidth && [...card.querySelectorAll('a,button,#home-topics span')]
+              .every(node => node.getBoundingClientRect().right <= card.getBoundingClientRect().right));
+          assert.ok(fits, 'Now overflowed at ' + width + ' px');
+          const toolbarFits = await idle.evaluate(() => {
+            const brand = document.querySelector('.brand').getBoundingClientRect();
+            const actions = document.querySelector('.topbar-right').getBoundingClientRect();
+            const button = document.querySelector('#refresh-btn').getBoundingClientRect();
+            return (brand.bottom <= actions.top || brand.right <= actions.left) &&
+              button.right <= document.documentElement.clientWidth;
+          });
+          assert.ok(toolbarFits, 'Refresh or Studio is clipped at ' + width + ' px');
+          const tabsFit = await idle.evaluate(() => {
+            const root = document.documentElement;
+            const tabs = [...document.querySelectorAll('.tabs .tab')];
+            return tabs.length === 5 && root.scrollWidth <= root.clientWidth &&
+              tabs.every(tab => {
+                const rect = tab.getBoundingClientRect();
+                return rect.left >= 0 && rect.right <= root.clientWidth + 0.5 &&
+                  rect.height > 0 && tab.scrollWidth <= tab.clientWidth + 1;
+              });
+          });
+          assert.ok(tabsFit, 'The tab strip is clipped at ' + width + ' px');
+        }
+      } finally {
+        await setTopics(original);
+        await idle.close();
+      }
+    });
+
     // ------------------------------------------------------------ YouTube page
     yt = await context.newPage();
     yt.on('pageerror', (e) => pageErrors.yt.push(e.message));
@@ -505,6 +557,14 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
     return () => assert.deepEqual(panelProblems.slice(from), [], 'panel console errors / uncaught errors');
   };
   /** Opens the Library tab with its cards loaded. */
+  const removeFixture = (videoId) => panel.evaluate(async id => {
+    const { entry } = await chrome.runtime.sendMessage({ type: 'KB_GET', videoId: id });
+    if (!entry) return;
+    if (!entry.trashedAt) await chrome.runtime.sendMessage({ type: 'KB_TRASH', videoId: id });
+    const { trashVersions } = await chrome.runtime.sendMessage({ type: 'KB_LIST', withTrashVersions: true });
+    const result = await chrome.runtime.sendMessage({ type: 'KB_DELETE', videoId: id, trashVersion: trashVersions[id] });
+    if (!result.ok) throw new Error('Could not remove test fixture');
+  }, videoId);
   const openLibrary = async () => {
     await panel.bringToFront();
     await panel.click('.tab[data-tab="kb"]');
@@ -851,6 +911,57 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       { timeout: 5000 }
     );
     await shot(panel, '13-skip-topics-editor.png');
+    // Hold the panel after the settings read. A watch-page edit must survive
+    // release of that stale write, and the ensuing redraw must keep a new draft.
+    const host = yt.locator('#chaptermind-inpage-host');
+    await host.locator('[data-cm-id="more"]').click();
+    await host.locator('[data-cm-id="more:filters"]').click();
+    const draft = host.locator('.cm-filter-input');
+    await panel.evaluate(() => {
+      const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+      chrome.runtime.sendMessage = (message, ...args) => {
+        if (message.type !== 'SETTINGS_SAVE' || !message.settings.topicsIgnore?.includes('Offline panel')) {
+          return send(message, ...args);
+        }
+        // Let the conflict reach the editor but suspend its successful retry.
+        const transmit = () => send(message, result => {
+          if (result?.topicConflict) return args[0](result);
+          chrome.runtime.sendMessage = send;
+          window.releaseTopicReply = () => args[0](result);
+        });
+        if (window.resumeTopicSave) return transmit();
+        window.resumeTopicSave = transmit;
+      };
+    });
+    await panel.fill('#quick-ignore-input', 'Offline panel');
+    await panel.press('#quick-ignore-input', 'Enter');
+    await panel.waitForFunction(() => Boolean(window.resumeTopicSave));
+    await draft.fill('Offline HUD');
+    await draft.press('Enter');
+    await host.locator('.cm-filter-chip').filter({ hasText: 'Offline HUD' }).waitFor();
+    await draft.fill('Unsubmitted phrase');
+    await panel.evaluate(() => window.resumeTopicSave());
+    await host.locator('.cm-filter-chip').filter({ hasText: 'Offline panel' }).waitFor();
+    assert.equal(await draft.inputValue(), 'Unsubmitted phrase');
+    const topics = await panel.evaluate(async () =>
+      (await chrome.runtime.sendMessage({ type: 'SETTINGS_GET' })).settings.topicsIgnore);
+    assert.deepEqual(topics.slice(-2), ['Offline HUD', 'Offline panel']);
+    // A newer broadcast must survive delivery of the old success callback.
+    await panel.waitForFunction(() => Boolean(window.releaseTopicReply));
+    await draft.fill('Later HUD');
+    await draft.press('Enter');
+    await panel.waitForFunction(() => document.getElementById('set-ignore-chips')?.textContent?.includes('Later HUD'));
+    await panel.evaluate(() => window.releaseTopicReply());
+    await panel.waitForFunction(() => document.getElementById('banner')?.textContent?.includes('Offline panel'));
+    for (const id of ['quick-ignore-chips', 'set-ignore-chips']) {
+      assert.match(await panel.locator('#' + id).textContent(), /Later HUD/);
+    }
+    await draft.fill('');
+    await host.locator('[data-cm-id="more"]').click();
+    await host.locator('[data-cm-id="more:filters"]').click();
+    await panel.evaluate(topicsIgnore =>
+      chrome.runtime.sendMessage({ type: 'SETTINGS_SAVE', settings: { topicsIgnore } }), saved.settings.topicsIgnore);
+    await panel.bringToFront();
     // Esc closes the editor and returns focus to "edit".
     await panel.focus('#quick-ignore-input');
     await panel.keyboard.press('Escape');
@@ -1059,6 +1170,28 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
     await panel.keyboard.press('Escape');
     await dialog.waitFor({ state: 'detached', timeout: 3000 });
     assert.equal(await trashCount(), 1, 'Esc must not delete');
+
+    // CM-171: the confirmation belongs to one trip to Trash, even if a
+    // different panel restores and re-trashes the same ID before confirmation.
+    await deleteBtn.click();
+    await dialog.waitFor();
+    const peer = await context.newPage();
+    try {
+      await peer.goto(`chrome-extension://${extensionId}/sidepanel.html`);
+      const changed = await peer.evaluate(async videoId => {
+        const send = msg => chrome.runtime.sendMessage(msg);
+        const { trashVersions } = await send({ type: 'KB_LIST', withTrashVersions: true });
+        const restored = await send({ type: 'KB_RESTORE', videoId, trashVersion: trashVersions[videoId] });
+        return restored.ok && (await send({ type: 'KB_TRASH', videoId })).ok;
+      }, VIDEO_ID);
+      assert.equal(changed, true, 'peer restored and re-trashed the fixture');
+    } finally {
+      await peer.close();
+      await panel.bringToFront();
+    }
+    await dialog.locator('button', { hasText: /^Delete$/ }).click();
+    await panel.locator('#banner').filter({ hasText: 'Trash changed' }).waitFor({ timeout: 5000 });
+    assert.equal(await trashCount(), 1, 'stale confirmation must not delete a newer trash entry');
 
     await deleteBtn.click();
     await dialog.waitFor({ timeout: 3000 });
@@ -1737,7 +1870,7 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       // Leave the fixture video as it was: drop it if Snap frame created it, else drop the new frames.
       const fixtureNow = (await panel.evaluate((id) => chrome.runtime.sendMessage({ type: 'KB_GET', videoId: id }), VIDEO_ID))?.entry;
       if (fixtureNow && !fixtureBefore) {
-        await panel.evaluate((id) => chrome.runtime.sendMessage({ type: 'KB_DELETE', videoId: id }), VIDEO_ID);
+        await removeFixture(VIDEO_ID);
       } else if (fixtureNow) {
         const keep = new Set((fixtureBefore.frameArtifacts ?? []).map((a) => a.id));
         for (const a of fixtureNow.frameArtifacts ?? []) {
@@ -1757,7 +1890,7 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
         ragEndpointUrl: before.ragEndpointUrl,
         ragAutoIndex: before.ragAutoIndex,
       });
-      await panel.evaluate((id) => chrome.runtime.sendMessage({ type: 'KB_DELETE', videoId: id }), frameVideoId);
+      await removeFixture(frameVideoId);
       await panel.click('.tab[data-tab="watching"]');
     }
     const restored = (await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'SETTINGS_GET' })))?.settings;
@@ -2245,7 +2378,7 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
     } finally {
       await studio.close().catch(() => {});
       for (const e of studioEntries) {
-        await panel.evaluate((id) => chrome.runtime.sendMessage({ type: 'KB_DELETE', videoId: id }), e.videoId).catch(() => {});
+        await removeFixture(e.videoId).catch(() => {});
       }
       // Restore default active space to 'dev'
       await panel
@@ -2303,6 +2436,9 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       const workerRequests = await sw.evaluate(() => self.__cmFetches.length);
       await studio.goto(`chrome-extension://${extensionId}/studio.html#morning`);
       const morning = studio.locator('#view-morning.active');
+      await morning.getByText('No channel snapshot yet.', { exact: true }).waitFor();
+      assert.equal(await morning.locator('[data-morning]').count(), 0, 'No automatic fictional data');
+      await morning.getByRole('button', { name: 'Offline lab · Fictional sources' }).press('Enter');
       const action = name => morning.locator(`[data-morning="${name}"]`).first();
       await morning.locator('.morning-story').nth(1).waitFor();
       await shot(studio, '42-morning-brief.png');
@@ -2358,6 +2494,9 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       await studio.goto('about:blank');
       await studio.goto(`chrome-extension://${extensionId}/studio.html#radar`);
       await studio.waitForSelector('.space-btn.active[data-space-id="dev"]');
+      await studio.waitForSelector('#radar-live [role=status]');
+      assert.equal(await studio.locator('#radar-lab').evaluate(el => el.open), false);
+      await studio.locator('#radar-lab summary').press('Enter');
       await studio.waitForSelector('#radar-picks button');
       assert.deepEqual(await ids('picks'), expected.shortlist);
       assert.deepEqual(await ids('newest'), expected.newestFirst);
@@ -2411,6 +2550,13 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       assert.deepEqual(external, [], 'no external requests during demo');
       assert.equal(await sw.evaluate(() => self.__cmFetches.length), workerRequests);
       assert.equal(opened, 0, 'no tabs opened');
+      await studio.setViewportSize({ width: 320, height: 900 });
+      await studio.locator('[data-view="discovery"]').press('Enter');
+      await studio.waitForSelector('#discovery-root .channel-status');
+      for (const selector of ['#view-discovery .page-scroll', '#discovery-root']) {
+        assert.ok(await studio.locator(selector).evaluate(el =>
+          el.clientWidth > 200 && el.scrollWidth <= el.clientWidth + 1), selector + ' fits at 320px');
+      }
       await library('cleanup');
       await studio.setViewportSize({ width: 1366, height: 900 });
       await studio.click('[data-view="library"]');
@@ -2589,10 +2735,349 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
           }),
         before
       );
-      await panel.evaluate((id) => chrome.runtime.sendMessage({ type: 'KB_DELETE', videoId: id }), v21Entry.videoId).catch(() => {});
+      await removeFixture(v21Entry.videoId).catch(() => {});
       await panel.click('.tab[data-tab="watching"]').catch(() => {});
     }
     clean();
+  });
+
+  await step('Library opens empty Discovery, imports a local listing and preserves Space decisions after a bad file', async () => {
+    const { revisionOf } = await import('../src/shared/discovery/protocol.ts');
+    const channelId = 'UC' + 'a'.repeat(22);
+    const observedAt = '2026-12-10T08:00:00.000Z';
+    const itemId = 'cmPilot0001';
+    const row = {
+      feedId: 'youtube:' + channelId, publisherId: channelId, itemId, kind: 'video',
+      title: 'Paper workshop | Folding a tiny lighthouse', description: null,
+      canonicalUrl: 'https://www.youtube.com/watch?v=' + itemId, publishedAt: observedAt,
+      generation: 1, seq: 1, observedAt,
+    };
+    const snapshot = { schema: 'chaptermind.channel.v1', channelId, observedAt,
+      events: [{ ...row, revision: await revisionOf(row) }] };
+    // Read the complete Library directly. KB_LIST can purge expired trash.
+    const library = () => panel.evaluate(() => new Promise((resolve, reject) => {
+      const open = indexedDB.open('chaptermind_kb');
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const db = open.result;
+        const read = db.transaction('entries').objectStore('entries').getAll();
+        read.onsuccess = () => resolve(read.result);
+        read.onerror = () => reject(read.error);
+        db.close();
+      };
+    }));
+    await openLibrary();
+    const before = await library();
+    const requests = [];
+    const watchPage = (page) => page.on('request', (request) => {
+      if (/^https?:/.test(request.url())) requests.push(request.url());
+    });
+    const workerRequests = await sw.evaluate(() => self.__cmFetches.length);
+    context.on('page', watchPage);
+    let studio;
+    try {
+      const opened = context.waitForEvent('page');
+      await panel.getByRole('button', { name: 'Discovery', exact: true }).click();
+      studio = await opened;
+      await studio.waitForURL(`chrome-extension://${extensionId}/studio.html#discovery`);
+      // A browser without persistent file access can still import snapshots.
+      const manual = await context.newPage();
+      try {
+        await manual.addInitScript(() => Object.defineProperty(window, 'showOpenFilePicker', { value: undefined }));
+        await manual.goto(studio.url());
+        const channel = manual.locator('#discovery-root');
+        const pick = channel.getByRole('button', { name: 'Import snapshot' });
+        await pick.waitFor();
+        assert.equal(await pick.getAttribute('aria-describedby'), 'channel-manual-updates');
+        assert.match(await channel.locator('#channel-manual-updates').innerText(), /Manual updates only.*Import snapshot again/);
+        assert.equal(await channel.getByRole('button', { name: /Follow file|Check now|Disconnect/ }).count(), 0);
+      } finally {
+        await manual.close();
+      }
+      const inbox = studio.locator('#discovery-root');
+      const button = (name) => inbox.getByRole('button', { name, exact: true });
+      const upload = async (data) => {
+        const picker = studio.waitForEvent('filechooser');
+        await button('Import snapshot').click();
+        await (await picker).setFiles({ name: 'channel.json', mimeType: 'application/json',
+          buffer: Buffer.from(JSON.stringify(data)) });
+      };
+      await studio.waitForSelector('.space-btn.active[data-space-id="dev"]');
+      await inbox.getByText('No snapshot imported yet.', { exact: true }).waitFor();
+      await shot(studio, '37-discovery-empty.png');
+      await upload(snapshot);
+      await inbox.getByRole('heading', { name: row.title }).waitFor();
+      assert.equal(await inbox.locator('article a').getAttribute('href'), row.canonicalUrl);
+      await button('Useful').click();
+      const useful = inbox.locator('article button[aria-pressed="true"]');
+      await useful.waitFor();
+      await shot(studio, '38-discovery-useful.png');
+      await button('Already known').click();
+      const hidden = inbox.getByText('All listings are already known in this Space.');
+      await hidden.waitFor();
+      await studio.reload();
+      await hidden.waitFor();
+      await studio.click('.space-btn[data-space-id="finance"]');
+      await studio.waitForSelector('.space-btn.active[data-space-id="finance"]');
+      await inbox.locator('article button[aria-pressed="false"]').waitFor();
+      assert.ok(await button('Undo last decision').isDisabled());
+      await studio.click('.space-btn[data-space-id="dev"]');
+      await studio.waitForSelector('.space-btn.active[data-space-id="dev"]');
+      await hidden.waitFor();
+      await button('Undo last decision').click();
+      await useful.waitFor();
+      await upload({ ...snapshot, events: [{ ...snapshot.events[0], title: 'Invalid revision' }] });
+      await inbox.locator('.channel-status').filter({ hasText: /Import rejected|Could not save this change/ }).waitFor();
+      await shot(studio, '39-discovery-rejected.png');
+      await studio.reload();
+      await useful.waitFor();
+      assert.equal(await inbox.locator('article h3').innerText(), row.title);
+      await studio.locator('[data-view="radar"]').press('Enter');
+      const live = studio.locator('#radar-live');
+      const listing = live.locator('article[data-video-id="' + itemId + '"]');
+      await listing.getByText('Marked useful', { exact: false }).waitFor();
+      assert.equal(await listing.locator('h3').innerText(), row.title);
+      assert.equal(await listing.locator('a').getAttribute('href'), row.canonicalUrl);
+      const muted = await panel.evaluate(async () =>
+        (await chrome.runtime.sendMessage({type:'SETTINGS_GET'})).settings.topicsIgnore);
+      const mute = topicsIgnore => panel.evaluate(topicsIgnore =>
+        chrome.runtime.sendMessage({type:'SETTINGS_SAVE', settings:{topicsIgnore}}).then(() => true), topicsIgnore);
+      try {
+        await mute([...muted, 'lighthouse']);
+        await live.locator('[role=status]').filter({hasText: /[1-9] muted/}).waitFor();
+        assert.equal(await listing.count(), 0, 'newly muted topic removed without reloading Radar');
+      } finally { await mute(muted); }
+      await listing.waitFor();
+      const toggle = live.getByRole('checkbox', { name: /YouTube Home/ });
+      assert.equal(await toggle.isChecked(), false);
+      const topics = await panel.evaluate(async () =>
+        (await chrome.runtime.sendMessage({type:'SETTINGS_GET'})).settings.topicsCare);
+      const setTopics = topicsCare => panel.evaluate(topicsCare =>
+        chrome.runtime.sendMessage({type:'SETTINGS_SAVE', settings:{topicsCare}}).then(() => true), topicsCare);
+      const home = await context.newPage();
+      try {
+        await setTopics(['lighthouse']);
+        await home.goto('https://www.youtube.com/');
+        const shelf = home.locator('#chaptermind-home-radar');
+        await toggle.check();
+        await shelf.waitFor();
+        assert.equal(await shelf.evaluate(node => node.shadowRoot), null);
+        assert.equal(await home.locator('#chaptermind-home-radar + ytd-rich-grid-renderer').innerText(), 'Feed');
+        await shot(home, '40-radar-home.png');
+        await home.evaluate(() => {
+          history.pushState({}, '', '/feed/subscriptions');
+          dispatchEvent(new Event('yt-navigate-finish'));
+        });
+        await shelf.waitFor({state:'detached'});
+        await home.evaluate(() => {
+          history.back();
+        });
+        await shelf.waitFor();
+        await toggle.uncheck();
+        await shelf.waitFor({state:'detached'});
+      } finally {
+        await home.close();
+        await setTopics(topics);
+      }
+      assert.deepEqual(requests.splice(0), ['https://www.youtube.com/']);
+      await live.getByRole('button', { name: 'Review in Discovery' }).press('Enter');
+      await button('Already known').click();
+      await hidden.waitFor();
+      await studio.locator('[data-view="radar"]').press('Enter');
+      await live.locator('[role=status]').filter({hasText: 'Discovery recorded'}).waitFor();
+      assert.equal(await listing.count(), 0);
+      await live.getByRole('button', { name: 'Review in Discovery' }).press('Enter');
+      await button('Undo last decision').click();
+      await useful.waitFor();
+
+      // A late successful poll can discover a new ID at the same publication
+      // instant. Preserve the prior vote and expose the missing intervals.
+      const later = '2026-12-10T09:30:00.000Z';
+      const second = { ...row, itemId: 'cmPilot0002', seq: 2, observedAt: later,
+        title: 'Paper workshop | Folding the harbor',
+        canonicalUrl: 'https://www.youtube.com/watch?v=cmPilot0002' };
+      const recovered = { ...snapshot, schema: 'chaptermind.channel.v2', observedAt: later,
+        missedSlots: 2, lastMissedAfterSeq: 1,
+        events: [...snapshot.events, { ...second, revision: await revisionOf(second) }] };
+      await upload(recovered);
+      const warning = /Incomplete coverage · 2 scheduled checks missed/;
+      const coverage = inbox.locator('.channel-status').filter({ hasText: warning });
+      await coverage.waitFor();
+      await inbox.getByRole('heading', { name: second.title }).waitFor();
+      await useful.waitFor();
+      await shot(studio, '40-discovery-coverage.png');
+      await studio.locator('[data-view="radar"]').press('Enter');
+      await live.locator('[role=status]').filter({ hasText: warning }).waitFor();
+      await live.getByRole('button', { name: 'Review in Discovery' }).press('Enter');
+      await inbox.locator('article').filter({ hasText: second.title })
+        .getByRole('button', { name: 'Already known' }).click();
+      await coverage.filter({ hasText: 'Showing 1 of 2' }).waitFor();
+      await upload({ ...snapshot, observedAt: later, events: recovered.events });
+      await coverage.filter({ hasText: 'Import rejected' }).waitFor();
+      await studio.reload();
+      await coverage.filter({ hasText: 'Showing 1 of 2' }).waitFor();
+      await useful.waitFor();
+      await button('Undo last decision').click();
+      await coverage.filter({ hasText: 'Showing 2 of 2' }).waitFor();
+      await useful.waitFor();
+
+      // This intercepted layout contains only the fixture. The content script
+      // mounts a closed shadow root, so inspect its accessible text in Chromium.
+      await studio.locator('[data-view="radar"]').press('Enter');
+      await live.locator('[role=status]').filter({ hasText: warning }).waitFor();
+      const recoveredHome = await context.newPage();
+      try {
+        await setTopics(['harbor']);
+        await recoveredHome.setViewportSize({ width: 320, height: 840 });
+        await recoveredHome.goto('https://www.youtube.com/');
+        await toggle.check();
+        const shelf = recoveredHome.locator('#chaptermind-home-radar');
+        await shelf.waitFor();
+        const session = await context.newCDPSession(recoveredHome);
+        // The rendered text alone cannot reveal which storage events reached
+        // the extension's isolated world. Probe only a synthetic marker.
+        const worlds = [];
+        session.on('Runtime.executionContextCreated', ({ context }) => worlds.push(context));
+        await session.send('Runtime.enable');
+        const world = worlds.find(w => w.origin === 'chrome-extension://' + extensionId);
+        assert.ok(world, 'the YouTube content script must be present for this test');
+        const inScript = async expression => {
+          const result = await session.send('Runtime.evaluate', {
+            contextId: world.id, expression, awaitPromise: true, returnByValue: true,
+          });
+          assert.equal(result.exceptionDetails, undefined, 'content script probe failed');
+          return result.result.value;
+        };
+        assert.equal(await inScript('chrome.runtime.id'), extensionId);
+        await inScript(`(() => {
+          globalThis.__storageNotice = false;
+          try {
+            chrome.storage.local.onChanged.addListener(changes => {
+              if (changes.cm_test_marker) globalThis.__storageNotice = true;
+            });
+          } catch { /* Access to the event itself may be denied. */ }
+        })()`);
+        await panel.evaluate(() => chrome.storage.local.set({ cm_test_marker: true }));
+        assert.equal(await panel.evaluate(async () =>
+          (await chrome.storage.local.get('cm_test_marker')).cm_test_marker), true);
+        const readable = await inScript(`(async () => {
+          try { return (await chrome.storage.local.get('cm_test_marker')).cm_test_marker === true; }
+          catch { return false; }
+        })()`);
+        assert.equal(readable, false, 'content scripts must not read extension storage');
+        const tree = await session.send('Accessibility.getFullAXTree');
+        const text = tree.nodes.map(node => node.name?.value).join(' ');
+        assert.match(text, /Incomplete coverage[.] Open Discovery/);
+        assert.match(text, /Folding the harbor/);
+        assert.doesNotMatch(text, /scheduled checks|cm[.]discovery|UCa{22}/);
+        assert.equal(await recoveredHome.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+        await shot(recoveredHome, '41-home-incomplete.png');
+        await live.getByRole('button', { name: 'Review in Discovery' }).press('Enter');
+        await inbox.locator('article').filter({ hasText: second.title })
+          .getByRole('button', { name: 'Already known' }).click();
+        await coverage.filter({ hasText: 'Showing 1 of 2' }).waitFor();
+        await shelf.waitFor({state:'detached'});
+        await button('Undo last decision').click();
+        await shelf.waitFor();
+        await studio.locator('[data-view="radar"]').press('Enter');
+        await toggle.uncheck();
+        await shelf.waitFor({state:'detached'});
+        assert.equal(await inScript('globalThis.__storageNotice'), false, 'storage event reached a page script');
+        await session.detach();
+      } finally {
+        await panel.evaluate(() => chrome.storage.local.remove('cm_test_marker'));
+        await recoveredHome.close();
+        await setTopics(topics);
+      }
+      assert.deepEqual(requests.splice(0), ['https://www.youtube.com/']);
+
+      // A fresh tab uses verified Discovery by default. Keep the same Space
+      // feedback across both surfaces without starting another file read.
+      const brief = studio.locator('#morning-root');
+      const target = brief.locator('[data-brief-video="cmPilot0002"]');
+      const firstMatch = brief.locator('[data-brief-video="cmPilot0001"]');
+      try {
+        await setTopics([]);
+        // The last failed read is separate from missed scheduler slots.
+        // Set the same local marker emitted by the background file checker.
+        const issueKey = 'cm.channel.file-issue.v1';
+        const issue = brief.locator('#morning-file-issue');
+        await panel.evaluate(key => chrome.storage.local.set({[key]:'invalid'}), issueKey);
+        await studio.locator('[data-view="morning"]').press('Enter');
+        await issue.filter({hasText:'Restore a valid file'}).waitFor();
+        await brief.getByText(/Add a word from a video title to Priority topics/).waitFor();
+        await studio.reload();
+        await issue.filter({hasText:'Restore a valid file'}).waitFor();
+        await panel.evaluate(key => chrome.storage.local.set({[key]:'permission'}), issueKey);
+        await issue.filter({hasText:'choose Follow file'}).waitFor();
+        await panel.evaluate(key => chrome.storage.local.remove(key), issueKey);
+        await issue.waitFor({state:'hidden'});
+        await setTopics(['paper']);
+        await brief.locator('[role=status]').filter({hasText: warning}).waitFor();
+        await target.waitFor();
+        await firstMatch.locator('button[aria-pressed=true]').waitFor();
+        assert.equal(await brief.locator('[data-morning]').count(), 0);
+        await brief.getByRole('button', {name:'Newest'}).press('Enter');
+        await brief.locator('button[aria-pressed=true]').filter({hasText:'Newest'}).waitFor();
+        await shot(studio, '49-morning-discovery.png');
+        const desktop = studio.viewportSize();
+        await studio.setViewportSize({width:160, height:680});
+        assert.deepEqual(await brief.evaluate(root => {
+          const scroll = root.closest('.page-scroll');
+          return [scroll, root, ...root.querySelectorAll('button')].filter(node =>
+            node.scrollWidth > node.clientWidth + 1).map(node => node.id || node.textContent);
+        }), []);
+        await studio.setViewportSize({width:320, height:480});
+        const inView = () => studio.waitForFunction(() => {
+          const focus = document.activeElement;
+          const scroll = focus.closest('#view-morning .page-scroll');
+          if (!scroll) return false;
+          const box = focus.getBoundingClientRect();
+          const clip = scroll.getBoundingClientRect();
+          return box.height > 0 && box.top >= Math.max(0, clip.top) - 1 &&
+            box.bottom <= Math.min(innerHeight, clip.bottom) + 1;
+        }, null, {timeout:3000});
+        const hideByKeyboard = async () => {
+          await target.getByRole('button', {name:'Useful'}).focus();
+          await studio.keyboard.press('Tab');
+          assert.equal(await target.locator('button:focus').innerText(), 'Already known');
+          await studio.keyboard.press('Enter');
+          await target.waitFor({state:'detached'});
+          await brief.locator('button:focus').filter({hasText:'Undo last decision'}).waitFor();
+          await inView();
+        };
+        await hideByKeyboard();
+        await studio.keyboard.press('Enter');
+        await target.locator('button:focus').filter({hasText:'Useful'}).waitFor();
+        await inView();
+        await hideByKeyboard();
+        await studio.setViewportSize(desktop);
+        await studio.reload();
+        await firstMatch.locator('button[aria-pressed=true]').waitFor();
+        assert.equal(await target.count(), 0);
+        await studio.click('.space-btn[data-space-id="finance"]');
+        await target.waitFor();
+        await firstMatch.locator('button[aria-pressed=false]').waitFor();
+        await studio.click('.space-btn[data-space-id="dev"]');
+        await brief.getByRole('button', {name:/Undo Already known for Paper workshop/}).press('Enter');
+        await target.waitFor();
+        await mute([...muted, 'harbor']);
+        await target.waitFor({state:'detached'});
+        await firstMatch.waitFor();
+        await brief.getByRole('button', {name:'Open Discovery'}).press('Enter');
+        await coverage.filter({hasText:'Showing 2 of 2'}).waitFor();
+        await useful.waitFor();
+      } finally {
+        await mute(muted);
+        await setTopics(topics);
+      }
+      assert.deepEqual(await library(), before);
+      assert.deepEqual(requests, []);
+      assert.equal(await sw.evaluate(() => self.__cmFetches.length), workerRequests);
+    } finally {
+      context.off('page', watchPage);
+      await studio?.close();
+    }
   });
 
   await yt.bringToFront();
