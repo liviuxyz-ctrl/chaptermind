@@ -1,6 +1,6 @@
 /** Settings persistence: load with defaults/migration, sanitise patches, save and broadcast. */
 
-import { DEFAULT_SETTINGS, redactSecrets, type ExtensionSettings } from '../../shared/types';
+import { DEFAULT_SETTINGS, redactSecrets, type ExtensionSettings, type TopicSnapshot } from '../../shared/types';
 import { applyOriginSecretPolicy } from '../../shared/settings-security';
 import { addActivityLog } from './logs';
 import { setKeyInfoCache } from '../state';
@@ -87,11 +87,18 @@ export function sanitizeSettingsPatch(partial: Partial<ExtensionSettings>): Part
   return out;
 }
 
+export class TopicConflict extends Error {}
+type SaveOptions = {
+  secretsConfirmedForNewOrigin?: boolean;
+  clearedSecrets?: string[];
+  expectedTopics?: TopicSnapshot;
+};
+
 // Concurrent forms must not overwrite a newer local-only decision with an old full snapshot.
 let writes = Promise.resolve();
 export function saveSettings(
   rawPartial: Partial<ExtensionSettings>,
-  options: { secretsConfirmedForNewOrigin?: boolean; clearedSecrets?: string[] } = {}
+  options: SaveOptions = {}
 ): Promise<ExtensionSettings> {
   const saved = writes.then(() => persistSettings(rawPartial, options));
   writes = saved.then(() => {}, () => {});
@@ -100,9 +107,19 @@ export function saveSettings(
 
 async function persistSettings(
   rawPartial: Partial<ExtensionSettings>,
-  options: { secretsConfirmedForNewOrigin?: boolean; clearedSecrets?: string[] } = {}
+  options: SaveOptions = {}
 ): Promise<ExtensionSettings> {
   const current = await loadSettings();
+  // Check the precondition inside the serialized write. The HUD and side
+  // panel have separate origins and cannot share a Web Lock.
+  const expected = options.expectedTopics;
+  if (expected !== undefined) {
+    for (const key of ['topicsCare', 'topicsIgnore', 'topicsAllow'] as const) {
+      const topics = expected?.[key];
+      if (!Array.isArray(topics) || topics.length !== current[key].length ||
+          topics.some((value, i) => value !== current[key][i])) throw new TopicConflict();
+    }
+  }
   // S-3: secrets bound to an endpoint origin never follow it to a new origin silently.
   const policy = applyOriginSecretPolicy(current, sanitizeSettingsPatch(rawPartial), options);
   const partial = policy.patch;

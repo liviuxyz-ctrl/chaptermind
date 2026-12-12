@@ -45,6 +45,15 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('CM-117 Ask Space', () => {
+  it('keeps literal all in scope when a legacy index ignores the tag and local keywords miss', async () => {
+    mock.entries.mockResolvedValue([entry('other1', { tags: ['ALL'] }), entry('good1', { tags: ['all'] })]);
+    mock.fetch.mockResolvedValueOnce(Response.json({ hits: [hit('other1')] }));
+    const answer = await ragHandlers.ASK_KB_API({ type: 'ASK_KB_API', question: 'unmatchedxyz', tagFilter: 'all' });
+    expect(answer.ragUsed).toBe(false);
+    expect(answer.entries.map(e => e.videoId)).toEqual(['good1']);
+    expect(mock.ai.mock.calls[0]![1]).not.toContain('other1');
+  });
+
   it('sends only the resolved active selection after an anonymous capability check and preserves stance', async () => {
     mock.fetch.mockResolvedValueOnce(Response.json({ contract })).mockResolvedValueOnce(success());
     const answer = await ask('dev');

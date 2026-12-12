@@ -3,7 +3,7 @@
 import { redactSecrets, type ExtensionSettings } from '../../shared/types';
 import { nodeOriginPatternForUrl, pingCustomNode } from '../../shared/ai-routing';
 import { buildSettingsExport, planSettingsImport } from '../../shared/settings-security';
-import { loadSettings, saveSettings } from '../services/settings-store';
+import { loadSettings, saveSettings, TopicConflict } from '../services/settings-store';
 import type { PartialHandlerRegistry } from '../router';
 
 export const settingsHandlers = {
@@ -69,11 +69,17 @@ export const settingsHandlers = {
       ) as Partial<ExtensionSettings>;
     }
     const clearedSecrets: string[] = [];
-    const settings = await saveSettings(patch, {
-      secretsConfirmedForNewOrigin: fromExtensionPage && msg.secretsConfirmedForNewOrigin === true,
-      clearedSecrets,
-    });
-    return { settings: fromExtensionPage ? settings : redactSecrets(settings), clearedSecrets };
+    try {
+      const settings = await saveSettings(patch, {
+        secretsConfirmedForNewOrigin: fromExtensionPage && msg.secretsConfirmedForNewOrigin === true,
+        clearedSecrets,
+        expectedTopics: msg.expectedTopics,
+      });
+      return { settings: fromExtensionPage ? settings : redactSecrets(settings), clearedSecrets };
+    } catch (error) {
+      if (error instanceof TopicConflict) return { topicConflict: true };
+      throw error;
+    }
   },
 
   SETTINGS_IMPORT: async (msg) => {

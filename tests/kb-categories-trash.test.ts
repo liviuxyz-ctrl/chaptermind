@@ -66,6 +66,21 @@ describe('Library Categories and 30-day Recycle Bin', () => {
     expect(md).toContain('category: "Work"');
   });
 
+  it('distinguishes a literal all from no tag filter and from differently cased stored labels', () => {
+    const rows = ['all', 'ALL', 'alloy'].map(tag => makeEntry({ videoId: tag, tags: [tag] }));
+    expect(searchKnowledgeBase(rows, '')).toHaveLength(3);
+    for (const row of rows) {
+      expect(searchKnowledgeBase(rows, '', 'all', 'all', row.videoId).map(hit => hit.entry)).toEqual([row]);
+    }
+  });
+
+  it('keeps literal tag identities for the global removal menu', () => {
+    const counts = collectTagCounts([makeEntry({ tags: ['C++', 'c++', 'C++', 'c#', '東京'] })]);
+    expect(Object.fromEntries(counts.map(({ tag, count }) => [tag, count]))).toEqual({
+      'C++': 1, 'c++': 1, 'c#': 1, '東京': 1,
+    });
+  });
+
   it('supports hierarchical categories, tag filtering, tag counts, and AI auto-categorization', () => {
     expect(normalizeCategoryPath(' AI & Tech /  Coding Agents ')).toBe('AI & Tech / Coding Agents');
     expect(matchesCategoryFilter('AI & Tech / Coding Agents', 'AI & Tech')).toBe(true);

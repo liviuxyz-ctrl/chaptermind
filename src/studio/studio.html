@@ -68,19 +68,26 @@
             </span>
             <span class="nav-count">RAG</span>
           </button>
+          <button class="nav-btn" type="button" data-view="discovery">
+            <span class="nav-btn-l">
+              <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M16 8l-3 5-5 3 3-5z"/></svg>
+              <span>Discovery</span>
+            </span>
+            <span class="nav-count">LOCAL</span>
+          </button>
           <button class="nav-btn" type="button" data-view="morning">
             <span class="nav-btn-l">
               <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 17h20M5 21h14M12 2v3M3 7l2 2M21 7l-2 2M6 17a6 6 0 0 1 12 0"/></svg>
               <span>Morning brief</span>
             </span>
-            <span class="nav-count">LAB</span>
+            <span class="nav-count">LOCAL</span>
           </button>
           <button class="nav-btn" type="button" data-view="radar">
             <span class="nav-btn-l">
               <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="4" /><path d="M12 12L19 5"/></svg>
               <span>Radar</span>
             </span>
-            <span class="nav-count">DEMO</span>
+            <span class="nav-count">TABS</span>
           </button>
         </nav>
 
@@ -121,13 +128,20 @@
           </div>
         </header>
 
+        <section id="view-discovery" class="view-wrap" aria-label="Channel discovery">
+          <div class="page-scroll"><div id="discovery-root"></div></div>
+        </section>
+
         <section id="view-morning" class="view-wrap" aria-label="Offline morning brief">
           <div class="page-scroll"><div class="morning" id="morning-root"></div></div>
         </section>
 
-        <section id="view-radar" class="view-wrap" aria-label="Offline Radar demo">
+        <section id="view-radar" class="view-wrap" aria-label="Radar">
           <div class="page-scroll">
             <div class="radar-content">
+              <div id="radar-live"></div>
+              <details id="radar-lab">
+              <summary>Compare rankings with fictional examples</summary>
               <h2>Which five would you watch?</h2>
               <p id="radar-profile"></p>
               <p>Every Space starts with the same fictional profile. Dismissals stay in this Space until you reload or close Studio. Your Library stays unchanged.</p>
@@ -149,6 +163,7 @@
               </div>
               <div id="radar-next"></div>
               <p id="radar-counts"></p>
+              </details>
             </div>
           </div>
         </section>
