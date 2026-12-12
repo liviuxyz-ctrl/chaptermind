@@ -45,13 +45,16 @@ export async function checkExploration(page, url) {
   assert.deepEqual(await feed(), baseline);
   await press('enable');
   await press('fail');
-  await page.locator('[data-explore="run"]:disabled').waitFor();
-  assert.deepEqual(await feed(), baseline);
-  assert.match(await find('budget').innerText(), /2\s*\/\s*2/);
+  // Reservation disables Run before dispatch spends the slot. Only finish records the failure.
+  const failedSlot = async () => {
+    await find('status').filter({ hasText: 'The failed slot was spent.' }).waitFor();
+    await page.locator('[data-explore="run"]:disabled').waitFor();
+    assert.deepEqual(await feed(), baseline);
+    assert.match(await find('budget').innerText(), /2\s*\/\s*2/);
+  };
+  await failedSlot();
   await page.reload();
-  await page.locator('[data-explore="run"]:disabled').waitFor();
-  assert.deepEqual(await feed(), baseline);
-  assert.match(await find('budget').innerText(), /2\s*\/\s*2/);
+  await failedSlot();
   // Hold a response after dispatch. Pause from a second tab before accepting it.
   await page.selectOption('#space', 'finance');
   await press('enable');
