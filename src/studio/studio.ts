@@ -24,6 +24,7 @@ import {
   type WorkFocusMode,
 } from '../shared/focus-filter';
 import { getFrameThumb } from '../shared/frame-thumbs';
+import { getAllEntries } from '../shared/kb-storage';
 import { sanitizeFrameArtifacts, type FrameArtifact } from '../shared/frame-artifact';
 import { isMermaidSource, renderMermaidMiniSvg } from '../shared/mermaid-mini';
 import {
@@ -1696,7 +1697,10 @@ function renderCmd(query = '') {
 async function loadStudioData() {
   const [spRes, kbRes, setRes] = await Promise.all([
     sendMsg<{ ok?: boolean; spaces?: Space[]; activeSpaceId?: string }>({ type: 'SPACES_GET' }).catch(() => ({})),
-    sendMsg<{ entries?: KnowledgeEntry[] }>({ type: 'KB_LIST' }).catch(() => ({ entries: [] })),
+    // KB_LIST purges expired trash and may sync deletions. Radar only needs a snapshot for the sidebar.
+    currentView === 'radar'
+      ? getAllEntries().then((entries) => ({ entries })).catch(() => ({ entries: [] }))
+      : sendMsg<{ entries?: KnowledgeEntry[] }>({ type: 'KB_LIST' }).catch(() => ({ entries: [] })),
     sendMsg<{ settings?: ExtensionSettings }>({ type: 'SETTINGS_GET' }).catch(() => ({})),
   ]);
   if (Array.isArray((spRes as { spaces?: Space[] }).spaces) && (spRes as { spaces?: Space[] }).spaces!.length > 0) {
@@ -1708,10 +1712,6 @@ async function loadStudioData() {
   entries = Array.isArray(kbRes.entries) ? kbRes.entries : [];
   if ((setRes as { settings?: ExtensionSettings }).settings) {
     settings = (setRes as { settings: ExtensionSettings }).settings;
-  }
-  const initialHash = window.location.hash.replace(/^#/, '') as StudioView;
-  if (['library', 'cards', 'vault', 'ask', 'focus', 'routes', 'radar'].includes(initialHash)) {
-    currentView = initialHash;
   }
   syncSpaceChrome();
   switchView(currentView);
@@ -1877,5 +1877,9 @@ function bindEvents() {
   });
 }
 
+const initialHash = window.location.hash.replace(/^#/, '') as StudioView;
+if (['library', 'cards', 'vault', 'ask', 'focus', 'routes', 'radar'].includes(initialHash)) {
+  currentView = initialHash;
+}
 bindEvents();
 void loadStudioData();
