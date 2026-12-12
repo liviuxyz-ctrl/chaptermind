@@ -9,6 +9,7 @@ const persist = vi.fn(async (entry: KnowledgeEntry) => {
 
 vi.mock('../src/shared/kb-storage', async (original) => ({
   ...await original<typeof import('../src/shared/kb-storage')>(),
+  getAllEntries: async () => structuredClone([...entries.values()]),
   getEntry: async (id: string) => structuredClone(entries.get(id) ?? null),
   putEntry: (entry: KnowledgeEntry) => persist(entry),
 }));
@@ -16,6 +17,9 @@ vi.mock('../src/background/services/kb-sync', () => ({
   saveEntry: (entry: KnowledgeEntry) => persist(entry),
   removeEntry: async (id: string) => { await Promise.resolve(); entries.delete(id); },
 }));
+vi.mock('../src/background/services/settings-store', () => ({ loadSettings: async () => ({}) }));
+vi.mock('../src/background/services/logs', () => ({ addActivityLog: () => {} }));
+vi.mock('../src/background/services/github', () => ({ maybeAutoPushGithub: async () => {} }));
 vi.mock('../src/background/services/queue', () => ({ broadcastQueueUpdated: async () => {} }));
 
 const videoId = 'sampleA';
@@ -107,5 +111,32 @@ describe('concurrent Chrome Library edits', () => {
     expect((await save(text + 'x', text)).ok).toBe(false);
     expect(entries.get(videoId)?.myTake).toBe(text);
     expect(persist).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['category', 'tag'])('serializes bulk %s updates with a note on the same video', async kind => {
+    entries.set(videoId, { videoId, tags: ['old', 'keep'] });
+    let started!: () => void;
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const writing = new Promise<void>(resolve => { started = resolve; });
+    persist.mockImplementationOnce(async entry => {
+      started();
+      await pending;
+      entries.set(entry.videoId, entry);
+    });
+    const bulk = kind === 'category'
+      ? handlers.KB_BULK_SET_CATEGORY({ type: 'KB_BULK_SET_CATEGORY', videoIds: [videoId, 'missing'], category: 'Work' })
+      : handlers.KB_DELETE_TAG_GLOBAL({ type: 'KB_DELETE_TAG_GLOBAL', tag: 'old' });
+    await writing;
+    const saved = note();
+    try {
+      await category('sampleB');
+    } finally {
+      release();
+    }
+    expect(await bulk).toMatchObject({ ok: true, updatedCount: 1 });
+    expect((await saved).ok).toBe(true);
+    const fields = kind === 'category' ? { category: 'Work' } : { tags: ['keep'], tagsOrigin: 'viewer' };
+    expect(entries.get(videoId)).toMatchObject({ ...fields, myTake: 'Keep this' });
   });
 });

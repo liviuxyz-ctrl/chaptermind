@@ -1260,6 +1260,52 @@ describe('persisted bulk jobs through the router (#23)', () => {
     expect(urls).toEqual(['https://rag.example.workers.dev']);
   });
 
+  it.each(['KB_AUTO_TAG_ALL', 'KB_AUTO_CATEGORIZE_ALL'])('%s keeps edits made during inference', async type => {
+    useTestAi({ kbCategories: ['Work'] });
+    h.db.set('a1', makeEntry({ videoId: 'a1' }));
+    h.db.set('a2', makeEntry({ videoId: 'a2' }));
+    h.aiReply.mockImplementation(async () => {
+      await send({ type: 'KB_SET_STANCE', videoId: 'a1', myTake: 'Saved during inference' });
+      await send({ type: 'KB_SET_CATEGORY', videoId: 'a2', category: 'Manual' });
+      await send({ type: 'KB_SET_TAGS', videoId: 'a2', tags: ['mine'] });
+      return {
+        text: JSON.stringify({ tags: { a1: ['new'], a2: ['new'] }, assignments: { a1: 'Work', a2: 'Work' } }),
+        model: 'm', rateLimit: null,
+      };
+    });
+    const result = await send({ type });
+    expect(result.ok).toBe(true);
+    const patch = type === 'KB_AUTO_TAG_ALL' ? { tags: ['new'] } : { category: 'Work' };
+    expect(h.db.get('a1')).toMatchObject({ ...patch, myTake: 'Saved during inference' });
+    expect(h.db.get('a2')).toMatchObject({ category: 'Manual', tags: ['mine'] });
+  });
+
+  it('adds extracted cards to the current record without losing viewer edits', async () => {
+    useTestAi();
+    h.db.set('a1', makeEntry({ videoId: 'a1' }));
+    h.aiReply.mockImplementation(async () => {
+      await send({ type: 'KB_SET_STANCE', videoId: 'a1', myTake: 'Keep my note' });
+      await send({ type: 'KB_SAVE_CARD', videoId: 'a1', card: { id: 'mine', title: 'Viewer card', body: 'Preserve' } });
+      return { text: '{"cards":[{"id":"new","title":"Generated","body":"Idea"}]}', model: 'm', rateLimit: null };
+    });
+    expect(await send({ type: 'KB_EXTRACT_CARDS', videoId: 'a1' })).toMatchObject({ ok: true, added: 1 });
+    expect(h.db.get('a1')).toMatchObject({ myTake: 'Keep my note', knowledgeCards: [{ id: 'mine' }, { id: 'new' }] });
+  });
+
+  it.each(['remove', 'move', 'change'])('rejects extracted cards after a source %s', async action => {
+    useTestAi();
+    h.db.set('a1', makeEntry({ videoId: 'a1', spaceId: 'dev' }));
+    h.aiReply.mockImplementation(async () => {
+      if (action === 'remove') h.db.delete('a1');
+      else h.db.set('a1', makeEntry({ videoId: 'a1', spaceId: action === 'move' ? 'finance' : 'dev',
+        ...(action === 'change' ? { tldr: 'Changed summary' } : {}) }));
+      return { text: '{"cards":[{"id":"new","title":"Generated","body":"Idea"}]}', model: 'm', rateLimit: null };
+    });
+    expect((await send({ type: 'KB_EXTRACT_CARDS', videoId: 'a1' })).ok).toBe(false);
+    expect(h.db.has('a1')).toBe(action !== 'remove');
+    expect((h.db.get('a1') as KnowledgeEntry | undefined)?.knowledgeCards?.length ?? 0).toBe(0);
+  });
+
   it('KB_AUTO_TAG_ALL runs through the runner and keeps its reply shape', async () => {
     useTestAi();
     h.db.set('a1', makeEntry({ videoId: 'a1', tags: ['old'] }));

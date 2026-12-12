@@ -225,35 +225,49 @@ export const libraryHandlers = {
     } catch {
       return { ok: false, error: 'Could not parse AI cards JSON.' };
     }
-    const existing = entry.knowledgeCards ?? [];
-    const seenTitles = new Set(existing.map((c) => c.title.trim().toLowerCase()));
-    const rawList = Array.isArray(parsed.cards) ? parsed.cards : [];
-    const extracted: KnowledgeCard[] = [];
-    for (let i = 0; i < rawList.length && extracted.length < 5; i++) {
-      const candidate = rawList[i];
-      if (!candidate || typeof candidate !== 'object') continue;
-      const obj = { ...(candidate as Record<string, unknown>) };
-      if (!obj.id) obj.id = `ext_${Date.now()}_${i}`;
-      if (isSimple) delete obj.code;
-      const clean = sanitizeKnowledgeCard(obj);
-      if (!clean) continue;
-      const key = clean.title.trim().toLowerCase();
-      if (seenTitles.has(key)) continue;
-      seenTitles.add(key);
-      extracted.push({ ...clean, origin: 'extraction' });
-    }
-    if (extracted.length === 0) {
-      return { ok: false, error: 'No new cards could be extracted from this video.' };
-    }
-    const updated: KnowledgeEntry = {
-      ...entry,
-      spaceId: sp.id,
-      knowledgeCards: [...existing, ...extracted],
-      updatedAt: Date.now(),
-    };
-    await saveEntry(updated, settings);
-    addActivityLog('ai', 'success', `Auto-extracted ${extracted.length} card(s) (${label})`, entry.videoId);
-    return { ok: true, added: extracted.length, entry: updated, model: label };
+    // Keep inference outside the lock. Reject a changed source, but merge
+    // unrelated edits and deduplicate against the latest cards at commit.
+    return editVideo(entry.videoId, async () => {
+      const current = await getEntry(entry.videoId);
+      if (!current || current.trashedAt || current.spaceId !== entry.spaceId ||
+          resolveEntrySpaceId(current, allSpaces) !== spId || current.savedAt !== entry.savedAt ||
+          current.title !== entry.title || current.channelName !== entry.channelName || current.tldr !== entry.tldr ||
+          JSON.stringify(current.chapters) !== JSON.stringify(entry.chapters) ||
+          JSON.stringify(current.keyTakeaways) !== JSON.stringify(entry.keyTakeaways)) {
+        return { ok: false, error: 'Video changed during extraction. Reload it before trying again.' };
+      }
+      const existing = current.knowledgeCards ?? [];
+      const seenTitles = new Set(existing.map((c) => c.title.trim().toLowerCase()));
+      const seenIds = new Set(existing.map(c => c.id));
+      const rawList = Array.isArray(parsed.cards) ? parsed.cards : [];
+      const extracted: KnowledgeCard[] = [];
+      for (let i = 0; i < rawList.length && extracted.length < 5; i++) {
+        const candidate = rawList[i];
+        if (!candidate || typeof candidate !== 'object') continue;
+        const obj = { ...(candidate as Record<string, unknown>) };
+        if (!obj.id) obj.id = `ext_${Date.now()}_${i}`;
+        if (isSimple) delete obj.code;
+        const clean = sanitizeKnowledgeCard(obj);
+        if (!clean) continue;
+        const key = clean.title.trim().toLowerCase();
+        if (seenTitles.has(key) || seenIds.has(clean.id)) continue;
+        seenIds.add(clean.id);
+        seenTitles.add(key);
+        extracted.push({ ...clean, origin: 'extraction' });
+      }
+      if (extracted.length === 0) {
+        return { ok: false, error: 'No new cards could be extracted from this video.' };
+      }
+      const updated: KnowledgeEntry = {
+        ...current,
+        spaceId: sp.id,
+        knowledgeCards: [...existing, ...extracted],
+        updatedAt: Date.now(),
+      };
+      await saveEntry(updated, settings);
+      addActivityLog('ai', 'success', `Auto-extracted ${extracted.length} card(s) (${label})`, entry.videoId);
+      return { ok: true, added: extracted.length, entry: updated, model: label };
+    });
   },
 
   SPACES_GET: async () => {
@@ -288,18 +302,14 @@ export const libraryHandlers = {
   KB_BULK_SET_CATEGORY: async (msg) => {
     const category = normalizeCategoryPath(msg.category);
     let updatedCount = 0;
-    const now = Date.now();
     const settings = await loadSettings();
     for (const vid of msg.videoIds ?? []) {
-      const entry = await getEntry(vid);
-      if (!entry) continue;
-      const updated = {
-        ...entry,
-        category: category || undefined,
-        updatedAt: now,
-      };
-      await saveEntry(updated, settings);
-      updatedCount += 1;
+      await editVideo(vid, async () => {
+        const entry = await getEntry(vid);
+        if (!entry || entry.trashedAt) return;
+        await saveEntry({ ...entry, category: category || undefined, updatedAt: Date.now() }, settings);
+        updatedCount += 1;
+      });
     }
     return { ok: true, updatedCount };
   },
@@ -330,20 +340,16 @@ export const libraryHandlers = {
     const settings = await loadSettings();
     const active = getActiveEntries(await getAllEntries());
     let updatedCount = 0;
-    const now = Date.now();
-    for (const entry of active) {
-      const nextTags = (entry.tags ?? []).filter((t) => normalizeTag(t) !== target);
-      if (nextTags.length === (entry.tags ?? []).length) continue;
-      await saveEntry(
-        {
-          ...entry,
-          tags: nextTags,
-          tagsOrigin: 'viewer',
-          updatedAt: now,
-        },
-        settings
-      );
-      updatedCount += 1;
+    for (const { videoId, tags } of active) {
+      if (!tags?.some(t => normalizeTag(t) === target)) continue;
+      await editVideo(videoId, async () => {
+        const current = await getEntry(videoId);
+        if (!current || current.trashedAt) return;
+        const nextTags = (current.tags ?? []).filter(t => normalizeTag(t) !== target);
+        if (nextTags.length === (current.tags ?? []).length) return;
+        await saveEntry({ ...current, tags: nextTags, tagsOrigin: 'viewer', updatedAt: Date.now() }, settings);
+        updatedCount += 1;
+      });
     }
     if (updatedCount > 0) {
       addActivityLog('system', 'info', `Removed #${target} from ${updatedCount} video(s)`);
