@@ -81,27 +81,31 @@ export async function checkComparison(page, url) {
   await shown('Configuration');
   await enter('undo');
   await shown('Short clip');
-  // A mirror can remain useful without marking a new revision of the original.
+  // A known revision hides its mirror. The independent measurement can still be useful.
   await enter('priority');
   const engine = page.getByRole('article', { name: 'Engine 1 memory cap', exact: true });
+  const independent = page.getByRole('article', { name: 'Engine 1 startup test', exact: true });
   const corrected = page.getByRole('article', { name: 'Engine 1 memory cap correction' });
   await engine.locator('[data-compare="known"]').click();
-  await page.getByText('Hidden this listing revision only.', { exact: true }).waitFor();
-  await engine.locator('[data-compare="useful"]').click();
-  await engine.locator('[data-compare="useful"]:disabled').waitFor();
+  await page.getByText('Hidden this revision and matching mirrors in this Space.', { exact: true }).waitFor();
+  await independent.waitFor();
+  assert.equal(await engine.count(), 0, 'Matching mirror must not reappear after Known');
+  await independent.locator('[data-compare="useful"]').click();
+  await independent.locator('[data-compare="useful"]:disabled').waitFor();
   await enter('day-2');
   await corrected.waitFor();
   const flag = corrected.locator('[data-compare="useful"]');
-  assert.ok(await flag.isEnabled(), 'A mirror must not flag the correction');
+  assert.ok(await flag.isEnabled(), 'An independent report must not flag the correction');
   await flag.click();
   await corrected.locator('[data-compare="useful"]:disabled').waitFor();
   await enter('undo');
   await corrected.locator('[data-compare="useful"]:enabled').waitFor();
   await enter('day-1');
-  await engine.locator('[data-compare="useful"]:disabled').waitFor();
+  await independent.locator('[data-compare="useful"]:disabled').waitFor();
   await enter('undo');
-  await engine.locator('[data-compare="useful"]:enabled').waitFor();
+  await independent.locator('[data-compare="useful"]:enabled').waitFor();
   await enter('undo');
+  await engine.waitFor();
   await page.locator('[data-compare="undo"]:disabled').waitFor();
 
   await enter('newest');
