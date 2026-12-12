@@ -1,0 +1,35 @@
+{
+  "name": "@chaptermind/contracts",
+  "version": "0.1.0",
+  "commit": "29d6a0a9ca8718de35b6040ae78aab45b6aca196",
+  "packSha256": "3fe7ddd8c80f311d28e38b88d5474958920718d6ebe0e48755a3df6fb66fc436",
+  "sha256": {
+    "feed-page": "53283b89be48abd564001b0f60f6660cd0ad488f30b94b127e3ed6c8c81f8dc0",
+    "search": "c310b4b53f69956ca3be5423b052fa24203902b73b678491c5e8fe5f5584ebe7",
+    "compute": "55f0881647cefbffa77c05719fc3f374523ccd4b7c78560de24284acd63528dc"
+  },
+  "spaceReply": {
+    "ok": true,
+    "contract": "space-v1",
+    "hits": [
+      {
+        "score": 0.016393,
+        "vectorRank": 1,
+        "keywordRank": 1,
+        "similarity": 1,
+        "chunk": {
+          "id": "cmPilot0001:tx:0",
+          "videoId": "cmPilot0001",
+          "title": "",
+          "channelName": "",
+          "kind": "transcript",
+          "startSec": 0,
+          "endSec": 0,
+          "category": "",
+          "tags": [],
+          "text": "memory"
+        }
+      }
+    ]
+  }
+}

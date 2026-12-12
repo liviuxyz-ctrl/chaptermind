@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.json",
+  "exclude": [
+    "tests/worker-handler.test.ts",
+    "tests/worker-lib.test.ts",
+    "tests/worker-frame-artifact.test.ts",
+    "tests/worker-frame-photo.test.ts",
+    "tests/worker-vectors.test.ts"
+  ]
+}

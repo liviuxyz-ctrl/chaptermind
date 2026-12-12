@@ -1,5 +1,5 @@
 /** CM-116. A single in-memory authority for offline captured vectors only. */
-import { cosineInt8 } from '../../../cloudflare-rag/src/lib';
+import { cosineInt8 } from './vectors';
 import { checkedBytes, compareParity, prepareInput, type Capture, type ParityManifest, type Probe } from './parity';
 
 interface Baseline {

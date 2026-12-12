@@ -1,5 +1,5 @@
 /** CM-116. Offline comparison of two captured builds. No provider, storage or routing access. */
-import { BGE_QUERY_PREFIX, cosineInt8, quantizeInt8 } from '../../../cloudflare-rag/src/lib';
+import { BGE_QUERY_PREFIX, cosineInt8, quantizeInt8 } from './vectors';
 
 const dimensions = 768;
 const floor = 0.4;
