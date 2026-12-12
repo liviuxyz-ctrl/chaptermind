@@ -1,3 +1,6 @@
+import { getAllEntries } from '../shared/kb-storage';
+import { loadSpaces, SPACES_STORAGE_KEY } from '../shared/spaces';
+import { WATCHLIST_REVISION_KEY } from '../shared/watchlist-scope';
 import { loadChannel } from '../shared/channel';
 import { rankRadar, type RadarCandidate, type RadarInput } from '../shared/radar';
 
@@ -38,7 +41,17 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, text = '') {
   return node;
 }
 
-export function mountRadar(root: HTMLElement, profile: Profile) {
+async function readProfile(spaceId: string): Promise<Profile> {
+  const [spaces, entries, response] = await Promise.all([
+    loadSpaces(), getAllEntries(), chrome.runtime.sendMessage({ type: 'SETTINGS_GET' }),
+  ]);
+  const { topicsCare, topicsIgnore } = response.settings;
+  if (!spaces.some(s => s.id === spaceId) || !Array.isArray(topicsCare) || !Array.isArray(topicsIgnore))
+    throw new Error('Missing ranking profile');
+  return { spaceId, spaces, entries, topicsCare, topicsIgnore };
+}
+
+export function mountRadar(root: HTMLElement, spaceId: string) {
   const header = el('div');
   header.className = 'channel-hero';
   const status = el('p', 'Checking open videos…');
@@ -54,13 +67,22 @@ export function mountRadar(root: HTMLElement, profile: Profile) {
   root.replaceChildren(header, list);
   let closed = false, generation = 0, timer: number | undefined;
   let previous = '';
+  let profile: Promise<Profile> | undefined;
   async function refresh() {
     const turn = ++generation;
-    const [tabs, channel] = await Promise.allSettled([
+    const [tabs, channel, ranking] = await Promise.allSettled([
       chrome.tabs.query({ currentWindow: true, url: 'https://www.youtube.com/watch*' }),
-      loadChannel(profile.spaceId),
+      loadChannel(spaceId),
+      profile ??= readProfile(spaceId),
     ]);
     if (closed || turn !== generation) return;
+    if (ranking.status === 'rejected') {
+      profile = undefined;
+      previous = '';
+      list.replaceChildren();
+      status.textContent = 'Could not load this Space and its topics. Refresh the Library to retry.';
+      return;
+    }
     if (channel.status === 'rejected') {
       status.textContent = 'Discovery is unreadable. Check the source before ranking videos.';
       previous = '';
@@ -72,7 +94,7 @@ export function mountRadar(root: HTMLElement, profile: Profile) {
     const signature = JSON.stringify([candidates, source?.observedAt, source?.items.map(i => i.useful), tabs.status]);
     if (signature === previous) return;
     previous = signature;
-    const input = { ...profile, candidates, now: Date.now() };
+    const input = { ...ranking.value, candidates, now: Date.now() };
     const { shortlist, exclusions } = rankRadar(input);
     const when = source ? 'Discovery recorded ' + new Date(source.observedAt).toLocaleString() : 'No Discovery listings loaded';
     status.textContent = [tabs.status === 'fulfilled' ? added + ' unique open videos' : 'Tabs unavailable',
@@ -108,7 +130,15 @@ export function mountRadar(root: HTMLElement, profile: Profile) {
     if (change.title !== undefined || change.url !== undefined) schedule();
   }
   function changed(data: Record<string, chrome.storage.StorageChange>, area: string) {
-    if (area === 'local' && Object.keys(data).some(k => k.startsWith('cm.discovery.'))) schedule();
+    if (area !== 'local') return;
+    if (data.chaptermind_settings || data[SPACES_STORAGE_KEY] || data[WATCHLIST_REVISION_KEY]) {
+      generation++;
+      profile = undefined;
+      previous = '';
+      list.replaceChildren();
+      status.textContent = 'Updating matches…';
+      schedule();
+    } else if (Object.keys(data).some(k => k.startsWith('cm.discovery.'))) schedule();
   }
   chrome.tabs.onUpdated.addListener(updated);
   chrome.tabs.onRemoved.addListener(schedule);

@@ -320,10 +320,7 @@ function switchView(view: StudioView) {
   else if (view === 'morning') closeMorning = mountMorning(document.getElementById('morning-root')!, sp.id);
   else if (view === 'discovery') closeDiscovery = mountChannel(document.getElementById('discovery-root')!, sp.id);
   else if (view === 'radar') {
-    closeRadar = mountRadar(document.getElementById('radar-live')!, {
-      spaceId: sp.id, spaces, entries: spaceEntries(sp.id),
-      topicsCare: settings.topicsCare, topicsIgnore: settings.topicsIgnore,
-    });
+    closeRadar = mountRadar(document.getElementById('radar-live')!, sp.id);
     const demo = document.querySelector<HTMLDetailsElement>('#radar-lab')!;
     demo.ontoggle = () => { if (demo.open) renderRadarDemo(sp.id); };
     if (demo.open) renderRadarDemo(sp.id);

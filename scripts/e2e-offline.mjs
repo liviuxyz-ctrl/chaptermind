@@ -2688,6 +2688,16 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       await listing.getByText('Marked useful', { exact: false }).waitFor();
       assert.equal(await listing.locator('h3').innerText(), row.title);
       assert.equal(await listing.locator('a').getAttribute('href'), row.canonicalUrl);
+      const muted = await panel.evaluate(async () =>
+        (await chrome.runtime.sendMessage({type:'SETTINGS_GET'})).settings.topicsIgnore);
+      const mute = topicsIgnore => panel.evaluate(topicsIgnore =>
+        chrome.runtime.sendMessage({type:'SETTINGS_SAVE', settings:{topicsIgnore}}).then(() => true), topicsIgnore);
+      try {
+        await mute([...muted, 'lighthouse']);
+        await live.locator('[role=status]').filter({hasText: /[1-9] muted/}).waitFor();
+        assert.equal(await listing.count(), 0, 'newly muted topic removed without reloading Radar');
+      } finally { await mute(muted); }
+      await listing.waitFor();
       await live.getByRole('button', { name: 'Review in Discovery' }).press('Enter');
       await button('Already known').click();
       await hidden.waitFor();

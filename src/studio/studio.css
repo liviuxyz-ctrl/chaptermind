@@ -1566,3 +1566,6 @@ svg.ic-sm {
 #radar-live small, #radar-live a { color: var(--accent); font-weight: 600; }
 #radar-live .channel-list { margin: 18px 0; }
 #radar-lab summary { cursor: pointer; color: var(--muted); padding: 14px 0; }
+
+#discovery-root .btn-primary { background: #64e6bc; color: #04251c; border-color: #16896a; }
+#discovery-root .btn-primary:hover { background: #91f2d2; filter: none; }
