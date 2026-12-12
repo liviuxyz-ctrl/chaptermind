@@ -3,6 +3,7 @@
 import type { ExtensionSettings, KnowledgeEntry } from '../../shared/types';
 import {
   deleteEntry,
+  editVideo,
   getAllEntries,
   getEntry,
   getExpiredTrashIds,
@@ -147,10 +148,23 @@ export async function removeEntry(videoId: string, settings?: ExtensionSettings)
   void kbSync.drainDue();
 }
 
-export async function purgeExpiredTrash(retentionDays = 30): Promise<void> {
-  const entries = await getAllEntries();
-  const expiredIds = getExpiredTrashIds(entries, retentionDays);
-  for (const id of expiredIds) {
-    await removeEntry(id);
+/** A scan identifies candidates only. Recheck each trash timestamp under the
+ * same video lock used by restore, and hold it through the actual deletion. */
+export async function purgeTrashCandidates(candidates: KnowledgeEntry[], settings?: ExtensionSettings): Promise<number> {
+  let deletedCount = 0;
+  for (const { videoId, trashedAt } of candidates) {
+    await editVideo(videoId, async () => {
+      const current = await getEntry(videoId);
+      if (!current?.trashedAt || current.trashedAt !== trashedAt) return;
+      await removeEntry(videoId, settings);
+      deletedCount++;
+    });
   }
+  return deletedCount;
+}
+
+export async function purgeExpiredTrash(retentionDays = 30): Promise<number> {
+  const entries = await getAllEntries();
+  const expiredIds = new Set(getExpiredTrashIds(entries, retentionDays));
+  return purgeTrashCandidates(entries.filter(entry => expiredIds.has(entry.videoId)));
 }

@@ -33,7 +33,7 @@ import { addActivityLog } from '../services/logs';
 import { runAi } from '../services/ai';
 import { loadSettings } from '../services/settings-store';
 import { maybeAutoPushGithub } from '../services/github';
-import { kbSync, notifyWatchlistWrite, saveEntry, removeEntry, purgeExpiredTrash } from '../services/kb-sync';
+import { kbSync, notifyWatchlistWrite, saveEntry, removeEntry, purgeExpiredTrash, purgeTrashCandidates } from '../services/kb-sync';
 import { broadcastQueueUpdated } from '../services/queue';
 import { getActiveVideoIds, noteLibraryWrite } from '../services/library-ids';
 import { runJobAndWait } from '../services/bulk-jobs';
@@ -385,11 +385,9 @@ export const libraryHandlers = {
   KB_EMPTY_TRASH: async () => {
     const trashed = getTrashedEntries(await getAllEntries());
     const settings = await loadSettings();
-    for (const item of trashed) {
-      await removeEntry(item.videoId, settings);
-    }
+    const deletedCount = await purgeTrashCandidates(trashed, settings);
     await broadcastQueueUpdated();
-    return { ok: true, deletedCount: trashed.length };
+    return { ok: true, deletedCount };
   },
 
   KB_IMPORT_BULK: async (msg) => {

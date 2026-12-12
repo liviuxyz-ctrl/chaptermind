@@ -190,6 +190,60 @@ describe('Library writes keep the RAG index in step (R-1, R-7, G-13)', () => {
     expect(h.db.has('v1')).toBe(false);
   });
 
+  it.each([
+    ['KB_EMPTY_TRASH', false], ['KB_EMPTY_TRASH', true],
+    ['KB_LIST', false], ['KB_LIST', true],
+  ] as const)('%s skips a later trash candidate restored during cleanup (retrash: %s)', async (type, retrash) => {
+    const storage = await import('../src/shared/kb-storage');
+    h.db.set('t1', makeEntry({ videoId: 't1', trashedAt: 20 }));
+    h.db.set('t2', makeEntry({ videoId: 't2', trashedAt: 10 }));
+    const started = deferred<void>();
+    const resume = deferred<void>();
+    const deletion = vi.spyOn(storage, 'deleteEntry').mockImplementationOnce(async id => {
+      started.resolve();
+      await resume.promise;
+      h.db.delete(id);
+    });
+    const cleanup = send({ type });
+    try {
+      await started.promise;
+      expect((await send({ type: 'KB_RESTORE', videoId: 't2' })).ok).toBe(true);
+      if (retrash) expect((await send({ type: 'KB_TRASH', videoId: 't2' })).ok).toBe(true);
+      const changed = h.db.get('t2');
+      expect(changed).toBeDefined();
+      resume.resolve();
+      const result = await cleanup;
+      expect(h.db.has('t1')).toBe(false);
+      expect(h.db.get('t2')).toEqual(changed);
+      expect(deletion.mock.calls).toEqual([['t1']]);
+      if (type === 'KB_EMPTY_TRASH') expect(result).toEqual({ ok: true, deletedCount: 1 });
+      else expect(result.entries).toEqual([changed]);
+    } finally {
+      resume.resolve();
+      await cleanup;
+      deletion.mockRestore();
+    }
+  });
+
+  it('holds the video gate through deletion and does not count a concurrent manual delete twice', async () => {
+    const storage = await import('../src/shared/kb-storage');
+    h.db.set('t1', makeEntry({ videoId: 't1', trashedAt: 20 }));
+    h.db.set('t2', makeEntry({ videoId: 't2', trashedAt: 10 }));
+    const deletion = vi.spyOn(storage, 'deleteEntry').mockImplementationOnce(async id => {
+      const locks = await navigator.locks.query();
+      expect(locks.held?.some(lock => lock.name === 'chaptermind:library:edit:' + id)).toBe(true);
+      expect(await send({ type: 'KB_DELETE', videoId: 't2' })).toEqual({ ok: true });
+      h.db.delete(id);
+    });
+    try {
+      expect(await send({ type: 'KB_EMPTY_TRASH' })).toEqual({ ok: true, deletedCount: 1 });
+      expect(deletion.mock.calls).toEqual([['t1'], ['t2']]);
+      expect(h.db.size).toBe(0);
+    } finally {
+      deletion.mockRestore();
+    }
+  });
+
   it('KB_EMPTY_TRASH removes every trashed video from the RAG index', async () => {
     h.db.set('t1', makeEntry({ videoId: 't1', trashedAt: 5 }));
     h.db.set('t2', makeEntry({ videoId: 't2', trashedAt: 6 }));
