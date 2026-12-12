@@ -702,7 +702,7 @@ function renderModelsList() {
       retry.addEventListener('click', () => void loadOpenRouterModels(true));
       empty.appendChild(retry);
     } else {
-      empty.textContent = 'Loading free models from OpenRouter…';
+      empty.textContent = settings.aiLocalOnly ? 'Local-only AI is on.' : 'Select Refresh to load free models from OpenRouter.';
     }
     list.appendChild(empty);
   }

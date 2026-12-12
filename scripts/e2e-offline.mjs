@@ -152,6 +152,10 @@ async function installRoutes(context) {
     if (url.protocol === 'chrome-extension:') return route.continue();
     if (url.hostname === 'www.youtube.com') served.push(url.pathname);
 
+    if (url.hostname === 'www.youtube.com' && url.pathname === '/') {
+      return route.fulfill({ contentType: 'text/html', body:
+        '<html dark><body><ytd-browse page-subtype="home"><ytd-rich-grid-renderer>Feed</ytd-rich-grid-renderer></ytd-browse></body></html>' });
+    }
     if (url.hostname === 'www.youtube.com' && url.pathname === '/watch') {
       return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: html });
     }
@@ -2358,6 +2362,9 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       await studio.goto('about:blank');
       await studio.goto(`chrome-extension://${extensionId}/studio.html#radar`);
       await studio.waitForSelector('.space-btn.active[data-space-id="dev"]');
+      await studio.waitForSelector('#radar-live [role=status]');
+      assert.equal(await studio.locator('#radar-lab').evaluate(el => el.open), false);
+      await studio.locator('#radar-lab summary').press('Enter');
       await studio.waitForSelector('#radar-picks button');
       assert.deepEqual(await ids('picks'), expected.shortlist);
       assert.deepEqual(await ids('newest'), expected.newestFirst);
@@ -2411,6 +2418,13 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       assert.deepEqual(external, [], 'no external requests during demo');
       assert.equal(await sw.evaluate(() => self.__cmFetches.length), workerRequests);
       assert.equal(opened, 0, 'no tabs opened');
+      await studio.setViewportSize({ width: 320, height: 900 });
+      await studio.locator('[data-view="discovery"]').press('Enter');
+      await studio.waitForSelector('#discovery-root .channel-status');
+      for (const selector of ['#view-discovery .page-scroll', '#discovery-root']) {
+        assert.ok(await studio.locator(selector).evaluate(el =>
+          el.clientWidth > 200 && el.scrollWidth <= el.clientWidth + 1), selector + ' fits at 320px');
+      }
       await library('cleanup');
       await studio.setViewportSize({ width: 1366, height: 900 });
       await studio.click('[data-view="library"]');
@@ -2593,6 +2607,217 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       await panel.click('.tab[data-tab="watching"]').catch(() => {});
     }
     clean();
+  });
+
+  await step('Library opens empty Discovery, imports a local listing and preserves Space decisions after a bad file', async () => {
+    const { revisionOf } = await import('../src/shared/discovery/protocol.ts');
+    const channelId = 'UC' + 'a'.repeat(22);
+    const observedAt = '2026-12-10T08:00:00.000Z';
+    const itemId = 'cmPilot0001';
+    const row = {
+      feedId: 'youtube:' + channelId, publisherId: channelId, itemId, kind: 'video',
+      title: 'Paper workshop | Folding a tiny lighthouse', description: null,
+      canonicalUrl: 'https://www.youtube.com/watch?v=' + itemId, publishedAt: observedAt,
+      generation: 1, seq: 1, observedAt,
+    };
+    const snapshot = { schema: 'chaptermind.channel.v1', channelId, observedAt,
+      events: [{ ...row, revision: await revisionOf(row) }] };
+    // Read the complete Library directly. KB_LIST can purge expired trash.
+    const library = () => panel.evaluate(() => new Promise((resolve, reject) => {
+      const open = indexedDB.open('chaptermind_kb');
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const db = open.result;
+        const read = db.transaction('entries').objectStore('entries').getAll();
+        read.onsuccess = () => resolve(read.result);
+        read.onerror = () => reject(read.error);
+        db.close();
+      };
+    }));
+    await openLibrary();
+    const before = await library();
+    const requests = [];
+    const watchPage = (page) => page.on('request', (request) => {
+      if (/^https?:/.test(request.url())) requests.push(request.url());
+    });
+    const workerRequests = await sw.evaluate(() => self.__cmFetches.length);
+    context.on('page', watchPage);
+    let studio;
+    try {
+      const opened = context.waitForEvent('page');
+      await panel.getByRole('button', { name: 'Discovery', exact: true }).click();
+      studio = await opened;
+      await studio.waitForURL(`chrome-extension://${extensionId}/studio.html#discovery`);
+      const inbox = studio.locator('#discovery-root');
+      const button = (name) => inbox.getByRole('button', { name, exact: true });
+      const upload = async (data) => {
+        const picker = studio.waitForEvent('filechooser');
+        await button('Import snapshot').click();
+        await (await picker).setFiles({ name: 'channel.json', mimeType: 'application/json',
+          buffer: Buffer.from(JSON.stringify(data)) });
+      };
+      await studio.waitForSelector('.space-btn.active[data-space-id="dev"]');
+      await inbox.getByText('No snapshot imported yet.', { exact: true }).waitFor();
+      await shot(studio, '37-discovery-empty.png');
+      await upload(snapshot);
+      await inbox.getByRole('heading', { name: row.title }).waitFor();
+      assert.equal(await inbox.locator('article a').getAttribute('href'), row.canonicalUrl);
+      await button('Useful').click();
+      const useful = inbox.locator('article button[aria-pressed="true"]');
+      await useful.waitFor();
+      await shot(studio, '38-discovery-useful.png');
+      await button('Already known').click();
+      const hidden = inbox.getByText('All listings are already known in this Space.');
+      await hidden.waitFor();
+      await studio.reload();
+      await hidden.waitFor();
+      await studio.click('.space-btn[data-space-id="finance"]');
+      await studio.waitForSelector('.space-btn.active[data-space-id="finance"]');
+      await inbox.locator('article button[aria-pressed="false"]').waitFor();
+      assert.ok(await button('Undo last decision').isDisabled());
+      await studio.click('.space-btn[data-space-id="dev"]');
+      await studio.waitForSelector('.space-btn.active[data-space-id="dev"]');
+      await hidden.waitFor();
+      await button('Undo last decision').click();
+      await useful.waitFor();
+      await upload({ ...snapshot, events: [{ ...snapshot.events[0], title: 'Invalid revision' }] });
+      await inbox.locator('.channel-status').filter({ hasText: /Import rejected|Could not save this change/ }).waitFor();
+      await shot(studio, '39-discovery-rejected.png');
+      await studio.reload();
+      await useful.waitFor();
+      assert.equal(await inbox.locator('article h3').innerText(), row.title);
+      await studio.locator('[data-view="radar"]').press('Enter');
+      const live = studio.locator('#radar-live');
+      const listing = live.locator('article[data-video-id="' + itemId + '"]');
+      await listing.getByText('Marked useful', { exact: false }).waitFor();
+      assert.equal(await listing.locator('h3').innerText(), row.title);
+      assert.equal(await listing.locator('a').getAttribute('href'), row.canonicalUrl);
+      const muted = await panel.evaluate(async () =>
+        (await chrome.runtime.sendMessage({type:'SETTINGS_GET'})).settings.topicsIgnore);
+      const mute = topicsIgnore => panel.evaluate(topicsIgnore =>
+        chrome.runtime.sendMessage({type:'SETTINGS_SAVE', settings:{topicsIgnore}}).then(() => true), topicsIgnore);
+      try {
+        await mute([...muted, 'lighthouse']);
+        await live.locator('[role=status]').filter({hasText: /[1-9] muted/}).waitFor();
+        assert.equal(await listing.count(), 0, 'newly muted topic removed without reloading Radar');
+      } finally { await mute(muted); }
+      await listing.waitFor();
+      const toggle = live.getByRole('checkbox', { name: /YouTube Home/ });
+      assert.equal(await toggle.isChecked(), false);
+      const topics = await panel.evaluate(async () =>
+        (await chrome.runtime.sendMessage({type:'SETTINGS_GET'})).settings.topicsCare);
+      const setTopics = topicsCare => panel.evaluate(topicsCare =>
+        chrome.runtime.sendMessage({type:'SETTINGS_SAVE', settings:{topicsCare}}).then(() => true), topicsCare);
+      const home = await context.newPage();
+      try {
+        await setTopics(['lighthouse']);
+        await home.goto('https://www.youtube.com/');
+        const shelf = home.locator('#chaptermind-home-radar');
+        await toggle.check();
+        await shelf.waitFor();
+        assert.equal(await shelf.evaluate(node => node.shadowRoot), null);
+        assert.equal(await home.locator('#chaptermind-home-radar + ytd-rich-grid-renderer').innerText(), 'Feed');
+        await shot(home, '40-radar-home.png');
+        await home.evaluate(() => {
+          history.pushState({}, '', '/feed/subscriptions');
+          dispatchEvent(new Event('yt-navigate-finish'));
+        });
+        await shelf.waitFor({state:'detached'});
+        await home.evaluate(() => {
+          history.back();
+        });
+        await shelf.waitFor();
+        await toggle.uncheck();
+        await shelf.waitFor({state:'detached'});
+      } finally {
+        await home.close();
+        await setTopics(topics);
+      }
+      assert.deepEqual(requests.splice(0), ['https://www.youtube.com/']);
+      await live.getByRole('button', { name: 'Review in Discovery' }).press('Enter');
+      await button('Already known').click();
+      await hidden.waitFor();
+      await studio.locator('[data-view="radar"]').press('Enter');
+      await live.locator('[role=status]').filter({hasText: 'Discovery recorded'}).waitFor();
+      assert.equal(await listing.count(), 0);
+      await live.getByRole('button', { name: 'Review in Discovery' }).press('Enter');
+      await button('Undo last decision').click();
+      await useful.waitFor();
+
+      // A late successful poll can discover a new ID at the same publication
+      // instant. Preserve the prior vote and expose the missing intervals.
+      const later = '2026-12-10T09:30:00.000Z';
+      const second = { ...row, itemId: 'cmPilot0002', seq: 2, observedAt: later,
+        title: 'Paper workshop | Folding the harbor',
+        canonicalUrl: 'https://www.youtube.com/watch?v=cmPilot0002' };
+      const recovered = { ...snapshot, schema: 'chaptermind.channel.v2', observedAt: later,
+        missedSlots: 2, lastMissedAfterSeq: 1,
+        events: [...snapshot.events, { ...second, revision: await revisionOf(second) }] };
+      await upload(recovered);
+      const warning = /Incomplete coverage · 2 scheduled checks missed/;
+      const coverage = inbox.locator('.channel-status').filter({ hasText: warning });
+      await coverage.waitFor();
+      await inbox.getByRole('heading', { name: second.title }).waitFor();
+      await useful.waitFor();
+      await shot(studio, '40-discovery-coverage.png');
+      await studio.locator('[data-view="radar"]').press('Enter');
+      await live.locator('[role=status]').filter({ hasText: warning }).waitFor();
+      await live.getByRole('button', { name: 'Review in Discovery' }).press('Enter');
+      await inbox.locator('article').filter({ hasText: second.title })
+        .getByRole('button', { name: 'Already known' }).click();
+      await coverage.filter({ hasText: 'Showing 1 of 2' }).waitFor();
+      await upload({ ...snapshot, observedAt: later, events: recovered.events });
+      await coverage.filter({ hasText: 'Import rejected' }).waitFor();
+      await studio.reload();
+      await coverage.filter({ hasText: 'Showing 1 of 2' }).waitFor();
+      await useful.waitFor();
+      await button('Undo last decision').click();
+      await coverage.filter({ hasText: 'Showing 2 of 2' }).waitFor();
+      await useful.waitFor();
+
+      // This intercepted layout contains only the fixture. The content script
+      // mounts a closed shadow root, so inspect its accessible text in Chromium.
+      await studio.locator('[data-view="radar"]').press('Enter');
+      await live.locator('[role=status]').filter({ hasText: warning }).waitFor();
+      const recoveredHome = await context.newPage();
+      try {
+        await setTopics(['harbor']);
+        await recoveredHome.setViewportSize({ width: 320, height: 840 });
+        await recoveredHome.goto('https://www.youtube.com/');
+        await toggle.check();
+        const shelf = recoveredHome.locator('#chaptermind-home-radar');
+        await shelf.waitFor();
+        const session = await context.newCDPSession(recoveredHome);
+        const tree = await session.send('Accessibility.getFullAXTree');
+        await session.detach();
+        const text = tree.nodes.map(node => node.name?.value).join(' ');
+        assert.match(text, /Incomplete coverage[.] Open Discovery/);
+        assert.match(text, /Folding the harbor/);
+        assert.doesNotMatch(text, /scheduled checks|cm[.]discovery|UCa{22}/);
+        assert.equal(await recoveredHome.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+        await shot(recoveredHome, '41-home-incomplete.png');
+        await live.getByRole('button', { name: 'Review in Discovery' }).press('Enter');
+        await inbox.locator('article').filter({ hasText: second.title })
+          .getByRole('button', { name: 'Already known' }).click();
+        await coverage.filter({ hasText: 'Showing 1 of 2' }).waitFor();
+        await shelf.waitFor({state:'detached'});
+        await button('Undo last decision').click();
+        await shelf.waitFor();
+        await studio.locator('[data-view="radar"]').press('Enter');
+        await toggle.uncheck();
+        await shelf.waitFor({state:'detached'});
+      } finally {
+        await recoveredHome.close();
+        await setTopics(topics);
+      }
+      assert.deepEqual(requests.splice(0), ['https://www.youtube.com/']);
+      assert.deepEqual(await library(), before);
+      assert.deepEqual(requests, []);
+      assert.equal(await sw.evaluate(() => self.__cmFetches.length), workerRequests);
+    } finally {
+      context.off('page', watchPage);
+      await studio?.close();
+    }
   });
 
   await yt.bringToFront();

@@ -71,6 +71,9 @@ import { bindLimitsEvents } from './tabs/limits';
 
 /** Wires every tab and shared component; called once from init(). Order follows the old single bindEvents(). */
 function bindEvents() {
+  document.getElementById('open-discovery-btn')?.addEventListener('click', () => {
+    void chrome.tabs.create({ url: chrome.runtime.getURL('studio.html#discovery') });
+  });
   document.getElementById('open-studio-btn')?.addEventListener('click', () => {
     const url = chrome.runtime.getURL('studio.html');
     if (chrome.tabs?.query && chrome.tabs?.create) {
