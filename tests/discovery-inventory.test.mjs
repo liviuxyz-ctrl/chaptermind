@@ -200,6 +200,53 @@ describe('CM-112 in-memory Library inventory', () => {
     expect(vault.inspect().receipt).toEqual(saved);
   });
 
+  it('AC3 rejects array-like rows with hidden extra fields before publication', () => {
+    const { begin, publish, vault } = trial();
+    const saved = publish(begin());
+    const source = inventoryFixture();
+    source.rows = { ...source.rows, length: 2, credential: 'fictional-marker' };
+    expect(() => publish(begin('export-2', source))).toThrow(/^Unexpected fields$/);
+    expect(vault.inspect().receipt).toEqual(saved);
+  });
+
+  it('AC3 rejects row ID getters without executing them or leaking diagnostics', () => {
+    const { begin, vault } = trial();
+    const source = inventoryFixture();
+    const get = vi.fn(() => { throw new Error('fictional-marker'); });
+    Object.defineProperty(source.rows[0], 'id', { get });
+    expect(() => begin('export-1', source)).toThrow(/^Unexpected fields$/);
+    expect(get).not.toHaveBeenCalled();
+    expect(vault.inspect()).toBeNull();
+  });
+
+  it('AC3 checks row, batch, byte and receipt containers before accessing their data', () => {
+    const { begin, vault, publish } = trial();
+    const plan = begin();
+    const receipts = plan.batches.map(vault.stage);
+    const get = vi.fn(() => { throw new Error('fictional-marker'); });
+    const batch = Object.defineProperty({ ...plan.batches[0] }, 'exportId', { get });
+    expect(() => vault.stage(batch)).toThrow(/^Unexpected fields$/);
+    const extra = Object.assign([...receipts], { credential: 'fictional-marker' });
+    expect(() => publish(plan, extra)).toThrow(/^Unexpected fields$/);
+    Object.defineProperty(receipts, '1', { get });
+    expect(() => publish(plan, receipts)).toThrow(/^Unexpected fields$/);
+    for (const change of [
+      rows => Object.defineProperty(rows, '0', { get }),
+      rows => Object.defineProperty(rows, Symbol.iterator, { get }),
+      rows => Object.defineProperty(rows, 'credential', { value: 'fictional-marker' }),
+      rows => Object.defineProperty(rows[0].attachment.bytes, 'length', { get }),
+      rows => { rows[0] = new Proxy(rows[0], { get }); },
+      rows => { delete rows[1]; },
+    ]) {
+      const source = inventoryFixture();
+      change(source.rows);
+      expect(() => begin('export-2', source)).toThrow(/^Unexpected fields$/);
+      expect(() => compareInventories(source, inventoryFixture())).toThrow(/^Unexpected fields$/);
+    }
+    expect(get).not.toHaveBeenCalled();
+    expect(vault.inspect()).toBeNull();
+  });
+
   it('AC3 stores only the exact byte range declared in the attachment inventory', () => {
     const { begin, publish, vault } = trial();
     const plan = begin();

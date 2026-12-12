@@ -1,5 +1,6 @@
 /** CM-112 Library drill. Two fictional records, a fake clock and no I/O. */
 import { createHash } from 'node:crypto';
+import { types } from 'node:util';
 
 const ids = ['cmPilot0001', 'cmPilot0002'];
 const utc = ms => new Date(ms).toISOString();
@@ -13,9 +14,23 @@ function check(ok, reason = 'Invalid inventory') {
 }
 
 // Reject unknown fields before serializing anything. Never interpolate input into diagnostics.
+const dataField = (value, key) => Object.hasOwn(Object.getOwnPropertyDescriptor(value, key) ?? {}, 'value');
+
 function fields(value, keys) {
-  check(value && Object.getPrototypeOf(value) === Object.prototype &&
-    Reflect.ownKeys(value).length === keys.length && keys.every(k => Object.hasOwn(Object.getOwnPropertyDescriptor(value, k) ?? {}, 'value')), 'Unexpected fields');
+  check(value && !types.isProxy(value) && Object.getPrototypeOf(value) === Object.prototype &&
+    Reflect.ownKeys(value).length === keys.length && keys.every(k => dataField(value, k)), 'Unexpected fields');
+}
+
+// Only dense, ordinary arrays with data slots. Never invoke a supplied iterator or index getter.
+function list(value) {
+  check(!types.isProxy(value) && Array.isArray(value) && Object.getPrototypeOf(value) === Array.prototype &&
+    value.length <= ids.length && Reflect.ownKeys(value).length === value.length + 1, 'Unexpected fields');
+  for (let i = 0; i < value.length; i++) check(dataField(value, i), 'Unexpected fields');
+}
+
+function sourceFields(source) {
+  fields(source, ['profile', 'watermark', 'rows']);
+  list(source.rows);
 }
 
 export function inventoryFixture() {
@@ -52,6 +67,11 @@ function entry(row) {
   const { parent, length, sha256, bytes } = attachment;
   const object = { id: attachment.id, parent, length, sha256 };
   const expected = frame();
+  if (bytes != null) {
+    check(types.isUint8Array(bytes) && Object.getPrototypeOf(bytes) === Uint8Array.prototype &&
+      !Object.hasOwn(bytes, 'length') && bytes.length <= expected.length &&
+      Reflect.ownKeys(bytes).length === bytes.length, 'Unexpected fields');
+  }
   const readable = attachment.id === 'frame-1' && parent === id && length === expected.length &&
     sha256 === sha(expected) && bytes instanceof Uint8Array && bytes.length === length && sha(bytes) === sha256;
   return { metadata: { ...metadata, attachment: object }, readable,
@@ -59,8 +79,8 @@ function entry(row) {
 }
 
 function index(source) {
-  fields(source, ['profile', 'watermark', 'rows']);
-  check(positive(source.watermark) && Array.isArray(source.rows) && source.rows.length <= ids.length);
+  sourceFields(source);
+  check(positive(source.watermark));
   const items = new Map();
   for (const row of source.rows) {
     const item = entry(row);
@@ -92,9 +112,9 @@ export function compareInventories(left, right) {
 // Exactly one row per page. The pilot has an independent two-ID expectation,
 // so two equally truncated exports still cannot pass.
 export function pageReader(source) {
-  fields(source, ['profile', 'watermark', 'rows']);
+  sourceFields(source);
   return (_pass, offset) => {
-    fields(source, ['profile', 'watermark', 'rows']);
+    sourceFields(source);
     return { offset, count: source.rows.length, watermark: source.watermark,
       profile: source.profile, row: source.rows[offset] };
   };
@@ -108,13 +128,14 @@ function scan(read, pass) {
     try { page = read(pass, offset); } catch { throw new Error('Page unavailable'); }
     check(page, 'Missing page');
     fields(page, ['offset', 'count', 'watermark', 'profile', 'row']);
-    check(page.count === ids.length && page.offset === offset && page.row && page.row.id === ids[offset],
+    check(page.count === ids.length && page.offset === offset && page.row,
       'Empty, missing or unordered records');
     check(positive(page.watermark));
     const current = { watermark: page.watermark, profile: profile(page.profile) };
     if (header) check(digest(header) === digest(current), 'Unstable export');
     header = current;
     const item = entry(page.row);
+    check(item.metadata.id === ids[offset], 'Empty, missing or unordered records');
     check(item.readable, 'Missing or corrupt attachment');
     rows.push(item.row);
   }
@@ -188,7 +209,8 @@ export function inventoryVault(destination, now) {
   }
 
   function stage(batch) {
-    const record = lookup(batch?.exportId);
+    fields(batch, ['exportId', 'index', 'profile', 'row']);
+    const record = lookup(batch.exportId);
     const description = describeBatch(batch);
     check(digest(description) === digest(record.manifest.batches[batch.index]), 'Batch conflict');
     if (!record.staged.has(batch.index)) {
@@ -203,7 +225,8 @@ export function inventoryVault(destination, now) {
     const record = lookup(exportId);
     const { manifest, staged } = record;
     check(expected === record.expected && digest(manifest) === expected, 'Manifest conflict');
-    check(Array.isArray(receipts) && receipts.length === manifest.batches.length, 'Incomplete receipts');
+    list(receipts);
+    check(receipts.length === manifest.batches.length, 'Incomplete receipts');
     const rows = [];
     for (const [index, declared] of manifest.batches.entries()) {
       const receipt = receipts[index];
