@@ -168,6 +168,30 @@ describe('CM-110 isolated rebuild and rollback', () => {
     expect(() => index.evaluate(8, trial)).toThrow();
   });
 
+  it('keeps measurement reads isolated, current and dense-only', async () => {
+    const { index, a, stage, trial, advance } = await setup();
+    await expect(index.measureSearch(a, query, undefined as unknown as number)).rejects.toThrow('unknown_generation');
+    await expect(index.measureSearch(a, query, 8)).rejects.toThrow('incomplete_partition');
+    stage();
+    expect((await index.measureSearch(a, query, 8)).generation).toBe(8);
+    expect((await index.search(a, query)).generation).toBe(7);
+    await expect(index.measureSearch({ ...a }, query, 8)).rejects.toThrow('forbidden');
+    await expect(index.measureSearch(a, 'unknown', 8)).rejects.toThrow('incomplete_partition');
+    index.evaluate(8, trial).approve();
+    const pending = index.measureSearch(a, query, 7);
+    advance(7 * 86400000);
+    await expect(pending).rejects.toThrow('rollback_expired');
+  });
+
+  it.each(['p50', 'p95', 'memory', 'throughput', 'cost', 'retries'])(
+    'blocks switching with missing %s evidence', async field => {
+      const { index, stage, trial } = await setup();
+      stage();
+      Reflect.deleteProperty(trial.trials[1]!, field);
+      expect(() => index.evaluate(8, trial)).toThrow('resource_gate');
+      expect(index.activeGeneration()).toBe(7);
+    });
+
   it('requires all partitions and explicit approval at unchanged watermarks', async () => {
     const { index, a, b, trial } = await setup();
     index.prepare(a, 8).commit();

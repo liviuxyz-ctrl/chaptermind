@@ -51,7 +51,7 @@ interface Grant {
   authority: string;
 }
 
-/** Test inputs only. No timing or quality assertion about a real deployment. */
+/** Offline only. Milliseconds, process RSS bytes, queries/second, retry count and provider USD. */
 export interface Trial {
   build: string;
   p50: number;
@@ -274,21 +274,22 @@ export async function createRetrieval(baseline: Baseline, spaces: string[], labe
   }
 
   /** A read can never join previously ranked IDs to replacement detail rows. */
-  async function search(token: Grant, text: string, options: {
+  async function read(token: Grant, text: string, options: {
     offline?: boolean;
     afterRank?: () => Promise<void>;
-  } = {}) {
+  } = {}, measurement?: { id: number }) {
     const source = authorized(token);
-    const pinned = active;
+    const pinned = measurement ? generation(measurement.id) : active;
     const epoch = activation;
     const partition = pinned.partitions.get(token.spaceId);
     const query = !keywordOnly && !options.offline && partition?.watermark === source.watermark
       ? capture(pinned, 'query', text) : undefined;
+    if (measurement) check(query, 'incomplete_partition');
     const ranked = query && partition ? dense(partition, checkedBytes(query.vector)) : keyword(token, text);
     const watermark = source.watermark;
     await options.afterRank?.();
     authorized(token);
-    check(epoch === activation && pinned.partitions.get(token.spaceId) === partition &&
+    check(epoch === activation && generation(pinned.id) === pinned && pinned.partitions.get(token.spaceId) === partition &&
       (!query || !keywordOnly), 'stale_read');
     const hits = ranked.flatMap(hit => {
       const row = source.rows.get(hit.id);
@@ -296,6 +297,7 @@ export async function createRetrieval(baseline: Baseline, spaces: string[], labe
       return [{ ...hit, text: row.text }];
     });
     const missing = [...source.rows.keys()].filter(id => !partition?.rows.has(id));
+    if (measurement) check(!missing.length && watermark === source.watermark, 'incomplete_partition');
     return { hits, mode: query ? 'dense' : 'keyword-only', generation: pinned.id, missing,
       profile: manifest.profileDigest, watermark, spaceId: token.spaceId };
   }
@@ -349,5 +351,15 @@ export async function createRetrieval(baseline: Baseline, spaces: string[], labe
     };
   }
 
-  return { grant, revoke, change, compact, prepare, search, keyword, evaluate, activeGeneration: () => active.id };
+  // Rehearsal only. Compare a staged partition without activating it or falling back to keywords.
+  function measureSearch(token: Grant, text: string, id: number) {
+    return read(token, text, {}, { id });
+  }
+
+  function search(token: Grant, text: string, options?: Parameters<typeof read>[2]) {
+    return read(token, text, options);
+  }
+
+  return { grant, revoke, change, compact, prepare, search, measureSearch, keyword, evaluate,
+    activeGeneration: () => active.id };
 }
