@@ -171,6 +171,31 @@ describe('CM-110 J17 private comparison', () => {
     expect(restart.send).not.toHaveBeenCalled();
   });
 
+  it.each(['messages.v2', 'rows.v1'] as const)('AC4 refuses conflicting or malformed %s usage', async format => {
+    for (const kind of ['conflicting', 'duplicate', 'empty', 'nested']) {
+      const t = trial(format);
+      t.send.mockImplementationOnce(async (packet, units) => {
+        const response = fixtureReply(packet, units);
+        if ('usage' in response) {
+          const { input, output } = response.usage;
+          if (kind === 'nested') Object.assign(response.usage, { meter: [111, 222] });
+          else Object.assign(response, { meter: kind === 'empty' ? null : kind === 'duplicate' ? [input, output] : [111, 222] });
+        } else {
+          const [input, output] = response.meter;
+          if (kind === 'nested') Object.assign(response.meter, { usage: { input: 111, output: 222 } });
+          else Object.assign(response, { usage: kind === 'empty' ? null : kind === 'duplicate' ? { input, output } : { input: 111, output: 222 } });
+        }
+        return response;
+      });
+      const job = await (await t.prepare()).run();
+      expect(job, kind).toMatchObject({ state: 'needs reconciliation', reserved: 1, spent: 0 });
+      expect(job.draft).toBeUndefined();
+      expect(job.compute).toBeUndefined();
+      await expect((await t.prepare()).run()).rejects.toThrow('Credit limit exceeded');
+      expect(t.send).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it('AC4 keeps the hold when the meter is missing or nonfinite', async () => {
     for (const bad of [NaN, Infinity, undefined]) {
       const t = trial('rows.v1');

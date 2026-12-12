@@ -47,13 +47,19 @@ export interface Measurement {
 
 // Invalid work can still have a valid meter. Missing or ambiguous usage is unresolved.
 export function decode(format: Format, wire: WireReply, packet: Packet): Measurement {
-  const messages = 'messages.v2' === format;
-  if (messages !== ('claims' in wire)) throw new Error('Wrong wire format');
-  const [input, output] = 'claims' in wire ? [wire.usage.input, wire.usage.output] : wire.meter;
-  if (![input, output].every(n => Number.isSafeInteger(n) && n > 0) ||
-      ('claims' in wire ? Object.keys(wire.usage).length !== 2 : !Array.isArray(wire.meter) || wire.meter.length !== 2)) {
-    throw new Error('Unknown usage');
+  let input: number, output: number;
+  if ('claims' in wire) {
+    if (format !== 'messages.v2' || 'meter' in wire || !Object.hasOwn(wire, 'usage') ||
+        !wire.usage || Array.isArray(wire.usage) || !Object.hasOwn(wire.usage, 'input') ||
+        !Object.hasOwn(wire.usage, 'output') || Object.keys(wire.usage).length !== 2) throw new Error('Unknown usage');
+    ({ input, output } = wire.usage);
+  } else {
+    if (format !== 'rows.v1' || 'usage' in wire || !Object.hasOwn(wire, 'meter') ||
+        !Array.isArray(wire.meter) || wire.meter.length !== 2 || !Object.hasOwn(wire.meter, 0) ||
+        !Object.hasOwn(wire.meter, 1) || Object.keys(wire.meter).length !== 2) throw new Error('Unknown usage');
+    [input, output] = wire.meter;
   }
+  if (![input, output].every(n => Number.isSafeInteger(n) && n > 0)) throw new Error('Unknown usage');
   const rejected: Reply = { model: '', citations: [], outputTokens: output };
   const expected = encode(format, packet);
   // Only an exact replay of the approved quotations is allowed. Compare the entire
