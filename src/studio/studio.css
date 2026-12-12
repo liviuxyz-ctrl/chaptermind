@@ -1543,3 +1543,26 @@ svg.ic-sm {
 .channel-list { display: grid; gap: 12px; }
 #discovery-root .channel-actions [hidden] { display: none; }
 #discovery-root .channel-link-status { margin-top: 12px; }
+
+@media (max-width: 850px) {
+  .stage:has(#view-discovery.active) .stage-header { height: auto; padding: 10px 14px; flex-wrap: wrap; }
+  .stage:has(#view-discovery.active) .stage-title-wrap { flex-wrap: wrap; }
+  .stage:has(:is(#view-discovery, #view-radar).active) .header-actions { max-width: 100%; flex-wrap: wrap; }
+  #view-discovery .page-scroll { padding: 16px 12px 40px; }
+}
+@media (max-width: 630px) {
+  .app:has(:is(#view-discovery, #view-radar).active) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 24vh minmax(0, 1fr);
+  }
+  .app:has(#view-discovery.active) .stage { height: auto; }
+}
+
+#radar-live, #radar-lab { max-width: 820px; margin: auto; }
+#radar-live .channel-hero { padding: 20px; border-radius: 16px; background: linear-gradient(125deg, var(--accent-soft), var(--surface)); }
+#radar-live article { border: 1px solid var(--border-strong); border-radius: 14px; padding: 18px; background: var(--surface); }
+#radar-live p { margin: 8px 0 14px; font-size: 14px; line-height: 1.55; }
+#radar-live h3 { margin: 8px 0; font-size: 18px; line-height: 1.35; }
+#radar-live small, #radar-live a { color: var(--accent); font-weight: 600; }
+#radar-live .channel-list { margin: 18px 0; }
+#radar-lab summary { cursor: pointer; color: var(--muted); padding: 14px 0; }

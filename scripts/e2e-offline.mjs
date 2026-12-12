@@ -2358,6 +2358,9 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       await studio.goto('about:blank');
       await studio.goto(`chrome-extension://${extensionId}/studio.html#radar`);
       await studio.waitForSelector('.space-btn.active[data-space-id="dev"]');
+      await studio.waitForSelector('#radar-live [role=status]');
+      assert.equal(await studio.locator('#radar-lab').evaluate(el => el.open), false);
+      await studio.locator('#radar-lab summary').press('Enter');
       await studio.waitForSelector('#radar-picks button');
       assert.deepEqual(await ids('picks'), expected.shortlist);
       assert.deepEqual(await ids('newest'), expected.newestFirst);
@@ -2411,6 +2414,13 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       assert.deepEqual(external, [], 'no external requests during demo');
       assert.equal(await sw.evaluate(() => self.__cmFetches.length), workerRequests);
       assert.equal(opened, 0, 'no tabs opened');
+      await studio.setViewportSize({ width: 320, height: 900 });
+      await studio.locator('[data-view="discovery"]').press('Enter');
+      await studio.waitForSelector('#discovery-root .channel-status');
+      for (const selector of ['#view-discovery .page-scroll', '#discovery-root']) {
+        assert.ok(await studio.locator(selector).evaluate(el =>
+          el.clientWidth > 200 && el.scrollWidth <= el.clientWidth + 1), selector + ' fits at 320px');
+      }
       await library('cleanup');
       await studio.setViewportSize({ width: 1366, height: 900 });
       await studio.click('[data-view="library"]');
@@ -2672,6 +2682,21 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       await studio.reload();
       await useful.waitFor();
       assert.equal(await inbox.locator('article h3').innerText(), row.title);
+      await studio.locator('[data-view="radar"]').press('Enter');
+      const live = studio.locator('#radar-live');
+      const listing = live.locator('article[data-video-id="' + itemId + '"]');
+      await listing.getByText('Marked useful', { exact: false }).waitFor();
+      assert.equal(await listing.locator('h3').innerText(), row.title);
+      assert.equal(await listing.locator('a').getAttribute('href'), row.canonicalUrl);
+      await live.getByRole('button', { name: 'Review in Discovery' }).press('Enter');
+      await button('Already known').click();
+      await hidden.waitFor();
+      await studio.locator('[data-view="radar"]').press('Enter');
+      await live.locator('[role=status]').filter({hasText: 'Discovery recorded'}).waitFor();
+      assert.equal(await listing.count(), 0);
+      await live.getByRole('button', { name: 'Review in Discovery' }).press('Enter');
+      await button('Undo last decision').click();
+      await useful.waitFor();
       assert.deepEqual(await library(), before);
       assert.deepEqual(requests, []);
       assert.equal(await sw.evaluate(() => self.__cmFetches.length), workerRequests);
