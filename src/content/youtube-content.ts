@@ -202,7 +202,6 @@ const navigationPoll = window.setInterval(checkNavigation, 1500);
 // script and take its UI off the page. The speed and the audio graph are left as they are.
 contentLifecycle.onStop(() => {
   window.clearInterval(navigationPoll);
-  home?.stop();
   observer.disconnect();
   themeObserver.disconnect();
   stopSilenceBoostLoop();
@@ -217,4 +216,6 @@ contentLifecycle.onStop(() => {
   document.querySelectorAll('.cm-thumb-slot').forEach((el) => el.remove());
   clearFocusModeFromPage();
 });
+// Storage can already be invalid after reload. Isolate that cleanup from the player observers.
+contentLifecycle.onStop(() => home?.stop());
 contentLifecycle.onStop(() => chrome.runtime.onMessage.removeListener(handleRuntimeMessage));
