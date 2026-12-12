@@ -1521,3 +1521,6 @@ svg.ic-sm {
 
 .morning [data-compare="scenarios"] { padding-top: 12px; border-top: 1px solid var(--border); }
 .morning [data-compare="readonly"] { padding: 12px; border-radius: var(--r-sm); background: var(--warn-soft); }
+.morning [data-compare="duration"] { gap: 10px; }
+.morning [data-compare="duration-source"] { border-left: 3px solid var(--accent); padding-left: 10px; }
+.morning [data-compare="duration-source"] code { overflow-wrap: anywhere; }
