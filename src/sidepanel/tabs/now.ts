@@ -21,13 +21,8 @@ import {
 } from '../../shared/chapters';
 import { annotateHeatmapPeaks, peakReelDurationSec } from '../../shared/heatmap';
 import type { QueueJob } from '../../shared/types';
-import {
-  addUniqueTopic,
-  evaluateChapterRelevance,
-  removeTopic,
-  toggleChapterCare,
-  toggleChapterIgnore,
-} from '../../shared/interests';
+import { createTopicEditor, type ChapterAction } from '../topic-edits';
+import { evaluateChapterRelevance } from '../../shared/interests';
 import {
   estimateChapterPace,
   estimateLocalPace,
@@ -1851,16 +1846,17 @@ function renderChapterRow(ch: Chapter, activeId: string | undefined): HTMLElemen
   skipBtn.appendChild(document.createTextNode(isSkip ? S.stopSkippingTopic : S.skipTopic));
   skipBtn.title = isSkip ? S.stopSkippingTitle : S.skipTopicTitle;
   skipBtn.setAttribute('aria-pressed', String(isSkip));
-  skipBtn.addEventListener('click', () => {
-    const res = toggleChapterIgnore(ch, settings);
-    void saveInterestUpdate({
-      topicsIgnore: res.topicsIgnore,
-      topicsCare: res.topicsCare,
-      topicsAllow: res.topicsAllow,
-    }).then(() => {
-      showBanner(res.action === 'ignored' ? S.skipTopicAdded(res.topic) : S.skipTopicRemoved(res.topic), 'success');
-    });
-  });
+  function changeChapterTopic(action: ChapterAction) {
+    void editTopics({ chapter: ch, action, matchedTopic: rel.matchedTopic }).then(topic => {
+      if (!topic) return;
+      const label = {
+        ignored: S.skipTopicAdded, unignored: S.skipTopicRemoved,
+        cared: S.priorityAdded, cleared: S.priorityRemoved,
+      }[action];
+      showBanner(label(topic), 'success');
+    }, error => showErrorBanner(error, 'Could not save topics. Try again.'));
+  }
+  skipBtn.addEventListener('click', () => changeChapterTopic(isSkip ? 'unignored' : 'ignored'));
 
   const menu = createMenu({
     label: S.chapterMenu(ch.title),
@@ -1869,16 +1865,7 @@ function renderChapterRow(ch: Chapter, activeId: string | undefined): HTMLElemen
       {
         label: isCare ? S.unprioritizeTopic : S.prioritizeTopic,
         icon: 'star',
-        onSelect: () => {
-          const res = toggleChapterCare(ch, settings);
-          void saveInterestUpdate({
-            topicsCare: res.topicsCare,
-            topicsIgnore: res.topicsIgnore,
-            topicsAllow: res.topicsAllow,
-          }).then(() => {
-            showBanner(res.action === 'cared' ? S.priorityAdded(res.topic) : S.priorityRemoved(res.topic), 'success');
-          });
-        },
+        onSelect: () => changeChapterTopic(isCare ? 'cleared' : 'cared'),
       },
       {
         label: S.jumpPast,
@@ -2379,6 +2366,11 @@ function renderFooter() {
   }
 }
 
+export const editTopics = createTopicEditor(
+  async () => (await sendMessage<{ settings: ExtensionSettings }>({ type: 'SETTINGS_GET' })).settings,
+  saveInterestUpdate
+);
+
 export async function saveInterestUpdate(partial: Partial<ExtensionSettings>) {
   const res = await sendMessage<{ settings: ExtensionSettings }>({
     type: 'SETTINGS_SAVE',
@@ -2429,7 +2421,8 @@ export function renderInterestFilterBar() {
   const hideEl = document.getElementById('hide-skipped-toggle') as HTMLInputElement | null;
   if (hideEl) hideEl.checked = settings.hideIgnoredChapters;
   renderTopicChips('quick-ignore-chips', settings.topicsIgnore, 'ignore', (topic) => {
-    void saveInterestUpdate({ topicsIgnore: removeTopic(settings.topicsIgnore, topic) });
+    void editTopics({ list: 'topicsIgnore', remove: topic })
+      .catch(error => showErrorBanner(error, 'Could not save topics. Try again.'));
   });
 }
 
@@ -2552,18 +2545,34 @@ export function bindNowEvents() {
     void saveInterestUpdate({ hideIgnoredChapters: !settings.hideIgnoredChapters });
   });
 
+  function saveQuickIgnore(input: HTMLInputElement, val: string, retry?: HTMLButtonElement) {
+    if (retry?.getAttribute('aria-disabled') === 'true') return;
+    retry?.setAttribute('aria-disabled', 'true');
+    const trigger = retry ?? document.getElementById('quick-ignore-add-btn');
+    void editTopics({ quickIgnore: val }).then(() => {
+      if (trigger && document.activeElement === trigger && document.hasFocus()) input.focus();
+      retry?.remove();
+      showBanner(S.skipTopicAdded(val), 'success');
+    }, error => {
+      if (retry) retry.removeAttribute('aria-disabled');
+      else if (!input.value) input.value = val;
+      else {
+        // This editor saves one literal phrase. Keep a newer draft separate.
+        const again = button({
+          label: `Retry “${val}”`,
+          onClick: () => saveQuickIgnore(input, val, again),
+        });
+        document.getElementById('quick-ignore-chips')?.before(again);
+      }
+      showErrorBanner(error, 'Could not save topics. Try again.');
+    });
+  }
   const addQuickIgnore = () => {
     const input = document.getElementById('quick-ignore-input') as HTMLInputElement | null;
-    const val = input?.value.trim() ?? '';
-    if (!val) return;
-    if (input) input.value = '';
-    void saveInterestUpdate({
-      topicsIgnore: addUniqueTopic(settings.topicsIgnore, val),
-      topicsCare: removeTopic(settings.topicsCare, val),
-    }).then(() => {
-      showBanner(S.skipTopicAdded(val), 'success');
-      input?.focus();
-    });
+    const val = input?.value.trim();
+    if (!input || !val) return;
+    input.value = '';
+    saveQuickIgnore(input, val);
   };
   document.getElementById('quick-ignore-add-btn')?.addEventListener('click', addQuickIgnore);
   document.getElementById('quick-ignore-input')?.addEventListener('keydown', (e) => {
