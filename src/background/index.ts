@@ -17,7 +17,9 @@ import { jobRunner } from './services/bulk-jobs';
 import { getPendingHeadlessCaptures } from './state';
 import { dispatch } from './router';
 import { CHANNEL_ALARM, refreshFromWorker } from '../shared/channel-follow';
+import { registerPageRefresh } from './services/page-refresh';
 
+registerPageRefresh();
 const pendingHeadlessCaptures = getPendingHeadlessCaptures();
 
 const EXTENSION_ORIGIN = chrome.runtime.getURL('');

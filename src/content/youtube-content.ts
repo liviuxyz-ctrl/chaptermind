@@ -37,7 +37,6 @@ import {
 } from './hud/thumbnails';
 import { startBridgeHandshake } from './capture/bridge';
 import { loadVideoContext } from './capture/video-context';
-import { observeWatchlistScope } from '../shared/watchlist-scope';
 import { homeRadar } from './hud/home-radar';
 import { invalidateWatchlistScores } from './hud/watchlist-badge';
 import { handleRuntimeMessage } from './runtime-messages';
@@ -125,7 +124,12 @@ function checkNavigation() {
 startBridgeHandshake();
 
 chrome.runtime.onMessage.addListener(handleRuntimeMessage);
-if (!IS_HEADLESS_TAB) observeWatchlistScope(invalidateWatchlistScores);
+function refreshViews(message: { type?: string } | null, sender: chrome.runtime.MessageSender) {
+  if (sender.id !== chrome.runtime.id || sender.tab) return;
+  if (message?.type === 'WATCHLIST_REFRESH') invalidateWatchlistScores();
+  if (message?.type === 'WATCHLIST_REFRESH' || message?.type === 'HOME_REFRESH') home?.refresh();
+}
+if (!IS_HEADLESS_TAB) chrome.runtime.onMessage.addListener(refreshViews);
 // #26: playback ticks over a port while the side panel holds one open; each new port gets one
 // full state broadcast at once (broadcasts are thinned out while a panel port is open).
 const tickHub = IS_HEADLESS_TAB ? null : initPlaybackTickPort(chrome.runtime, () => broadcastStateToPanel(true));
@@ -216,6 +220,7 @@ contentLifecycle.onStop(() => {
   document.querySelectorAll('.cm-thumb-slot').forEach((el) => el.remove());
   clearFocusModeFromPage();
 });
-// Storage can already be invalid after reload. Isolate that cleanup from the player observers.
+// Listener cleanup can fail after reload. Keep it separate from player cleanup.
+contentLifecycle.onStop(() => chrome.runtime.onMessage.removeListener(refreshViews));
 contentLifecycle.onStop(() => home?.stop());
 contentLifecycle.onStop(() => chrome.runtime.onMessage.removeListener(handleRuntimeMessage));

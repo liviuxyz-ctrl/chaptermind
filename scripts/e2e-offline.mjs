@@ -2850,8 +2850,38 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
         const shelf = recoveredHome.locator('#chaptermind-home-radar');
         await shelf.waitFor();
         const session = await context.newCDPSession(recoveredHome);
+        // The rendered text alone cannot reveal which storage events reached
+        // the extension's isolated world. Probe only a synthetic marker.
+        const worlds = [];
+        session.on('Runtime.executionContextCreated', ({ context }) => worlds.push(context));
+        await session.send('Runtime.enable');
+        const world = worlds.find(w => w.origin === 'chrome-extension://' + extensionId);
+        assert.ok(world, 'the YouTube content script must be present for this test');
+        const inScript = async expression => {
+          const result = await session.send('Runtime.evaluate', {
+            contextId: world.id, expression, awaitPromise: true, returnByValue: true,
+          });
+          assert.equal(result.exceptionDetails, undefined, 'content script probe failed');
+          return result.result.value;
+        };
+        assert.equal(await inScript('chrome.runtime.id'), extensionId);
+        await inScript(`(() => {
+          globalThis.__storageNotice = false;
+          try {
+            chrome.storage.local.onChanged.addListener(changes => {
+              if (changes.cm_test_marker) globalThis.__storageNotice = true;
+            });
+          } catch { /* Access to the event itself may be denied. */ }
+        })()`);
+        await panel.evaluate(() => chrome.storage.local.set({ cm_test_marker: true }));
+        assert.equal(await panel.evaluate(async () =>
+          (await chrome.storage.local.get('cm_test_marker')).cm_test_marker), true);
+        const readable = await inScript(`(async () => {
+          try { return (await chrome.storage.local.get('cm_test_marker')).cm_test_marker === true; }
+          catch { return false; }
+        })()`);
+        assert.equal(readable, false, 'content scripts must not read extension storage');
         const tree = await session.send('Accessibility.getFullAXTree');
-        await session.detach();
         const text = tree.nodes.map(node => node.name?.value).join(' ');
         assert.match(text, /Incomplete coverage[.] Open Discovery/);
         assert.match(text, /Folding the harbor/);
@@ -2868,7 +2898,10 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
         await studio.locator('[data-view="radar"]').press('Enter');
         await toggle.uncheck();
         await shelf.waitFor({state:'detached'});
+        assert.equal(await inScript('globalThis.__storageNotice'), false, 'storage event reached a page script');
+        await session.detach();
       } finally {
+        await panel.evaluate(() => chrome.storage.local.remove('cm_test_marker'));
         await recoveredHome.close();
         await setTopics(topics);
       }
