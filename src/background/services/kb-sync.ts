@@ -42,7 +42,7 @@ export const ragOutbox = createRagOutbox({
   write: (state: OutboxState) => chrome.storage.local.set({ [RAG_OUTBOX_KEY]: state }),
 });
 
-async function notifyWatchlistWrite(): Promise<void> {
+export async function notifyWatchlistWrite(): Promise<void> {
   // Notification failure must not turn a committed Library write into a failed save.
   await chrome.storage.local.set({ [WATCHLIST_REVISION_KEY]: crypto.randomUUID() }).catch(() => {});
 }

@@ -232,13 +232,19 @@ export function createKbRagSync<S extends RagSettings>(deps: KbRagSyncDeps<S>) {
    * Bulk writes (import, pull): every entry is stored and its op persisted in the outbox before
    * anything is sent, then the outbox is drained. A worker suspended half-way loses nothing.
    */
-  async function saveEntries(entries: KnowledgeEntry[], settings?: S): Promise<{ saved: number; queued: number }> {
+  async function saveEntries(
+    entries: KnowledgeEntry[],
+    settings?: S,
+    commitBatch?: () => Promise<void>
+  ): Promise<{ saved: number; queued: number }> {
     const s = settings ?? (await deps.loadSettings());
     let saved = 0;
     let queued = 0;
+    // JSON restore uses one checked transaction. Ordinary sync retains per-entry writes.
+    if (commitBatch) await commitBatch();
     for (const entry of entries) {
       if (!entry?.videoId) continue;
-      await deps.putEntry(entry);
+      if (!commitBatch) await deps.putEntry(entry);
       saved += 1;
       if (await persist(s, entry.videoId, entry.trashedAt ? 'delete' : 'index')) queued += 1;
     }

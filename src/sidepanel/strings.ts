@@ -370,7 +370,8 @@ export const S = {
   cfPulling: 'Pulling the Library and profile from Cloudflare…',
   cfPulled: (n: number, total: number) => `Pulled ${countLabel(n, 'new or updated video')} from Cloudflare (${total} in total).`,
   cfPullFailed: 'Cloud pull failed',
-  jsonImported: (n: number) => `Imported ${countLabel(n, 'Library entry', 'Library entries')}.`,
+  jsonImported: (n: import('../shared/kb-import').ImportCounts) =>
+    `Created ${n.created} · Replaced ${n.replaced} · Skipped ${n.skipped} · Duplicate ${n.duplicate} · Invalid ${n.invalid}`,
   jsonImportFailed: 'JSON import failed',
   jsonExpected: 'Expected a JSON array of Library entries.',
   queueTitle: 'Queue',

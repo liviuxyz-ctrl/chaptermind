@@ -42,6 +42,10 @@ vi.mock('../src/shared/kb-storage', async (importOriginal) => {
     putEntry: async (e: { videoId: string }) => {
       h.db.set(e.videoId, structuredClone(e));
     },
+    commitImport: async (expected: Map<string, KnowledgeEntry | undefined>, writes: KnowledgeEntry[]) => {
+      for (const [id, prior] of expected) expect(h.db.get(id)).toEqual(prior);
+      for (const row of writes) h.db.set(row.videoId, structuredClone(row));
+    },
     deleteEntry: async (id: string) => {
       h.db.delete(id);
     },
@@ -228,6 +232,68 @@ describe('Library writes keep the RAG index in step (R-1, R-7, G-13)', () => {
     };
     await send({ type: 'SAVE_CLIP_HIGHLIGHT', meta, timestampSec: 12, text: 'quote' });
     await vi.waitFor(() => expect(indexedIds()).toEqual(['c1']));
+  });
+
+  it('restores a blank Library once, counting bad rows, exact repeats and repeated IDs separately', async () => {
+    const first = makeEntry({ myTake: 'keep', spaceId: 'dev' });
+    const second = makeEntry({ videoId: 'v2', spaceId: 'finance' });
+    const entries = [first, second, { ...first, myTake: 'older' }, null, {}, { ...first, videoId: ' ' },
+      { ...first, videoId: undefined }, { ...first, tags: [null] }, { ...first, knowledgeCards: [null] }];
+    const request = { type: 'KB_IMPORT_BULK', entries };
+    const preview = await send({ ...request, preview: true });
+    expect(preview).toMatchObject({ created: 2, replaced: 0, skipped: 0, duplicate: 1, invalid: 6 });
+    expect(h.db.size).toBe(0);
+    expect(indexedIds()).toEqual([]);
+    expect(await send({ ...request, token: preview.token })).toMatchObject({ count: 2,
+      created: 2, replaced: 0, skipped: 0, duplicate: 1, invalid: 6 });
+    expect([...h.db.values()]).toEqual([first, second]);
+    await vi.waitFor(() => expect(indexedIds().sort()).toEqual(['v1', 'v2']));
+    expect(await send(request)).toMatchObject({ count: 0, created: 0, replaced: 0, skipped: 0, duplicate: 3, invalid: 6 });
+    expect(indexedIds()).toHaveLength(2);
+  });
+
+  it('preserves duplicates and requires explicit acceptance to replace a same-Space conflict', async () => {
+    const old = makeEntry({ updatedAt: 1, myTake: 'earlier', spaceId: 'dev' });
+    const current = makeEntry({ myTake: 'local note', watchedSec: 8, spaceId: 'dev' });
+    h.db.set('v1', current);
+    const request = { type: 'KB_IMPORT_BULK', entries: [old] };
+    const preview = await send({ ...request, preview: true });
+    expect(preview).toMatchObject({ conflicts: 1, conflictIds: ['dev / v1'], skipped: 1, replaced: 0 });
+    expect(await send(request)).toMatchObject({ count: 0, skipped: 1 });
+    expect(await send({ ...request, replace: true })).toHaveProperty('error');
+    expect(h.db.get('v1')).toEqual(current);
+    expect(indexedIds()).toEqual([]);
+    expect(await send({ ...request, replace: true, token: preview.token })).toMatchObject({ replaced: 1, skipped: 0 });
+    expect(h.db.get('v1')).toEqual(old);
+    const reordered = Object.fromEntries(Object.entries(old).reverse());
+    expect(await send({ ...request, entries: [reordered] })).toMatchObject({ duplicate: 1, count: 0 });
+    await vi.waitFor(() => expect(indexedIds()).toEqual(['v1']));
+  });
+
+  it('refuses a stale preview after a same-timestamp edit or a file change without a partial restore', async () => {
+    const current = makeEntry({ myTake: 'mine' });
+    h.db.set('v1', current);
+    const entries = [makeEntry({ videoId: 'v2' }), makeEntry()];
+    const request = { type: 'KB_IMPORT_BULK', entries };
+    const { token } = await send({ ...request, preview: true });
+    expect(await send({ ...request, entries: [entries[0]], token })).toHaveProperty('error');
+    const changed = { ...current, myTake: 'changed' };
+    h.db.set('v1', changed);
+    expect(await send({ ...request, token, replace: true })).toHaveProperty('error');
+    expect([...h.db.values()]).toEqual([changed]);
+    expect(indexedIds()).toEqual([]);
+  });
+
+  it('never remaps removed Spaces or overwrites across explicit and inferred Space boundaries', async () => {
+    const current = makeEntry({ category: 'Finance' });
+    h.db.set('v1', current);
+    const entries = [makeEntry({ spaceId: 'dev' }), makeEntry({ videoId: 'v2', spaceId: 'removed' })];
+    const request = { type: 'KB_IMPORT_BULK', entries };
+    const preview = await send({ ...request, preview: true });
+    expect(preview).toMatchObject({ blocked: 2, conflicts: 0, skipped: 2 });
+    expect(await send({ ...request, replace: true, token: preview.token })).toMatchObject({ count: 0, skipped: 2 });
+    expect([...h.db.values()]).toEqual([current]);
+    expect(indexedIds()).toEqual([]);
   });
 
   it('KB_IMPORT_BULK indexes active entries and does not index trashed ones', async () => {
