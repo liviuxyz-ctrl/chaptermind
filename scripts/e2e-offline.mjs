@@ -2851,8 +2851,22 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       const target = brief.locator('[data-brief-video="cmPilot0002"]');
       const firstMatch = brief.locator('[data-brief-video="cmPilot0001"]');
       try {
-        await setTopics(['paper']);
+        await setTopics([]);
+        // The last failed read is separate from missed scheduler slots.
+        // Set the same local marker emitted by the background file checker.
+        const issueKey = 'cm.channel.file-issue.v1';
+        const issue = brief.locator('#morning-file-issue');
+        await panel.evaluate(key => chrome.storage.local.set({[key]:'invalid'}), issueKey);
         await studio.locator('[data-view="morning"]').press('Enter');
+        await issue.filter({hasText:'Restore a valid file'}).waitFor();
+        await brief.getByText(/Add a word from a video title to Priority topics/).waitFor();
+        await studio.reload();
+        await issue.filter({hasText:'Restore a valid file'}).waitFor();
+        await panel.evaluate(key => chrome.storage.local.set({[key]:'permission'}), issueKey);
+        await issue.filter({hasText:'choose Follow file'}).waitFor();
+        await panel.evaluate(key => chrome.storage.local.remove(key), issueKey);
+        await issue.waitFor({state:'hidden'});
+        await setTopics(['paper']);
         await brief.locator('[role=status]').filter({hasText: warning}).waitFor();
         await target.waitFor();
         await firstMatch.locator('button[aria-pressed=true]').waitFor();

@@ -1430,6 +1430,11 @@ svg.ic-sm {
 .morning h2 { font-size: clamp(24px, 3.2vw, 35px); letter-spacing: -.04em; line-height: 1.17; }
 .morning h3 { font-size: 19px; line-height: 1.26; letter-spacing: -.02em; }
 .morning p { color: var(--fg-2); font-size: 14px; }
+#morning-file-issue {
+  color: var(--warn);
+  border-inline-start: 3px solid currentColor;
+  padding-inline-start: 10px;
+}
 .morning .morning-reason { color: var(--muted); font-size: 13px; }
 .morning-line, .morning-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .morning-line { color: var(--muted); font-size: 13px; justify-content: space-between; }

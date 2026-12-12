@@ -1,4 +1,5 @@
 import { coverageNotice, readChannelReview, saveDecision } from '../shared/channel';
+import { watchFileIssue } from '../shared/channel-file-state';
 import { CHANNEL_MESSAGES } from '../shared/channel-follow';
 import { channelMorning } from '../shared/channel-morning';
 import { getAllEntries } from '../shared/kb-storage';
@@ -53,6 +54,9 @@ function mountVerified(host: HTMLElement, spaceId: string, openDiscovery: () => 
   const channel = new BroadcastChannel(CHANNEL_MESSAGES);
   const title = el('h2', 'Your morning brief');
   const source = el('p');
+  const fileIssue = el('p');
+  fileIssue.id = 'morning-file-issue';
+  const stopFileIssue = watchFileIssue(fileIssue);
   const status = el('p');
   status.setAttribute('role', 'status');
   const summary = el('section', '', 'morning-hero');
@@ -63,7 +67,7 @@ function mountVerified(host: HTMLElement, spaceId: string, openDiscovery: () => 
   undo.disabled = true;
   const open = button('Open Discovery', openDiscovery);
   controls.append(priority, newest, undo, open);
-  summary.append(title, source, status, controls);
+  summary.append(title, fileIssue, source, status, controls);
   const list = el('div', '', 'morning-body');
   host.append(summary, list);
 
@@ -144,7 +148,12 @@ function mountVerified(host: HTMLElement, spaceId: string, openDiscovery: () => 
           review.feedback.at(-1)?.itemId);
       };
       const cards = document.createDocumentFragment();
-      if (!count) cards.append(el('p', 'Open Discovery to see all available listings and your review decisions.'));
+      if (!count) {
+        cards.append(el('p', 'Open Discovery to see all available listings and your review decisions.'));
+        if (noSignal > 0) cards.append(el('p',
+          'To match a topic, open the side panel and go to Settings → Skip topics and interests. ' +
+          'Add a word from a video title to Priority topics.'));
+      }
       for (const {lead, useful, reason} of stories) {
         const card = el('article', '', 'morning-story');
         card.dataset.briefVideo = lead.itemId;
@@ -213,6 +222,7 @@ function mountVerified(host: HTMLElement, spaceId: string, openDiscovery: () => 
   void refresh();
   return () => {
     closed = true;
+    stopFileIssue();
     if (!saving) channel.close();
     chrome.storage.onChanged.removeListener(changed);
     document.removeEventListener('visibilitychange', wake);
