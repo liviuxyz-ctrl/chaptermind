@@ -241,6 +241,36 @@ describe.skipIf(typeof process.getuid !== 'function')('CM-109 fictional device s
     expect(device.queued(pending).destination).toBeNull();
   });
 
+  it.each([false, true])('AC8 keeps a denial newer than a delayed final read (warm cache %s)', warm => {
+    const owner = pc(), device = phone(), channel = pair(owner, device);
+    const a = reader(), other = reader(), first = pair(owner, a, 'reader');
+    a.select(first.scope);
+    if (warm) {
+      device.deliver(enqueue(device, channel), channel);
+      a.stage(first)();
+      expect(a.offline().cursor).toBe(1);
+    }
+    device.deliver(enqueue(device, channel, lecture), channel);
+    let calls = 0;
+    const commit = a.stage({
+      ...first,
+      pull(after) {
+        const response = first.pull(after);
+        if (++calls === 2) {
+          owner.revoke(first.scope.ref);
+          expect(() => other.stage(first)).toThrow('Denied');
+          expect(() => a.offline()).toThrow('Locked');
+        }
+        return response;
+      },
+    });
+    expect(() => commit()).toThrow('Stale page');
+    expect(() => reader().offline()).toThrow('Locked');
+    const fresh = pair(owner, a, 'reader');
+    a.select(fresh.scope);
+    expect(a.stage(fresh)()).toBe(warm ? 2 : 1);
+  });
+
   it('AC8 revokes in-flight reads and writes, locks stale data and leaves pending work for reconciliation', () => {
     const owner = pc(), device = phone(), channel = pair(owner, device);
     device.deliver(enqueue(device, channel), channel);
