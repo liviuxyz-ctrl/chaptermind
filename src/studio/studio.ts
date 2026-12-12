@@ -43,6 +43,7 @@ import {
 import { normalizeWatchStatus, WATCH_STATUSES } from '../shared/watch-status';
 import { mountChannel } from './channel';
 import { mountMorning } from './morning';
+import { mountRadar } from './radar-live';
 import { renderRadarDemo } from './radar-demo';
 
 type StudioView = 'library' | 'cards' | 'vault' | 'ask' | 'focus' | 'routes' | 'radar' | 'morning' | 'discovery';
@@ -75,6 +76,7 @@ let entries: KnowledgeEntry[] = [];
 let settings: ExtensionSettings = { ...DEFAULT_SETTINGS };
 
 let closeDiscovery: (() => void) | undefined;
+let closeRadar: (() => void) | undefined;
 let closeMorning: (() => void) | undefined;
 let currentView: StudioView = 'library';
 let statusFilter: 'all' | WatchStatus = 'all';
@@ -277,6 +279,8 @@ async function switchSpace(spaceId: string, videoId?: string) {
 function switchView(view: StudioView) {
   const sp = curSpace();
   if (sp.mode !== 'full' && view === 'vault') view = 'library';
+  closeRadar?.();
+  closeRadar = undefined;
   closeDiscovery?.();
   closeDiscovery = undefined;
   closeMorning?.();
@@ -293,7 +297,7 @@ function switchView(view: StudioView) {
     ],
     morning: ['Morning brief', 'Offline lab · Fictional sources'],
     discovery: ['Discovery', 'Channel snapshot · Decisions in ' + sp.name],
-    radar: ['Radar', 'Offline demo'],
+    radar: ['Radar', 'YouTube tabs + Discovery · ' + sp.name],
     cards: [sp.cardsTabName, `Isolated to ${sp.name} · Exports to ${sp.exportName}`],
     vault: ['Diagrams & Slides Vault', 'Local HD frame photos paired with searchable OCR & Mermaid'],
     ask: [`Ask ${sp.name}`, `Stance-aware RAG scoped to ${sp.name}`],
@@ -315,7 +319,15 @@ function switchView(view: StudioView) {
   if (view === 'library') renderLibrary();
   else if (view === 'morning') closeMorning = mountMorning(document.getElementById('morning-root')!, sp.id);
   else if (view === 'discovery') closeDiscovery = mountChannel(document.getElementById('discovery-root')!, sp.id);
-  else if (view === 'radar') renderRadarDemo(sp.id);
+  else if (view === 'radar') {
+    closeRadar = mountRadar(document.getElementById('radar-live')!, {
+      spaceId: sp.id, spaces, entries: spaceEntries(sp.id),
+      topicsCare: settings.topicsCare, topicsIgnore: settings.topicsIgnore,
+    });
+    const demo = document.querySelector<HTMLDetailsElement>('#radar-lab')!;
+    demo.ontoggle = () => { if (demo.open) renderRadarDemo(sp.id); };
+    if (demo.open) renderRadarDemo(sp.id);
+  }
   else if (view === 'cards') renderCards();
   else if (view === 'vault') void renderVault();
   else if (view === 'ask') renderAsk();

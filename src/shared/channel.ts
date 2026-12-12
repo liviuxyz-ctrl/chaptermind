@@ -97,9 +97,9 @@ export async function loadChannel(spaceId:string) {
     if (!snapshot) return null;
     const {channelId,observedAt} = snapshot;
     const feedback=await decisions(journalKey(spaceId,channelId));
-    const items=[...latest(snapshot).values()].map(({itemId,title,canonicalUrl,publishedAt,revision}) => {
+    const items=[...latest(snapshot).values()].map(({itemId,title,canonicalUrl,publishedAt,revision,description}) => {
       const flags=feedback.filter(f=>f.itemId===itemId && f.revision===revision);
-      return {itemId,title,canonicalUrl,publishedAt,revision,
+      return {itemId,title,canonicalUrl,publishedAt,revision,description,
         known:flags.some(d=>d.action==='known'), useful:flags.some(d=>d.action==='useful')};
     });
     return {channelId,observedAt,items,canUndo:feedback.length>0};
