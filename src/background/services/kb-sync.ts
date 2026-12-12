@@ -17,6 +17,7 @@ import { createKbRagSync } from '../../shared/kb-rag-sync';
 import { createRagOutbox, type OutboxState } from '../../shared/rag-outbox';
 import { addActivityLog } from './logs';
 import { loadSettings } from './settings-store';
+import { WATCHLIST_REVISION_KEY } from '../../shared/watchlist-scope';
 import { noteLibraryWrite } from './library-ids';
 
 export const RAG_OUTBOX_KEY = 'chaptermind_rag_outbox_v1';
@@ -39,6 +40,11 @@ export const ragOutbox = createRagOutbox({
   write: (state: OutboxState) => chrome.storage.local.set({ [RAG_OUTBOX_KEY]: state }),
 });
 
+async function notifyWatchlistWrite(): Promise<void> {
+  // Notification failure must not turn a committed Library write into a failed save.
+  await chrome.storage.local.set({ [WATCHLIST_REVISION_KEY]: crypto.randomUUID() }).catch(() => {});
+}
+
 export const kbSync = createKbRagSync<ExtensionSettings>({
   // Every Library write passes here: drop the cached active-id list (library-ids.ts).
   putEntry: async (entry) => {
@@ -47,6 +53,7 @@ export const kbSync = createKbRagSync<ExtensionSettings>({
     } finally {
       noteLibraryWrite();
     }
+    await notifyWatchlistWrite();
   },
   deleteEntry: async (videoId) => {
     try {
@@ -54,6 +61,7 @@ export const kbSync = createKbRagSync<ExtensionSettings>({
     } finally {
       noteLibraryWrite();
     }
+    await notifyWatchlistWrite();
   },
   getEntry,
   loadSettings,

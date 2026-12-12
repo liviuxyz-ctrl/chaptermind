@@ -232,7 +232,7 @@ export function createWatchlistBadgeController(deps: WatchlistBadgeDeps) {
     },
     /**
      * Care / ignore topics or the Library changed: every cached score may be wrong. Drops the cache
-     * and re-scores the cards on the page (their badges stay until the new scores arrive).
+     * and removes old badges immediately, before the next batch can return.
      */
     invalidate() {
       generation += 1;
@@ -240,6 +240,7 @@ export function createWatchlistBadgeController(deps: WatchlistBadgeDeps) {
       failures.clear();
       if (!deps.isEnabled()) return;
       for (const [id, list] of hosts) {
+        for (const host of list) render(host, undefined);
         if (list.some((h) => h.isConnected)) pending.add(id);
       }
       if (pending.size > 0) schedule();

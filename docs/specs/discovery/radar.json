@@ -1,0 +1,40 @@
+{
+  "now": "2026-12-12T12:00:00Z",
+  "spaceId": "dev",
+  "care": ["inference", "coding agents", "retrieval"],
+  "ignore": ["giveaway", "sponsored roundup"],
+  "library": [
+    {"spaceId":"dev","videoId":"saved000001","title":"Orchid 4 on one GPU","entity":"Orchid 4"},
+    {"spaceId":"other","videoId":"saved000002","title":"Another Space","entity":"Cobalt 9"}
+  ],
+  "columns": ["videoId", "publishedAt", "title", "description"],
+  "rows": [
+    ["radar000001","2026-12-01","Orchid 4 inference update",""],
+    ["radar000002","2026-12-06","Coding agents and retrieval",""],
+    ["radar000003","2026-12-05","Retrieval with citations",""],
+    ["radar000004","2026-12-05","Inference on a laptop",""],
+    ["radar000005","2026-12-04","Coding agents in a monorepo",""],
+    ["radar000006","2026-12-03","Retrieval with sparse indexes",""],
+    ["radar000007","2026-12-02","Inference batch sizes",""],
+    ["radar000008","2026-12-12","Weekend lab","A note on inference"],
+    ["radar000009","2026-12-11","What I learned this week","Coding agents in practice"],
+    ["radar000010","2026-12-10","Library design","Retrieval examples"],
+    ["radar000011","2026-12-09","January experiments","A tour of inference engines"],
+    ["radar000012","2026-12-08","Notebook walk-through","A retrieval script"],
+    ["radar000013","2026-12-12","Inference giveaway",""],
+    ["radar000014","2026-12-11","Sponsored roundup of coding agents",""],
+    ["radar000015","2026-12-09","Cobalt 9 update",""],
+    ["radar000016","2026-12-10","Bread basics",""],
+    ["radar000017","2026-12-10","Garden notes",""],
+    ["radar000018","2026-12-07","Orchid 4 tutorial",""],
+    ["radar000003","2026-12-05","Retrieval with citations",""],
+    ["radar000019",null,"Coding agents on a budget",""]
+  ],
+  "expected": {
+    "shortlist": ["radar000001","radar000002","radar000003","radar000004","radar000005"],
+    "newestFirst": ["radar000008","radar000009","radar000010","radar000011","radar000012"],
+    "nextEligible": "radar000006",
+    "muted": ["radar000013","radar000014"],
+    "noSignal": ["radar000015","radar000016","radar000017"]
+  }
+}

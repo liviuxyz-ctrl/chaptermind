@@ -22,6 +22,7 @@ import {
 } from './store';
 import type { PlaybackTick } from '../shared/playback-tick';
 import { connectPlaybackPort, createPlaybackPortManager } from './playback-port';
+import { observeWatchlistScope } from '../shared/watchlist-scope';
 import { queueUpdateNeedsLibraryReload } from './queue-reload';
 import { sendMessage, refreshOpenYouTubeTabs, syncActiveYouTubeTab } from './messaging';
 import { showBanner, bindBannerEvents } from './components/banner';
@@ -37,6 +38,7 @@ import {
   getWatchingRenderSignature,
   updateWatchingPlaybackOnly,
   updateAnalyzeButtonState,
+  invalidateTabWatchlist,
   renderOpenTabsBar,
   renderWatchingTab,
   bindNowEvents,
@@ -101,6 +103,7 @@ function bindEvents() {
 /** Saved video ids from the last QUEUE_UPDATED (null until one arrives); see queue-reload.ts. */
 let lastQueueLibraryIds: Set<string> | null = null;
 
+observeWatchlistScope(invalidateTabWatchlist);
 chrome.runtime.onMessage.addListener((msg: RuntimeMessage, sender) => {
   if (msg.type === 'VIDEO_STATE_CHANGED') {
     if (sender.tab?.url?.includes('cm_headless=1')) {

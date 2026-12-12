@@ -2133,7 +2133,82 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       await shot(studio, '29-studio-routes.png');
 
       // 6) Switch to Mindset & Speaking (SIMPLE): hides Diagrams & Slides Vault
+      // Hold the All response across a switch without contacting a model.
+      await studio.click('.nav-btn[data-view="ask"]');
+      await studio.evaluate(() => {
+        const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+        chrome.runtime.sendMessage = (msg, callback) => {
+          if (msg.type !== 'ASK_KB_API') return send(msg, callback);
+          if (msg.spaceId === 'all') {
+            window.finishAll = () => callback({
+              ok: true, answer: 'Global answer',
+              entries: [{ title: 'Global citation', videoId: 'mindSpeak01', channelName: 'Fixture' }],
+            });
+          } else {
+            callback({ ok: true, answer: 'Scoped answer ' + msg.spaceId });
+          }
+        };
+      });
+      const ask = async (question) => {
+        await studio.fill('#ask-input', question);
+        await studio.click('#ask-send-btn');
+      };
+      await studio.fill('#ask-input', 'Dev draft');
+      await studio.click('#ask-all-sp');
+      assert.equal(await studio.inputValue('#ask-input'), '');
+      await studio.fill('#ask-input', 'All draft');
+      await studio.click('#ask-only-sp');
+      assert.equal(await studio.inputValue('#ask-input'), 'Dev draft');
+      await ask('Local question');
+      await studio.click('#ask-all-sp');
+      assert.equal(await studio.inputValue('#ask-input'), 'All draft');
+      await ask('Global question');
+      await studio.fill('#ask-input', 'Next global draft');
       await studio.click('.space-btn[data-space-id="mindset"]');
+      await studio.fill('#ask-input', 'Mindset draft');
+      await studio.evaluate(() => window.finishAll());
+      assert.equal(await studio.inputValue('#ask-input'), 'Mindset draft');
+      assert.equal(await studio.isVisible('#ask-only-sp.blue'), true, 'Space switch must reset All');
+      assert.doesNotMatch(await studio.innerText('#ask-feed'), /Global|Local question/);
+      assert.doesNotMatch(await studio.innerText('#ask-sources'), /Global citation/);
+      await ask('Mindset question');
+      assert.match(await studio.innerText('#ask-feed'), /Scoped answer mindset/);
+      await studio.click('.space-btn[data-space-id="dev"]');
+      assert.match(await studio.innerText('#ask-feed'), /Scoped answer dev/);
+      assert.doesNotMatch(await studio.innerText('#ask-feed'), /Global|Mindset question/);
+      await studio.click('#ask-all-sp');
+      assert.equal(await studio.inputValue('#ask-input'), 'Next global draft');
+      assert.match(await studio.innerText('#ask-feed'), /Global answer/);
+      assert.match(await studio.innerText('#ask-sources'), /Global citation/);
+      await studio.click('#ask-only-sp');
+      assert.doesNotMatch(await studio.innerText('#ask-sources'), /Global citation/);
+
+      // A newer Studio tab creates a Space after the first tab loaded its list.
+      const newerStudio = await context.newPage();
+      try {
+        await newerStudio.goto(studio.url(), { waitUntil: 'domcontentloaded' });
+        await newerStudio.waitForSelector('.space-btn[data-space-id="dev"]');
+        await newerStudio.click('#open-new-space-btn');
+        await newerStudio.fill('#ns-name', 'Second Tab');
+        await newerStudio.click('#create-space-confirm-btn');
+        await newerStudio.waitForSelector('.space-btn.active[data-space-id="second-tab"]');
+      } finally {
+        await newerStudio.close();
+      }
+      const readSpaceList = () => panel.evaluate(async () =>
+        (await chrome.runtime.sendMessage({ type: 'SPACES_GET' })).spaces);
+      const latestSpaces = await readSpaceList();
+      assert.ok(latestSpaces.some((space) => space.id === 'second-tab'));
+      assert.equal(await studio.locator('.space-btn[data-space-id="second-tab"]').count(), 0);
+
+      await studio.click('#ask-all-sp');
+      await studio.click('#ask-sources [data-jump-vid="mindSpeak01"]');
+      await studio.waitForSelector('.vrow.selected[data-vid="mindSpeak01"]', { timeout: 3000 });
+      const waitForActive = (id) => studio.waitForFunction(async (expected) =>
+        (await chrome.storage.local.get('chaptermind_active_space_v1')).chaptermind_active_space_v1 === expected,
+        id, { timeout: 3000 });
+      await waitForActive('mindset');
+      assert.deepEqual(await readSpaceList(), latestSpaces, 'citation navigation preserves newer Spaces');
       await studio.waitForFunction(() => document.getElementById('nav-complexity-tag')?.textContent?.trim() === 'SIMPLE', null, { timeout: 3000 });
       assert.equal(await studio.$eval('#nav-vault-btn', (el) => getComputedStyle(el).display), 'none');
       await studio.click('.nav-btn[data-view="library"]');
@@ -2141,7 +2216,12 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       await shot(studio, '30-studio-mindset-simple.png');
 
       // 7) Back to Dev, open Disagree talk (bDeg7BJWVFU), test Ctrl+K, ? shortcuts, and Light theme
-      await studio.click('.space-btn[data-space-id="dev"]');
+      await studio.keyboard.press('Control+k');
+      await studio.fill('#cmd-input', 'all:Production Coding Agents');
+      await studio.click('#cmd-list .cmd-row');
+      await waitForActive('dev');
+      assert.deepEqual(await readSpaceList(), latestSpaces, 'command navigation preserves newer Spaces');
+      await studio.waitForSelector('.vrow.selected[data-vid="devAgentFlow1"]', { timeout: 3000 });
       await studio.waitForSelector('.vrow[data-vid="bDeg7BJWVFU"]', { timeout: 5000 });
       await studio.click('.vrow[data-vid="bDeg7BJWVFU"]');
       await studio.waitForSelector('.seg-btn.active[data-stance="disagree"]', { timeout: 3000 });
@@ -2172,10 +2252,135 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
         .evaluate(async () => {
           const cur = await chrome.runtime.sendMessage({ type: 'SPACES_GET' });
           if (cur?.spaces) {
-            await chrome.runtime.sendMessage({ type: 'SPACES_SAVE', spaces: cur.spaces, activeSpaceId: 'dev' });
+            await chrome.runtime.sendMessage({ type: 'SPACES_SAVE', spaces: cur.spaces.filter((s) => s.id !== 'second-tab'), activeSpaceId: 'dev' });
           }
         })
         .catch(() => {});
+    }
+  });
+
+  await step('Studio Radar ranks offline, isolates feedback by Space and restores both orders', async () => {
+    const { expected } = JSON.parse(fs.readFileSync(path.join(rootDir, 'docs/specs/discovery/radar.json'), 'utf8'));
+    const studio = await context.newPage();
+    const errors = [];
+    studio.on('pageerror', (error) => errors.push(error.message));
+    const external = [];
+    const record = (request) => {
+      if (/^https?:/.test(request.url())) external.push(new URL(request.url()).hostname);
+    };
+    let opened = 0;
+    const onPage = () => opened++;
+    const ids = (list) => studio.locator(`#radar-${list} button`).evaluateAll((buttons) => buttons.map((b) => b.dataset.radarId));
+    // Never use KB_LIST as a test oracle. It would purge the very row we need to observe.
+    const expired = { ...fixtureEntry('expired0001', 'Expired personal trash', 1), trashedAt: 1 };
+    const library = (action = 'read') => panel.evaluate(({ action, expired }) => new Promise((resolve, reject) => {
+      const open = indexedDB.open('chaptermind_kb');
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const db = open.result;
+        const tx = db.transaction('entries', action === 'read' ? 'readonly' : 'readwrite');
+        const entries = tx.objectStore('entries');
+        if (action === 'seed') entries.put(expired);
+        if (action === 'cleanup') entries.delete(expired.videoId);
+        const snapshot = entries.getAll();
+        tx.oncomplete = () => resolve(snapshot.result);
+        tx.onabort = () => reject(tx.error);
+        db.close();
+      };
+    }), { action, expired });
+    const refresh = async (view) => {
+      await studio.click('#refresh-studio-btn');
+      await studio.waitForSelector('#toast.show:has-text("Refreshed Library")');
+      assert.equal(await studio.locator('.view-wrap.active').getAttribute('id'), `view-${view}`);
+    };
+    const before = await library('seed');
+    assert.ok(before.some((entry) => entry.videoId === expired.videoId && entry.trashedAt === 1));
+    try {
+      await studio.setViewportSize({ width: 1366, height: 900 });
+      // Monitor from navigation. The normal Library route requests its own thumbnails.
+      studio.on('request', record);
+      context.on('page', onPage);
+      const workerRequests = await sw.evaluate(() => self.__cmFetches.length);
+      await studio.goto(`chrome-extension://${extensionId}/studio.html#radar`);
+      await studio.waitForSelector('.space-btn.active[data-space-id="dev"]');
+      await studio.waitForSelector('#radar-picks button');
+      assert.deepEqual(await ids('picks'), expected.shortlist);
+      assert.deepEqual(await ids('newest'), expected.newestFirst);
+      assert.match(await studio.innerText('#radar-picks'), /Unverified.*sample Library/s);
+      assert.match(await studio.innerText('#radar-newest'), /A note on inference/);
+      assert.match(await studio.innerText('#radar-next'), /Retrieval with sparse indexes/);
+      assert.match(await studio.innerText('#radar-counts'), /2 muted.*3 without a match.*1 duplicate/);
+      await shot(studio, '37-radar-original.png');
+
+      assert.deepEqual(await library(), before, 'Radar startup preserves expired trash');
+      await refresh('radar');
+      assert.deepEqual(await library(), before, 'Radar refresh preserves expired trash');
+      assert.equal(await sw.evaluate(() => self.__cmFetches.length), workerRequests);
+      await studio.waitForSelector('#toast.show', { state: 'hidden' });
+      await studio.locator('#radar-picks button').first().press('Enter');
+      const changed = [...expected.shortlist.slice(1), expected.nextEligible];
+      assert.deepEqual(await ids('picks'), changed);
+      assert.deepEqual(await ids('newest'), expected.newestFirst);
+      await shot(studio, '38-radar-dismissed.png');
+      await studio.click('.space-btn[data-space-id="mindset"]');
+      await studio.waitForSelector('.space-btn.active[data-space-id="mindset"]');
+      assert.deepEqual(await ids('picks'), expected.shortlist);
+      assert.ok(await studio.isDisabled('#radar-undo'));
+      await shot(studio, '39-radar-other-space.png');
+      await studio.click('.space-btn[data-space-id="dev"]');
+      await studio.waitForSelector('.space-btn.active[data-space-id="dev"]');
+      assert.deepEqual(await ids('picks'), changed);
+      await studio.locator('#radar-undo').press('Enter');
+      assert.deepEqual(await ids('picks'), expected.shortlist);
+      await studio.locator('#radar-newest button').first().press('Space');
+      assert.deepEqual(await ids('newest'), [...expected.newestFirst.slice(1), 'radar000018']);
+      await studio.keyboard.press('Enter');
+      assert.deepEqual(await ids('newest'), expected.newestFirst);
+      await studio.click('#theme-toggle-btn');
+      await studio.waitForSelector('.toast.show', { state: 'hidden' });
+      await shot(studio, '40-radar-undo-light.png');
+
+      await studio.setViewportSize({ width: 390, height: 844 });
+      assert.ok(await studio.locator('#view-radar .page-scroll').evaluate((el) => el.scrollWidth <= el.clientWidth));
+      await shot(studio, '41-radar-narrow.png');
+      for (let remaining = 14; remaining > 0; remaining--) {
+        await studio.locator('#radar-picks button').first().press('Enter');
+        if (remaining <= 5) assert.equal((await ids('newest')).length, remaining - 1);
+      }
+      assert.deepEqual(await ids('picks'), []);
+      assert.match(await studio.innerText('#radar-status'), /No eligible videos/);
+      await studio.keyboard.press('Enter');
+      assert.deepEqual(await ids('picks'), await ids('newest'));
+      assert.equal((await ids('picks')).length, 1);
+      assert.deepEqual(await library(), before);
+      assert.deepEqual(external, [], 'no external requests during demo');
+      assert.equal(await sw.evaluate(() => self.__cmFetches.length), workerRequests);
+      assert.equal(opened, 0, 'no tabs opened');
+      await library('cleanup');
+      await studio.setViewportSize({ width: 1366, height: 900 });
+      await studio.click('[data-view="library"]');
+      await studio.waitForSelector('#view-library.active');
+      await refresh('library');
+      await studio.locator('[data-view="radar"]').press('Enter');
+      assert.equal((await ids('picks')).length, 1);
+
+      // Start a fresh document with the opposite initial hash.
+      await studio.goto('about:blank');
+      await studio.goto(`chrome-extension://${extensionId}/studio.html#library`);
+      await studio.waitForSelector('.space-btn.active');
+      await studio.waitForSelector('#view-library.active');
+      await studio.locator('[data-view="radar"]').press('Enter');
+      const seeded = await library('seed');
+      const requestsBeforeRefresh = await sw.evaluate(() => self.__cmFetches.length);
+      await refresh('radar');
+      assert.deepEqual(await library(), seeded, 'Radar reached from Library preserves expired trash');
+      assert.equal(await sw.evaluate(() => self.__cmFetches.length), requestsBeforeRefresh);
+      assert.deepEqual(errors, []);
+    } finally {
+      studio.off('request', record);
+      context.off('page', onPage);
+      await studio.close();
+      await library('cleanup');
     }
   });
 

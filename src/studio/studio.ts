@@ -24,6 +24,7 @@ import {
   type WorkFocusMode,
 } from '../shared/focus-filter';
 import { getFrameThumb } from '../shared/frame-thumbs';
+import { getAllEntries } from '../shared/kb-storage';
 import { sanitizeFrameArtifacts, type FrameArtifact } from '../shared/frame-artifact';
 import { isMermaidSource, renderMermaidMiniSvg } from '../shared/mermaid-mini';
 import {
@@ -31,6 +32,8 @@ import {
   STANCE_META,
   cloneDefaultSpaces,
   createSpace,
+  setActiveSpaceId,
+  updateSpace,
   resolveEntrySpaceId,
   type KnowledgeCard,
   type KnowledgeCardKind,
@@ -38,8 +41,9 @@ import {
   type VideoStance,
 } from '../shared/spaces';
 import { normalizeWatchStatus, WATCH_STATUSES } from '../shared/watch-status';
+import { renderRadarDemo } from './radar-demo';
 
-type StudioView = 'library' | 'cards' | 'vault' | 'ask' | 'focus' | 'routes';
+type StudioView = 'library' | 'cards' | 'vault' | 'ask' | 'focus' | 'routes' | 'radar';
 
 interface AskMessage {
   role: 'user' | 'ai';
@@ -77,7 +81,13 @@ let cardKindFilter: 'all' | KnowledgeCardKind = 'all';
 const cardShowCode: Record<string, boolean> = {};
 let vaultKindFilter: 'all' | 'diagram' | 'code' | 'slide' = 'all';
 let askAllSpaces = false;
-const askMessagesBySpace: Record<string, AskMessage[]> = {};
+const askDrafts = new Map<string | null, string>();
+const askHistory = new Map<string | null, AskMessage[]>();
+
+function selectSpace(id: string) {
+  if (activeSpaceId !== id) askAllSpaces = false;
+  activeSpaceId = id;
+}
 const thumbCache = new Map<string, string | null>();
 const nodePingState: Record<string, { checking?: boolean; res?: NodePingResult }> = {};
 const nodePermState: Record<string, boolean> = {};
@@ -239,18 +249,24 @@ function syncSpaceChrome() {
   }
 }
 
-async function switchSpace(spaceId: string) {
+async function switchSpace(spaceId: string, videoId?: string) {
   if (!spaces.some((s) => s.id === spaceId)) return;
-  activeSpaceId = spaceId;
+  try {
+    await setActiveSpaceId(spaceId);
+  } catch {
+    showToast('Could not switch Space. Refresh the Library and try again.');
+    return;
+  }
+  selectSpace(spaceId);
   statusFilter = 'all';
   cardKindFilter = 'all';
   readerTab = 'brief';
   const sp = curSpace();
   if (sp.mode !== 'full' && currentView === 'vault') currentView = 'library';
-  selectedVideoId = spaceEntries(sp.id)[0]?.videoId ?? null;
+  selectedVideoId = videoId ?? spaceEntries(sp.id)[0]?.videoId ?? null;
+  if (videoId) currentView = 'library';
   syncSpaceChrome();
   switchView(currentView);
-  void sendMsg({ type: 'SPACES_SAVE', spaces, activeSpaceId }).catch(() => {});
   showToast(`Space: ${sp.name} (${sp.mode === 'full' ? 'Full' : 'Simple'})`);
 }
 
@@ -266,6 +282,7 @@ function switchView(view: StudioView) {
         ? 'W Want · D Watched · T TL;DR · Full Dev Brief with stance, Mermaid & cards'
         : `W Want · D Watched · T TL;DR · Clean summary & notes for ${sp.name}`,
     ],
+    radar: ['Radar', 'Offline demo'],
     cards: [sp.cardsTabName, `Isolated to ${sp.name} · Exports to ${sp.exportName}`],
     vault: ['Diagrams & Slides Vault', 'Local HD frame photos paired with searchable OCR & Mermaid'],
     ask: [`Ask ${sp.name}`, `Stance-aware RAG scoped to ${sp.name}`],
@@ -285,6 +302,7 @@ function switchView(view: StudioView) {
   if (subEl) subEl.textContent = headers[view][1];
 
   if (view === 'library') renderLibrary();
+  else if (view === 'radar') renderRadarDemo(sp.id);
   else if (view === 'cards') renderCards();
   else if (view === 'vault') void renderVault();
   else if (view === 'ask') renderAsk();
@@ -994,6 +1012,22 @@ async function openVisualLightbox(videoId: string, artifactId: string) {
   openModal('lightbox-backdrop');
 }
 
+function openLibraryVideo(videoId: string) {
+  const entry = activeEntries().find((e) => e.videoId === videoId);
+  if (!entry) {
+    showToast('This source is no longer available.');
+    return;
+  }
+  const id = resolveEntrySpaceId(entry, spaces);
+  if (id !== activeSpaceId) {
+    void switchSpace(id, videoId);
+    return;
+  }
+  statusFilter = 'all';
+  selectedVideoId = videoId;
+  switchView('library');
+}
+
 function renderAsk() {
   const sp = curSpace();
   const bar = document.getElementById('ask-scope-bar');
@@ -1014,9 +1048,13 @@ function renderAsk() {
     });
   }
   const input = document.getElementById('ask-input') as HTMLInputElement | null;
-  if (input) input.placeholder = `Ask inside ${askAllSpaces ? 'all Spaces' : sp.name}...`;
+  const scope = askAllSpaces ? null : sp.id;
+  if (input) {
+    input.placeholder = `Ask inside ${askAllSpaces ? 'all Spaces' : sp.name}...`;
+    input.value = askDrafts.get(scope) ?? '';
+  }
 
-  const msgs = askMessagesBySpace[sp.id] ?? [];
+  const msgs = askHistory.get(scope) ?? [];
   const feed = document.getElementById('ask-feed');
   if (feed) {
     feed.innerHTML =
@@ -1027,15 +1065,15 @@ function renderAsk() {
                 `<div class="ask-msg ${m.role}">${esc(m.text)}</div>`
             )
             .join('')
-        : `<div class="brief-box">Ask any question across your saved videos in <strong>${esc(sp.name)}</strong>. Videos marked <strong>Adopt</strong> are prioritized, <strong>Disagree</strong> are treated strictly as counter-examples, and <strong>Low Signal</strong> are excluded.</div>`;
+        : `<div class="brief-box">Ask any question across your saved videos in <strong>${askAllSpaces ? 'all Spaces' : esc(sp.name)}</strong>. Videos marked <strong>Adopt</strong> are prioritized, <strong>Disagree</strong> are treated strictly as counter-examples, and <strong>Low Signal</strong> are excluded.</div>`;
   }
 
   const lastAi = [...msgs].reverse().find((m) => m.role === 'ai');
   const sourcesEl = document.getElementById('ask-sources');
   if (sourcesEl) {
-    const srcEntries = lastAi?.entries ?? spaceEntries(sp.id).filter((e) => e.stance !== 'exclude').slice(0, 6);
+    const srcEntries = lastAi?.entries ?? (askAllSpaces ? activeEntries() : spaceEntries(sp.id)).filter((e) => e.stance !== 'exclude').slice(0, 6);
     sourcesEl.innerHTML =
-      `<div class="sec-head" style="margin:0"><h4>${lastAi ? 'Cited Sources' : `Eligible in ${esc(sp.name)}`} (${srcEntries.length})</h4></div>` +
+      `<div class="sec-head" style="margin:0"><h4>${lastAi ? 'Cited Sources' : `Eligible in ${askAllSpaces ? 'all Spaces' : esc(sp.name)}`} (${srcEntries.length})</h4></div>` +
       srcEntries
         .map(
           (e) => `
@@ -1047,8 +1085,7 @@ function renderAsk() {
         .join('');
     sourcesEl.querySelectorAll<HTMLElement>('[data-jump-vid]').forEach((el) => {
       el.onclick = () => {
-        selectedVideoId = el.dataset.jumpVid || null;
-        switchView('library');
+        openLibraryVideo(el.dataset.jumpVid ?? '');
       };
     });
   }
@@ -1058,28 +1095,35 @@ async function runAskQuery() {
   const input = document.getElementById('ask-input') as HTMLInputElement | null;
   const q = input?.value.trim() ?? '';
   if (!q) return;
-  const sp = curSpace();
-  if (!askMessagesBySpace[sp.id]) askMessagesBySpace[sp.id] = [];
-  askMessagesBySpace[sp.id]!.push({ role: 'user', text: q });
+  // Keep the response and citations with the request even if the UI switches scope.
+  const scope = askAllSpaces ? null : curSpace().id;
+  if (scope === 'all') {
+    showToast('This Space ID is reserved. Choose another Space or explicitly select All Spaces.');
+    return;
+  }
+  const messages = askHistory.get(scope) ?? [];
+  askHistory.set(scope, messages);
+  askDrafts.delete(scope);
+  messages.push({ role: 'user', text: q });
   if (input) input.value = '';
   renderAsk();
   try {
     const res = await sendMsg<{ ok?: boolean; answer?: string; entries?: KnowledgeEntry[]; ragUsed?: boolean; error?: string }>({
       type: 'ASK_KB_API',
       question: q,
-      spaceId: askAllSpaces ? 'all' : sp.id,
+      spaceId: scope ?? 'all',
     });
     if (!res.ok || !res.answer) {
       throw new Error(res.error || 'AI engine returned no answer.');
     }
-    askMessagesBySpace[sp.id]!.push({
+    messages.push({
       role: 'ai',
       text: res.answer,
       entries: res.entries ?? [],
       ragUsed: res.ragUsed,
     });
   } catch (err) {
-    askMessagesBySpace[sp.id]!.push({
+    messages.push({
       role: 'ai',
       text: `Error: ${err instanceof Error ? err.message : String(err)}`,
     });
@@ -1233,10 +1277,16 @@ function renderFocusView() {
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
-    sp.allowTopics = parseCsv('sp-allow-inp');
-    sp.blockTopics = parseCsv('sp-block-inp');
-    sp.customIgnores = parseCsv('sp-ignore-inp');
-    await sendMsg({ type: 'SPACES_SAVE', spaces, activeSpaceId }).catch(() => {});
+    const updated = await updateSpace(sp.id, {
+      allowTopics: parseCsv('sp-allow-inp'),
+      blockTopics: parseCsv('sp-block-inp'),
+      customIgnores: parseCsv('sp-ignore-inp'),
+    });
+    if (!updated.space) {
+      showToast('This Space is no longer available. Refresh the Library.');
+      return;
+    }
+    Object.assign(sp, updated.space);
     showToast(`Updated Focus rules for ${sp.name}`);
   });
 }
@@ -1632,7 +1682,7 @@ function openKeysModal() {
         <div class="sec-head" style="margin:0"><h4>Spaces Studio</h4></div>
         <div class="reader-head-row"><span>Command Palette</span><span class="kbd">Ctrl K</span></div>
         <div class="reader-head-row"><span>Switch Spaces</span><span class="kbd">Alt 1..9</span></div>
-        <div class="reader-head-row"><span>Switch Views</span><span class="kbd">1 - 6</span></div>
+        <div class="reader-head-row"><span>Switch Views</span><span class="kbd">1 - 7</span></div>
         <div class="reader-head-row"><span>Want / Watched / TL;DR</span><span class="kbd">W / D / T</span></div>
         <div class="reader-head-row"><span>Shortcuts Map</span><span class="kbd">?</span></div>
       </div>
@@ -1656,13 +1706,7 @@ function renderCmd(query = '') {
       kind: 'Video',
       title: v.title,
       sub: v.channelName,
-      run: () => {
-        const sid = resolveEntrySpaceId(v, spaces);
-        if (sid !== activeSpaceId) activeSpaceId = sid;
-        selectedVideoId = v.videoId;
-        syncSpaceChrome();
-        switchView('library');
-      },
+      run: () => openLibraryVideo(v.videoId),
     })),
     ...spaces.map((s) => ({
       kind: 'Space',
@@ -1693,22 +1737,21 @@ function renderCmd(query = '') {
 async function loadStudioData() {
   const [spRes, kbRes, setRes] = await Promise.all([
     sendMsg<{ ok?: boolean; spaces?: Space[]; activeSpaceId?: string }>({ type: 'SPACES_GET' }).catch(() => ({})),
-    sendMsg<{ entries?: KnowledgeEntry[] }>({ type: 'KB_LIST' }).catch(() => ({ entries: [] })),
+    // KB_LIST purges expired trash and may sync deletions. Radar only needs a snapshot for the sidebar.
+    currentView === 'radar'
+      ? getAllEntries().then((entries) => ({ entries })).catch(() => ({ entries: [] }))
+      : sendMsg<{ entries?: KnowledgeEntry[] }>({ type: 'KB_LIST' }).catch(() => ({ entries: [] })),
     sendMsg<{ settings?: ExtensionSettings }>({ type: 'SETTINGS_GET' }).catch(() => ({})),
   ]);
   if (Array.isArray((spRes as { spaces?: Space[] }).spaces) && (spRes as { spaces?: Space[] }).spaces!.length > 0) {
     spaces = (spRes as { spaces: Space[] }).spaces;
   }
   if (typeof (spRes as { activeSpaceId?: string }).activeSpaceId === 'string') {
-    activeSpaceId = (spRes as { activeSpaceId: string }).activeSpaceId;
+    selectSpace((spRes as { activeSpaceId: string }).activeSpaceId);
   }
   entries = Array.isArray(kbRes.entries) ? kbRes.entries : [];
   if ((setRes as { settings?: ExtensionSettings }).settings) {
     settings = (setRes as { settings: ExtensionSettings }).settings;
-  }
-  const initialHash = window.location.hash.replace(/^#/, '') as StudioView;
-  if (['library', 'cards', 'vault', 'ask', 'focus', 'routes'].includes(initialHash)) {
-    currentView = initialHash;
   }
   syncSpaceChrome();
   switchView(currentView);
@@ -1750,8 +1793,8 @@ function bindEvents() {
       .filter(Boolean);
     const created = await createSpace({ name, mode, color, allowTopics: allow.length ? allow : [name] });
     spaces = created.spaces;
-    activeSpaceId = created.space.id;
-    await sendMsg({ type: 'SPACES_SAVE', spaces, activeSpaceId }).catch(() => {});
+    await setActiveSpaceId(created.space.id);
+    selectSpace(created.space.id);
     (document.getElementById('ns-name') as HTMLInputElement).value = '';
     closeModal('new-space-backdrop');
     syncSpaceChrome();
@@ -1805,6 +1848,9 @@ function bindEvents() {
   });
 
   document.getElementById('ask-send-btn')?.addEventListener('click', () => void runAskQuery());
+  document.getElementById('ask-input')?.addEventListener('input', (ev) => {
+    askDrafts.set(askAllSpaces ? null : curSpace().id, (ev.target as HTMLInputElement).value);
+  });
   document.getElementById('ask-input')?.addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter') void runAskQuery();
   });
@@ -1852,6 +1898,7 @@ function bindEvents() {
       '4': 'ask',
       '5': 'focus',
       '6': 'routes',
+      '7': 'radar',
     };
     if (tabMap[ev.key]) {
       switchView(tabMap[ev.key]!);
@@ -1873,5 +1920,9 @@ function bindEvents() {
   });
 }
 
+const initialHash = window.location.hash.replace(/^#/, '') as StudioView;
+if (['library', 'cards', 'vault', 'ask', 'focus', 'routes', 'radar'].includes(initialHash)) {
+  currentView = initialHash;
+}
 bindEvents();
 void loadStudioData();
