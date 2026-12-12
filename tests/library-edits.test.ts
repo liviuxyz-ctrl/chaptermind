@@ -9,12 +9,18 @@ const persist = vi.fn(async (entry: KnowledgeEntry) => {
 
 vi.mock('../src/shared/kb-storage', async (original) => ({
   ...await original<typeof import('../src/shared/kb-storage')>(),
+  commitImport: async (before: Map<string, KnowledgeEntry>, writes: KnowledgeEntry[]) => {
+    for (const [id, row] of before) expect(entries.get(id)).toEqual(row);
+    for (const row of writes) await persist(row);
+  },
   getAllEntries: async () => structuredClone([...entries.values()]),
   getEntry: async (id: string) => structuredClone(entries.get(id) ?? null),
   putEntry: (entry: KnowledgeEntry) => persist(entry),
 }));
 vi.mock('../src/background/services/entry-version', () => ({ versionForEntry: async () => 'reviewed' }));
 vi.mock('../src/background/services/kb-sync', () => ({
+  commitLibraryWrite: (write: () => Promise<void>) => write(),
+  kbSync: { saveEntries: (_writes: KnowledgeEntry[], _settings: unknown, commit: () => Promise<void>) => commit() },
   saveEntry: (entry: KnowledgeEntry) => persist(entry),
   removeEntry: async (id: string) => { await Promise.resolve(); entries.delete(id); },
 }));
@@ -54,14 +60,58 @@ describe('concurrent Chrome Library edits', () => {
     expect(persist).toHaveBeenCalledTimes(tags.includes(remove) ? 1 : 0);
   });
 
+  const removeEverywhere = (tag: string, expectedVideoIds: string[]) =>
+    handlers.KB_DELETE_TAG_GLOBAL({ type: 'KB_DELETE_TAG_GLOBAL', tag, expectedVideoIds });
+
+  it.each([
+    { name: 'added', actual: [videoId, 'sampleB'], expected: [videoId] },
+    { name: 'removed', actual: [videoId], expected: [videoId, 'sampleB'] },
+    { name: 'swapped', actual: ['sampleB'], expected: [videoId] },
+    { name: 'duplicate', actual: [videoId, 'sampleB'], expected: [videoId, videoId] },
+    { name: 'empty', actual: [videoId], expected: [] },
+  ])('refuses a $name global tag selection without any writes', async ({ actual, expected }) => {
+    for (const id of actual) entries.set(id, { videoId: id, tags: ['review'] });
+    expect(await removeEverywhere('review', expected)).toMatchObject({ ok: false, updatedCount: 0 });
+    expect(persist).not.toHaveBeenCalled();
+  });
+
+  it('checks membership after a concurrent addition finishes under the edit lock', async () => {
+    entries.set('sampleB', { videoId: 'sampleB', tags: ['review'] });
+    let started!: () => void;
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const writing = new Promise<void>(resolve => { started = resolve; });
+    persist.mockImplementationOnce(async row => {
+      started();
+      await pending;
+      entries.set(row.videoId, row);
+    });
+    const add = editTag('add', 'review');
+    await writing;
+    const remove = removeEverywhere('review', ['sampleB']);
+    release();
+    expect((await add).ok).toBe(true);
+    expect(await remove).toMatchObject({ ok: false, updatedCount: 0 });
+    expect(persist).toHaveBeenCalledTimes(1);
+    expect(entries.get('sampleB')?.tags).toEqual(['review']);
+  });
+
+  it('removes a literal all beyond fourteen labels and leaves Trash unchanged', async () => {
+    const tags = Array.from({ length: 15 }, (_, i) => 'a' + i);
+    entries.set(videoId, { videoId, tags: [...tags, 'all', 'ALL'], myTake: 'Keep me' });
+    entries.set('sampleB', { videoId: 'sampleB', tags: ['all'], trashedAt: 123 });
+    expect(await removeEverywhere('all', [videoId])).toEqual({ ok: true, updatedCount: 1 });
+    expect(entries.get(videoId)).toMatchObject({ tags: [...tags, 'ALL'], myTake: 'Keep me' });
+    expect(entries.get('sampleB')?.tags).toEqual(['all']);
+  });
+
   it('deletes only the selected literal tag globally and tolerates a stale per-video removal', async () => {
     entries.set(videoId, { videoId, tags: ['c++', 'c#', '東京'] });
     entries.set('sampleB', { videoId: 'sampleB', tags: ['c#', '東京'] });
-    const removeEverywhere = (tag: string) => handlers.KB_DELETE_TAG_GLOBAL({ type: 'KB_DELETE_TAG_GLOBAL', tag });
-    expect((await removeEverywhere('c++')).updatedCount).toBe(1);
+    expect((await removeEverywhere('c++', [videoId])).updatedCount).toBe(1);
     expect((await editTag('remove', 'c++')).ok).toBe(true);
-    expect((await removeEverywhere('c++')).updatedCount).toBe(0);
-    expect((await removeEverywhere('東京')).updatedCount).toBe(2);
+    expect((await removeEverywhere('c++', [videoId])).updatedCount).toBe(0);
+    expect((await removeEverywhere('東京', ['sampleB', videoId])).updatedCount).toBe(2);
     for (const entry of entries.values()) expect(entry.tags).toEqual(['c#']);
     expect(persist).toHaveBeenCalledTimes(3);
   });
@@ -221,14 +271,17 @@ describe('concurrent Chrome Library edits', () => {
     });
     const bulk = kind === 'category'
       ? handlers.KB_BULK_SET_CATEGORY({ type: 'KB_BULK_SET_CATEGORY', videoIds: [videoId, 'missing'], category: 'Work' })
-      : handlers.KB_DELETE_TAG_GLOBAL({ type: 'KB_DELETE_TAG_GLOBAL', tag: 'old' });
+      : removeEverywhere('old', [videoId]);
     await writing;
     const saved = note();
+    const other = category('sampleB');
     try {
-      await category('sampleB');
+      // Only a global tag selection needs the exclusive Library gate.
+      if (kind === 'category') await other;
     } finally {
       release();
     }
+    expect((await other).ok).toBe(true);
     expect(await bulk).toMatchObject({ ok: true, updatedCount: 1 });
     expect((await saved).ok).toBe(true);
     const fields = kind === 'category' ? { category: 'Work' } : { tags: ['keep'], tagsOrigin: 'viewer' };
