@@ -223,6 +223,31 @@ export function removeTopic(list: string[], topic: string): string[] {
   return list.filter((item) => item.trim().toLowerCase() !== lower);
 }
 
+// Split only freshly entered Settings text. A saved chip may itself contain a comma.
+export function addTopicList(
+  settings: Pick<ExtensionSettings, 'topicsCare' | 'topicsIgnore'>,
+  target: 'topicsCare' | 'topicsIgnore',
+  raw: string
+) {
+  const other = target === 'topicsCare' ? 'topicsIgnore' : 'topicsCare';
+  const key = (topic: string) => topic.trim().toLowerCase();
+  const added = new Set<string>();
+  const topics = [...settings[target]];
+  const existing = new Set(topics.map(key));
+  for (const part of raw.split(',')) {
+    const topic = part.trim();
+    const id = key(topic);
+    if (!id || added.has(id)) continue;
+    added.add(id);
+    if (!existing.has(id)) topics.push(topic);
+  }
+  if (!added.size) return;
+  const remaining = settings[other].filter(topic => !added.has(key(topic)));
+  return target === 'topicsCare'
+    ? { topicsCare: topics, topicsIgnore: remaining }
+    : { topicsIgnore: topics, topicsCare: remaining };
+}
+
 export function toggleChapterIgnore(
   chapter: Chapter,
   settings: Pick<ExtensionSettings, 'topicsIgnore' | 'topicsCare'> & { topicsAllow?: string[] }

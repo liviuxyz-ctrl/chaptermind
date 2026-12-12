@@ -106,3 +106,16 @@ describe('stance-aware RAG & Space isolation', () => {
     expect(h1).not.toBe(h2);
   });
 });
+
+it('keeps removed assignments out of scoped Ask while retaining legacy and All Spaces access', () => {
+  const orphan = makeEntry({ spaceId: 'removed', category: 'Stocks' });
+  const legacy = makeEntry({ videoId: 'vid2', category: 'Stocks' });
+  const entries = [orphan, legacy];
+  const scope = { spaceId: 'finance', spaces: DEFAULT_SPACES };
+  expect(filterEntriesForSpaceAndStance(entries, scope)).toEqual([legacy]);
+  const hits = entries.map(({ videoId }) => ({ score: 1, chunk: { videoId } } as RagSearchHit));
+  const map = new Map(entries.map(entry => [entry.videoId, entry]));
+  expect(filterAndWeightRagHits(hits, map, scope).map(h => h.chunk.videoId)).toEqual([legacy.videoId]);
+  expect(filterEntriesForSpaceAndStance(entries, { spaceId: 'all', spaces: DEFAULT_SPACES })).toEqual(entries);
+  expect(filterEntriesForSpaceAndStance(entries)).toEqual(entries);
+});

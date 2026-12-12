@@ -2,14 +2,12 @@
 
 import type { KnowledgeEntry } from '../../shared/types';
 import { buildKbQuestionPrompt } from '../../shared/prompts';
-import { getActiveEntries, getAllEntries, searchKnowledgeBase } from '../../shared/kb-storage';
+import { filterByTag, getActiveEntries, getAllEntries, searchKnowledgeBase } from '../../shared/kb-storage';
 import { buildRagQuestionPrompt, searchRag, searchSpaceRag, testRagConnection } from '../../shared/rag-client';
 import {
   filterAndWeightRagHits,
   filterEntriesForSpaceAndStance,
-  DEFAULT_SPACES,
-  SPACES_STORAGE_KEY,
-  sanitizeSpace,
+  readSpaceDirectory,
   sortEntriesByStancePriority,
 } from '../../shared/spaces';
 import { addActivityLog } from '../services/logs';
@@ -27,13 +25,9 @@ async function askEntries(spaceId?: string) {
   if (spaceId === undefined || spaceId === 'all') {
     return { all, spaces: undefined, eligible: filterEntriesForSpaceAndStance(all) };
   }
-  const raw = (await chrome.storage.local.get(SPACES_STORAGE_KEY))[SPACES_STORAGE_KEY];
-  const spaces = raw === undefined ? DEFAULT_SPACES : Array.isArray(raw) ? raw.map(sanitizeSpace) : [];
-  if (!spaceId || spaces.some(s => !s) || new Set(spaces.map(s => s?.id)).size !== spaces.length ||
-      !spaces.some(s => s?.id === spaceId)) throw new Error('Space is unavailable.');
-  const directory = spaces.filter(s => s !== null);
-  const eligible = filterEntriesForSpaceAndStance(all, { spaceId, spaces: directory })
-    .filter(e => e.spaceId === undefined || e.spaceId === spaceId);
+  const directory = await readSpaceDirectory(spaceId);
+  if (!directory) throw new Error('Space is unavailable.');
+  const eligible = filterEntriesForSpaceAndStance(all, { spaceId, spaces: directory });
   return { all, spaces: directory, eligible };
 }
 
@@ -94,6 +88,8 @@ export const ragHandlers = {
       throw new Error('No eligible videos in this Space (check if videos are muted as Low Signal or in another Space).');
     }
 
+    const tagged = filterByTag(scopedEntries, msg.tagFilter);
+    if (!tagged.length) throw new Error('No videos match the selected tag.');
     const entryMap = new Map(allEntries.map((e) => [e.videoId, e]));
     let prompt = '';
     let entries: KnowledgeEntry[] = [];
@@ -106,17 +102,18 @@ export const ragHandlers = {
         const rawHits = spaces
           ? await searchSpaceRag(
               settings.ragEndpointUrl, auth, msg.question, filters,
-              scopedEntries.map(e => e.videoId), recheck, workerInferenceFetch
+              tagged.map(e => e.videoId), recheck, workerInferenceFetch
             )
           : await searchRag(settings.ragEndpointUrl, auth, msg.question, filters, 12, workerInferenceFetch);
         const hits = filterAndWeightRagHits(rawHits, entryMap, {
           spaceId: msg.spaceId,
           spaces,
-        }).slice(0, 10);
+        }).filter(hit => msg.tagFilter === undefined ||
+          tagged.some(entry => entry.videoId === hit.chunk.videoId)).slice(0, 10);
         if (hits.length > 0) {
           prompt = buildRagQuestionPrompt(msg.question, hits, entryMap);
           const hitIds = new Set(hits.map((h) => h.chunk.videoId));
-          entries = sortEntriesByStancePriority(scopedEntries.filter((e) => hitIds.has(e.videoId)));
+          entries = sortEntriesByStancePriority(tagged.filter((e) => hitIds.has(e.videoId)));
           ragUsed = true;
         }
       } catch (err) {
@@ -130,14 +127,13 @@ export const ragHandlers = {
 
     if (!prompt) {
       const ranked = searchKnowledgeBase(
-        scopedEntries,
+        tagged,
         msg.question,
         msg.entityTypeFilter ?? 'all',
-        msg.categoryFilter ?? 'all',
-        msg.tagFilter ?? 'all'
+        msg.categoryFilter ?? 'all'
       ).slice(0, 6);
       entries = sortEntriesByStancePriority(
-        ranked.length > 0 ? ranked.map((r) => r.entry) : scopedEntries.slice(0, 5)
+        ranked.length > 0 ? ranked.map((r) => r.entry) : tagged.slice(0, 5)
       );
       prompt = buildKbQuestionPrompt(msg.question, entries);
     }

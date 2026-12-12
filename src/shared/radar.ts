@@ -1,5 +1,5 @@
 import { matchTopics } from './interests';
-import { resolveEntrySpaceId, type Space } from './spaces';
+import { assignedSpaceId, type Space } from './spaces';
 import type { KnowledgeEntry } from './types';
 import {
   buildWatchlistLibraryIndex,
@@ -80,7 +80,7 @@ export function rankRadar(input: RadarInput) {
 
   const scoped = entries.filter((entry) => {
     if (entry.trashedAt || entry.stance === 'exclude') return false;
-    return (entry.spaceId?.trim() || resolveEntrySpaceId(entry, spaces)) === spaceId;
+    return assignedSpaceId(entry, spaces) === spaceId;
   });
   const libraryIndex = buildWatchlistLibraryIndex(scoped, spaceId);
   const groups = new Map<string, RadarCandidate[]>();
