@@ -4,7 +4,7 @@ A zero-ops, always-on **Hybrid Semantic + Exact Keyword RAG** backend for Chapte
 - **D1 SQLite** (`chunks` + `chunks_fts` FTS5 BM25 + scalar `int8` vectors)
 - **Workers AI** (`@cf/baai/bge-base-en-v1.5`, 10,000 neurons/day free)
 - **Reciprocal Rank Fusion (RRF)**: `0.65 × Dense Cosine + 0.35 × BM25` with hierarchical Category, Tag & Entity filters and a per-video diversity cap (max 3 chunks/video)
-- **Timing-safe Bearer auth** (`RAG_API_KEY` secret)
+- **Timing-safe Bearer auth** for the personal owner (`RAG_API_KEY` secret) or [read-only Space membership](MEMBERSHIP.md)
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/liviuxyz-ctrl/chaptermind/tree/main/cloudflare-rag)
 

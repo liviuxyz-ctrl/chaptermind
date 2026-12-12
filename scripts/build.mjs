@@ -179,6 +179,8 @@ async function build() {
   ]);
 
   fs.copyFileSync(path.join(rootDir, 'manifest.json'), path.join(distDir, 'manifest.json'));
+  // The default package never includes a developer's channel history.
+  fs.writeFileSync(path.join(distDir, 'discovery-snapshot.json'), 'null\n');
   fs.copyFileSync(
     path.join(rootDir, 'src/sidepanel/sidepanel.html'),
     path.join(distDir, 'sidepanel.html')

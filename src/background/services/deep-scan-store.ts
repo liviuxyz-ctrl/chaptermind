@@ -1,7 +1,7 @@
 /** Opt-in persistence for Deep Skip Scan segments per video (capped LRU in chrome.storage.local). */
 
 import type { SponsorCategory, SponsorSegment } from '../../shared/types';
-import { getEntry, putEntry } from '../../shared/kb-storage';
+import { editVideo, getEntry, putEntry } from '../../shared/kb-storage';
 
 export const DEEP_SCAN_STORAGE_KEY = 'chaptermind_deep_scans';
 const MAX_SAVED_VIDEOS = 150;
@@ -118,10 +118,12 @@ export function saveDeepScan(videoId: string, rawSegments: SponsorSegment[]): Pr
     await chrome.storage.local.set({ [DEEP_SCAN_STORAGE_KEY]: pruneStore(store) });
 
     // Keep Library entry in sync if this video is already saved there.
-    const existing = await getEntry(videoId).catch(() => null);
-    if (existing) {
-      await putEntry({ ...existing, aiSponsors: segments, updatedAt: Date.now() }).catch(() => {});
-    }
+    await editVideo(videoId, async () => {
+      const existing = await getEntry(videoId);
+      if (existing && !existing.trashedAt) {
+        await putEntry({ ...existing, aiSponsors: segments, updatedAt: Date.now() });
+      }
+    }).catch(() => {});
 
     await pushToYouTubeTabs(videoId, segments, true);
     return segments;
