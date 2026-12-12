@@ -2337,6 +2337,9 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       const workerRequests = await sw.evaluate(() => self.__cmFetches.length);
       await studio.goto(`chrome-extension://${extensionId}/studio.html#morning`);
       const morning = studio.locator('#view-morning.active');
+      await morning.getByText('No channel snapshot yet.', { exact: true }).waitFor();
+      assert.equal(await morning.locator('[data-morning]').count(), 0, 'No automatic fictional data');
+      await morning.getByRole('button', { name: 'Offline lab · Fictional sources' }).press('Enter');
       const action = name => morning.locator(`[data-morning="${name}"]`).first();
       await morning.locator('.morning-story').nth(1).waitFor();
       await shot(studio, '42-morning-brief.png');
@@ -2841,6 +2844,43 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
         await setTopics(topics);
       }
       assert.deepEqual(requests.splice(0), ['https://www.youtube.com/']);
+
+      // A fresh tab uses verified Discovery by default. Keep the same Space
+      // feedback across both surfaces without starting another file read.
+      const brief = studio.locator('#morning-root');
+      const target = brief.locator('[data-brief-video="cmPilot0002"]');
+      const firstMatch = brief.locator('[data-brief-video="cmPilot0001"]');
+      try {
+        await setTopics(['paper']);
+        await studio.locator('[data-view="morning"]').press('Enter');
+        await brief.locator('[role=status]').filter({hasText: warning}).waitFor();
+        await target.waitFor();
+        await firstMatch.locator('button[aria-pressed=true]').waitFor();
+        assert.equal(await brief.locator('[data-morning]').count(), 0);
+        await brief.getByRole('button', {name:'Newest'}).press('Enter');
+        await brief.locator('button[aria-pressed=true]').filter({hasText:'Newest'}).waitFor();
+        await shot(studio, '49-morning-discovery.png');
+        await target.getByRole('button', {name:'Already known'}).press('Enter');
+        await target.waitFor({state:'detached'});
+        await studio.reload();
+        await firstMatch.locator('button[aria-pressed=true]').waitFor();
+        assert.equal(await target.count(), 0);
+        await studio.click('.space-btn[data-space-id="finance"]');
+        await target.waitFor();
+        await firstMatch.locator('button[aria-pressed=false]').waitFor();
+        await studio.click('.space-btn[data-space-id="dev"]');
+        await brief.getByRole('button', {name:/Undo Already known for Paper workshop/}).press('Enter');
+        await target.waitFor();
+        await mute([...muted, 'harbor']);
+        await target.waitFor({state:'detached'});
+        await firstMatch.waitFor();
+        await brief.getByRole('button', {name:'Open Discovery'}).press('Enter');
+        await coverage.filter({hasText:'Showing 2 of 2'}).waitFor();
+        await useful.waitFor();
+      } finally {
+        await mute(muted);
+        await setTopics(topics);
+      }
       assert.deepEqual(await library(), before);
       assert.deepEqual(requests, []);
       assert.equal(await sw.evaluate(() => self.__cmFetches.length), workerRequests);
