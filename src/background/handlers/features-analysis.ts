@@ -9,13 +9,12 @@ import {
   selectRelevantWindows,
 } from '../../shared/ask-video';
 import { markEphemeral, unmarkEphemeral } from '../../shared/ephemeral-analysis';
-import { getEntry } from '../../shared/kb-storage';
 import type { ExtensionSettings } from '../../shared/types';
 import { extractYouTubeVideoId } from '../../shared/youtube-url';
 import { addActivityLog } from '../services/logs';
 import { loadSettings } from '../services/settings-store';
 import { runAi } from '../services/ai';
-import { buildAnalyzedEntry, persistAnalyzedEntry, pushAnalysisToYouTubeTabs } from '../services/analysis';
+import { buildAnalyzedEntry, captureAnalysisTarget, persistAnalyzedEntry, pushAnalysisToYouTubeTabs } from '../services/analysis';
 import { deleteEphemeralEntry, readEphemeralEntry, storeEphemeralEntry } from '../services/ephemeral-store';
 import type { PartialHandlerRegistry } from '../router';
 
@@ -80,6 +79,8 @@ export const featuresAnalysisHandlers = {
   },
 
   KEEP_EPHEMERAL: async (msg) => {
+    // Keep is a new explicit save, independent of when the preview was made.
+    const analysisTarget = await captureAnalysisTarget(msg.videoId);
     const held = await readEphemeralEntry(msg.videoId);
     if (!held) {
       return { ok: false as const, error: 'This unsaved analysis has expired — analyze the video again.' };
@@ -89,9 +90,8 @@ export const featuresAnalysisHandlers = {
     // now (so a sync does not treat it as older than a remote copy or a tombstone), and savedAt
     // is the Library's existing value for this video, else now (so the digest files it this week).
     const now = Date.now();
-    const existing = await getEntry(msg.videoId).catch(() => null);
-    const entry = { ...unmarkEphemeral(held), savedAt: existing?.savedAt ?? now, updatedAt: now };
-    await persistAnalyzedEntry(settings, entry, { logScope: 'ai' });
+    const built = { ...unmarkEphemeral(held), savedAt: now, updatedAt: now };
+    const entry = await persistAnalyzedEntry(settings, built, { logScope: 'ai', analysisTarget });
     await deleteEphemeralEntry(msg.videoId);
     return { ok: true as const, entry };
   },
