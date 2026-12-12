@@ -349,7 +349,9 @@ function readBackupVideo(text: string, id: string): KnowledgeEntry {
 // evidence of the indexed snapshot. Older retrieval hashes do not cover all fields.
 async function verifiedBackupHash(entry: KnowledgeEntry, indexed?: GithubIndexDocument['videos'][number]) {
   const hash = await computeBackupHash(entry);
-  if (indexed?.backupHash && (indexed.backupHash.toLowerCase() !== hash || indexed.updatedAt !== entry.updatedAt)) {
+  // Legacy progress-only edits could advance the index without updating the JSON.
+  if ((indexed && indexed.updatedAt > entry.updatedAt) ||
+      (indexed?.backupHash && (indexed.backupHash.toLowerCase() !== hash || indexed.updatedAt !== entry.updatedAt))) {
     throw new Error('GitHub video and index disagree. Check the backup before continuing.');
   }
   return hash;
@@ -449,7 +451,10 @@ export async function pushKnowledgeBaseToGithub(
     contentHashes.set(id, await computeEntryContentHash(entry));
     const prior = indexed.get(id);
     const jsonPath = `${folder}/videos/${id}.json`;
-    if (options.forceFull || prior?.backupHash !== hash) {
+    const indexedHash = prior?.backupHash?.toLowerCase();
+    // An older JSON file cannot break a tie between divergent edits of the same age.
+    if (prior && indexedHash && prior.updatedAt === entry.updatedAt && indexedHash !== hash) throw conflict();
+    if (options.forceFull || indexedHash !== hash || prior?.updatedAt !== entry.updatedAt) {
       const file = await getRemoteFile(owner, repo, branch, jsonPath, token, fetchFn);
       if (prior && !file) throw new Error('Invalid GitHub backup: missing indexed video.');
       const saved = file && readBackupVideo(file.text, id);
