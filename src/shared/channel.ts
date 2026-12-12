@@ -1,13 +1,16 @@
 import { revisionOf, type FeedEvent } from './discovery/protocol';
 
-export interface ChannelSnapshot {
-  schema: 'chaptermind.channel.v1';
+export type ChannelSnapshot = {
   channelId: string;
   observedAt: string;
   events: Array<FeedEvent & {publishedAt: string}>;
-}
+} & (
+  | {schema: 'chaptermind.channel.v1'}
+  | {schema: 'chaptermind.channel.v2'; missedSlots: number; lastMissedAfterSeq: number}
+);
 type Decision = {id?: string; itemId: string; revision: string; action: 'known' | 'useful'};
 const sourceKey = 'cm.discovery.source.v1';
+const recoveredKey = 'cm.discovery.source.v2';
 const lock = 'cm.discovery.commit.v1';
 const limit = 64 * 1024;
 const ensure: (test: unknown) => asserts test = test => {
@@ -23,11 +26,19 @@ const keys = (value: object, names: string[]) =>
 // A digest detects modified content. The user must still trust the source of a file.
 export async function verifySnapshot(input: unknown): Promise<ChannelSnapshot> {
   const snapshot = input as ChannelSnapshot;
-  ensure(snapshot && snapshot.schema === 'chaptermind.channel.v1' &&
-    keys(snapshot, ['schema','channelId','observedAt','events']) &&
+  const fields = ['schema','channelId','observedAt','events'];
+  ensure(snapshot && (snapshot.schema === 'chaptermind.channel.v1'
+    ? keys(snapshot, fields)
+    : snapshot.schema === 'chaptermind.channel.v2' &&
+      keys(snapshot, [...fields, 'missedSlots', 'lastMissedAfterSeq'])) &&
     typeof snapshot.channelId === 'string' && /^UC[\w-]{22}$/.test(snapshot.channelId) &&
     date(snapshot.observedAt) && Array.isArray(snapshot.events) &&
     snapshot.events.length >= 1 && snapshot.events.length <= 3);
+  if (snapshot.schema === 'chaptermind.channel.v2') {
+    ensure(Number.isSafeInteger(snapshot.missedSlots) && snapshot.missedSlots > 0 &&
+      Number.isSafeInteger(snapshot.lastMissedAfterSeq) && snapshot.lastMissedAfterSeq >= 0 &&
+      snapshot.lastMissedAfterSeq <= snapshot.events.length);
+  }
   const versions = new Map<string,string>();
   let time = '';
   for (const [i, event] of snapshot.events.entries()) {
@@ -57,9 +68,39 @@ async function readFile(file:Blob) {
   ensure(file.size > 0 && file.size <= limit);
   return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer())) as unknown;
 }
+function requirePrefix(saved: ChannelSnapshot, next: ChannelSnapshot) {
+  ensure(saved.channelId === next.channelId && next.observedAt >= saved.observedAt);
+  ensure(saved.events.every((row,i) => {
+    const updated = next.events[i];
+    return updated?.revision === row.revision && updated.observedAt === row.observedAt;
+  }));
+  if (saved.schema === 'chaptermind.channel.v2') {
+    ensure(next.schema === saved.schema && next.missedSlots >= saved.missedSlots);
+    ensure(next.missedSlots === saved.missedSlots
+      ? next.lastMissedAfterSeq === saved.lastMissedAfterSeq
+      : next.lastMissedAfterSeq >= saved.events.length);
+  }
+}
+
+const missed = (s: ChannelSnapshot) => s.schema === 'chaptermind.channel.v2' ? s.missedSlots : 0;
+export function coverageNotice(count: number) {
+  return count ? 'Incomplete coverage · ' + count + ' scheduled check' + (count === 1 ? '' : 's') + ' missed' : '';
+}
+
 async function current() {
+  // Retain the last v1 prefix for older extensions. If one later writes a fork,
+  // fail closed until the two files can be reconciled. Never hide a bad v2.
   const local = (await chrome.storage.local.get(sourceKey))[sourceKey];
-  if (local !== undefined) return verifySnapshot(local);
+  const recovered = (await chrome.storage.local.get(recoveredKey))[recoveredKey];
+  const baseline = local === undefined ? null : await verifySnapshot(local);
+  if (baseline) ensure(baseline.schema === 'chaptermind.channel.v1');
+  if (recovered !== undefined) {
+    const snapshot = await verifySnapshot(recovered);
+    ensure(snapshot.schema === 'chaptermind.channel.v2');
+    if (baseline) requirePrefix(baseline, snapshot);
+    return snapshot;
+  }
+  if (baseline) return baseline;
   // An ordinary build ships null. A private review build may contain a verified
   // local export. Never fall back to a network origin, a demo or the Library.
   const response = await fetch(chrome.runtime.getURL('discovery-snapshot.json'), {
@@ -90,16 +131,14 @@ export async function importChannel(file:File): Promise<boolean> {
   return navigator.locks.request(lock, async () => {
     const saved = await current();
     if (saved) {
-      ensure(saved.channelId === next.channelId && next.observedAt >= saved.observedAt);
-      ensure(saved.events.every((row,i) => {
-        const updated=next.events[i];
-        return updated?.revision === row.revision && updated.observedAt === row.observedAt;
-      }));
+      requirePrefix(saved, next);
       // A file can be reread by multiple tabs and an alarm. Avoid writing a
       // second copy of an already verified prefix or waking listeners for it.
-      if (next.observedAt === saved.observedAt && next.events.length === saved.events.length) return false;
+      if (next.observedAt === saved.observedAt && next.events.length === saved.events.length &&
+          missed(next) === missed(saved)) return false;
     }
-    await chrome.storage.local.set({[sourceKey]:next});
+    const key = next.schema === 'chaptermind.channel.v2' ? recoveredKey : sourceKey;
+    await chrome.storage.local.set({[key]:next});
     return true;
   });
 }
@@ -115,7 +154,7 @@ export async function loadChannel(spaceId:string) {
       return {itemId,title,canonicalUrl,publishedAt,seq,revision,description,
         known:flags.some(d=>d.action==='known'), useful:flags.some(d=>d.action==='useful')};
     });
-    return {channelId,observedAt,items,canUndo:feedback.length>0,undoToken:undoToken(key,feedback,snapshot)};
+    return {channelId,observedAt,items,missedSlots:missed(snapshot),canUndo:feedback.length>0,undoToken:undoToken(key,feedback,snapshot)};
   });
 }
 export async function saveDecision(spaceId:string,itemId:string,revision:string,action:Decision['action']|'undo',

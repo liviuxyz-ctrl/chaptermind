@@ -184,3 +184,49 @@ it('keeps legacy decisions undoable after restart and rejects a stale undo acros
   await undo();
   expect(db[key]).toEqual([]);
 });
+
+it('retains a verified v1 rollback prefix, Space decisions and the missed count across imports', async () => {
+  const prior = await snapshot();
+  const full = await snapshot(true);
+  await importChannel(file(prior));
+  await saveDecision('dev', first, prior.events[0]!.revision, 'useful', 1);
+  const two = { ...full, events: full.events.slice(0, 2) };
+  await importChannel(file(two));
+  const recovered = { ...two, schema: 'chaptermind.channel.v2', missedSlots: 2, lastMissedAfterSeq: 1 };
+  expect(await importChannel(file(recovered))).toBe(true);
+  expect(await importChannel(file(recovered))).toBe(false);
+  expect(db[source]).toEqual(two);
+  const dev = await loadChannel('dev');
+  expect(dev?.missedSlots).toBe(2);
+  expect(dev?.items.map(i => i.useful)).toEqual([true, false]);
+  expect((await loadChannel('other'))?.items.map(i => i.useful)).toEqual([false, false]);
+  await saveDecision('dev', second, full.events[1]!.revision, 'known', 2);
+  for (const bad of [full, { ...recovered, missedSlots: 1 }, { ...recovered, lastMissedAfterSeq: 0 },
+    { ...recovered, lastMissedAfterSeq: 2 }, { ...recovered, missedSlots: 3, lastMissedAfterSeq: 1 }]) {
+    await expect(importChannel(file(bad))).rejects.toThrow();
+  }
+  expect((await loadChannel('dev'))?.items[1]!.known).toBe(true);
+  expect(await importChannel(file({ ...recovered, events: full.events }))).toBe(true);
+  expect((await loadChannel('dev'))?.items[1]!.known).toBe(true);
+  await undo();
+  expect((await loadChannel('dev'))?.items[1]!.known).toBe(false);
+});
+
+it('validates the missed marker and refuses a fork written by an older client', async () => {
+  const prior = await snapshot();
+  await importChannel(file(prior));
+  expect((await loadChannel('dev'))?.missedSlots).toBe(0);
+  const data = { ...prior, schema: 'chaptermind.channel.v2', missedSlots: 1, lastMissedAfterSeq: 0 };
+  for (const patch of [{ missedSlots: 0 }, { missedSlots: -1 }, { missedSlots: 1.5 },
+    { missedSlots: Number.MAX_SAFE_INTEGER + 1 }, { lastMissedAfterSeq: -1 }, { lastMissedAfterSeq: 2 },
+    { lastMissedAfterSeq: undefined }, { lastMissedAfterSeq: null }, { schema: prior.schema },
+    { historyGap: true }, { missedSlots: '1' }]) {
+    await expect(importChannel(file({ ...data, ...patch }))).rejects.toThrow();
+  }
+  await importChannel(file(data));
+  expect((await loadChannel('dev'))?.missedSlots).toBe(1);
+  db[source] = await snapshot(true);
+  await expect(loadChannel('dev')).rejects.toThrow();
+  await expect(saveDecision('dev', first, prior.events[0]!.revision, 'known', 1)).rejects.toThrow();
+  expect(db['cm.discovery.source.v2']).toEqual(data);
+});

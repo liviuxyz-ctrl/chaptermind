@@ -1,4 +1,4 @@
-import { loadChannel, saveDecision, importChannel } from '../shared/channel';
+import { coverageNotice, loadChannel, saveDecision, importChannel } from '../shared/channel';
 import { pickChannelFile, supportsChannelLink, unlinkChannelFile, type OpenChannelFile } from '../shared/channel-link';
 import { CHANNEL_MESSAGES, checkChannelFile, type LinkStatus } from '../shared/channel-follow';
 
@@ -117,7 +117,8 @@ export function mountChannel(root: HTMLElement, spaceId: string) {
       undo = nextUndo;
       const visible = snapshot.items.filter(item => !item.known)
         .sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt));
-      status.textContent = error + 'Recorded ' + date(snapshot.observedAt) + ' · ' + snapshot.channelId +
+      const coverage = coverageNotice(snapshot.missedSlots);
+      status.textContent = error + (coverage ? coverage + ' · ' : '') + 'Recorded ' + date(snapshot.observedAt) + ' · ' + snapshot.channelId +
         ' · Showing ' + visible.length + ' of ' + snapshot.items.length;
       if (!visible.length) body.append(el('p', snapshot.items.length ?
         'All listings are already known in this Space.' : 'This snapshot contains no listings.'));

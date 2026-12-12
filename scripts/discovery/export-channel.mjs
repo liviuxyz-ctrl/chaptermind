@@ -49,13 +49,24 @@ async function snapshot(status, read) {
   assert([0, 1].includes(status.pollsRemaining) && (status.pollsRemaining ? instant(status.nextPollAt) : status.nextPollAt === null));
   const events = [];
   const versions = new Map();
-  let coverage;
+  let coverage, missedSlots, lastMissedAfterSeq;
   do {
     const after = events.length;
     const query = after ? { generation: 1, after, through: lastSeq, limit: 1 } : { bootstrap: true, limit: 1 };
     const p = await read('events?' + new URLSearchParams(query), runId);
     assert(p.schema === 'feed-page.v1' && p.feedId === 'youtube:' + channelId && p.generation === 1);
-    assert(p.floor === 1 && p.historyGap === null && p.missedSlots === 0 && p.retryAt === null);
+    assert(p.floor === 1 && p.historyGap === null && p.retryAt === null);
+    // Missed checks can hide uploads between polls. They do not invalidate
+    // contiguous event history. Only accept one consistent account of the gap.
+    assert(Number.isSafeInteger(p.missedSlots) && p.missedSlots >= 0);
+    if (p.missedSlots) {
+      assert(Number.isSafeInteger(p.lastMissedAfterSeq) && p.lastMissedAfterSeq >= 0 && p.lastMissedAfterSeq <= lastSeq);
+    } else assert(!Object.hasOwn(p, 'lastMissedAfterSeq'));
+    if (after === 0) {
+      missedSlots = p.missedSlots;
+      lastMissedAfterSeq = p.lastMissedAfterSeq;
+    }
+    assert(missedSlots === p.missedSlots && lastMissedAfterSeq === p.lastMissedAfterSeq);
     assert(p.lastOutcome === lastOutcome && p.lastSuccessAt === lastSuccessAt &&
       p.lastAttemptAt === lastSuccessAt && p.nextDueAt === status.nextPollAt);
     coverage ??= p.coverageVersion;
@@ -82,7 +93,10 @@ async function snapshot(status, read) {
   } while (events.length < lastSeq);
   assert(versions.size <= 2);
   assert.deepEqual(await read('status'), status);
-  return { schema: 'chaptermind.channel.v1', channelId, observedAt: lastSuccessAt, events };
+  const source = { channelId, observedAt: lastSuccessAt, events };
+  return missedSlots
+    ? { schema: 'chaptermind.channel.v2', ...source, missedSlots, lastMissedAfterSeq }
+    : { schema: 'chaptermind.channel.v1', ...source };
 }
 
 // The first publication uses an exclusive hard link. Later publications use
@@ -174,6 +188,12 @@ export async function exportChannel(outputPath, {
       const data = await snapshot(s, request);
       if (saved) {
         assert(data.observedAt >= saved.observedAt);
+        if (saved.missedSlots) {
+          assert(data.missedSlots >= saved.missedSlots);
+          assert(data.missedSlots === saved.missedSlots
+            ? data.lastMissedAfterSeq === saved.lastMissedAfterSeq
+            : data.lastMissedAfterSeq >= saved.events.length);
+        }
         assert.deepEqual(data.events.slice(0, saved.events.length), saved.events);
       }
       stop.throwIfAborted();

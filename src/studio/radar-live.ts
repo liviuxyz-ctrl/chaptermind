@@ -1,7 +1,7 @@
 import { getAllEntries } from '../shared/kb-storage';
 import { loadSpaces, SPACES_STORAGE_KEY } from '../shared/spaces';
 import { WATCHLIST_REVISION_KEY } from '../shared/watchlist-scope';
-import { loadChannel } from '../shared/channel';
+import { coverageNotice, loadChannel } from '../shared/channel';
 import { rankRadar, type RadarCandidate, type RadarInput } from '../shared/radar';
 
 type Profile = Omit<RadarInput, 'now' | 'candidates'>;
@@ -91,14 +91,15 @@ export function mountRadar(root: HTMLElement, spaceId: string) {
     }
     const source = channel.value;
     const { candidates, added } = radarSources(tabs.status === 'fulfilled' ? tabs.value : [], source);
-    const signature = JSON.stringify([candidates, source?.observedAt, source?.items.map(i => i.useful), tabs.status]);
+    const signature = JSON.stringify([candidates, source?.observedAt, source?.missedSlots, source?.items.map(i => i.useful), tabs.status]);
     if (signature === previous) return;
     previous = signature;
     const input = { ...ranking.value, candidates, now: Date.now() };
     const { shortlist, exclusions } = rankRadar(input);
     const when = source ? 'Discovery recorded ' + new Date(source.observedAt).toLocaleString() : 'No Discovery listings loaded';
     status.textContent = [tabs.status === 'fulfilled' ? added + ' unique open videos' : 'Tabs unavailable',
-      when, shortlist.length + ' matches', exclusions.ignored + ' muted'].join(' · ');
+      coverageNotice(source?.missedSlots ?? 0), when, shortlist.length + ' matches',
+      exclusions.ignored + ' muted'].filter(Boolean).join(' · ');
     list.replaceChildren();
     function show(videoId: string, title: string, reason: string) {
       const row = el('article');

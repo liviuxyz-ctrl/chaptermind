@@ -251,3 +251,40 @@ it('refuses dangling destination links and symlinked directories before asking f
   await expect(exportChannel(join(alias, 'out.json'), options)).rejects.toMatchObject({ code: 'ERR_ASSERTION' });
   expect(existsSync(join(dir, 'out.json'))).toBe(false);
 });
+
+it('publishes the precise coverage warning with all contiguous, verified events', async () => {
+  const data = await fixture();
+  const info = { missedSlots: 2, lastMissedAfterSeq: 1 };
+  expect(run(data, r => r.slice(1, -1).forEach(p => Object.assign(p.body, info))).status).toBe(0);
+  expect(await verifySnapshot(JSON.parse(readFileSync(target, 'utf8'))))
+    .toEqual({ ...data, schema: 'chaptermind.channel.v2', ...info });
+});
+
+it.each([
+  ['inconsistent count', { missedSlots: 1 }], ['inconsistent position', { lastMissedAfterSeq: 0 }],
+  ['history gap', { historyGap: { start: 0 } }], ['missing prefix', { floor: 2 }],
+  ['retry pending', { retryAt: late }], ['future marker', { lastMissedAfterSeq: 4 }],
+  ['negative count', { missedSlots: -1 }], ['invalid count', { missedSlots: 1.5 }],
+])('withholds recovered files on %s', async (_label, patch) => {
+  const result = run(await fixture(), r => {
+    r.slice(1, -1).forEach(p => Object.assign(p.body, { missedSlots: 2, lastMissedAfterSeq: 1 }));
+    Object.assign(r[2].body, patch);
+  });
+  expect(result.status).toBe(1);
+  expect(existsSync(target)).toBe(false);
+});
+
+it('never loses a previously reported gap in follow mode', async () => {
+  const data = await fixture();
+  const opts = followOptions(data, ['first', 'second']);
+  const read = opts.read;
+  opts.read = async (...args) => {
+    const value = await read(...args);
+    return value.schema === 'feed-page.v1' && value.coverageVersion === 1 ?
+      { ...value, missedSlots: 2, lastMissedAfterSeq: 0 } : value;
+  };
+  await expect(exportChannel(target, opts)).rejects.toThrow();
+  expect(await verifySnapshot(JSON.parse(readFileSync(target, 'utf8')))).toMatchObject({
+    schema: 'chaptermind.channel.v2', missedSlots: 2, lastMissedAfterSeq: 0, observedAt: early,
+  });
+});

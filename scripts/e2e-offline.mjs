@@ -2707,6 +2707,37 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       await live.getByRole('button', { name: 'Review in Discovery' }).press('Enter');
       await button('Undo last decision').click();
       await useful.waitFor();
+
+      // A late successful poll can discover a new ID at the same publication
+      // instant. Preserve the prior vote and expose the missing intervals.
+      const later = '2026-12-10T09:30:00.000Z';
+      const second = { ...row, itemId: 'cmPilot0002', seq: 2, observedAt: later,
+        title: 'Paper workshop | Folding the harbor',
+        canonicalUrl: 'https://www.youtube.com/watch?v=cmPilot0002' };
+      const recovered = { ...snapshot, schema: 'chaptermind.channel.v2', observedAt: later,
+        missedSlots: 2, lastMissedAfterSeq: 1,
+        events: [...snapshot.events, { ...second, revision: await revisionOf(second) }] };
+      await upload(recovered);
+      const warning = /Incomplete coverage · 2 scheduled checks missed/;
+      const coverage = inbox.locator('.channel-status').filter({ hasText: warning });
+      await coverage.waitFor();
+      await inbox.getByRole('heading', { name: second.title }).waitFor();
+      await useful.waitFor();
+      await shot(studio, '40-discovery-coverage.png');
+      await studio.locator('[data-view="radar"]').press('Enter');
+      await live.locator('[role=status]').filter({ hasText: warning }).waitFor();
+      await live.getByRole('button', { name: 'Review in Discovery' }).press('Enter');
+      await inbox.locator('article').filter({ hasText: second.title })
+        .getByRole('button', { name: 'Already known' }).click();
+      await coverage.filter({ hasText: 'Showing 1 of 2' }).waitFor();
+      await upload({ ...snapshot, observedAt: later, events: recovered.events });
+      await coverage.filter({ hasText: 'Import rejected' }).waitFor();
+      await studio.reload();
+      await coverage.filter({ hasText: 'Showing 1 of 2' }).waitFor();
+      await useful.waitFor();
+      await button('Undo last decision').click();
+      await coverage.filter({ hasText: 'Showing 2 of 2' }).waitFor();
+      await useful.waitFor();
       assert.deepEqual(await library(), before);
       assert.deepEqual(requests, []);
       assert.equal(await sw.evaluate(() => self.__cmFetches.length), workerRequests);
