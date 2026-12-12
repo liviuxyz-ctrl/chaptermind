@@ -7,6 +7,7 @@ import {
   getEntry,
   getExpiredTrashIds,
   putEntry,
+  updateEntryAtomic,
 } from '../../shared/kb-storage';
 import {
   assertRagOriginPermission,
@@ -46,16 +47,19 @@ async function notifyWatchlistWrite(): Promise<void> {
   await chrome.storage.local.set({ [WATCHLIST_REVISION_KEY]: crypto.randomUUID() }).catch(() => {});
 }
 
+export async function commitLibraryWrite<T>(write: () => Promise<T>): Promise<T> {
+  let saved: T;
+  try {
+    saved = await write();
+  } finally {
+    noteLibraryWrite();
+  }
+  await notifyWatchlistWrite();
+  return saved;
+}
+
 export const kbSync = createKbRagSync<ExtensionSettings>({
-  // Every Library write passes here: drop the cached active-id list (library-ids.ts).
-  putEntry: async (entry) => {
-    try {
-      await putEntry(entry);
-    } finally {
-      noteLibraryWrite();
-    }
-    await notifyWatchlistWrite();
-  },
+  putEntry: (entry) => commitLibraryWrite(() => putEntry(entry)),
   deleteEntry: async (videoId) => {
     try {
       await deleteEntry(videoId);
@@ -119,6 +123,18 @@ export function scheduleRagOutboxDrain(): void {
       }
     })().catch(() => {});
   });
+}
+
+/** Schedule index and watchlist updates only for the committed snapshot. */
+export async function saveAnalysisUpdate(
+  videoId: string,
+  update: (current: KnowledgeEntry | undefined) => KnowledgeEntry,
+  settings: ExtensionSettings
+): Promise<KnowledgeEntry> {
+  const saved = await commitLibraryWrite(() => updateEntryAtomic(videoId, update));
+  void kbSync.syncEntry(saved, settings);
+  void kbSync.drainDue();
+  return saved;
 }
 
 export async function saveEntry(entry: KnowledgeEntry, settings?: ExtensionSettings): Promise<void> {

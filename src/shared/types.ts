@@ -78,6 +78,8 @@ export interface KnowledgeEntity {
 }
 
 export interface KnowledgeTakeaway {
+  /** Absent on legacy rows where clips and generated takeaways were indistinguishable. */
+  origin?: 'viewer' | 'analysis';
   text: string;
   timestampSec: number;
 }
@@ -139,6 +141,8 @@ export interface KnowledgeEntry {
   keyTakeaways: KnowledgeTakeaway[];
   entities: KnowledgeEntity[];
   tags: string[];
+  /** A viewer edit takes ownership of the entire list, including an intentional empty list. */
+  tagsOrigin?: 'viewer' | 'analysis';
   cleanedTranscript: TranscriptCue[];
   /** Preview (v0.4 Phase 5): text read from snapped video frames. Only the text is stored. */
   frameArtifacts?: import('./frame-artifact').FrameArtifact[];

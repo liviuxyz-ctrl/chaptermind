@@ -133,6 +133,7 @@ export const libraryHandlers = {
     if (!entry) return { ok: false, error: 'Library entry not found.' };
     const clean = sanitizeKnowledgeCard(msg.card);
     if (!clean) return { ok: false, error: 'Invalid knowledge card.' };
+    clean.origin = 'viewer';
     const existing = entry.knowledgeCards ?? [];
     const idx = existing.findIndex((c) => c.id === clean.id);
     const nextCards = idx >= 0
@@ -223,7 +224,7 @@ export const libraryHandlers = {
       const key = clean.title.trim().toLowerCase();
       if (seenTitles.has(key)) continue;
       seenTitles.add(key);
-      extracted.push(clean);
+      extracted.push({ ...clean, origin: 'extraction' });
     }
     if (extracted.length === 0) {
       return { ok: false, error: 'No new cards could be extracted from this video.' };
@@ -261,6 +262,7 @@ export const libraryHandlers = {
     const updated: KnowledgeEntry = {
       ...entry,
       tags: cleanTags,
+      tagsOrigin: 'viewer',
       updatedAt: Date.now(),
     };
     await saveEntry(updated);
@@ -320,6 +322,7 @@ export const libraryHandlers = {
         {
           ...entry,
           tags: nextTags,
+          tagsOrigin: 'viewer',
           updatedAt: now,
         },
         settings
@@ -378,17 +381,18 @@ export const libraryHandlers = {
     const existing = await getEntry(msg.meta.videoId);
     const now = Date.now();
     const takeaway = {
+      origin: 'viewer' as const,
       text: msg.text.trim(),
       timestampSec: Math.max(0, Math.round(msg.timestampSec)),
     };
     if (existing) {
-      const already = existing.keyTakeaways.some(
-        (t) => Math.abs(t.timestampSec - takeaway.timestampSec) <= 3 && t.text === takeaway.text
-      );
-      if (!already) {
+      const matches = (t: KnowledgeEntry['keyTakeaways'][number]) =>
+        Math.abs(t.timestampSec - takeaway.timestampSec) <= 3 && t.text === takeaway.text;
+      // Saving a quote already suggested by the model makes it a viewer highlight.
+      if (!existing.keyTakeaways.some(t => t.origin !== 'analysis' && matches(t))) {
         await saveEntry({
           ...existing,
-          keyTakeaways: [...existing.keyTakeaways, takeaway],
+          keyTakeaways: [...existing.keyTakeaways.filter(t => !matches(t)), takeaway],
           updatedAt: now,
         });
       }

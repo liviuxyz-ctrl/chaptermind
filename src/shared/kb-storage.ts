@@ -72,6 +72,36 @@ export async function getEntry(videoId: string): Promise<KnowledgeEntry | null> 
   });
 }
 
+/** Read and replace under one write lock. Never fall back to overwriting on a read error. */
+export async function updateEntryAtomic(
+  videoId: string,
+  update: (current: KnowledgeEntry | undefined) => KnowledgeEntry
+): Promise<KnowledgeEntry> {
+  const db = await openKbDatabase();
+  try {
+    return await new Promise<KnowledgeEntry>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      const read = store.get(videoId);
+      let next: KnowledgeEntry;
+      read.onsuccess = () => {
+        try {
+          next = update(read.result);
+          if (next.videoId !== videoId) throw new Error('Library video changed during update');
+          store.put(next);
+        } catch (error) {
+          tx.abort();
+          reject(error);
+        }
+      };
+      tx.oncomplete = () => resolve(next);
+      tx.onabort = () => reject(tx.error ?? new Error('Library update aborted'));
+    });
+  } finally {
+    db.close();
+  }
+}
+
 export async function putEntry(entry: KnowledgeEntry): Promise<void> {
   const db = await openKbDatabase();
   return new Promise((resolve, reject) => {

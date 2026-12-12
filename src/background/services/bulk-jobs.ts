@@ -292,7 +292,7 @@ export const autoTagAllExecutor: JobExecutor = {
       const prevKey = [...(entry.tags ?? [])].sort().join(',');
       const nextKey = [...cleanTags].sort().join(',');
       if (prevKey === nextKey) continue;
-      await saveEntry({ ...entry, tags: cleanTags, updatedAt: now }, settings);
+      await saveEntry({ ...entry, tags: cleanTags, tagsOrigin: 'analysis', updatedAt: now }, settings);
       updated += 1;
     }
     return { stats: { updated, missing: items.length - batch.length } };
