@@ -38,6 +38,7 @@ import {
 import { startBridgeHandshake } from './capture/bridge';
 import { loadVideoContext } from './capture/video-context';
 import { observeWatchlistScope } from '../shared/watchlist-scope';
+import { homeRadar } from './hud/home-radar';
 import { invalidateWatchlistScores } from './hud/watchlist-badge';
 import { handleRuntimeMessage } from './runtime-messages';
 import { handleShortcutKeydown } from './shortcuts';
@@ -108,8 +109,11 @@ function attachVideoListeners() {
   });
 }
 
+const home = IS_HEADLESS_TAB || window.top !== window ? null : homeRadar();
+
 function checkNavigation() {
   if (!contentLifecycle.check()) return;
+  home?.sync();
   attachVideoListeners();
   const vid = getWatchVideoId();
   if (vid && vid !== currentVideoId) {
@@ -212,4 +216,6 @@ contentLifecycle.onStop(() => {
   document.querySelectorAll('.cm-thumb-slot').forEach((el) => el.remove());
   clearFocusModeFromPage();
 });
+// Storage can already be invalid after reload. Isolate that cleanup from the player observers.
+contentLifecycle.onStop(() => home?.stop());
 contentLifecycle.onStop(() => chrome.runtime.onMessage.removeListener(handleRuntimeMessage));
