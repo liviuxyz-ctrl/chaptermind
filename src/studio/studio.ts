@@ -38,7 +38,6 @@ import {
   type VideoStance,
 } from '../shared/spaces';
 import { normalizeWatchStatus, WATCH_STATUSES } from '../shared/watch-status';
-
 import { renderRadarDemo } from './radar-demo';
 
 type StudioView = 'library' | 'cards' | 'vault' | 'ask' | 'focus' | 'routes' | 'radar';

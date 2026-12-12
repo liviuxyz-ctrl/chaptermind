@@ -2179,6 +2179,86 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
     }
   });
 
+  await step('Studio Radar ranks offline, isolates feedback by Space and restores both orders', async () => {
+    const { expected } = JSON.parse(fs.readFileSync(path.join(rootDir, 'docs/specs/discovery/radar.json'), 'utf8'));
+    const studio = await context.newPage();
+    const errors = [];
+    studio.on('pageerror', (error) => errors.push(error.message));
+    const external = [];
+    const record = (request) => {
+      if (/^https?:/.test(request.url())) external.push(new URL(request.url()).hostname);
+    };
+    let opened = 0;
+    const onPage = () => opened++;
+    const ids = (list) => studio.locator(`#radar-${list} button`).evaluateAll((buttons) => buttons.map((b) => b.dataset.radarId));
+    const library = () => panel.evaluate(async () => (await chrome.runtime.sendMessage({ type: 'KB_LIST' })).entries);
+    const before = await library();
+    try {
+      await studio.setViewportSize({ width: 1366, height: 900 });
+      await studio.goto(`chrome-extension://${extensionId}/studio.html`);
+      await studio.waitForSelector('.space-btn.active[data-space-id="dev"]');
+      context.on('request', record);
+      context.on('page', onPage);
+      const workerRequests = await sw.evaluate(() => self.__cmFetches.length);
+      await studio.locator('[data-view="radar"]').press('Enter');
+      await studio.waitForSelector('#radar-picks button');
+      assert.deepEqual(await ids('picks'), expected.shortlist);
+      assert.deepEqual(await ids('newest'), expected.newestFirst);
+      assert.match(await studio.innerText('#radar-picks'), /Unverified.*sample Library/s);
+      assert.match(await studio.innerText('#radar-newest'), /A note on inference/);
+      assert.match(await studio.innerText('#radar-next'), /Retrieval with sparse indexes/);
+      assert.match(await studio.innerText('#radar-counts'), /2 muted.*3 without a match.*1 duplicate/);
+      await shot(studio, '37-radar-original.png');
+
+      await studio.locator('#radar-picks button').first().press('Enter');
+      const changed = [...expected.shortlist.slice(1), expected.nextEligible];
+      assert.deepEqual(await ids('picks'), changed);
+      assert.deepEqual(await ids('newest'), expected.newestFirst);
+      await shot(studio, '38-radar-dismissed.png');
+      await studio.click('.space-btn[data-space-id="mindset"]');
+      assert.deepEqual(await ids('picks'), expected.shortlist);
+      assert.ok(await studio.isDisabled('#radar-undo'));
+      await shot(studio, '39-radar-other-space.png');
+      await studio.click('.space-btn[data-space-id="dev"]');
+      assert.deepEqual(await ids('picks'), changed);
+      await studio.locator('#radar-undo').press('Enter');
+      assert.deepEqual(await ids('picks'), expected.shortlist);
+      await studio.locator('#radar-newest button').first().press('Space');
+      assert.deepEqual(await ids('newest'), [...expected.newestFirst.slice(1), 'radar000018']);
+      await studio.keyboard.press('Enter');
+      assert.deepEqual(await ids('newest'), expected.newestFirst);
+      await studio.click('#theme-toggle-btn');
+      await studio.waitForSelector('.toast.show', { state: 'hidden' });
+      await shot(studio, '40-radar-undo-light.png');
+
+      await studio.setViewportSize({ width: 390, height: 844 });
+      assert.ok(await studio.locator('#view-radar .page-scroll').evaluate((el) => el.scrollWidth <= el.clientWidth));
+      await shot(studio, '41-radar-narrow.png');
+      for (let remaining = 14; remaining > 0; remaining--) {
+        await studio.locator('#radar-picks button').first().press('Enter');
+        if (remaining <= 5) assert.equal((await ids('newest')).length, remaining - 1);
+      }
+      assert.deepEqual(await ids('picks'), []);
+      assert.match(await studio.innerText('#radar-status'), /No eligible videos/);
+      await studio.keyboard.press('Enter');
+      assert.deepEqual(await ids('picks'), await ids('newest'));
+      assert.equal((await ids('picks')).length, 1);
+      assert.ok(Array.isArray(before));
+      assert.deepEqual(await library(), before);
+      assert.deepEqual(external, [], 'no external requests during demo');
+      assert.equal(await sw.evaluate(() => self.__cmFetches.length), workerRequests);
+      assert.equal(opened, 0, 'no tabs opened');
+      await studio.setViewportSize({ width: 1366, height: 900 });
+      await studio.click('[data-view="library"]');
+      await studio.waitForSelector('#view-library.active');
+      assert.deepEqual(errors, []);
+    } finally {
+      context.off('request', record);
+      context.off('page', onPage);
+      await studio.close();
+    }
+  });
+
   await step('v2.1: Tailscale Node Ping & model discovery, 0-AI Photo Note snap without Worker, and Side Panel Stance pills', async () => {
     const clean = noNewPanelProblems();
     const before = (await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'SETTINGS_GET' })))?.settings;

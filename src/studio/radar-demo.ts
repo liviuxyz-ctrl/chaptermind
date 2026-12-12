@@ -6,7 +6,7 @@ import type { KnowledgeEntry } from '../shared/types';
 // The real Space ID only keys local feedback. Ranking always uses the fictional profile.
 const dismissedBySpace = new Map<string, RadarPick[]>();
 const candidates = fixture.rows.map(([videoId, publishedAt, title, description]) => ({
-  videoId: videoId!, publishedAt: publishedAt ?? null, title: title!, description: description ?? '',
+  videoId: videoId ?? '', publishedAt: publishedAt ?? null, title: title ?? '', description: description ?? '',
 }));
 const entries: KnowledgeEntry[] = fixture.library.map(({ entity, ...row }) => ({
   ...row,
@@ -23,7 +23,9 @@ function describe(pick: RadarPick): HTMLElement {
   title.textContent = pick.title;
   const detail = document.createElement('p');
   const day = pick.publishedAt ? date.format(new Date(pick.publishedAt)) : 'Date unknown';
-  detail.textContent = `${day} · ${pick.reason}`;
+  const description = candidates.find((candidate) => candidate.videoId === pick.videoId)?.description;
+  const reason = pick.reason.replace('your Library', 'the sample Library').replace('your topics', 'demo topics');
+  detail.textContent = `${day} · ${description ? `Topic in description · “${description}”` : reason}`;
   if (pick.mayUpdate) {
     const hint = document.createElement('span');
     hint.textContent = 'Unverified';
@@ -59,8 +61,9 @@ export function renderRadarDemo(spaceId: string) {
   undo.disabled = !last;
   undo.onclick = () => {
     const restored = dismissed.pop();
+    if (!restored) return;
     renderRadarDemo(spaceId);
-    document.querySelector<HTMLButtonElement>(`#view-radar [data-radar-id="${CSS.escape(restored!.videoId)}"]`)?.focus();
+    document.querySelector<HTMLButtonElement>(`#view-radar [data-radar-id="${CSS.escape(restored.videoId)}"]`)?.focus();
   };
 
   function showOrder(id: string, picks: RadarPick[]) {
@@ -89,5 +92,5 @@ export function renderRadarDemo(spaceId: string) {
   if (nextEligible) next.append(describe(nextEligible));
   const { ignored, noSignal, duplicate, invalid, belowCut } = exclusions;
   document.getElementById('radar-counts')!.textContent =
-    `Outside the five · ${belowCut} below cut · ${ignored} muted · ${noSignal} without a match · ${duplicate} duplicate · ${invalid} invalid`;
+    `Other records · ${belowCut} below cut · ${ignored} muted · ${noSignal} without a match · ${duplicate} duplicate · ${invalid} invalid`;
 }
