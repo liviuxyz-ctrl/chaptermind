@@ -1569,3 +1569,9 @@ svg.ic-sm {
 
 #discovery-root .btn-primary { background: #64e6bc; color: #04251c; border-color: #16896a; }
 #discovery-root .btn-primary:hover { background: #91f2d2; filter: none; }
+
+.radar-controls, .radar-controls label { display: flex; align-items: center; gap: 10px; }
+.radar-controls { flex-wrap: wrap; }
+.radar-controls label { cursor: pointer; font-size: 14px; }
+.radar-controls input { width: 18px; height: 18px; accent-color: var(--accent); }
+#radar-live .radar-controls a { text-decoration: none; color: var(--text); }

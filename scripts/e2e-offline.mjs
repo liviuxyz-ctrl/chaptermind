@@ -152,6 +152,10 @@ async function installRoutes(context) {
     if (url.protocol === 'chrome-extension:') return route.continue();
     if (url.hostname === 'www.youtube.com') served.push(url.pathname);
 
+    if (url.hostname === 'www.youtube.com' && url.pathname === '/') {
+      return route.fulfill({ contentType: 'text/html', body:
+        '<html dark><body><ytd-browse page-subtype="home"><ytd-rich-grid-renderer>Feed</ytd-rich-grid-renderer></ytd-browse></body></html>' });
+    }
     if (url.hostname === 'www.youtube.com' && url.pathname === '/watch') {
       return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: html });
     }
@@ -2698,6 +2702,38 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
         assert.equal(await listing.count(), 0, 'newly muted topic removed without reloading Radar');
       } finally { await mute(muted); }
       await listing.waitFor();
+      const toggle = live.getByRole('checkbox', { name: /YouTube Home/ });
+      assert.equal(await toggle.isChecked(), false);
+      const topics = await panel.evaluate(async () =>
+        (await chrome.runtime.sendMessage({type:'SETTINGS_GET'})).settings.topicsCare);
+      const setTopics = topicsCare => panel.evaluate(topicsCare =>
+        chrome.runtime.sendMessage({type:'SETTINGS_SAVE', settings:{topicsCare}}).then(() => true), topicsCare);
+      const home = await context.newPage();
+      try {
+        await setTopics(['lighthouse']);
+        await home.goto('https://www.youtube.com/');
+        const shelf = home.locator('#chaptermind-home-radar');
+        await toggle.check();
+        await shelf.waitFor();
+        assert.equal(await shelf.evaluate(node => node.shadowRoot), null);
+        assert.equal(await home.locator('#chaptermind-home-radar + ytd-rich-grid-renderer').innerText(), 'Feed');
+        await shot(home, '40-radar-home.png');
+        await home.evaluate(() => {
+          history.pushState({}, '', '/feed/subscriptions');
+          dispatchEvent(new Event('yt-navigate-finish'));
+        });
+        await shelf.waitFor({state:'detached'});
+        await home.evaluate(() => {
+          history.back();
+        });
+        await shelf.waitFor();
+        await toggle.uncheck();
+        await shelf.waitFor({state:'detached'});
+      } finally {
+        await home.close();
+        await setTopics(topics);
+      }
+      assert.deepEqual(requests.splice(0), ['https://www.youtube.com/']);
       await live.getByRole('button', { name: 'Review in Discovery' }).press('Enter');
       await button('Already known').click();
       await hidden.waitFor();

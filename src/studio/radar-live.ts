@@ -1,6 +1,7 @@
 import { getAllEntries } from '../shared/kb-storage';
 import { loadSpaces, SPACES_STORAGE_KEY } from '../shared/spaces';
 import { WATCHLIST_REVISION_KEY } from '../shared/watchlist-scope';
+import { HOME_RADAR_KEY } from '../shared/home-radar';
 import { loadChannel } from '../shared/channel';
 import { rankRadar, type RadarCandidate, type RadarInput } from '../shared/radar';
 
@@ -61,9 +62,41 @@ export function mountRadar(root: HTMLElement, spaceId: string) {
   const review = el('button', 'Review in Discovery');
   review.className = 'btn btn-sm';
   review.onclick = () => document.querySelector<HTMLButtonElement>('.nav-btn[data-view="discovery"]')?.click();
+  const home = el('a', 'Open YouTube Home ↗');
+  home.className = 'btn btn-sm';
+  home.href = 'https://www.youtube.com/';
+  home.target = '_blank';
+  home.rel = 'noopener noreferrer';
+  const opt = el('input');
+  opt.type = 'checkbox';
+  opt.disabled = true;
+  const label = el('label');
+  label.append(opt, ' Show matching Discovery videos on YouTube Home');
+  const controls = el('div');
+  controls.className = 'radar-controls';
+  controls.append(label, home, review);
+  const hint = el('p', 'Only topic matches appear there. Focus mode hides the shelf. Open tabs stay in Radar.');
+  let optVersion = 0;
+  function showOption(enabled: boolean) {
+    opt.checked = enabled;
+    opt.disabled = false;
+  }
+  void chrome.storage.local.get(HOME_RADAR_KEY).then(data => {
+    if (!optVersion) showOption(data[HOME_RADAR_KEY] === true);
+  }).catch(() => { hint.textContent = 'Could not load the YouTube Home preference.'; });
+  opt.onchange = async () => {
+    opt.disabled = true;
+    try {
+      await chrome.storage.local.set({ [HOME_RADAR_KEY]: opt.checked });
+      opt.disabled = false;
+    } catch {
+      showOption(!opt.checked);
+      hint.textContent = 'Could not save your YouTube Home preference. Try again.';
+    }
+  };
   header.append(el('h2', 'What’s worth watching?'),
     el('p', 'Up to two open YouTube video tabs in this window plus your latest Discovery listings. Ranked locally using your topics and this Space.'),
-    status, review);
+    status, controls, hint);
   root.replaceChildren(header, list);
   let closed = false, generation = 0, timer: number | undefined;
   let previous = '';
@@ -131,6 +164,10 @@ export function mountRadar(root: HTMLElement, spaceId: string) {
   }
   function changed(data: Record<string, chrome.storage.StorageChange>, area: string) {
     if (area !== 'local') return;
+    if (data[HOME_RADAR_KEY]) {
+      optVersion++;
+      showOption(data[HOME_RADAR_KEY].newValue === true);
+    }
     if (data.chaptermind_settings || data[SPACES_STORAGE_KEY] || data[WATCHLIST_REVISION_KEY]) {
       generation++;
       profile = undefined;

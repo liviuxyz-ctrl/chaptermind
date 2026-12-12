@@ -38,6 +38,7 @@ import {
 import { startBridgeHandshake } from './capture/bridge';
 import { loadVideoContext } from './capture/video-context';
 import { observeWatchlistScope } from '../shared/watchlist-scope';
+import { homeRadar } from './hud/home-radar';
 import { invalidateWatchlistScores } from './hud/watchlist-badge';
 import { handleRuntimeMessage } from './runtime-messages';
 import { handleShortcutKeydown } from './shortcuts';
@@ -108,8 +109,11 @@ function attachVideoListeners() {
   });
 }
 
+const home = IS_HEADLESS_TAB || window.top !== window ? null : homeRadar();
+
 function checkNavigation() {
   if (!contentLifecycle.check()) return;
+  home?.sync();
   attachVideoListeners();
   const vid = getWatchVideoId();
   if (vid && vid !== currentVideoId) {
@@ -198,6 +202,7 @@ const navigationPoll = window.setInterval(checkNavigation, 1500);
 // script and take its UI off the page. The speed and the audio graph are left as they are.
 contentLifecycle.onStop(() => {
   window.clearInterval(navigationPoll);
+  home?.stop();
   observer.disconnect();
   themeObserver.disconnect();
   stopSilenceBoostLoop();

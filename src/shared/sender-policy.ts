@@ -47,6 +47,8 @@ export const YOUTUBE_ALLOWED: ReadonlySet<MessageType> = new Set<MessageType>([
   // script sends it (the player gets unsaved analyses pushed via APPLY_ANALYSIS).
   // F2: topic watchlist badges on thumbnails (titles in, level/reason out; no transcripts).
   'WATCHLIST_SCORE',
+  // Opt-in Discovery cards for the top-level Home tab. No Library or open-tab data.
+  'HOME_RADAR_GET',
   // LIMITS_GET is not here: quota rows (Worker, GitHub, AI provider) are for the side panel only.
 ]);
 
