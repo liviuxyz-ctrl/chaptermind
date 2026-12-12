@@ -1,0 +1,136 @@
+import { buildBrief, type BriefInput, type Feedback } from './brief';
+import { latestAction, type Change } from './reviews';
+
+export interface Journal {
+  input: BriefInput;
+  feedback: Feedback[];
+  version: number;
+  reviewed?: { order: 'priority' | 'newest'; ids: string[]; titles: string[]; actionCount: number };
+}
+
+interface Morning {
+  key: string;
+  input: BriefInput;
+  receipts: NonNullable<Journal['reviewed']>[];
+}
+
+// One small record for the two synthetic mornings. Both share the same write fence.
+interface Timeline {
+  mornings: Morning[];
+  feedback: Feedback[];
+  version: number;
+}
+
+function applyChange(day: Morning, timeline: Timeline, change: Change) {
+  const { input } = day;
+  const { feedback } = timeline;
+  const brief = buildBrief({ ...input, feedback });
+  if (change.action === 'seen') {
+    const { order, ids } = change;
+    if (order !== 'priority' && order !== 'newest') throw new Error('Invalid order');
+    const stories = order === 'priority' ? brief.ranked : brief.newest;
+    if (!Array.isArray(ids) || ids.length !== stories.length || stories.some((s, i) => s.id !== ids[i])) {
+      throw new Error('Stale order');
+    }
+    day.receipts.push({
+      order, ids: stories.map(s => s.id), titles: stories.map(s => s.lead.title), actionCount: feedback.length,
+    });
+    return;
+  }
+
+  const { id, spaceId, watchId, action, feedId, itemId, revision, targetId } = change;
+  if (spaceId !== input.spaceId || watchId !== input.watchId || typeof id !== 'string' || !id.trim() ||
+      feedback.some(f => f.id === id) || change.topic !== undefined) throw new Error('Invalid feedback');
+  const matches = (f: Pick<Feedback, 'feedId' | 'itemId' | 'revision'>) =>
+    f.feedId === feedId && f.itemId === itemId && f.revision === revision;
+  if (action === 'undo') {
+    // A hidden subject or an earlier revision can only be verified against the log.
+    const last = latestAction(feedback);
+    if (!last || last.id !== targetId || !matches(last)) throw new Error('Invalid undo');
+  } else {
+    const visible = [...brief.ranked, ...brief.newest, brief.next];
+    if (!['known', 'useful', 'mute', 'wrongTopic', 'save', 'misleading'].includes(action) ||
+        targetId !== undefined || !visible.some(s => s?.members.some(matches))) throw new Error('Invalid subject');
+  }
+  feedback.push({ id, spaceId, watchId, action, feedId, itemId, revision, targetId });
+}
+
+function transact(input: BriefInput, edit?: { version: number; change: Change }): Promise<Journal> {
+  const { snapshotKey, coverage, due } = buildBrief(input);
+  if (!due || coverage === 'Denied' || !Number.isFinite(input.now) || input.feedback.length) {
+    throw new Error('Invalid morning input');
+  }
+  const scope = [input.spaceId, input.watchId];
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open('cm-offline-cross-morning-v1', 1);
+    let blocked = false;
+    open.onblocked = () => {
+      blocked = true;
+      reject(new Error('Journal database blocked'));
+    };
+    open.onupgradeneeded = () => {
+      if (blocked) open.transaction?.abort();
+      else open.result.createObjectStore('timelines');
+    };
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      let tx: IDBTransaction;
+      let store: IDBObjectStore;
+      let read: IDBRequest;
+      try {
+        if (blocked) return;
+        tx = db.transaction('timelines', 'readwrite');
+        store = tx.objectStore('timelines');
+        read = store.get(scope);
+      } catch (error) {
+        reject(error);
+        return;
+      } finally {
+        db.close(); // The outstanding transaction can finish.
+      }
+      let result: Journal;
+      let failure: unknown;
+      tx.oncomplete = () => resolve(result);
+      tx.onabort = () => reject(failure ?? tx.error ?? new Error('Journal write failed'));
+      read.onsuccess = () => {
+        try {
+          const timeline: Timeline = read.result ?? { mornings: [], feedback: [], version: 0 };
+          const foreign = (value: Pick<Feedback, 'spaceId' | 'watchId'>) =>
+            value.spaceId !== input.spaceId || value.watchId !== input.watchId;
+          if (!Number.isSafeInteger(timeline.version) || timeline.version < timeline.feedback.length ||
+              timeline.feedback.some(foreign) || timeline.mornings.some(m =>
+                foreign(m.input) || m.input.feedback.length || buildBrief(m.input).snapshotKey !== m.key)) {
+            throw new Error('Invalid stored journal');
+          }
+          let day = timeline.mornings.find(m => m.key === snapshotKey);
+          if (edit) {
+            if (!day || timeline.version !== edit.version) throw new Error('Stale journal');
+            applyChange(day, timeline, edit.change);
+            timeline.version++;
+            store.put(timeline, scope);
+          } else if (!day) {
+            day = { key: snapshotKey, input, receipts: [] };
+            timeline.mornings.push(day);
+            store.put(timeline, scope);
+          }
+          result = {
+            input: day.input, feedback: timeline.feedback, version: timeline.version, reviewed: day.receipts.at(-1),
+          };
+        } catch (error) {
+          failure = error;
+          tx.abort();
+        }
+      };
+    };
+  });
+}
+
+/** Supply an authorized synthetic input without feedback. The first cutoff for each key wins. */
+export async function openJournal(input: BriefInput): Promise<Journal> {
+  return transact(structuredClone(input));
+}
+
+export async function updateJournal(journal: Journal, change: Change): Promise<Journal> {
+  return transact(structuredClone(journal.input), { version: journal.version, change: structuredClone(change) });
+}
