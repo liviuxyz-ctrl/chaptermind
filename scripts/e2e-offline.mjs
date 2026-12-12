@@ -2195,12 +2195,12 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
     const before = await library();
     try {
       await studio.setViewportSize({ width: 1366, height: 900 });
-      await studio.goto(`chrome-extension://${extensionId}/studio.html`);
-      await studio.waitForSelector('.space-btn.active[data-space-id="dev"]');
-      context.on('request', record);
+      // Monitor from navigation. The normal Library route requests its own thumbnails.
+      studio.on('request', record);
       context.on('page', onPage);
       const workerRequests = await sw.evaluate(() => self.__cmFetches.length);
-      await studio.locator('[data-view="radar"]').press('Enter');
+      await studio.goto(`chrome-extension://${extensionId}/studio.html#radar`);
+      await studio.waitForSelector('.space-btn.active[data-space-id="dev"]');
       await studio.waitForSelector('#radar-picks button');
       assert.deepEqual(await ids('picks'), expected.shortlist);
       assert.deepEqual(await ids('newest'), expected.newestFirst);
@@ -2251,9 +2251,11 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       await studio.setViewportSize({ width: 1366, height: 900 });
       await studio.click('[data-view="library"]');
       await studio.waitForSelector('#view-library.active');
+      await studio.locator('[data-view="radar"]').press('Enter');
+      assert.equal((await ids('picks')).length, 1);
       assert.deepEqual(errors, []);
     } finally {
-      context.off('request', record);
+      studio.off('request', record);
       context.off('page', onPage);
       await studio.close();
     }
