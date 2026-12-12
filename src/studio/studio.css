@@ -1524,3 +1524,20 @@ svg.ic-sm {
 .morning [data-compare="duration"] { gap: 10px; }
 .morning [data-compare="duration-source"] { border-left: 3px solid var(--accent); padding-left: 10px; }
 .morning [data-compare="duration-source"] code { overflow-wrap: anywhere; }
+
+#discovery-root { max-width: 820px; margin: 0 auto; overflow-wrap: anywhere; }
+#discovery-root .channel-hero, #discovery-root article {
+  padding: clamp(16px, 3vw, 26px);
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  background: var(--surface);
+}
+#discovery-root .channel-hero { background: linear-gradient(125deg, var(--accent-soft), var(--surface)); }
+#discovery-root h2 { margin: 0 0 10px; font-size: 24px; letter-spacing: -.5px; }
+#discovery-root h3 { margin: 6px 0; font-size: 18px; line-height: 1.4; }
+#discovery-root p { margin: 4px 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
+#discovery-root .channel-status { margin: 20px 2px 12px; }
+.channel-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+.channel-actions a { margin-left: auto; color: inherit; font-size: 13px; text-underline-offset: 3px; }
+.channel-actions [aria-pressed="true"] { opacity: 1; background: var(--accent-soft); border-color: var(--accent); }
+.channel-list { display: grid; gap: 12px; }
