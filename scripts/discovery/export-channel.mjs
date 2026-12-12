@@ -40,9 +40,10 @@ async function snapshot() {
   assert(typeof channelId === 'string' && /^UC[\w-]{22}$/.test(channelId));
   assert(typeof runId === 'string' && /^[a-zA-Z0-9]{6}$/.test(runId));
   assert(['ok', 'unchanged'].includes(lastOutcome) && instant(lastSuccessAt) && status.lastAttemptAt === lastSuccessAt);
-  assert(Number.isInteger(lastSeq) && lastSeq >= 0 && lastSeq <= 3);
+  assert(Number.isInteger(lastSeq) && lastSeq >= 1 && lastSeq <= 3);
   assert([0, 1].includes(status.pollsRemaining) && (status.pollsRemaining ? instant(status.nextPollAt) : status.nextPollAt === null));
   const events = [];
+  const versions = new Map();
   let coverage;
   do {
     const after = events.length;
@@ -64,13 +65,17 @@ async function snapshot() {
       assert(typeof row.itemId === 'string' && /^[\w-]{11}$/.test(row.itemId));
       assert(row.canonicalUrl === 'https://www.youtube.com/watch?v=' + row.itemId);
       assert(row.title && normalized(row.title, 512) && (row.description === null || normalized(row.description, 2048)));
-      assert(row.publishedAt === null || instant(row.publishedAt));
+      assert(instant(row.publishedAt));
+      assert(row.observedAt >= (events.at(-1)?.observedAt ?? '') && row.observedAt <= lastSuccessAt);
       const payload = JSON.stringify(['feed-payload.v1', ...fields.map(key => row[key])]);
       assert(row.revision === createHash('sha256').update(payload).digest('hex'));
+      // Match Chrome's latest revision per video, even across intervening listings.
+      assert(versions.get(row.itemId) !== row.revision);
+      versions.set(row.itemId, row.revision);
       events.push(row);
     }
   } while (events.length < lastSeq);
-  assert(new Set(events.map(row => row.itemId)).size <= 2);
+  assert(versions.size <= 2);
   assert.deepEqual(await read('status'), status);
   return { schema: 'chaptermind.channel.v1', channelId, observedAt: lastSuccessAt, events };
 }
