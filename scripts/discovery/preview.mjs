@@ -19,17 +19,19 @@ const page = `<!DOCTYPE html>
 <div class="page-scroll"><div class="morning" id="morning-root"></div></div></section>
 </main><script src="/morning.js"></script></body></html>`;
 
-export async function preview(port = 0) {
+export async function preview(port = 0, local = null) {
   const root = fileURLToPath(new URL('../..', import.meta.url));
   const [js] = buildSync({
     stdin: { resolveDir: root, contents: `
-      import { mountMorning } from './src/studio/morning.ts';
+      ${local
+        ? "import { mountLocalMorning } from './src/studio/local-morning.ts';"
+        : "import { mountMorning } from './src/studio/morning.ts';"}
       const root = document.querySelector('#morning-root');
       const space = document.querySelector('#space');
       let dispose;
       space.onchange = () => {
         dispose?.();
-        dispose = mountMorning(root, space.value);
+        dispose = ${local ? `mountLocalMorning(root, space.value, ${JSON.stringify(local.id)})` : 'mountMorning(root, space.value)'};
       };
       space.onchange();
       document.querySelector('#theme').onclick = event => {
@@ -47,15 +49,17 @@ export async function preview(port = 0) {
   const server = createServer((req, res) => {
     const asset = assets.get(req.url);
     const valid = ['localhost', '127.0.0.1'].some(host => req.headers.host === host + ':' + server.address().port);
-    if (!asset || !valid || req.method !== 'GET') return res.writeHead(404).end();
+    if (!valid || req.method !== 'GET') return res.writeHead(404).end();
+    if (local && req.url.startsWith('/v1/feeds/lab/events?')) return local.serve(req, res);
+    if (!asset) return res.writeHead(404).end();
     res.writeHead(200, {
       'Content-Type': asset[0] + '; charset=utf-8',
       'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
-      'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; connect-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+      'Content-Security-Policy': `default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; connect-src ${local ? "'self'" : "'none'"}; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`,
     }).end(asset[1]);
   });
   await new Promise((ok, fail) => server.once('error', fail).listen(port, '127.0.0.1', ok));
-  return { url: 'http://localhost:' + server.address().port + '/', close: () => server.close() };
+  return { url: 'http://localhost:' + server.address().port + '/', close: () => new Promise(resolve => server.close(resolve)) };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

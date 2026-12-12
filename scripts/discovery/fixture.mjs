@@ -17,18 +17,23 @@ const lecture = {
   canonicalUrl: 'https://example.org/full-lecture', publishedAt: '2026-12-12T05:30:00.000Z',
 };
 
+// The scheduled local mode and checked-in export share the same approved publisher snapshots.
+export function fixturePolls() {
+  return [[clip], [clip], [correction], [clip], [clip, lecture]].map(items => JSON.stringify(items));
+}
+
 export function createFixture(path = ':memory:') {
   let clock = Date.parse('2026-12-11T06:00:00.000Z');
   const collector = openCollector(path, { now: () => clock });
   const session = { installationId: 'demo', grantId: 'demo-read' };
   try {
-    const polls = [[clip], [clip], [correction], [clip], [clip, lecture]];
+    const polls = fixturePolls();
     const { checkpointVersion, generation } = collector.state();
     if (generation !== 7 || checkpointVersion > polls.length) throw new Error('incompatible_fixture');
     if (!checkpointVersion) collector.grant(session, Date.parse('2027-01-01T00:00:00.000Z'));
     for (let i = checkpointVersion; i < polls.length; i++) {
       clock = Date.parse('2026-12-11T06:00:00.000Z') + i * 6 * 3600000;
-      collector.poll({ status: 200, body: JSON.stringify(polls[i]) });
+      collector.poll({ status: 200, body: polls[i] });
     }
     clock = Date.parse('2026-12-12T07:15:00.000Z');
     return {
