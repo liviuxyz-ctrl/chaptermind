@@ -1518,3 +1518,6 @@ svg.ic-sm {
 .morning [data-investigate="claim"] + [data-investigate="claim"],
 .morning [data-investigate="evidence"] + [data-investigate="evidence"] { border-color: var(--warn); }
 .morning [data-investigate="unknown"] { padding: 10px; background: var(--warn-soft); border-radius: var(--r-sm); }
+
+.morning [data-compare="scenarios"] { padding-top: 12px; border-top: 1px solid var(--border); }
+.morning [data-compare="readonly"] { padding: 12px; border-radius: var(--r-sm); background: var(--warn-soft); }

@@ -119,6 +119,44 @@ export async function checkComparison(page, url) {
   await enter('retry');
   await page.locator('[data-compare="known"]:enabled').first().waitFor();
   assert.deepEqual(await names(), original);
+  // A real failed open, not just a label change. Leave the other inboxes untouched.
+  await enter('review');
+  await page.locator('[data-compare="review"]:disabled').waitFor();
+  await page.evaluate(() => {
+    const open = indexedDB.open.bind(indexedDB);
+    indexedDB.open = (name, ...args) => {
+      if (name.includes('"bench"')) {
+        indexedDB.open = open;
+        throw new DOMException('Injected inbox failure', 'UnknownError');
+      }
+      return open(name, ...args);
+    };
+  });
+  await enter('normal');
+  await button('readonly').waitFor();
+  assert.match(await button('readonly').innerText(), /Last reviewed \d{4}-/);
+  assert.match(await button('status').innerText(), /Partial coverage · Missing Benchmarks/);
+  assert.equal(await button('review').count(), 0);
+  assert.equal(await button('known').count(), 0);
+  assert.equal(await button('reviewed').count(), 0);
+  assert.ok((await names()).length > 0);
+  assert.doesNotMatch(await button('list').innerText(), /Batch size|Measured 13 GB/);
+  await enter('outage');
+  await page.getByText(/^Coverage unavailable/).waitFor();
+  assert.deepEqual(await names(), []);
+  assert.doesNotMatch(await page.locator('#morning-root').innerText(), /No matching leads/);
+  await enter('empty');
+  await page.getByText(/^Successful empty poll · No matching leads/).waitFor();
+  assert.deepEqual(await names(), []);
+  await enter('missing-benchmarks');
+  await page.getByText(/^Partial coverage/).waitFor();
+  assert.ok(await page.locator('.page-scroll').evaluate(el => el.scrollWidth <= el.clientWidth));
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.compare), 'missing-benchmarks');
+  await enter('normal');
+  await page.locator('[data-compare="review"]:disabled').waitFor();
+  assert.deepEqual(await names(), original);
+  assert.match(await button('reviewed').textContent(), /Short clip/);
+  console.log('PASS partial inbox, complete outage, empty success, keyboard focus and recovery of frozen review.');
   await page.locator('[data-morning="pilot"]').press('Enter');
   await page.locator('[data-morning="sort"]').waitFor();
   assert.equal(await page.locator('.morning-story').count(), 2);

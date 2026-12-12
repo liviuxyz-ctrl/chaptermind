@@ -5,7 +5,8 @@ export interface Journal {
   input: BriefInput;
   feedback: Feedback[];
   version: number;
-  reviewed?: { order: 'priority' | 'newest'; ids: string[]; titles: string[]; actionCount: number };
+  readOnly?: { previouslyReviewed: boolean; reviewedAt?: string };
+  reviewed?: { order: 'priority' | 'newest'; ids: string[]; titles: string[]; actionCount: number; reviewedAt?: string };
 }
 
 interface Morning {
@@ -33,6 +34,7 @@ function applyChange(day: Morning, timeline: Timeline, change: Change) {
       throw new Error('Stale order');
     }
     day.receipts.push({
+      reviewedAt: new Date().toISOString(),
       order, ids: stories.map(s => s.id), titles: stories.map(s => s.lead.title), actionCount: feedback.length,
     });
     return;
@@ -55,9 +57,9 @@ function applyChange(day: Morning, timeline: Timeline, change: Change) {
   feedback.push({ id, spaceId, watchId, action, feedId, itemId, revision, targetId });
 }
 
-function transact(input: BriefInput, edit?: { version: number; change: Change }): Promise<Journal> {
+function transact(input: BriefInput, edit?: { version: number; change: Change }, inspect = false): Promise<Journal> {
   const { snapshotKey, coverage, due } = buildBrief(input);
-  if (!due || coverage === 'Denied' || !Number.isFinite(input.now) || input.feedback.length) {
+  if (!due || coverage === 'Denied' || (!inspect && coverage !== 'Current') || !Number.isFinite(input.now) || input.feedback.length) {
     throw new Error('Invalid morning input');
   }
   const scope = [input.spaceId, input.watchId];
@@ -80,7 +82,7 @@ function transact(input: BriefInput, edit?: { version: number; change: Change })
       let read: IDBRequest;
       try {
         if (blocked) return;
-        tx = db.transaction('timelines', 'readwrite');
+        tx = db.transaction('timelines', inspect ? 'readonly' : 'readwrite');
         store = tx.objectStore('timelines');
         read = store.get(scope);
       } catch (error) {
@@ -104,6 +106,13 @@ function transact(input: BriefInput, edit?: { version: number; change: Change })
             throw new Error('Invalid stored journal');
           }
           let day = timeline.mornings.find(m => m.key === snapshotKey);
+          if (inspect) {
+            // A degraded or simulated read must never initialize or replace a reviewed morning.
+            const prior = day?.receipts.at(-1);
+            result = { input, feedback: timeline.feedback, version: timeline.version,
+              readOnly: { previouslyReviewed: !!prior, reviewedAt: prior?.reviewedAt } };
+            return;
+          }
           if (edit) {
             if (!day || timeline.version !== edit.version) throw new Error('Stale journal');
             applyChange(day, timeline, edit.change);
@@ -131,6 +140,11 @@ export async function openJournal(input: BriefInput): Promise<Journal> {
   return transact(structuredClone(input));
 }
 
+export async function inspectJournal(input: BriefInput): Promise<Journal> {
+  return transact(structuredClone(input), undefined, true);
+}
+
 export async function updateJournal(journal: Journal, change: Change): Promise<Journal> {
+  if (journal.readOnly) throw new Error('Read-only morning');
   return transact(structuredClone(journal.input), { version: journal.version, change: structuredClone(change) });
 }
