@@ -5,7 +5,7 @@ import { fetchSponsorBlockSegments } from '../../shared/sponsorblock';
 import { extractYouTubeVideoId } from '../../shared/youtube-url';
 import { addActivityLog } from './logs';
 import { loadSettings } from './settings-store';
-import { analyzeAndSave } from './analysis';
+import { analyzeAndSave, captureAnalysisTarget } from './analysis';
 import {
   fetchWatchPageDataHeadless,
   captureViaHeadlessTab,
@@ -199,6 +199,7 @@ export async function enqueueHeadlessJob(
 export async function runSingleHeadlessJob(videoId: string, signal?: AbortSignal): Promise<void> {
   const startedAt = Date.now();
   try {
+    const analysisTarget = await captureAnalysisTarget(videoId);
     await updateQueueJob(videoId, { status: 'fetching_transcript', error: undefined }, signal);
     const settings = await loadSettings();
 
@@ -277,7 +278,7 @@ export async function runSingleHeadlessJob(videoId: string, signal?: AbortSignal
         youtubeChapters: capture.youtubeChapters,
         sponsorSegments,
       },
-      { logScope: 'queue', startedAt, signal }
+      { logScope: 'queue', startedAt, signal, analysisTarget }
     );
 
     await updateQueueJob(
