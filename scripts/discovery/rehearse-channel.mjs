@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { get } from 'node:http';
-import { tmpdir } from 'node:os';
+import { release, tmpdir, userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { pathToFileURL } from 'node:url';
@@ -61,7 +61,7 @@ function reader(port) {
   };
 }
 
-async function rehearse({ runtime, work, output, verify }) {
+async function rehearse({ runtime, work, output, verify, windowsPath }) {
   // Only this disposable child sees the stub. Runtime normally tries two
   // optional nvidia-smi binaries. This fixture needs no hardware inventory.
   assert(!Object.keys(process.env).length);
@@ -115,6 +115,8 @@ async function rehearse({ runtime, work, output, verify }) {
         if (!verify) {
           console.log('In a disposable Chrome profile, open Library → Discovery → Follow file. Choose this file.');
           console.log(target);
+          if (windowsPath) console.log('Windows Chrome · Paste this path into the file picker\n%s', windowsPath);
+          else if (windowsPath === null) console.log('Windows path unavailable. Use Linux Chrome or stop and run --verify.');
           console.log('Mark the paper harbor Useful. Keep Discovery open. Type next within 15 minutes or Ctrl+C to stop.');
           const input = createInterface({ input: process.stdin, terminal: false });
           try {
@@ -160,6 +162,29 @@ async function rehearse({ runtime, work, output, verify }) {
   }
 }
 
+function trustedHome() {
+  // Use the account record even when a launcher overrides HOME.
+  const home = userInfo().homedir;
+  const dir = lstatSync(home);
+  assert(home.startsWith('/') && home !== '/' && !/[\\:*?"<>|\x00-\x1f\x7f]/.test(home) &&
+    realpathSync(home) === home && dir.isDirectory() && dir.uid === process.getuid() &&
+    !(dir.mode & 0o022), 'WSL needs a trusted home directory. Use --verify instead.');
+  return home;
+}
+
+function windowsPickerPath(target) {
+  // No shell, inherited distro name, Windows process or arbitrary network share.
+  try {
+    const unc = execFileSync('/usr/bin/wslpath', ['-w', target], {
+      encoding: 'utf8', env: {}, timeout: 2000, maxBuffer: 4096, stdio: ['ignore', 'pipe', 'ignore'],
+    }).replace(/\r?\n$/, '');
+    const suffix = target.replaceAll('/', '\\');
+    if (unc.endsWith(suffix) && /^\\\\(?:wsl\.localhost|wsl\$)\\[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/i.test(
+      unc.slice(0, -suffix.length))) return unc;
+  } catch { /* A Linux-only rehearsal still works without WSL path conversion. */ }
+  return null;
+}
+
 async function main() {
   const [directory, flag, extra] = process.argv.slice(2);
   if (!directory || directory.startsWith('-') || (flag !== undefined && flag !== '--verify') || extra !== undefined) {
@@ -174,10 +199,14 @@ async function main() {
   const parent = lstatSync(temp);
   assert(parent.isDirectory() && [0, process.getuid()].includes(parent.uid) &&
     ((parent.mode & 0o1000) || !(parent.mode & 0o022)), 'Use a trusted private temporary directory.');
+  const wsl = !verify && /microsoft|wsl/i.test(release());
+  const handoffRoot = wsl ? trustedHome() : temp;
   const work = mkdtempSync(join(temp, 'cm-rehearsal-'));
   // Keep the advertised handoff path separate from disposable Runtime data.
-  const output = verify ? work : mkdtempSync(join(temp, 'cm-handoff-'));
+  let output;
   try {
+    output = verify ? work : mkdtempSync(join(handoffRoot, 'cm-handoff-'));
+    const windowsPath = wsl ? windowsPickerPath(join(output, 'feed.json')) : undefined;
     // Avoid passing the caller's environment even to the local bundler.
     for (const name of Object.keys(process.env)) delete process.env[name];
     const { buildSync } = await import('esbuild');
@@ -187,13 +216,13 @@ async function main() {
     const cancel = () => child.kill('SIGTERM');
     process.on('SIGINT', cancel);
     process.on('SIGTERM', cancel);
-    child.send({ runtime, work, output, verify });
+    child.send({ runtime, work, output, verify, windowsPath });
     const [code] = await once(child, 'exit');
     if (code !== 0) process.exitCode = 1;
   } finally {
     rmSync(work, { recursive: true, force: true });
-    if (!verify && !readdirSync(output).length) rmdirSync(output);
-    else if (!verify) {
+    if (!verify && output && !readdirSync(output).length) rmdirSync(output);
+    else if (!verify && output) {
       if (!process.exitCode) console.log('Choose Check now in Discovery. Look for two listings and two missed checks.');
       console.log('Choose Disconnect in Discovery before removing this temporary folder.');
       console.log(output);
