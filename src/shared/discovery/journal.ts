@@ -57,12 +57,7 @@ function applyChange(day: Morning, timeline: Timeline, change: Change) {
   feedback.push({ id, spaceId, watchId, action, feedId, itemId, revision, targetId });
 }
 
-function transact(input: BriefInput, edit?: { version: number; change: Change }, inspect = false): Promise<Journal> {
-  const { snapshotKey, coverage, due } = buildBrief(input);
-  if (!due || coverage === 'Denied' || (!inspect && coverage !== 'Current') || !Number.isFinite(input.now) || input.feedback.length) {
-    throw new Error('Invalid morning input');
-  }
-  const scope = [input.spaceId, input.watchId];
+function withTimeline<T>(scope: string[], inspect: boolean, work: (timeline: Timeline, save: () => void) => T): Promise<T> {
   return new Promise((resolve, reject) => {
     const open = indexedDB.open('cm-offline-cross-morning-v1', 1);
     let blocked = false;
@@ -91,7 +86,7 @@ function transact(input: BriefInput, edit?: { version: number; change: Change },
       } finally {
         db.close(); // The outstanding transaction can finish.
       }
-      let result: Journal;
+      let result: T;
       let failure: unknown;
       tx.oncomplete = () => resolve(result);
       tx.onabort = () => reject(failure ?? tx.error ?? new Error('Journal write failed'));
@@ -99,38 +94,55 @@ function transact(input: BriefInput, edit?: { version: number; change: Change },
         try {
           const timeline: Timeline = read.result ?? { mornings: [], feedback: [], version: 0 };
           const foreign = (value: Pick<Feedback, 'spaceId' | 'watchId'>) =>
-            value.spaceId !== input.spaceId || value.watchId !== input.watchId;
+            value.spaceId !== scope[0] || value.watchId !== scope[1];
           if (!Number.isSafeInteger(timeline.version) || timeline.version < timeline.feedback.length ||
               timeline.feedback.some(foreign) || timeline.mornings.some(m =>
                 foreign(m.input) || m.input.feedback.length || buildBrief(m.input).snapshotKey !== m.key)) {
             throw new Error('Invalid stored journal');
           }
-          let day = timeline.mornings.find(m => m.key === snapshotKey);
-          if (inspect) {
-            // A degraded or simulated read must never initialize or replace a reviewed morning.
-            const prior = day?.receipts.at(-1);
-            result = { input, feedback: timeline.feedback, version: timeline.version,
-              readOnly: { previouslyReviewed: !!prior, reviewedAt: prior?.reviewedAt } };
-            return;
-          }
-          if (edit) {
-            if (!day || timeline.version !== edit.version) throw new Error('Stale journal');
-            applyChange(day, timeline, edit.change);
-            timeline.version++;
-            store.put(timeline, scope);
-          } else if (!day) {
-            day = { key: snapshotKey, input, receipts: [] };
-            timeline.mornings.push(day);
-            store.put(timeline, scope);
-          }
-          result = {
-            input: day.input, feedback: timeline.feedback, version: timeline.version, reviewed: day.receipts.at(-1),
-          };
+          result = work(timeline, () => store.put(timeline, scope));
         } catch (error) {
           failure = error;
           tx.abort();
         }
       };
+    };
+  });
+}
+
+// Only the explicitly started local exercise can recover its last review while the collector sleeps.
+export function lastLocalReview(spaceId: string, watchId: string) {
+  if (!/^local-lab-[a-zA-Z0-9]{6}$/.test(watchId)) throw new Error('Invalid local watch');
+  return withTimeline([spaceId, watchId], true, timeline => timeline.mornings
+    .flatMap(day => day.receipts).sort((a, b) => (a.reviewedAt ?? '').localeCompare(b.reviewedAt ?? '')).at(-1));
+}
+
+function transact(input: BriefInput, edit?: { version: number; change: Change }, inspect = false): Promise<Journal> {
+  const { snapshotKey, coverage, due } = buildBrief(input);
+  if (!due || coverage === 'Denied' || (!inspect && coverage !== 'Current') || !Number.isFinite(input.now) || input.feedback.length) {
+    throw new Error('Invalid morning input');
+  }
+  const scope = [input.spaceId, input.watchId];
+  return withTimeline<Journal>(scope, inspect, (timeline, save) => {
+    let day = timeline.mornings.find(m => m.key === snapshotKey);
+    if (inspect) {
+      // A degraded or simulated read must never initialize or replace a reviewed morning.
+      const prior = day?.receipts.at(-1);
+      return { input, feedback: timeline.feedback, version: timeline.version,
+        readOnly: { previouslyReviewed: !!prior, reviewedAt: prior?.reviewedAt } };
+    }
+    if (edit) {
+      if (!day || timeline.version !== edit.version) throw new Error('Stale journal');
+      applyChange(day, timeline, edit.change);
+      timeline.version++;
+      save();
+    } else if (!day) {
+      day = { key: snapshotKey, input, receipts: [] };
+      timeline.mornings.push(day);
+      save();
+    }
+    return {
+      input: day.input, feedback: timeline.feedback, version: timeline.version, reviewed: day.receipts.at(-1),
     };
   });
 }
