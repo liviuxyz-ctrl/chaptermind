@@ -101,11 +101,13 @@ export async function runSweep(sources: readonly SweepSource[], options: Options
           const alarm = new Promise<never>((_, reject) => {
             timer = setTimeout(() => {
               timedOut = true;
-              controller.abort();
+              // Abort listeners can synchronously resolve the reader.
               reject(new Error('Deadline'));
+              controller.abort();
             }, ms);
           });
           const body = await Promise.race([source.read(request, available, controller.signal), alarm]);
+          if (timedOut) throw new Error('Deadline');
           if (body === null || body.byteLength > available) {
             tooLarge = true;
             throw new Error('Body exceeds allowance');
@@ -123,9 +125,13 @@ export async function runSweep(sources: readonly SweepSource[], options: Options
       // A newer latestSeq outside the pinned sweep waits for the next wake.
       if (row.state === 'backlog' && snapshot.through !== null) pending.add(row.feedId);
     } catch (error) {
+      if (timedOut) {
+        row.state = 'timeout';
+        stop = 'ms';
+        break;
+      }
       const code = error instanceof Object && 'status' in error ? error.status : null;
-      if (timedOut) row.state = 'timeout';
-      else if (tooLarge) row.state = 'oversize';
+      if (tooLarge) row.state = 'oversize';
       else if (code === 401 || code === 403) row.state = 'denied';
       else if (code === 409 || code === 410) row.state = 'gap';
       else if (code === 429 || code === 503) {
@@ -133,10 +139,9 @@ export async function runSweep(sources: readonly SweepSource[], options: Options
         if (error instanceof Object && 'retryAt' in error && typeof error.retryAt === 'string' &&
             Number.isFinite(Date.parse(error.retryAt))) row.retryAt = new Date(error.retryAt).toISOString();
       } else row.state = 'failed';
-      if (!timedOut && remaining() > 0) {
+      if (remaining() > 0) {
         try { record(row, await source.inbox.snapshot()); } catch { /* Keep the last known cutoff. */ }
       }
-      if (timedOut) { stop = 'ms'; break; }
       if (tooLarge) {
         // Retry first with a full allowance only when other pages consumed bytes.
         if (bytes > 0) turn = index;

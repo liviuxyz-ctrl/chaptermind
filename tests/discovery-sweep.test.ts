@@ -186,6 +186,27 @@ describe('CM-111 cross-source import wake', () => {
     expect(result.progress[1]).toMatchObject({ state: 'timeout', cutoff: null });
   });
 
+  it('rejects a valid page resolved synchronously by the abort listener', async () => {
+    const { sources, pages } = await fixture();
+    vi.useFakeTimers();
+    try {
+      const body = wire(pages[0]!);
+      const onAbort = vi.fn();
+      sources[0]!.read = (_request, _max, signal) => new Promise(resolve => {
+        signal.addEventListener('abort', () => { onAbort(); resolve(body); }, { once: true });
+      });
+      // The alarm may fire before a coarse monotonic clock observes the deadline.
+      const result = runSweep(sources, { limits: { ms: 8 }, now: () => 0 });
+      await vi.advanceTimersByTimeAsync(8);
+      const report = await result;
+      expect(onAbort).toHaveBeenCalledOnce();
+      expect((await sources[0]!.inbox.snapshot()).cursor).toBe(0);
+      expect(report).toMatchObject({ stop: 'ms', nextFeedId: 'lab', used: { pages: 1, bytes: 0, items: 0 } });
+      expect(report.progress[0]).toMatchObject({ state: 'timeout', cutoff: null });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('aborts a hung read and fences a reply that arrives after the wake', async () => {
     const { sources, pages } = await fixture();
     vi.useFakeTimers();
