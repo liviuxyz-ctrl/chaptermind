@@ -38,8 +38,8 @@ export function mountChannel(root: HTMLElement, spaceId: string) {
   const controls = el('div', '', 'channel-actions');
   controls.append(input, pick, undo);
   const hero = el('div', '', 'channel-hero');
-  hero.append(el('h2', 'Channel inbox'),
-    el('p', 'Import a local JSON snapshot from Runtime to review up to two YouTube listings. No new polls are made.'),
+  const source = el('p', 'Reading local channel data…');
+  hero.append(el('h2', 'Channel inbox'), source,
     el('p', 'Already known hides a listing in this Space. Useful marks it for reference. Neither adds it to your Library.'),
     controls);
   root.replaceChildren(hero, status, body);
@@ -63,9 +63,11 @@ export function mountChannel(root: HTMLElement, spaceId: string) {
       if (disposed) return;
       body.replaceChildren();
       if (!snapshot) {
+        source.textContent = 'Import a local JSON snapshot from Runtime to review up to two YouTube listings.';
         status.textContent = error + 'No snapshot imported yet.';
         return;
       }
+      source.textContent = 'These listings came from a recorded channel snapshot. Opening Discovery makes no request to YouTube.';
       undo.disabled = !snapshot.canUndo;
       const visible = snapshot.items.filter(item => !item.known)
         .sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt));
@@ -97,7 +99,8 @@ export function mountChannel(root: HTMLElement, spaceId: string) {
       }
     } catch {
       body.replaceChildren();
-      status.textContent = 'Could not read the local snapshot. Reopen Discovery or import a valid snapshot.';
+      source.textContent = 'Your Library and review decisions are unchanged.';
+      status.textContent = 'Could not verify the saved snapshot. Keep a backup before repairing local data.';
     } finally {
       if (!disposed) {
         busy = pick.disabled = body.inert = false;
