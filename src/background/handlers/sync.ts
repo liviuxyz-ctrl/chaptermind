@@ -3,11 +3,11 @@
 import type { ExtensionSettings, KnowledgeEntry } from '../../shared/types';
 import { commitImport, editLibraryBatch, getActiveEntries, getAllEntries } from '../../shared/kb-storage';
 import {
+  computeBackupHash,
   fetchKnowledgeBaseFromGithub,
   pushKnowledgeBaseToGithub,
   testGithubConnection,
 } from '../../shared/github-sync';
-import { computeEntryContentHash } from '../../shared/chunker';
 import { pullCloudSync } from '../../shared/rag-client';
 import { runJobAndWait } from '../services/bulk-jobs';
 import { addActivityLog } from '../services/logs';
@@ -142,7 +142,7 @@ export const syncHandlers = {
     const active = getActiveEntries(allEntries);
     let unsyncedCount = 0;
     for (const e of active) {
-      const h = await computeEntryContentHash(e);
+      const h = await computeBackupHash(e);
       if (syncState.hashes[e.videoId] !== h) unsyncedCount += 1;
     }
     return {

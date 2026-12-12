@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   base64ToUtf8,
+  computeBackupHash,
   fetchKnowledgeBaseFromGithub,
   normalizeGithubToken,
   parseGithubRepo,
@@ -229,7 +230,7 @@ describe('GitHub pull identity and integrity', () => {
   const id = 'vid123';
   const encoded = (row: unknown) => Response.json({ encoding: 'base64', content: utf8ToBase64(JSON.stringify(row)) });
   it.each(['mismatch', 'malformed', 'duplicate', 'bad id', 'missing', 'trash', 'bad hash'])('rejects %s before returning a batch', async fault => {
-    const video = { videoId: fault === 'bad id' ? '../video' : id, contentHash: fault === 'bad hash' ? true : 'a'.repeat(64) };
+    const video = { updatedAt: 2000, videoId: fault === 'bad id' ? '../video' : id, contentHash: fault === 'bad hash' ? true : 'a'.repeat(64) };
     const videos = fault === 'duplicate' ? [video, video] : [video];
     const index = { version: 2, videos, trashedVideos: fault === 'trash' ? [{ videoId: id, trashedAt: -1 }] : [] };
     const fetchFn = async (url: RequestInfo | URL) => {
@@ -249,5 +250,122 @@ describe('GitHub pull identity and integrity', () => {
       return Response.json([{ type: 'file', name: 'vid123.json' }]);
     };
     expect((await fetchKnowledgeBaseFromGithub(settings, [], fetchFn)).entriesToSave).toEqual([entry]);
+  });
+});
+
+describe('full JSON backup deltas', () => {
+  const settings = { ...DEFAULT_SETTINGS, githubRepo: 'fixture/kb', githubFolder: 'knowledge-base', githubToken: 'ghp_test' };
+  const path = 'videos/vid123.json';
+  function fixture() {
+    const files = new Map<string, string>();
+    const puts: string[] = [];
+    const reads: string[] = [];
+    const fetchFn = async (url: RequestInfo | URL, init?: RequestInit) => {
+      const file = String(url).split('/knowledge-base/')[1]!.split('?')[0]!;
+      if (init?.method === 'PUT') {
+        puts.push(file);
+        files.set(file, base64ToUtf8(JSON.parse(String(init.body)).content));
+        return Response.json({});
+      }
+      reads.push(file);
+      if (file === 'videos') return Response.json([...files.keys()].filter(k => k.startsWith('videos/'))
+        .map(k => ({ name: k.slice(7), type: 'file' })));
+      const text = files.get(file);
+      return text === undefined ? new Response('', { status: 404 }) :
+        Response.json({ sha: 'fixture', encoding: 'base64', content: utf8ToBase64(text) });
+    };
+    const push = (entries: KnowledgeEntry[], forceFull = false) =>
+      pushKnowledgeBaseToGithub(settings, entries, fetchFn, { forceFull });
+    const index = () => JSON.parse(files.get('index.json')!);
+    return { files, puts, reads, push, fetchFn, index };
+  }
+
+  it('backs up progress alone, skips equal reordered JSON, and returns matching pull hashes', async () => {
+    const { files, puts, reads, push, fetchFn, index } = fixture();
+    const first = makeEntry();
+    const initial = await push([first]);
+    const contentHash = index().videos[0].contentHash;
+    const watched = { ...first, watchStatus: 'watched' as const, watchedSec: 600, updatedAt: 3000 };
+    const changed = await push([watched]);
+    expect(JSON.parse(files.get(path)!)).toEqual(watched);
+    expect(index().videos[0].contentHash).toBe(contentHash);
+    expect(index().videos[0].backupHash).toBe(changed.syncedHashes.vid123);
+    expect(changed.syncedHashes.vid123).not.toBe(initial.syncedHashes.vid123);
+    puts.length = reads.length = 0;
+    const reordered = Object.fromEntries(Object.entries(watched).reverse()) as unknown as KnowledgeEntry;
+    expect((await push([reordered])).deltaSkippedVideos).toBe(1);
+    expect(reads).not.toContain(path);
+    expect(puts).not.toContain(path);
+    expect((await fetchKnowledgeBaseFromGithub(settings, [], fetchFn)).syncedHashes).toEqual(changed.syncedHashes);
+  });
+
+  it('migrates an equal legacy row by reading the JSON once without rewriting it', async () => {
+    const { files, puts, reads, push, index } = fixture();
+    const row = makeEntry();
+    await push([row]);
+    const legacy = index();
+    delete legacy.videos[0].backupHash;
+    files.set('index.json', JSON.stringify(legacy));
+    reads.length = puts.length = 0;
+    await push([row]);
+    expect(reads.filter(r => r === path)).toHaveLength(1);
+    expect(puts).toEqual(['index.json']);
+    expect(index().videos[0].backupHash).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it.each(['broken', 'duplicate', 'newer', 'same time', 'newer file', 'bad hash', 'newer trash'])(
+    'stops before uploading on %s remote evidence even with force enabled', async fault => {
+      const { files, puts, push, index } = fixture();
+      await push([makeEntry()]);
+      const remote = index();
+      if (fault === 'duplicate') remote.videos.push(remote.videos[0]);
+      if (fault === 'newer') remote.videos[0].updatedAt = 9000;
+      if (fault === 'bad hash') remote.videos[0].backupHash = 'short';
+      if (fault === 'newer file') files.set(path, JSON.stringify(makeEntry({ updatedAt: 9000 })));
+      if (fault === 'newer trash') remote.trashedVideos = [{ videoId: 'vid123', trashedAt: 9000 }];
+      files.set('index.json', fault === 'broken' ? '{' : JSON.stringify(remote));
+      puts.length = 0;
+      await expect(push([makeEntry({ myTake: 'Local', updatedAt: fault === 'same time' ? 2000 : 3000 })], true))
+        .rejects.toThrow();
+      expect(puts).toEqual([]);
+    });
+
+  it('hashes fields that do not alter retrieved text, even without a timestamp change', async () => {
+    const row = makeEntry({ knowledgeCards: [{ id: 'one', title: 'Clip', body: 'Keep', kind: 't1' }] });
+    const hash = await computeBackupHash(row);
+    expect(await computeBackupHash({ ...row, watchedPercent: 50 })).not.toBe(hash);
+    expect(await computeBackupHash({ ...row, knowledgeCards: [{ ...row.knowledgeCards![0]!, origin: 'viewer' }] }))
+      .not.toBe(hash);
+    expect(await computeBackupHash({ ...row, tagsOrigin: 'viewer' })).not.toBe(hash);
+  });
+
+  it('does not hide existing files behind a new partial index', async () => {
+    const { files, puts, push } = fixture();
+    files.set('videos/other.json', JSON.stringify(makeEntry({ videoId: 'other' })));
+    await expect(push([makeEntry()])).rejects.toThrow(/directory/);
+    expect(puts).toEqual([]);
+  });
+
+  it('stops a conflict retry when the index content changed', async () => {
+    const { files, fetchFn, push } = fixture();
+    await push([makeEntry()]);
+    let attempts = 0;
+    const racingFetch = async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'PUT' && String(url).endsWith('/index.json')) {
+        attempts++;
+        files.set('index.json', '{');
+        return new Response('changed', { status: 409 });
+      }
+      return fetchFn(url, init);
+    };
+    await expect(pushKnowledgeBaseToGithub({ ...settings, topicsCare: ['new'] }, [makeEntry()], racingFetch)).rejects.toThrow(/changed/);
+    expect(attempts).toBe(1);
+  });
+
+  it('keeps an unrelated remote trash marker on partial pushes', async () => {
+    const { index, push } = fixture();
+    await push([makeEntry(), makeEntry({ videoId: 'removed', trashedAt: 4000 })]);
+    await push([makeEntry()]);
+    expect(index().trashedVideos).toEqual([{ videoId: 'removed', trashedAt: 4000 }]);
   });
 });
