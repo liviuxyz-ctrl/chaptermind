@@ -1,4 +1,4 @@
-import { refreshChannelFile } from './channel-link';
+import { refreshChannelFile, type OpenChannelFile } from './channel-link';
 
 export const CHANNEL_ALARM = 'cm.discovery.read-file.v1';
 export const CHANNEL_MESSAGES = 'chaptermind:discovery';
@@ -6,9 +6,9 @@ export type LinkStatus = Awaited<ReturnType<typeof refreshChannelFile>> | 'manua
 
 // A file grant never authorizes a publisher request. Only the local handle is
 // used, including after a worker restart. Rechecking cannot grant permission.
-export async function checkChannelFile(): Promise<LinkStatus> {
+export async function checkChannelFile(open?: OpenChannelFile): Promise<LinkStatus> {
   return navigator.locks.request('cm.discovery.check-file.v1', async () => {
-    const status = await refreshChannelFile();
+    const status = await refreshChannelFile(open);
     const active = status === 'updated' || status === 'unchanged';
     try {
       const alarm = await chrome.alarms.get(CHANNEL_ALARM);

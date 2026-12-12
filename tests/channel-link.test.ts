@@ -150,3 +150,27 @@ it('rejects a revoked first selection without persisting or importing it', async
   expect(commit).not.toHaveBeenCalled();
   expect(await refreshChannelFile()).toBe('unlinked');
 });
+
+it('retains the live read handle only for its saved version and releases it on permission loss or disconnect', async () => {
+  const view: Parameters<typeof pickChannelFile>[0] = {};
+  const initial = handle();
+  const replacement = handle();
+  picker.mockResolvedValueOnce([initial]).mockResolvedValueOnce([replacement]);
+  await pickChannelFile(view);
+  expect(view.current?.handle).toBe(initial);
+  await refreshChannelFile(view);
+  expect(view.current?.handle).toBe(initial);
+  await pickChannelFile();
+  await refreshChannelFile(view);
+  expect(view.current?.handle).toBe(replacement);
+  expect(initial.getFile).toHaveBeenCalledTimes(2);
+  replacement.queryPermission.mockResolvedValue('prompt');
+  expect(await refreshChannelFile(view)).toBe('permission');
+  expect(view.current).toBeUndefined();
+  replacement.queryPermission.mockResolvedValue('granted');
+  await refreshChannelFile(view);
+  expect(view.current?.handle).toBe(replacement);
+  await unlinkChannelFile();
+  expect(await refreshChannelFile(view)).toBe('unlinked');
+  expect(view.current).toBeUndefined();
+});

@@ -9,6 +9,10 @@ type Picker = (options: {
   excludeAcceptAllOption: true;
 }) => Promise<ReadHandle[]>;
 type Link = { version: string; handle?: ReadHandle };
+// A live extension view retains its selected handle only while following it.
+// An IndexedDB clone alone can lose the temporary read grant before the first
+// alarm. Always recheck the persisted version and permission before use.
+export type OpenChannelFile = { current?: Link };
 type Result = 'unlinked' | 'unchanged' | 'updated' | 'permission' | 'unavailable' | 'invalid';
 
 const lock = 'cm.discovery.file-link.v1';
@@ -60,7 +64,7 @@ async function ingest(handle: ReadHandle): Promise<Result> {
   }
 }
 
-export async function pickChannelFile(): Promise<'linked' | 'cancelled'> {
+export async function pickChannelFile(open?: OpenChannelFile): Promise<'linked' | 'cancelled'> {
   if (!supportsChannelLink()) throw new Error('File linking is unavailable.');
   try {
     // Open synchronously under user activation. Never hold a Web Lock across a native dialog.
@@ -81,7 +85,8 @@ export async function pickChannelFile(): Promise<'linked' | 'cancelled'> {
       const handle = handles[0]!;
       const result = await ingest(handle);
       if (result !== 'updated' && result !== 'unchanged') throw new Error();
-      await link({ handle, version: crypto.randomUUID() });
+      const saved = await link({ handle, version: crypto.randomUUID() });
+      if (open) open.current = saved;
       return 'linked';
     });
   } catch {
@@ -89,11 +94,14 @@ export async function pickChannelFile(): Promise<'linked' | 'cancelled'> {
   }
 }
 
-export async function refreshChannelFile(): Promise<Result> {
+export async function refreshChannelFile(open?: OpenChannelFile): Promise<Result> {
   try {
     return await navigator.locks.request(lock, async () => {
-      const current = await link();
-      return current?.handle ? ingest(current.handle) : 'unlinked';
+      const saved = await link();
+      const current = saved && open?.current?.version === saved.version ? open.current : saved;
+      const result = current?.handle ? await ingest(current.handle) : 'unlinked';
+      if (open) open.current = result === 'updated' || result === 'unchanged' ? current : undefined;
+      return result;
     });
   } catch {
     return 'unavailable';

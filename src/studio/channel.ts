@@ -1,14 +1,14 @@
 import { loadChannel, saveDecision, importChannel } from '../shared/channel';
-import { pickChannelFile, supportsChannelLink, unlinkChannelFile } from '../shared/channel-link';
+import { pickChannelFile, supportsChannelLink, unlinkChannelFile, type OpenChannelFile } from '../shared/channel-link';
 import { CHANNEL_MESSAGES, checkChannelFile, type LinkStatus } from '../shared/channel-follow';
 
 const fileState: Record<LinkStatus, string> = {
-  unlinked: 'Follow a trusted file to check for new listings while Chrome is running. Read access only.',
-  updated: 'File updated. Chrome checks it about once a minute while access is granted.',
-  unchanged: 'Following this file. Chrome checks it about once a minute while access is granted.',
+  unlinked: 'Follow a trusted file for automatic updates while Discovery is open. Read access only.',
+  updated: 'File updated. Keep Discovery open for checks about once a minute.',
+  unchanged: 'Following this file. Keep Discovery open for checks about once a minute.',
   permission: 'Updates paused. Choose Follow file to allow read access again.',
   unavailable: 'Updates paused. Check the file is available, then choose Check now.',
-  invalid: 'Update rejected. The file failed verification or conflicts with the saved history. Your last good snapshot is still here.',
+  invalid: 'Update rejected. Checks paused. Restore a valid file with the same history, then choose Check now. Your last good snapshot is still here.',
   manual: 'Background checks are unavailable. Use Check now to read the file.',
 };
 
@@ -37,12 +37,13 @@ export function mountChannel(root: HTMLElement, spaceId: string) {
   let refreshNeeded = false;
   const changes = new BroadcastChannel(CHANNEL_MESSAGES);
   const supported = supportsChannelLink();
+  const openFile: OpenChannelFile = {};
   const input = el('input');
   input.type = 'file';
   input.accept = '.json,application/json';
   input.hidden = true;
   const pick = button('Import snapshot', () => input.click());
-  const follow = button('Follow file', () => void update(pickChannelFile,
+  const follow = button('Follow file', () => void update(() => pickChannelFile(openFile),
     'Could not follow that file. Choose a readable snapshot of the same channel.', true));
   const check = button('Check now', () => void update(undefined, undefined, true));
   const disconnect = button('Disconnect', () => void update(unlinkChannelFile,
@@ -50,6 +51,7 @@ export function mountChannel(root: HTMLElement, spaceId: string) {
   const linkStatus = el('p', '', 'channel-link-status');
   linkStatus.setAttribute('role', 'status');
   function showFileState(value: LinkStatus) {
+    if (value !== 'updated' && value !== 'unchanged' && value !== 'manual') openFile.current = undefined;
     linkStatus.textContent = fileState[value];
     check.hidden = disconnect.hidden = value === 'unlinked';
     follow.classList.toggle('btn-primary', value === 'unlinked' || value === 'permission');
@@ -88,10 +90,12 @@ export function mountChannel(root: HTMLElement, spaceId: string) {
         }
       }
       if (supported && readFile) {
-        const state = await checkChannelFile().catch(() => 'unavailable' as const);
+        const state = await checkChannelFile(openFile).catch(() => 'unavailable' as const);
         if (!disposed) {
           showFileState(state);
-          if (notify || state === 'updated') changes.postMessage({ type: 'channel-file', status: state });
+          // The alarm is shared across tabs. Peers need to see a stopped or
+          // restarted check even when the last verified listings did not change.
+          changes.postMessage({ type: 'channel-file', status: state });
         }
       } else if (notify && !disposed) changes.postMessage('refresh');
       const snapshot = await loadChannel(spaceId);
@@ -163,6 +167,7 @@ export function mountChannel(root: HTMLElement, spaceId: string) {
   void update(undefined, undefined, true);
   return () => {
     disposed = true;
+    openFile.current = undefined;
     changes.close();
     root.replaceChildren();
   };
