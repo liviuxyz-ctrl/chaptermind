@@ -193,3 +193,31 @@ describe('CM-118 loopback-only AI', () => {
     expect(network.mock.calls.map(([url]) => url)).toEqual([local + '/models', 'https://api.openai.com/v1/chat/completions']);
   });
 });
+
+describe('OpenRouter sidepanel startup', () => {
+  const models = (forceRefresh = false) => openrouterHandlers.OPENROUTER_MODELS({ type: 'OPENROUTER_MODELS', forceRefresh });
+  const status = (forceRefresh = false) => openrouterHandlers.OPENROUTER_STATUS({
+    type: 'OPENROUTER_STATUS', apiKey: 'fixture-catalog', forceRefresh,
+  });
+
+  it('reads only local usage and the model cache, including on cold start and expiry', async () => {
+    data[SETTINGS_STORAGE_KEY] = { ...enabled, aiLocalOnly: false };
+    expect((await models()).models).toEqual([]);
+    const cached = [{ id: 'fixture/model:free' }];
+    data.chaptermind_or_free_models = { models: cached, fetchedAt: 1 };
+    expect(await models()).toMatchObject({ models: cached, stale: true });
+    expect(await status()).toMatchObject({ hasKey: true, keyInfo: null });
+    expect(network).not.toHaveBeenCalled();
+    network.mockResolvedValueOnce(Response.json({ data: [{ id: 'fixture/new:free', context_length: 32000 }] }));
+    expect((await models(true)).models[0]?.id).toBe('fixture/new:free');
+    expect((await models()).models[0]?.id).toBe('fixture/new:free');
+    expect(network).toHaveBeenCalledTimes(1);
+    expect(network.mock.calls[0]?.[0]).toBe('https://openrouter.ai/api/v1/models');
+  });
+
+  it('keeps explicit refresh offline under local-only policy', async () => {
+    await expect(models(true)).rejects.toThrow('Local-only');
+    await status(true);
+    expect(network).not.toHaveBeenCalled();
+  });
+});
