@@ -62,3 +62,63 @@ jobs:
         with:
           name: e2e-screenshots
           path: e2e-shots
+
+  gitguardian:
+    name: Verify GitGuardian PR result
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      checks: read
+    steps:
+      - name: Require a successful GitGuardian App check on the PR head
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: python
+        run: |
+          import json, os, re, time
+          from urllib.parse import urlencode
+          from urllib.request import Request, urlopen
+
+          sha = os.environ["HEAD_SHA"]
+          if not re.fullmatch("[0-9a-f]{40}", sha):
+              raise SystemExit("Invalid PR head SHA.")
+          name = "GitGuardian Security Checks"
+          app_id = 46505
+          query = urlencode(dict(app_id=app_id, check_name=name, filter="all", per_page=100))
+          url = f"{os.environ['GITHUB_API_URL']}/repos/{os.environ['GITHUB_REPOSITORY']}/commits/{sha}/check-runs?{query}"
+          request = Request(url, headers={"Authorization": "Bearer " + os.environ["GITHUB_TOKEN"]})
+
+          def latest_check():
+              with urlopen(request, timeout=10) as response:
+                  data = json.load(response)
+              runs = data["check_runs"]
+              if (not isinstance(runs, list) or type(data["total_count"]) is not int or
+                  len(runs) != data["total_count"] or len({r["id"] for r in runs}) != len(runs)):
+                  raise ValueError
+              for run in runs:
+                  if (run["head_sha"] != sha or run["name"] != name or
+                      run["app"]["id"] != app_id or run["app"]["slug"] != "gitguardian" or
+                      type(run["id"]) is not int or run["id"] <= 0):
+                      raise ValueError
+              return max(runs, key=lambda run: run["id"], default=None)
+
+          for attempt in range(19):
+              if attempt:
+                  time.sleep(10)
+              try:
+                  check = latest_check()
+              except Exception:
+                  raise SystemExit("Cannot verify GitGuardian check data.") from None
+              if check is None:
+                  continue
+              if check.get("status") == "completed":
+                  if check.get("conclusion") != "success":
+                      raise SystemExit("GitGuardian did not conclude successfully.")
+                  print("GitGuardian succeeded on the PR head.")
+                  break
+              if check.get("status") not in ("queued", "in_progress", "pending", "requested", "waiting"):
+                  raise SystemExit("Unexpected GitGuardian check status.")
+          else:
+              raise SystemExit("GitGuardian result missing or pending. See docs/review/gitguardian.md.")
