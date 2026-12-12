@@ -33,3 +33,15 @@ The times are injected examples. They cannot establish a performance advantage. 
 Compare both quotes with the approved observations. Record whether each supports the claim, what it omits and whether the proposed check would improve the decision. No reviewer has scored either trial. No comparative quality or runtime conclusion follows from equal hashes.
 
 This exercise does not implement a distributed lease, production grant issuance, measured token pricing, persistent reconciliation service, general media parser, embedding cutover or GPU launch. It has no Studio entry or deployment. Stop invoking the harness to withdraw it. The existing CM-106 Studio flow and its browser ledger are untouched.
+
+## AC8 · Finite GPU job rehearsal
+
+Run `npm test -- tests/discovery-gpu.test.mjs` on Node 24. [The B7 owner](../../../scripts/discovery/gpu.mjs) records fake launches in a temporary SQLite ledger. There is no provider client or accelerator. Each trial requires explicit review of a pinned plan and a fresh, one-use approval. The manual lane models a human reviewing the notebook and package and starting one session. The launcher models one authorized CLI invocation on a trusted PC. The managed lane requires a scoped backend and regional job, with at most 20 status checks spaced at least 30 seconds apart.
+
+B7 repeats the six synthetic CM-116 document probes under 24 batch IDs. The toy token counts and vectors come from the parity fixture. Each plan pins the lane, script, runtime, model, input hashes, ordered rows and output locations. One submission allows one accelerator, three shards of eight at most, 256 tokens per row, 2 MiB input and 1 MiB output. The ten-minute execution deadline and fifteen-minute artifact expiry start at preview. Execution access ends at the earlier bound or on interruption or settlement.
+
+The cap defaults to zero. A separately approved attempt reserves three fictional credits for the all-in worst case within its own cap. The six-credit UTC daily ceiling counts each settled charge on the launch day plus the next reservation. An unresolved shutdown blocks every further attempt in the ledger, even after midnight or reopening. A matching stop, cleanup and usage receipt releases the hold. A new approved plan may then cover only missing shards.
+
+The owner checks exact fixture bytes and ordered IDs before checkpointing each shard. Invalid output is discarded with a rejection count. A disconnect fences outstanding work. Only a complete, verified, reconciled batch within its deadline can produce a shadow manifest. Even if all three shards arrived on time, a late stop receipt settles usage only. That expired batch remains unstaged, with no remaining work eligible for retry. A later full rebuild would need a separate authorization and batch.
+
+The tests simulate trusted operator decisions and receipts. They do not prove provider eligibility, actual termination, real parity, pricing or physical cleanup. The ledger covers one B7 exercise and has no access to the production index. Remove the disposable fixture after the trial.
