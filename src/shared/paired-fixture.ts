@@ -120,6 +120,7 @@ export function pairedFixture(id: string, store: FixtureStore, post: Post, timeo
       const pin = binding(grant, id);
       const controller = new AbortController();
       active = controller;
+      const deadline = performance.now() + timeout;
       const timer = setTimeout(() => controller.abort(), timeout);
       try {
         const dispatch: Post = async (url, init) => {
@@ -136,10 +137,15 @@ export function pairedFixture(id: string, store: FixtureStore, post: Post, timeo
           exchange(grant, dispatch, controller.signal),
           new Promise<never>((_, reject) => controller.signal.addEventListener('abort', () => reject(new Error('Read cancelled')))),
         ]);
-        return await navigator.locks.request(lock, async () => {
-          check(binding(await store.read(id), id) === pin);
-          controller.signal.throwIfAborted();
-          return importChannel(file);
+        check(binding(await store.read(id), id) === pin);
+        const signal = controller.signal;
+        return await importChannel(file, {
+          signal,
+          commit: async write => navigator.locks.request(lock, { signal }, async () => {
+            check(binding(await store.read(id), id) === pin);
+            check(performance.now() < deadline);
+            return write();
+          }),
         });
       } finally {
         clearTimeout(timer);
@@ -153,7 +159,7 @@ export function pairedFixture(id: string, store: FixtureStore, post: Post, timeo
     wake() {
       return pending ??= pull().finally(() => { pending = undefined; });
     },
-    disconnect() {
+    async disconnect() {
       active?.abort();
       return navigator.locks.request(lock, () => store.remove(id));
     },

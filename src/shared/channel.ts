@@ -126,21 +126,29 @@ function undoToken(key: string, journal: Decision[], source: ChannelSnapshot) {
   return last ? JSON.stringify([key, journal.length, last, latest(source).get(last.itemId)?.seq]) : null;
 }
 
-export async function importChannel(file:File): Promise<boolean> {
+// Revocable callers must acquire their own grant only at the write boundary,
+// never while queued behind an unrelated Discovery operation.
+export async function importChannel(file:File, gate?: {
+  signal: AbortSignal;
+  commit(write: () => Promise<boolean>): Promise<boolean>;
+}): Promise<boolean> {
   const next = await verifySnapshot(await readFile(file));
-  return navigator.locks.request(lock, async () => {
+  const apply = async () => {
     const saved = await current();
-    if (saved) {
-      requirePrefix(saved, next);
-      // A file can be reread by multiple tabs and an alarm. Avoid writing a
-      // second copy of an already verified prefix or waking listeners for it.
-      if (next.observedAt === saved.observedAt && next.events.length === saved.events.length &&
+    if (saved) requirePrefix(saved, next);
+    const write = async () => {
+      gate?.signal.throwIfAborted();
+      // Repeated reads must pass the same guard but need no second write.
+      if (saved && next.observedAt === saved.observedAt && next.events.length === saved.events.length &&
           missed(next) === missed(saved)) return false;
-    }
-    const key = next.schema === 'chaptermind.channel.v2' ? recoveredKey : sourceKey;
-    await chrome.storage.local.set({[key]:next});
-    return true;
-  });
+      const key = next.schema === 'chaptermind.channel.v2' ? recoveredKey : sourceKey;
+      await chrome.storage.local.set({[key]:next});
+      return true;
+    };
+    return gate ? gate.commit(write) : write();
+  };
+  return gate ? navigator.locks.request(lock, { signal: gate.signal }, apply)
+    : navigator.locks.request(lock, apply);
 }
 export async function loadChannel(spaceId:string) {
   return navigator.locks.request(lock,async () => {

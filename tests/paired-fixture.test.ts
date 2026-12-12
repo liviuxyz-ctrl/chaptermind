@@ -218,3 +218,36 @@ it.each([-1, 5001])('rejects a response outside the local freshness window (%i m
   await expect(pairedFixture(id, store, post).wake()).rejects.toThrow();
   expect(db).toEqual({});
 });
+
+it.each(['disconnect', 'peer', 'timeout'])('fences a queued Discovery commit after %s', async mode => {
+  const post: typeof fetch = async (_, init) => reply(init!, await snapshot());
+  const client = pairedFixture(id, store, post, mode === 'timeout' ? 100 : 5000);
+  let release!: () => void;
+  const held = navigator.locks.request('cm.discovery.commit.v1', () =>
+    new Promise<void>(resolve => { release = resolve; }));
+  const requests = vi.spyOn(navigator.locks, 'request');
+  const result = client.wake().then(() => 'accepted', () => 'rejected');
+  await vi.waitFor(() => expect(requests.mock.calls.some(([name]) =>
+    name === 'cm.discovery.commit.v1')).toBe(true), { interval: 5 });
+  const disconnect = mode === 'timeout' ? new Promise(resolve => setTimeout(resolve, 125))
+    : (mode === 'peer' ? pairedFixture(id, store, post) : client).disconnect();
+  if (mode === 'timeout') await disconnect;
+  release();
+  await Promise.all([held, disconnect]);
+  expect(await result).toBe('rejected');
+  expect(db).toEqual({});
+});
+
+it('rechecks the grant after a slow storage read inside the Discovery lock', async () => {
+  const post: typeof fetch = async (_, init) => reply(init!, await snapshot());
+  const peer = pairedFixture(id, store, post);
+  let revoke!: Promise<void>;
+  vi.spyOn(storage, 'get').mockImplementationOnce(async () => {
+    revoke = peer.disconnect();
+    return {};
+  });
+  const result = await pairedFixture(id, store, post).wake().then(() => 'accepted', () => 'rejected');
+  await revoke;
+  expect(result).toBe('rejected');
+  expect(db).toEqual({});
+});
