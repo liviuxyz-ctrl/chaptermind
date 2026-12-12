@@ -38,6 +38,46 @@ describe('concurrent Chrome Library edits', () => {
     persist.mockClear();
   });
 
+  const editTag = (action: 'add' | 'remove', tag: string) =>
+    handlers.KB_EDIT_TAG({ type: 'KB_EDIT_TAG', videoId, action, tag });
+
+  it('merges tag edits from stale panels without dropping a concurrent note or reviving removed tags', async () => {
+    entries.set(videoId, { videoId, tags: ['old', 'keep'] });
+    const results = await Promise.all([
+      editTag('add', '#New Tag'), editTag('remove', 'old'), note(), editTag('add', 'another'),
+    ]);
+    expect(results.every(r => r.ok)).toBe(true);
+    expect(entries.get(videoId)).toMatchObject({
+      tags: ['keep', 'new-tag', 'another'], tagsOrigin: 'viewer', myTake: 'Keep this',
+    });
+    expect((await editTag('add', 'NEW TAG')).ok).toBe(true);
+    expect((await editTag('remove', 'old')).ok).toBe(true);
+    expect(persist).toHaveBeenCalledTimes(4);
+  });
+
+  it('checks the tag limit on the latest entry and permits retry after removal', async () => {
+    const tags = Array.from({ length: 19 }, (_, i) => 'tag' + i);
+    entries.set(videoId, { videoId, tags });
+    const [first, second] = await Promise.all([editTag('add', 'last'), editTag('add', 'extra')]);
+    expect(first.ok).toBe(true);
+    expect(second).toMatchObject({ ok: false, error: expect.stringContaining('20 tags') });
+    expect(entries.get(videoId)?.tags).toEqual([...tags, 'last']);
+    expect((await editTag('remove', 'last')).ok).toBe(true);
+    expect((await editTag('add', 'extra')).ok).toBe(true);
+    expect(entries.get(videoId)?.tags).toEqual([...tags, 'extra']);
+  });
+
+  it('records an intentional empty list and refuses a late edit to a trashed or missing video', async () => {
+    entries.set(videoId, { videoId, tags: ['only'] });
+    expect((await editTag('remove', 'only')).ok).toBe(true);
+    expect(entries.get(videoId)).toMatchObject({ tags: [], tagsOrigin: 'viewer' });
+    entries.set(videoId, { videoId, tags: [], trashedAt: 123 });
+    expect((await editTag('add', 'late')).ok).toBe(false);
+    entries.delete(videoId);
+    expect((await editTag('add', 'late')).ok).toBe(false);
+    expect(persist).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps both cards, a note, a category and watch status from separate messages', async () => {
     const results = await Promise.all([
       category(), note(), card('one'), card('two'),

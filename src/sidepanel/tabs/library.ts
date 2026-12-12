@@ -42,7 +42,7 @@ import {
   setQueueJobs,
   setActivityLogs,
 } from '../store';
-import { sendMessage, openOrSeekVideo } from '../messaging';
+import { sendMessage, sendMessageRaw, openOrSeekVideo } from '../messaging';
 import { downloadTextFile, preserveFocus, sanitizeFilename } from '../dom-utils';
 import { stickyScrollMargin } from '../ui-logic';
 import { S } from '../strings';
@@ -661,6 +661,17 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
   }
 
   // Tags: click filters the Library, x removes the tag from this video, input adds one.
+  const editTag = async (action: 'add' | 'remove', tag: string) => {
+    try {
+      const result = await sendMessageRaw<{ ok: boolean; error?: string }>({
+        type: 'KB_EDIT_TAG', videoId: entry.videoId, action, tag,
+      });
+      await loadKb();
+      if (!result?.ok) showBanner(result?.error || 'Could not change the tag. Try again.', 'error');
+    } catch (error) {
+      showErrorBanner(error, 'Could not confirm the tag edit. Refresh the Library and try again.');
+    }
+  };
   const tagWrap = document.createElement('div');
   tagWrap.className = 'token-row';
   entry.tags.forEach((tag, i) => {
@@ -673,10 +684,7 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
         kbTagFilter = tag;
         renderKbTab();
       },
-      onRemove: async () => {
-        await sendMessage({ type: 'KB_SET_TAGS', videoId: entry.videoId, tags: entry.tags.filter((x) => x !== tag) });
-        await loadKb();
-      },
+      onRemove: () => void editTag('remove', tag),
     });
     const rm = t.querySelector<HTMLElement>('.token-remove');
     if (rm) rm.dataset.focusKey = `card:${entry.videoId}:tag:${i}`;
@@ -697,9 +705,7 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
     e.preventDefault();
     const clean = normalizeTag(addTagInput.value);
     addTagInput.value = '';
-    if (!clean || entry.tags.includes(clean)) return;
-    await sendMessage({ type: 'KB_SET_TAGS', videoId: entry.videoId, tags: [...entry.tags, clean] });
-    await loadKb();
+    if (clean) await editTag('add', clean);
   });
   tagWrap.append(addLabel, addTagInput);
   detail.appendChild(tagWrap);

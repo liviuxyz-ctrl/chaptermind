@@ -283,6 +283,30 @@ export const libraryHandlers = {
     return { ok: true, spaces, activeSpaceId };
   },
 
+  // The sidepanel may have rendered before another tab edited this video.
+  KB_EDIT_TAG: (msg) => editVideo(msg.videoId, async () => {
+    const entry = await getEntry(msg.videoId);
+    if (!entry || entry.trashedAt) return { ok: false, error: 'Video is no longer in the active Library.' };
+    const tag = typeof msg.tag === 'string' ? normalizeTag(msg.tag) : '';
+    if (!tag || (msg.action !== 'add' && msg.action !== 'remove')) {
+      return { ok: false, error: 'Invalid tag edit.' };
+    }
+    const tags = entry.tags ?? [];
+    const matches = (value: string) => normalizeTag(value) === tag;
+    const adding = msg.action === 'add';
+    if (tags.some(matches) === adding) return { ok: true };
+    if (adding && tags.length >= 20) {
+      return { ok: false, error: 'This video has 20 tags. Remove a tag and try again.' };
+    }
+    await saveEntry({
+      ...entry,
+      tags: adding ? [...tags, tag] : tags.filter(value => !matches(value)),
+      tagsOrigin: 'viewer',
+      updatedAt: Date.now(),
+    });
+    return { ok: true };
+  }),
+
   KB_SET_TAGS: (msg) => editVideo(msg.videoId, async () => {
     const entry = await getEntry(msg.videoId);
     if (!entry) return { ok: false, error: 'Library entry not found.' };
