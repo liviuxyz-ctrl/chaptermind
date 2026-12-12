@@ -260,3 +260,13 @@ describe('stickyScrollMargin (e2e: Library panels opened from Organize hid under
     expect(lib.match(/\.scrollIntoView\(/g)).toHaveLength(1);
   });
 });
+
+it('opens Discovery directly from the Library without changing the Studio launcher', () => {
+  const panel = readText('../src/sidepanel/sidepanel.html');
+  const main = readText('../src/sidepanel/main.ts');
+  expect(panel.match(/id="open-discovery-btn"/g)).toHaveLength(1);
+  expect(panel).toMatch(/id="open-discovery-btn"[^>]+aria-label="Discovery"/);
+  expect(main).toContain("getElementById('open-discovery-btn')?.addEventListener('click'");
+  expect(main).toContain("chrome.tabs.create({ url: chrome.runtime.getURL('studio.html#discovery') })");
+  expect(main).toContain("chrome.runtime.getURL('studio.html')");
+});

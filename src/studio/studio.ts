@@ -41,10 +41,12 @@ import {
   type VideoStance,
 } from '../shared/spaces';
 import { normalizeWatchStatus, WATCH_STATUSES } from '../shared/watch-status';
+import { mountChannel } from './channel';
 import { mountMorning } from './morning';
+import { mountRadar } from './radar-live';
 import { renderRadarDemo } from './radar-demo';
 
-type StudioView = 'library' | 'cards' | 'vault' | 'ask' | 'focus' | 'routes' | 'radar' | 'morning';
+type StudioView = 'library' | 'cards' | 'vault' | 'ask' | 'focus' | 'routes' | 'radar' | 'morning' | 'discovery';
 
 interface AskMessage {
   role: 'user' | 'ai';
@@ -73,6 +75,8 @@ let activeSpaceId = DEFAULT_SPACES[0]!.id;
 let entries: KnowledgeEntry[] = [];
 let settings: ExtensionSettings = { ...DEFAULT_SETTINGS };
 
+let closeDiscovery: (() => void) | undefined;
+let closeRadar: (() => void) | undefined;
 let closeMorning: (() => void) | undefined;
 let currentView: StudioView = 'library';
 let statusFilter: 'all' | WatchStatus = 'all';
@@ -275,9 +279,14 @@ async function switchSpace(spaceId: string, videoId?: string) {
 function switchView(view: StudioView) {
   const sp = curSpace();
   if (sp.mode !== 'full' && view === 'vault') view = 'library';
+  closeRadar?.();
+  closeRadar = undefined;
+  closeDiscovery?.();
+  closeDiscovery = undefined;
   closeMorning?.();
   closeMorning = undefined;
   currentView = view;
+  if (view === 'discovery' || location.hash === '#discovery') history.replaceState(null, '', '#' + view);
 
   const headers: Record<StudioView, [string, string]> = {
     library: [
@@ -287,7 +296,8 @@ function switchView(view: StudioView) {
         : `W Want · D Watched · T TL;DR · Clean summary & notes for ${sp.name}`,
     ],
     morning: ['Morning brief', 'Offline lab · Fictional sources'],
-    radar: ['Radar', 'Offline demo'],
+    discovery: ['Discovery', 'Channel snapshot · Decisions in ' + sp.name],
+    radar: ['Radar', 'YouTube tabs + Discovery · ' + sp.name],
     cards: [sp.cardsTabName, `Isolated to ${sp.name} · Exports to ${sp.exportName}`],
     vault: ['Diagrams & Slides Vault', 'Local HD frame photos paired with searchable OCR & Mermaid'],
     ask: [`Ask ${sp.name}`, `Stance-aware RAG scoped to ${sp.name}`],
@@ -308,7 +318,13 @@ function switchView(view: StudioView) {
 
   if (view === 'library') renderLibrary();
   else if (view === 'morning') closeMorning = mountMorning(document.getElementById('morning-root')!, sp.id);
-  else if (view === 'radar') renderRadarDemo(sp.id);
+  else if (view === 'discovery') closeDiscovery = mountChannel(document.getElementById('discovery-root')!, sp.id);
+  else if (view === 'radar') {
+    closeRadar = mountRadar(document.getElementById('radar-live')!, sp.id);
+    const demo = document.querySelector<HTMLDetailsElement>('#radar-lab')!;
+    demo.ontoggle = () => { if (demo.open) renderRadarDemo(sp.id); };
+    if (demo.open) renderRadarDemo(sp.id);
+  }
   else if (view === 'cards') renderCards();
   else if (view === 'vault') void renderVault();
   else if (view === 'ask') renderAsk();
@@ -485,7 +501,7 @@ function renderReader() {
           </div>
         </div>
         <div style="display:flex;gap:7px">
-          <input id="my-take-input" type="text" class="select-sm" value="${esc(entry.myTake ?? '')}" placeholder="Why do you agree or disagree? (Guides RAG and reminds you later...)" />
+          <input id="my-take-input" type="text" class="select-sm" value="${esc(entry.myTake ?? '')}" placeholder="Why do you agree or disagree? (600 characters max)" aria-label="Opinion note, 600 characters max" />
           <button id="save-take-btn" type="button" class="btn btn-sm">Save Note</button>
           ${entry.stance === 'disagree' ? '<button id="save-counter-rule-btn" type="button" class="btn btn-sm">Save Counter-Rule</button>' : ''}
         </div>
@@ -632,24 +648,60 @@ function renderReader() {
     };
   });
 
-  pane.querySelectorAll<HTMLButtonElement>('[data-stance]').forEach((b) => {
+  const takeEl = pane.querySelector<HTMLInputElement>('#my-take-input');
+  const saveTake = pane.querySelector<HTMLButtonElement>('#save-take-btn');
+  const stanceButtons = pane.querySelectorAll<HTMLButtonElement>('[data-stance]');
+  const setOpinionBusy = (busy: boolean) => {
+    stanceButtons.forEach(button => { button.disabled = busy; });
+    if (saveTake) saveTake.disabled = busy;
+    if (takeEl) takeEl.readOnly = busy;
+  };
+  type OpinionResult = { ok?: boolean; entry?: KnowledgeEntry; error?: string };
+  stanceButtons.forEach((b) => {
     b.onclick = async () => {
       const picked = b.dataset.stance as VideoStance;
       const nextStance = entry.stance === picked ? undefined : picked;
-      const takeEl = pane.querySelector<HTMLInputElement>('#my-take-input');
-      entry.stance = nextStance;
-      entry.myTake = takeEl?.value.trim() || undefined;
-      await sendMsg({ type: 'KB_SET_STANCE', videoId: entry.videoId, stance: nextStance, myTake: entry.myTake }).catch(() => {});
-      renderLibrary();
-      showToast(nextStance ? `Stance: ${STANCE_META[nextStance].label}` : 'Stance cleared');
+      const draft = takeEl?.value;
+      const dirty = draft !== undefined && draft !== (entry.myTake ?? '');
+      setOpinionBusy(true);
+      try {
+        const res = await sendMsg<OpinionResult>({ type: 'KB_SET_STANCE', videoId: entry.videoId, stance: nextStance });
+        if (!res.ok || !res.entry) return showToast(res.error || 'Could not save stance');
+        entry.stance = res.entry.stance;
+        // Keep the draft and its original comparison value together.
+        if (!dirty) entry.myTake = res.entry.myTake;
+        if (selectedVideoId === entry.videoId && b.isConnected) {
+          renderLibrary();
+          const input = pane.querySelector<HTMLInputElement>('#my-take-input');
+          if (dirty && input) input.value = draft;
+        }
+        showToast(nextStance ? `Stance: ${STANCE_META[nextStance].label}` : 'Stance cleared');
+      } catch {
+        showToast('Could not save stance');
+      } finally {
+        setOpinionBusy(false);
+      }
     };
   });
 
-  pane.querySelector<HTMLButtonElement>('#save-take-btn')?.addEventListener('click', async () => {
-    const takeEl = pane.querySelector<HTMLInputElement>('#my-take-input');
-    entry.myTake = takeEl?.value.trim() || undefined;
-    await sendMsg({ type: 'KB_SET_STANCE', videoId: entry.videoId, stance: entry.stance, myTake: entry.myTake }).catch(() => {});
-    showToast('Saved opinion note');
+  saveTake?.addEventListener('click', async () => {
+    if (!takeEl) return;
+    const myTake = takeEl.value.trim();
+    if (myTake.length > 600) return showToast('Note exceeds 600 characters. Shorten it before saving.');
+    setOpinionBusy(true);
+    try {
+      const res = await sendMsg<OpinionResult>({
+        type: 'KB_SET_STANCE', videoId: entry.videoId, myTake, expectedMyTake: entry.myTake ?? '',
+      });
+      if (!res.ok || !res.entry) return showToast(res.error || 'Could not save opinion note');
+      entry.myTake = res.entry.myTake;
+      takeEl.value = entry.myTake ?? '';
+      showToast('Saved opinion note');
+    } catch {
+      showToast('Could not save opinion note');
+    } finally {
+      setOpinionBusy(false);
+    }
   });
 
   pane.querySelector<HTMLButtonElement>('#save-counter-rule-btn')?.addEventListener('click', async () => {
@@ -1744,7 +1796,7 @@ async function loadStudioData() {
   const [spRes, kbRes, setRes] = await Promise.all([
     sendMsg<{ ok?: boolean; spaces?: Space[]; activeSpaceId?: string }>({ type: 'SPACES_GET' }).catch(() => ({})),
     // Offline views use a read-only sidebar snapshot. KB_LIST can purge expired trash.
-    currentView === 'radar' || currentView === 'morning'
+    currentView === 'radar' || currentView === 'morning' || currentView === 'discovery'
       ? getAllEntries().then((entries) => ({ entries })).catch(() => ({ entries: [] }))
       : sendMsg<{ entries?: KnowledgeEntry[] }>({ type: 'KB_LIST' }).catch(() => ({ entries: [] })),
     sendMsg<{ settings?: ExtensionSettings }>({ type: 'SETTINGS_GET' }).catch(() => ({})),
@@ -1927,7 +1979,7 @@ function bindEvents() {
 }
 
 const initialHash = window.location.hash.replace(/^#/, '') as StudioView;
-if (['library', 'cards', 'vault', 'ask', 'focus', 'routes', 'radar', 'morning'].includes(initialHash)) {
+if (['library', 'cards', 'vault', 'ask', 'focus', 'routes', 'radar', 'morning', 'discovery'].includes(initialHash)) {
   currentView = initialHash;
 }
 bindEvents();

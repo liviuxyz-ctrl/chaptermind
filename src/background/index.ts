@@ -16,6 +16,7 @@ import { JOBS_ALARM } from './services/job-runner';
 import { jobRunner } from './services/bulk-jobs';
 import { getPendingHeadlessCaptures } from './state';
 import { dispatch } from './router';
+import { CHANNEL_ALARM, refreshFromWorker } from '../shared/channel-follow';
 
 const pendingHeadlessCaptures = getPendingHeadlessCaptures();
 
@@ -81,7 +82,12 @@ if (chrome.tabs?.onRemoved) {
   });
 }
 
+function resumeChannelFile(): void {
+  if (chrome.alarms && typeof indexedDB !== 'undefined') void refreshFromWorker().catch(() => {});
+}
+
 chrome.runtime.onInstalled?.addListener(() => {
+  resumeChannelFile();
   ensureContextMenus(snapFrameEnabled);
 });
 
@@ -101,6 +107,7 @@ function resumeHeadlessQueue(): void {
 }
 
 chrome.runtime.onStartup?.addListener(() => {
+  resumeChannelFile();
   ensureContextMenus(snapFrameEnabled);
   resumeHeadlessQueue();
 });
@@ -108,6 +115,7 @@ chrome.runtime.onStartup?.addListener(() => {
 // #17: retry queued search-index work on the alarm tick (when the "alarms" permission exists) and
 // on every service-worker start (covers suspension mid-queue and the no-alarms fallback).
 (chrome as { alarms?: typeof chrome.alarms }).alarms?.onAlarm?.addListener((alarm) => {
+  if (alarm.name === CHANNEL_ALARM) resumeChannelFile();
   if (alarm.name === RAG_OUTBOX_ALARM) void kbSync.drainDue();
   // #23: pick up bulk jobs whose worker was killed (also done on every worker start below).
   if (alarm.name === JOBS_ALARM) void jobRunner.resume();
