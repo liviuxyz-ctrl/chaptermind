@@ -376,12 +376,20 @@ async function run() {
         await idle.reload();
         await chip.waitFor();
         assert.equal(await chip.textContent(), topic);
-        for (const width of [320, 360, 430]) {
+        for (const width of [320, 360, 361, 430]) {
           await idle.setViewportSize({ width, height: 900 });
           const fits = await idle.locator('#no-video-card').evaluate(card =>
             card.scrollWidth <= card.clientWidth && [...card.querySelectorAll('a,button,#home-topics span')]
               .every(node => node.getBoundingClientRect().right <= card.getBoundingClientRect().right));
           assert.ok(fits, 'Now overflowed at ' + width + ' px');
+          const toolbarFits = await idle.evaluate(() => {
+            const brand = document.querySelector('.brand').getBoundingClientRect();
+            const actions = document.querySelector('.topbar-right').getBoundingClientRect();
+            const button = document.querySelector('#refresh-btn').getBoundingClientRect();
+            return (brand.bottom <= actions.top || brand.right <= actions.left) &&
+              button.right <= document.documentElement.clientWidth;
+          });
+          assert.ok(toolbarFits, 'Refresh or Studio is clipped at ' + width + ' px');
         }
       } finally {
         await setTopics(original);
