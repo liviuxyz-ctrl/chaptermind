@@ -17,6 +17,8 @@ const channelId = 'UC' + 'a'.repeat(22);
 const first = Date.parse('2026-12-10T00:00:00.000Z');
 const intervalMs = 30 * 60_000;
 
+class RehearsalCancelled extends Error {}
+
 function pinnedRuntime(directory) {
   const cwd = realpathSync(directory);
   const git = (...args) => execFileSync('git', args, {
@@ -124,6 +126,12 @@ async function rehearse({ runtime, work, output, verify, windowsPath }) {
               input.question('', { signal }), once(input, 'close').then(() => ''),
             ]);
             if (answer.trim() !== 'next') stop.abort();
+            signal.throwIfAborted();
+          } catch (error) {
+            if (signal.aborted) {
+              throw new RehearsalCancelled('Stopped before the second update. The first file is still available. To advance, type lowercase next within 15 minutes.');
+            }
+            throw error;
           } finally { input.close(); }
         }
         signal.throwIfAborted();
@@ -239,7 +247,8 @@ if (import.meta.main) {
       await rehearse(options);
     } else await main();
   } catch (error) {
-    console.error(process.send ? 'Rehearsal stopped. Check the local Runtime dependencies, temporary directory and file.' : error.message);
+    console.error(process.send && !(error instanceof RehearsalCancelled)
+      ? 'Rehearsal stopped. Check the local Runtime dependencies, temporary directory and file.' : error.message);
     process.exitCode = 1;
   }
 }
