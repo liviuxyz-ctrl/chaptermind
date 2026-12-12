@@ -10,6 +10,7 @@ import {
   STANCE_META,
   cloneDefaultSpaces,
   assignedSpaceId,
+  spaceEditPrecondition,
   type Space,
   type VideoStance,
 } from '../../shared/spaces';
@@ -790,6 +791,7 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
     spaceSel.add(missing);
   }
   for (const sp of kbSpaces) {
+    if (sp.id === 'all') continue;
     const opt = document.createElement('option');
     opt.value = sp.id;
     opt.textContent = `${sp.name} (${sp.mode === 'full' ? 'Full' : 'Simple'})`;
@@ -801,7 +803,7 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
     spaceSel.disabled = true;
     try {
       const result = await sendMessage<{ ok: boolean }>({
-        type: 'KB_SET_SPACE', videoId: entry.videoId, spaceId: nextId, expectedSpaceId: entry.spaceId ?? null,
+        type: 'KB_SET_SPACE', videoId: entry.videoId, spaceId: nextId, expectedSpaceId: spaceEditPrecondition(entry),
       });
       if (!result.ok) throw new Error('Space unavailable.');
       await loadKb();

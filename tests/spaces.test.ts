@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_SPACES,
+  assignedSpaceId,
   SPACES_STORAGE_KEY,
   createSpace,
   deleteSpace,
@@ -110,4 +111,17 @@ describe('spaces CRUD & defaults', () => {
     });
     expect(sanitizeKnowledgeCard({ id: '', title: 'Missing id' })).toBeNull();
   });
+});
+
+it('reserves the global Ask ID even when creating multiple Spaces named All', async () => {
+  const storage = makeMemoryStorage();
+  expect((await createSpace({ name: 'All' }, storage)).space.id).toBe('all-2');
+  expect((await createSpace({ name: 'ALL!' }, storage)).space.id).toBe('all-3');
+});
+
+it.each([17, null, {}, ['dev'], 'all', ' dev ', ''])('keeps damaged binding %j visible but outside scoped eligibility', raw => {
+  const entry = { spaceId: raw as string, category: 'Stocks' };
+  const spaces = [...DEFAULT_SPACES, { ...DEFAULT_SPACES[0]!, id: 'all' }];
+  expect(resolveEntrySpaceId(entry, spaces)).toBe(raw === 'all' ? 'all' : raw === ' dev ' ? 'dev' : 'finance');
+  expect(assignedSpaceId(entry, spaces)).toBeNull();
 });

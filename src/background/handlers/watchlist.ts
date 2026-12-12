@@ -4,7 +4,7 @@ import {
   ACTIVE_SPACE_STORAGE_KEY,
   SPACES_STORAGE_KEY,
   cloneDefaultSpaces,
-  resolveEntrySpaceId,
+  assignedSpaceId,
   sanitizeSpace,
 } from '../../shared/spaces';
 import { HOME_RADAR_KEY, homePicks } from '../../shared/home-radar';
@@ -61,7 +61,7 @@ export async function getWatchlistLibraryIndex(): Promise<WatchlistLibraryIndex>
         const eligible = entries.filter((entry) => {
           if (entry.trashedAt || entry.stance === 'exclude') return false;
           // Only legacy entries may fall back to category or the first Space.
-          return (entry.spaceId?.trim() || resolveEntrySpaceId(entry, scope.spaces)) === scope.id;
+          return assignedSpaceId(entry, scope.spaces) === scope.id;
         });
         const index = buildWatchlistLibraryIndex(eligible, version);
         if (inFlight?.promise === promise) cachedIndex = index;
