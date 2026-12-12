@@ -36,6 +36,8 @@ Copy [`kb-repo-sync.yml`](kb-repo-sync.yml) into `.github/workflows/sync-rag.yml
 
 ## Configuration, limits and security
 
+For [Ask Space](../docs/specs/discovery/CM-117.md), anonymous `GET /search/space-v1` returns only a static capability marker. The matching POST requires the existing bearer key. The caller supplies eligible video IDs for ranking. Anyone holding that key still has Library-wide access.
+
 Optional `vars` in `wrangler.jsonc`:
 
 | Var | Default | Notes |

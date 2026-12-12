@@ -257,6 +257,49 @@ export async function indexEntryToRag(
   return { skipped: Boolean(data.skipped), chunkCount: data.chunkCount ?? chunks.length };
 }
 
+/**
+ * The installed Library supplies the complete eligible video set. A legacy
+ * Worker must never receive a scoped query through its global search route.
+ */
+export async function searchSpaceRag(
+  endpointUrl: string,
+  auth: string | RagAuthConfig,
+  query: string,
+  filters: RagSearchFilters,
+  videoIds: readonly string[],
+  recheck: () => Promise<void>,
+  fetchFn: typeof fetch = fetch
+): Promise<RagSearchHit[]> {
+  const selected = new Set(videoIds);
+  if (!videoIds.length || videoIds.length > 1024 || selected.size !== videoIds.length ||
+      !videoIds.every(id => typeof id === 'string' && /^[A-Za-z0-9_-]{4,32}$/.test(id))) {
+    throw new Error('Unsupported Space selection.');
+  }
+  const contract = 'space-v1';
+  const url = validateBaseUrl(endpointUrl) + '/search/' + contract;
+  const body = JSON.stringify({ contract, videoIds, query, filters, topK: 12 });
+  if (new TextEncoder().encode(body).length > 64 * 1024) throw new Error('Space search exceeds the request limit.');
+  await assertRagOriginPermission(url);
+  const probe = await fetchTextWithTimeout(url, {
+    method: 'GET', credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
+  }, 8_000, fetchFn, 'Space search capability');
+  if (probe.response.status !== 200 || probe.response.redirected ||
+      !probe.response.headers.get('content-type')?.toLowerCase().startsWith('application/json') ||
+      JSON.parse(probe.text)?.contract !== contract) throw new Error('Space search is unavailable.');
+
+  await recheck();
+  const reply = await fetchTextWithTimeout(url, {
+    method: 'POST', credentials: 'include', redirect: 'error', cache: 'no-store', headers: buildRagHeaders(auth), body,
+  }, 8_000, fetchFn, 'Space search');
+  if (reply.response.status !== 200 || reply.response.redirected) throw new Error('Space search failed.');
+  const result = JSON.parse(reply.text);
+  if (result?.ok !== true || result.contract !== contract || !Array.isArray(result.hits) || result.hits.length > 12 ||
+      !result.hits.every((hit: RagSearchHit) => selected.has(hit?.chunk?.videoId) &&
+        hit.chunk.id?.startsWith(hit.chunk.videoId + ':') && Number.isFinite(hit.score) &&
+        typeof hit.chunk.text === 'string')) throw new Error('Invalid Space search response.');
+  return result.hits;
+}
+
 export async function searchRag(
   endpointUrl: string,
   auth: string | RagAuthConfig,
