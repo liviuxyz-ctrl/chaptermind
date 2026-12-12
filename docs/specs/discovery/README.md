@@ -37,11 +37,11 @@ At 02:00 the collector sees a corrected listing. At 07:15 the PC catches up. Stu
 | 04 · GPU batch | [CM-110 compute](CM-110.md) | Reject stale shards. Keep provider receipts and a reversible index switch. |
 | 05 · Existing Worker | [CM-112 recovery](CM-112.md) | Match Library, index, profile and object inventories independently. |
 | 06 · D1 pilot | [CM-104 collection](CM-104.md) | Concurrent polls leave one checkpoint and no partial writes. |
-| 07 · Overnight replay | [CM-111 protocol](CM-111.md) | Two readers catch up independently after a crash. |
-| 08 · Records | [CM-111 keys](CM-111.md), [CM-109 conflicts](CM-109.md) | A → A → B → A yields two payloads, three transitions and current A. |
-| 09 · Routing | [CM-116 embeddings](CM-116.md), [CM-110 adapters](CM-110.md) | Same model and verified numeric behavior everywhere. Incompatible nodes wait. |
+| 07 · Overnight replay | [CM-111 protocol](CM-111.md) | Two readers catch up within the retained window and disclose missing history. |
+| 08 · Records | [CM-111 keys](CM-111.md), [CM-109 conflicts](CM-109.md) | Before compaction A → A → B → A yields two payloads, three transitions and current A. |
+| 09 · Routing | [CM-116 embeddings](CM-116.md), [CM-110 adapters](CM-110.md) | One model. Measure numeric parity on frozen probes. Require representative retrieval tests before switching production nodes. |
 | Research tools | [CM-106 investigation](CM-106.md), [CM-115 tool surface](CM-115.md) | Reject invented citations, revoked grants and extra tool calls. |
-| Android and private runners | [CM-109 sharing](CM-109.md) | Lost receipts never create duplicate captures. The phone gets no database credential. |
+| Android and private runners | [CM-109 sharing](CM-109.md) | Retry by capture ID. Quarantine lost identity. The phone gets no database credential. |
 
 ## Build order after review
 
