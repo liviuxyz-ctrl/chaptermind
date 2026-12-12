@@ -1497,3 +1497,24 @@ svg.ic-sm {
 .morning [data-explore="run"]:enabled, .morning [data-explore="enable"] { background: var(--accent-soft); border-color: var(--accent); }
 .morning [data-explore="card"]:has([data-explore="candidate"]) { border-color: var(--accent); }
 .morning [data-explore="displaced"] { padding: 10px; background: var(--blue-soft); border-radius: var(--r-sm); }
+
+.morning [data-investigate="adapter"] {
+  font: inherit;
+  background: var(--surface);
+  color: var(--fg);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  padding: 8px;
+}
+.morning [data-investigate="critique"] { accent-color: var(--accent); }
+.morning [data-investigate="run"]:enabled { border-color: var(--accent); background: var(--accent-soft); }
+.morning [data-investigate="claim"], .morning [data-investigate="evidence"] {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding-inline-start: 12px;
+  border-inline-start: 3px solid var(--blue);
+}
+.morning [data-investigate="claim"] + [data-investigate="claim"],
+.morning [data-investigate="evidence"] + [data-investigate="evidence"] { border-color: var(--warn); }
+.morning [data-investigate="unknown"] { padding: 10px; background: var(--warn-soft); border-radius: var(--r-sm); }

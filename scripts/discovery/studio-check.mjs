@@ -7,6 +7,7 @@ import { buildSync } from 'esbuild';
 import { chromium } from 'playwright-core';
 import { openCollector } from './collector.mjs';
 import { checkComparison } from './comparison-check.mjs';
+import { checkInvestigation } from './investigation-check.mjs';
 import { checkExploration } from './exploration-check.mjs';
 import { preview } from './preview.mjs';
 
@@ -159,6 +160,7 @@ try {
   await page.getByText('0 / 4', { exact: true }).waitFor();
   assert.ok(await act('review').isDisabled());
   await checkComparison(await profile(), app.url);
+  await checkInvestigation(await profile(), app.url, profile);
   await checkExploration(await profile(), app.url);
   assert.deepEqual(errors, []);
   assert.deepEqual(external, []);
