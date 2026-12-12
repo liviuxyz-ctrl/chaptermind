@@ -41,6 +41,30 @@ describe('concurrent Chrome Library edits', () => {
   const editTag = (action: 'add' | 'remove', tag: string) =>
     handlers.KB_EDIT_TAG({ type: 'KB_EDIT_TAG', videoId, action, tag });
 
+  it.each([
+    { tags: ['c++', 'c#', 'c'], remove: 'c++', remaining: ['c#', 'c'] },
+    { tags: ['c#', 'c'], remove: 'c++', remaining: ['c#', 'c'] },
+    { tags: ['東京', 'rust'], remove: '東京', remaining: ['rust'] },
+    { tags: ['AI', 'ai'], remove: 'AI', remaining: ['ai'] },
+  ])('removes only the clicked tag $remove from $tags, including stale clicks', async ({ tags, remove, remaining }) => {
+    entries.set(videoId, { videoId, tags });
+    expect((await editTag('remove', remove)).ok).toBe(true);
+    expect(entries.get(videoId)?.tags).toEqual(remaining);
+    expect(persist).toHaveBeenCalledTimes(tags.includes(remove) ? 1 : 0);
+  });
+
+  it('deletes only the selected literal tag globally and tolerates a stale per-video removal', async () => {
+    entries.set(videoId, { videoId, tags: ['c++', 'c#', '東京'] });
+    entries.set('sampleB', { videoId: 'sampleB', tags: ['c#', '東京'] });
+    const removeEverywhere = (tag: string) => handlers.KB_DELETE_TAG_GLOBAL({ type: 'KB_DELETE_TAG_GLOBAL', tag });
+    expect((await removeEverywhere('c++')).updatedCount).toBe(1);
+    expect((await editTag('remove', 'c++')).ok).toBe(true);
+    expect((await removeEverywhere('c++')).updatedCount).toBe(0);
+    expect((await removeEverywhere('東京')).updatedCount).toBe(2);
+    for (const entry of entries.values()) expect(entry.tags).toEqual(['c#']);
+    expect(persist).toHaveBeenCalledTimes(3);
+  });
+
   it('merges tag edits from stale panels without dropping a concurrent note or reviving removed tags', async () => {
     entries.set(videoId, { videoId, tags: ['old', 'keep'] });
     const results = await Promise.all([
