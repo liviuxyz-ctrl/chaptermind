@@ -21,6 +21,12 @@ Read each source state and stored health alongside its cutoff. The caught-up sta
 
 Run `npm test -- tests/discovery-sweep.test.ts` on Node 24. [The suite](../../../tests/discovery-sweep.test.ts) uses the existing CM-105 morning sample, a cursor spy, synthetic time and two fictional video identities. It exercises interruptions, source isolation, budgets and continuation without adding another store.
 
-For a separate browser check, use a fresh offline profile and the day-two comparison sample. Serve one transition per page from each in-memory feed, in bench, lab, rel order. Return 503 for lab on the first wake. Close and reopen all three inboxes after each wake and carry the next feed ID forward. Expect committed cursors (2, 0, 1), (3, 2, 2), (4, 3, 4), then (4, 4, 6). Compare every retained revision with its original event.
+Run `node scripts/discovery/sweep-check.mjs` with Playwright Chromium installed. The [browser check](../../../scripts/discovery/sweep-check.mjs) also runs in offline CI. It uses three separate installation IDs under a single intercepted test origin. Each wake reopens the IndexedDB inboxes. Only the next feed ID is carried in the host process.
+
+| Case | Expected results after reopening |
+|---|---|
+| One transition per page, lab returns 503 on the first wake | Committed cursors in bench, lab, rel order are (2, 0, 1), (3, 2, 2), (4, 3, 4), then (4, 4, 6). Each retained sequence, item ID and revision matches its source. Unfinished feeds retain their upper bound. |
+| One page per wake, first two lab turns unavailable | All 18 turns rotate in the same order. Wake six ends at (2, 0, 2) and wake 18 at (4, 4, 6). |
+| Reader resolves a valid body synchronously on abort | Timeout, zero bytes and items admitted, and no committed events on reload. A fixed elapsed clock isolates the timer race. |
 
 No Studio wiring, automatic schedule, live source or Worker change is included. Stop invoking the coordinator to revert to individual C2 pulls.
