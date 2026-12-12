@@ -39,7 +39,9 @@ import {
 } from '../shared/spaces';
 import { normalizeWatchStatus, WATCH_STATUSES } from '../shared/watch-status';
 
-type StudioView = 'library' | 'cards' | 'vault' | 'ask' | 'focus' | 'routes';
+import { renderRadarDemo } from './radar-demo';
+
+type StudioView = 'library' | 'cards' | 'vault' | 'ask' | 'focus' | 'routes' | 'radar';
 
 interface AskMessage {
   role: 'user' | 'ai';
@@ -266,6 +268,7 @@ function switchView(view: StudioView) {
         ? 'W Want · D Watched · T TL;DR · Full Dev Brief with stance, Mermaid & cards'
         : `W Want · D Watched · T TL;DR · Clean summary & notes for ${sp.name}`,
     ],
+    radar: ['Radar', 'Offline demo'],
     cards: [sp.cardsTabName, `Isolated to ${sp.name} · Exports to ${sp.exportName}`],
     vault: ['Diagrams & Slides Vault', 'Local HD frame photos paired with searchable OCR & Mermaid'],
     ask: [`Ask ${sp.name}`, `Stance-aware RAG scoped to ${sp.name}`],
@@ -285,6 +288,7 @@ function switchView(view: StudioView) {
   if (subEl) subEl.textContent = headers[view][1];
 
   if (view === 'library') renderLibrary();
+  else if (view === 'radar') renderRadarDemo(sp.id);
   else if (view === 'cards') renderCards();
   else if (view === 'vault') void renderVault();
   else if (view === 'ask') renderAsk();
@@ -1632,7 +1636,7 @@ function openKeysModal() {
         <div class="sec-head" style="margin:0"><h4>Spaces Studio</h4></div>
         <div class="reader-head-row"><span>Command Palette</span><span class="kbd">Ctrl K</span></div>
         <div class="reader-head-row"><span>Switch Spaces</span><span class="kbd">Alt 1..9</span></div>
-        <div class="reader-head-row"><span>Switch Views</span><span class="kbd">1 - 6</span></div>
+        <div class="reader-head-row"><span>Switch Views</span><span class="kbd">1 - 7</span></div>
         <div class="reader-head-row"><span>Want / Watched / TL;DR</span><span class="kbd">W / D / T</span></div>
         <div class="reader-head-row"><span>Shortcuts Map</span><span class="kbd">?</span></div>
       </div>
@@ -1707,7 +1711,7 @@ async function loadStudioData() {
     settings = (setRes as { settings: ExtensionSettings }).settings;
   }
   const initialHash = window.location.hash.replace(/^#/, '') as StudioView;
-  if (['library', 'cards', 'vault', 'ask', 'focus', 'routes'].includes(initialHash)) {
+  if (['library', 'cards', 'vault', 'ask', 'focus', 'routes', 'radar'].includes(initialHash)) {
     currentView = initialHash;
   }
   syncSpaceChrome();
@@ -1852,6 +1856,7 @@ function bindEvents() {
       '4': 'ask',
       '5': 'focus',
       '6': 'routes',
+      '7': 'radar',
     };
     if (tabMap[ev.key]) {
       switchView(tabMap[ev.key]!);
