@@ -4,7 +4,7 @@
 
 ## Try it in Studio
 
-1. Open the investigation in one Space. Read both fictional descriptions from CM-105 morning two. The short clip finished. The lecture listing reports an out-of-memory failure. Neither gives a controlled measurement.
+1. In Studio, open **Morning brief** in one Space and choose **Investigate a claim**. For a local preview use `npm run preview:discovery`. Read both fictional descriptions from CM-105 morning two. The short clip finished. The lecture listing reports an out-of-memory failure. Neither gives a controlled measurement.
 2. Check the question, evidence IDs, revisions, field locators, snapshot digest and expiry. Each approval lasts up to five minutes before use. The only task is a local comparison. No fields leave the device.
 3. Choose Local JSON or Local rows. Optionally repeat the citation check. Approve once. Stop cancels a pending run. Simulate unavailable records a waiting state and sends nothing. Refresh the preview to request a new approval.
 4. Compare the returned quotes with the descriptions. Retain or discard the draft explicitly. Reopen the Space to see any undecided drafts and the most recent retained draft. Switching Spaces during a run cancels it. Decisions never change Library notes or stance.
