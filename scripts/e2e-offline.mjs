@@ -390,6 +390,17 @@ async function run() {
               button.right <= document.documentElement.clientWidth;
           });
           assert.ok(toolbarFits, 'Refresh or Studio is clipped at ' + width + ' px');
+          const tabsFit = await idle.evaluate(() => {
+            const root = document.documentElement;
+            const tabs = [...document.querySelectorAll('.tabs .tab')];
+            return tabs.length === 5 && root.scrollWidth <= root.clientWidth &&
+              tabs.every(tab => {
+                const rect = tab.getBoundingClientRect();
+                return rect.left >= 0 && rect.right <= root.clientWidth + 0.5 &&
+                  rect.height > 0 && tab.scrollWidth <= tab.clientWidth + 1;
+              });
+          });
+          assert.ok(tabsFit, 'The tab strip is clipped at ' + width + ' px');
         }
       } finally {
         await setTopics(original);

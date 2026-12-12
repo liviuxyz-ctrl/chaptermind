@@ -1,8 +1,24 @@
 # CM-108 · Discovery and Studio specification index
 
-**Application baseline · dev at `7c34b2b`.** This index maps the contracts in this directory to application code, offline exercises and future work. The original CM-108 plan started with one application repository and proposed a scheduled Worker with a separate discovery D1 database. The local exercises now use SQLite and browser storage. The existing Library Worker has no scheduled discovery feed.
+**Chrome extension · dev baseline `67149bc`.** This index maps the contracts in this directory to application code, offline exercises and future work. The original CM-108 plan started with one application repository and proposed a scheduled Worker with a separate discovery D1 database. The local exercises now use SQLite and browser storage. The existing Library Worker has no scheduled discovery feed.
 
 The product question remains open. Does the ranked morning brief save someone time or surface better evidence than newest-first? Compare the same eligible items at the same cutoff, record useful picks, missed changes and elapsed review time, and keep the human verdict separate from automated checks.
+
+## Try the Chrome review candidate
+
+Open **Library → Discovery** in the existing extension. A normal build starts empty.
+In a fresh test profile, [CM-182](CM-182.md) runs two synthetic publications
+through the local Runtime and file exporter. Keep Discovery open while following
+the file. The browser may need a new read grant after a restart.
+
+- [CM-166](CM-166.md) preserves verified items and explains missed checks.
+- [CM-176](CM-176.md) puts topic matches and per-Space decisions in Morning brief.
+- [CM-172](CM-172.md) shows a coverage warning on the optional Home shelf.
+- [CM-184](CM-184.md) keeps storage change records out of the YouTube content script.
+
+These are draft changes. The test publishes no video, makes no publisher
+request and requires no production credentials. File readability alone cannot
+confirm that a publisher was checked.
 
 ## Choose a local exercise
 

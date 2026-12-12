@@ -3552,6 +3552,10 @@ select.input {
 /* ---------------------------------------------------------------- narrow panels */
 
 @media (max-width: 360px) {
+  .tab {
+    padding-inline: 2px;
+  }
+
   .topbar {
     height: auto;
     flex-wrap: wrap;
