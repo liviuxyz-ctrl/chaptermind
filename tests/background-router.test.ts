@@ -364,7 +364,7 @@ describe('Library writes keep the RAG index in step (R-1, R-7, G-13)', () => {
   it('KB_DELETE_TAG_GLOBAL re-indexes every changed video', async () => {
     h.db.set('a', makeEntry({ videoId: 'a', tags: ['alpha'] }));
     h.db.set('b', makeEntry({ videoId: 'b', tags: ['beta'] }));
-    await send({ type: 'KB_DELETE_TAG_GLOBAL', tag: 'alpha' });
+    await send({ type: 'KB_DELETE_TAG_GLOBAL', tag: 'alpha', expectedVideoIds: ['a'] });
     await vi.waitFor(() => expect(indexedIds()).toEqual(['a']));
   });
 
@@ -1315,7 +1315,7 @@ describe('manual and bridge imports use the same validation + entry path as anal
     const fresh = await analyzeWith(id, 'third');
     expect(fresh.keyTakeaways.map(t => t.text)).toEqual(['second', 'other', 'third']);
     expect(fresh.tags).toEqual(['mine']);
-    await send({ type: 'KB_DELETE_TAG_GLOBAL', tag: 'mine' });
+    await send({ type: 'KB_DELETE_TAG_GLOBAL', tag: 'mine', expectedVideoIds: [id] });
     expect((await analyzeWith(id, 'fourth')).tags).toEqual([]);
   });
 

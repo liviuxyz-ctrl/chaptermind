@@ -257,12 +257,17 @@ export function collectTagCounts(entries: KnowledgeEntry[]): Array<{ tag: string
     .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
 }
 
+// Stored labels are literal, including "all" and case-distinct imported tags.
+export function filterByTag(entries: KnowledgeEntry[], tag?: string): KnowledgeEntry[] {
+  return tag === undefined ? entries : entries.filter(entry => entry.tags?.includes(tag));
+}
+
 export function searchKnowledgeBase(
   entries: KnowledgeEntry[],
   query: string,
   entityTypeFilter = 'all',
   categoryFilter = 'all',
-  tagFilter = 'all'
+  tagFilter?: string
 ): KbSearchResult[] {
   const filteredByCategory = entries.filter((entry) =>
     matchesCategoryFilter(entry.category, categoryFilter)
@@ -273,12 +278,7 @@ export function searchKnowledgeBase(
       ? filteredByCategory.filter((entry) => entry.entities.some((e) => e.type === entityTypeFilter))
       : filteredByCategory;
 
-  const tagNorm = tagFilter && tagFilter !== 'all' ? tagFilter.trim().toLowerCase() : '';
-  const filteredByTag = tagNorm
-    ? filteredByEntity.filter((entry) =>
-        (entry.tags ?? []).some((t) => t.trim().toLowerCase() === tagNorm)
-      )
-    : filteredByEntity;
+  const filteredByTag = filterByTag(filteredByEntity, tagFilter);
 
   const trimmed = query.trim().toLowerCase();
   if (!trimmed) {

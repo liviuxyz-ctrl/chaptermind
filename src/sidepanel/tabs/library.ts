@@ -15,6 +15,7 @@ import {
 } from '../../shared/spaces';
 import {
   collectTagCounts,
+  filterByTag,
   exportAllToMarkdown,
   exportEntryToMarkdown,
   getActiveEntries,
@@ -83,7 +84,7 @@ const expandedKbIds = new Set<string>();
 let kbSearch = '';
 let kbEntityFilter = 'all';
 let kbCategoryFilter = 'all';
-let kbTagFilter = 'all';
+let kbTagFilter: string | undefined;
 let kbWatchFilter: 'all' | WatchStatus = 'all';
 let kbViewingTrash = false;
 // Keep session-only versions out of entries, exports and sync.
@@ -288,7 +289,7 @@ function renderFilterRow(activeEntries: KnowledgeEntry[], trashedCount: number) 
         });
         tokens.appendChild(t);
       }
-      if (kbTagFilter !== 'all') {
+      if (kbTagFilter !== undefined) {
         const label = `#${kbTagFilter}`;
         tokens.appendChild(
           removableChip({
@@ -296,7 +297,7 @@ function renderFilterRow(activeEntries: KnowledgeEntry[], trashedCount: number) 
             removeLabel: S.clearFilter(label),
             tone: 'info',
             onRemove: () => {
-              kbTagFilter = 'all';
+              kbTagFilter = undefined;
               renderKbTab();
               document.getElementById('kb-filter-btn')?.focus();
             },
@@ -308,7 +309,7 @@ function renderFilterRow(activeEntries: KnowledgeEntry[], trashedCount: number) 
   }
 
   const filterBtn = document.getElementById('kb-filter-btn');
-  const moreActive = kbEntityFilter !== 'all' || kbTagFilter !== 'all' || kbCategoryFilter === 'uncategorized';
+  const moreActive = kbEntityFilter !== 'all' || kbTagFilter !== undefined || kbCategoryFilter === 'uncategorized';
   filterBtn?.classList.toggle('active', moreActive);
   void activeEntries;
 }
@@ -366,7 +367,7 @@ function filterMenuEntries(): MenuEntry[] {
     });
   }
 
-  const counts = collectTagCounts(activeEntries).slice(0, 14);
+  const counts = collectTagCounts(activeEntries);
   if (counts.length > 0) {
     entries.push({ group: S.tags });
     for (const { tag, count } of counts) {
@@ -378,27 +379,29 @@ function filterMenuEntries(): MenuEntry[] {
         title: S.filterTag(tag),
         onSelect: () => {
           kbViewingTrash = false;
-          kbTagFilter = kbTagFilter === tag ? 'all' : tag;
+          kbTagFilter = kbTagFilter === tag ? undefined : tag;
           renderKbTab();
         },
       });
     }
-    if (kbTagFilter !== 'all') {
-      const n = counts.find((c) => c.tag === kbTagFilter)?.count ?? 0;
+    if (kbTagFilter !== undefined) {
       const tag = kbTagFilter;
+      const ids = filterByTag(activeEntries, tag).map(entry => entry.videoId);
+      if (!ids.length) return entries;
       entries.push({ separator: true });
       entries.push({
-        label: S.removeTagEverywhere(tag, n),
+        label: S.removeTagEverywhere(tag, ids.length),
         icon: 'trash',
         danger: true,
-        onSelect: () => void removeTagEverywhere(tag, n),
+        onSelect: () => void removeTagEverywhere(tag, ids),
       });
     }
   }
   return entries;
 }
 
-async function removeTagEverywhere(tag: string, count: number) {
+async function removeTagEverywhere(tag: string, expectedVideoIds: string[]) {
+  const count = expectedVideoIds.length;
   if (
     count > 1 &&
     !(await confirmAction({
@@ -410,10 +413,13 @@ async function removeTagEverywhere(tag: string, count: number) {
     return;
   }
   try {
-    const res = await sendMessage<{ updatedCount: number }>({ type: 'KB_DELETE_TAG_GLOBAL', tag });
-    if (kbTagFilter === tag) kbTagFilter = 'all';
+    const res = await sendMessageRaw<{ ok: boolean; updatedCount: number; error?: string }>({
+      type: 'KB_DELETE_TAG_GLOBAL', tag, expectedVideoIds,
+    });
+    if (res?.ok && kbTagFilter === tag) kbTagFilter = undefined;
     await loadKb();
-    showBanner(S.removedTag(tag, res.updatedCount), 'info');
+    if (res?.ok) showBanner(S.removedTag(tag, res.updatedCount), 'info');
+    else showBanner(res?.error || S.removeTagFailed, 'error');
   } catch (err) {
     showErrorBanner(err, S.removeTagFailed);
   }
@@ -1239,7 +1245,7 @@ export function renderKbTab() {
                   kbSearch = '';
                   kbEntityFilter = 'all';
                   kbCategoryFilter = 'all';
-                  kbTagFilter = 'all';
+                  kbTagFilter = undefined;
                   kbWatchFilter = 'all';
                   const input = document.getElementById('kb-search-input') as HTMLInputElement | null;
                   if (input) input.value = '';
@@ -1821,7 +1827,7 @@ function onJobFinished(job: JobView) {
   if (announcedJobIds.has(job.id)) return;
   announcedJobIds.add(job.id);
   if (job.kind === 'kb-auto-tag-all' || job.kind === 'kb-auto-categorize-all') {
-    if (job.kind === 'kb-auto-tag-all' && job.state === 'done') kbTagFilter = 'all';
+    if (job.kind === 'kb-auto-tag-all' && job.state === 'done') kbTagFilter = undefined;
     void loadKb().catch(() => {});
   }
   if (job.state === 'done') showBanner(jobDoneBanner(job), job.failedCount > 0 ? 'info' : 'success');

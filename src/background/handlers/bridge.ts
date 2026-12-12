@@ -5,7 +5,7 @@ import { stripSponsorSegmentsFromTranscript } from '../../shared/sponsorblock';
 import { formatTranscriptForPrompt } from '../../shared/transcript';
 import { buildKbQuestionPrompt, buildVideoAnalysisPrompt } from '../../shared/prompts';
 import { formatHeatmapForPrompt } from '../../shared/heatmap';
-import { getActiveEntries, getAllEntries, searchKnowledgeBase } from '../../shared/kb-storage';
+import { filterByTag, getActiveEntries, getAllEntries, searchKnowledgeBase } from '../../shared/kb-storage';
 import { buildRagQuestionPrompt, searchRag } from '../../shared/rag-client';
 import { toBridgeTaskView } from '../../shared/sender-policy';
 import { captureAnalysisTarget } from '../services/analysis';
@@ -83,12 +83,14 @@ export const bridgeHandlers = {
         throw new Error('Your Knowledge Base is empty. Analyze at least one video first.');
       }
 
+      const tagged = filterByTag(allEntries, msg.tagFilter);
+      if (!tagged.length) throw new Error('No videos match the selected tag.');
       let targetEntries: KnowledgeEntry[] = [];
       let ragUsed = false;
       if (settings.ragEnabled && settings.ragEndpointUrl.trim()) {
         try {
           if ((await loadSettings()).aiLocalOnly) throw new Error('Local-only AI blocks subscription tabs.');
-          const hits = await searchRag(
+          const rawHits = await searchRag(
             settings.ragEndpointUrl,
             ragAuthFrom(settings),
             question,
@@ -100,6 +102,9 @@ export const bridgeHandlers = {
             10,
             workerInferenceFetch
           );
+          // Older indexes treat "all" as unfiltered and fold case.
+          const hits = msg.tagFilter === undefined ? rawHits :
+            rawHits.filter(hit => tagged.some(entry => entry.videoId === hit.chunk.videoId));
           if (hits.length > 0) {
             prompt = buildRagQuestionPrompt(question, hits);
             const hitIds = new Set(hits.map((h) => h.chunk.videoId));
@@ -116,13 +121,12 @@ export const bridgeHandlers = {
       }
       if (!prompt) {
         const matched = searchKnowledgeBase(
-          allEntries,
+          tagged,
           question,
           msg.entityTypeFilter ?? 'all',
-          msg.categoryFilter ?? 'all',
-          msg.tagFilter ?? 'all'
+          msg.categoryFilter ?? 'all'
         ).slice(0, 6);
-        targetEntries = matched.length > 0 ? matched.map((m) => m.entry) : allEntries.slice(0, 5);
+        targetEntries = matched.length > 0 ? matched.map((m) => m.entry) : tagged.slice(0, 5);
         prompt = buildKbQuestionPrompt(question, targetEntries);
       }
 

@@ -475,7 +475,7 @@ export type RuntimeMessage =
   | { type: 'KB_DELETE'; videoId: string; trashVersion: string }
   | { type: 'KB_AUTO_CATEGORIZE_ALL'; onlyUncategorized?: boolean }
   | { type: 'KB_AUTO_TAG_ALL' }
-  | { type: 'KB_DELETE_TAG_GLOBAL'; tag: string }
+  | { type: 'KB_DELETE_TAG_GLOBAL'; tag: string; expectedVideoIds: string[] }
   | { type: 'KB_IMPORT_BULK'; entries: unknown[]; preview?: boolean; token?: string; replace?: boolean }
   | {
       type: 'ANALYZE_VIDEO_API';

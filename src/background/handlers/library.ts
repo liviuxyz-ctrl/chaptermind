@@ -7,6 +7,7 @@ import {
   commitImport,
   editLibraryBatch,
   editVideo,
+  filterByTag,
   getActiveEntries,
   getAllEntries,
   getEntry,
@@ -34,7 +35,7 @@ import { addActivityLog } from '../services/logs';
 import { runAi } from '../services/ai';
 import { loadSettings } from '../services/settings-store';
 import { maybeAutoPushGithub } from '../services/github';
-import { kbSync, notifyWatchlistWrite, saveEntry, removeEntry, purgeExpiredTrash, purgeTrashCandidates } from '../services/kb-sync';
+import { commitLibraryWrite, kbSync, notifyWatchlistWrite, saveEntry, removeEntry, purgeExpiredTrash, purgeTrashCandidates } from '../services/kb-sync';
 import { broadcastQueueUpdated } from '../services/queue';
 import { getActiveVideoIds, noteLibraryWrite } from '../services/library-ids';
 import { runJobAndWait } from '../services/bulk-jobs';
@@ -375,29 +376,33 @@ export const libraryHandlers = {
     return { ok: true, updated: job.stats.updated ?? 0, total: job.total, failed: job.failedCount, jobId: job.id };
   },
 
-  KB_DELETE_TAG_GLOBAL: async (msg) => {
-    const target = msg.tag;
-    if (typeof target !== 'string' || !target) return { ok: true, updatedCount: 0 };
+  KB_DELETE_TAG_GLOBAL: (msg) => editLibraryBatch(async () => {
+    const { tag, expectedVideoIds } = msg;
+    const stale = { ok: false, updatedCount: 0, error: 'Tagged videos changed. Review the selection and try again.' };
+    if (typeof tag !== 'string' || !tag.trim() || !Array.isArray(expectedVideoIds) || !expectedVideoIds.length) return stale;
+
+    // The exclusive gate prevents a second panel from changing membership between validation and commit.
+    const selected = filterByTag(getActiveEntries(await getAllEntries()), tag);
+    const expected = new Set(expectedVideoIds);
+    if (expected.size !== expectedVideoIds.length || selected.length !== expected.size ||
+        selected.some(entry => !expected.has(entry.videoId))) return stale;
+
     const settings = await loadSettings();
-    const active = getActiveEntries(await getAllEntries());
-    let updatedCount = 0;
-    for (const { videoId, tags } of active) {
-      if (!tags?.includes(target)) continue;
-      await editVideo(videoId, async () => {
-        const current = await getEntry(videoId);
-        if (!current || current.trashedAt) return;
-        const nextTags = (current.tags ?? []).filter(t => t !== target);
-        if (nextTags.length === (current.tags ?? []).length) return;
-        await saveEntry({ ...current, tags: nextTags, tagsOrigin: 'viewer', updatedAt: Date.now() }, settings);
-        updatedCount += 1;
-      });
+    const before = new Map(selected.map(entry => [entry.videoId, entry]));
+    const writes = selected.map(entry => ({
+      ...entry, tags: entry.tags!.filter(t => t !== tag), tagsOrigin: 'viewer' as const, updatedAt: Date.now(),
+    }));
+    try {
+      await kbSync.saveEntries(writes, settings, () => commitLibraryWrite(() => commitImport(before, writes)));
+    } catch (error) {
+      if (error instanceof Error && error.message === staleImport) return stale;
+      throw error;
     }
-    if (updatedCount > 0) {
-      addActivityLog('system', 'info', `Removed #${target} from ${updatedCount} video(s)`);
-      void maybeAutoPushGithub(settings).catch(() => {});
-    }
+    const updatedCount = writes.length;
+    addActivityLog('system', 'info', `Removed #${tag} from ${updatedCount} video(s)`);
+    void maybeAutoPushGithub(settings).catch(() => {});
     return { ok: true, updatedCount };
-  },
+  }),
 
   KB_TRASH: (msg) => editVideo(msg.videoId, async () => {
     const entry = await getEntry(msg.videoId);
