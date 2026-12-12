@@ -78,6 +78,8 @@ export interface KnowledgeEntity {
 }
 
 export interface KnowledgeTakeaway {
+  /** Absent on legacy rows where clips and generated takeaways were indistinguishable. */
+  origin?: 'viewer' | 'analysis';
   text: string;
   timestampSec: number;
 }
@@ -139,6 +141,8 @@ export interface KnowledgeEntry {
   keyTakeaways: KnowledgeTakeaway[];
   entities: KnowledgeEntity[];
   tags: string[];
+  /** A viewer edit takes ownership of the entire list, including an intentional empty list. */
+  tagsOrigin?: 'viewer' | 'analysis';
   cleanedTranscript: TranscriptCue[];
   /** Preview (v0.4 Phase 5): text read from snapped video frames. Only the text is stored. */
   frameArtifacts?: import('./frame-artifact').FrameArtifact[];
@@ -371,6 +375,8 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
 };
 
 export interface BridgeTask {
+  /** Local save guard. Never sent to a subscription tab. */
+  analysisTarget?: string | null;
   id: string;
   kind: 'analyze_video' | 'ask_kb';
   provider: SubscriptionProvider;
@@ -444,10 +450,13 @@ export interface KbSearchResult {
   matchSnippet: string;
 }
 
+export type TopicSnapshot = Pick<ExtensionSettings, 'topicsCare' | 'topicsIgnore' | 'topicsAllow'>;
+
 export type RuntimeMessage =
   | { type: 'SETTINGS_GET' }
   | {
       type: 'SETTINGS_SAVE';
+      expectedTopics?: TopicSnapshot;
       settings: Partial<ExtensionSettings>;
       /** S-3: the secrets in this save are for the new endpoint origin even if unchanged. Default false. */
       secretsConfirmedForNewOrigin?: boolean;
@@ -464,13 +473,13 @@ export type RuntimeMessage =
   | { type: 'RAG_OUTBOX_RETRY' }
   | { type: 'FETCH_SPONSORBLOCK'; videoId: string; forceRefresh?: boolean }
   | { type: 'KB_GET'; videoId: string }
-  | { type: 'KB_LIST' }
+  | { type: 'KB_LIST'; withTrashVersions?: boolean }
   | { type: 'KB_SAVE'; entry: KnowledgeEntry }
-  | { type: 'KB_DELETE'; videoId: string }
+  | { type: 'KB_DELETE'; videoId: string; trashVersion: string }
   | { type: 'KB_AUTO_CATEGORIZE_ALL'; onlyUncategorized?: boolean }
   | { type: 'KB_AUTO_TAG_ALL' }
   | { type: 'KB_DELETE_TAG_GLOBAL'; tag: string }
-  | { type: 'KB_IMPORT_BULK'; entries: KnowledgeEntry[] }
+  | { type: 'KB_IMPORT_BULK'; entries: unknown[]; preview?: boolean; token?: string; replace?: boolean }
   | {
       type: 'ANALYZE_VIDEO_API';
       meta: VideoMetadata;
@@ -639,21 +648,23 @@ export type RuntimeMessage =
     }
   | { type: 'KB_IDS_GET' }
   // Topic watchlist (F2): batch-score open / listed videos against care topics and the Library.
+  | { type: 'HOME_RADAR_GET' }
   | { type: 'WATCHLIST_SCORE'; videos: Array<{ videoId: string; title: string; channelName?: string }> }
   | { type: 'KB_SET_CATEGORY'; videoId: string; category: string }
   | { type: 'KB_SET_WATCH_STATUS'; videoId: string; watchStatus: WatchStatus }
   | { type: 'KB_UPDATE_WATCH_PROGRESS'; videoId: string; currentTimeSec: number; durationSec: number }
-  | { type: 'KB_SET_STANCE'; videoId: string; stance?: import('./spaces').VideoStance; myTake?: string }
+  | { type: 'KB_SET_STANCE'; videoId: string; stance?: import('./spaces').VideoStance; myTake?: string; expectedMyTake?: string }
   | { type: 'KB_SET_SPACE'; videoId: string; spaceId: string }
   | { type: 'KB_SAVE_CARD'; videoId: string; card: import('./spaces').KnowledgeCard }
   | { type: 'KB_DELETE_CARD'; videoId: string; cardId: string }
   | { type: 'SPACES_GET' }
   | { type: 'SPACES_SAVE'; spaces: import('./spaces').Space[]; activeSpaceId?: string }
+  | { type: 'KB_EDIT_TAG'; videoId: string; action: 'add' | 'remove'; tag: string }
   | { type: 'KB_SET_TAGS'; videoId: string; tags: string[] }
   | { type: 'KB_BULK_SET_CATEGORY'; videoIds: string[]; category: string }
   | { type: 'KB_TRASH'; videoId: string }
-  | { type: 'KB_RESTORE'; videoId: string }
-  | { type: 'KB_EMPTY_TRASH' }
+  | { type: 'KB_RESTORE'; videoId: string; trashVersion: string }
+  | { type: 'KB_EMPTY_TRASH'; trashVersions: Record<string, string> }
   | { type: 'LOGS_GET' }
   | { type: 'LOGS_CLEAR' }
   // Tab-targeted messages
