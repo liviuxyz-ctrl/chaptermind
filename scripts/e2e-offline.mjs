@@ -2860,8 +2860,38 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
         await brief.getByRole('button', {name:'Newest'}).press('Enter');
         await brief.locator('button[aria-pressed=true]').filter({hasText:'Newest'}).waitFor();
         await shot(studio, '49-morning-discovery.png');
-        await target.getByRole('button', {name:'Already known'}).press('Enter');
-        await target.waitFor({state:'detached'});
+        const desktop = studio.viewportSize();
+        await studio.setViewportSize({width:160, height:680});
+        assert.deepEqual(await brief.evaluate(root => {
+          const scroll = root.closest('.page-scroll');
+          return [scroll, root, ...root.querySelectorAll('button')].filter(node =>
+            node.scrollWidth > node.clientWidth + 1).map(node => node.id || node.textContent);
+        }), []);
+        await studio.setViewportSize({width:320, height:480});
+        const inView = () => studio.waitForFunction(() => {
+          const focus = document.activeElement;
+          const scroll = focus.closest('#view-morning .page-scroll');
+          if (!scroll) return false;
+          const box = focus.getBoundingClientRect();
+          const clip = scroll.getBoundingClientRect();
+          return box.height > 0 && box.top >= Math.max(0, clip.top) - 1 &&
+            box.bottom <= Math.min(innerHeight, clip.bottom) + 1;
+        }, null, {timeout:3000});
+        const hideByKeyboard = async () => {
+          await target.getByRole('button', {name:'Useful'}).focus();
+          await studio.keyboard.press('Tab');
+          assert.equal(await target.locator('button:focus').innerText(), 'Already known');
+          await studio.keyboard.press('Enter');
+          await target.waitFor({state:'detached'});
+          await brief.locator('button:focus').filter({hasText:'Undo last decision'}).waitFor();
+          await inView();
+        };
+        await hideByKeyboard();
+        await studio.keyboard.press('Enter');
+        await target.locator('button:focus').filter({hasText:'Useful'}).waitFor();
+        await inView();
+        await hideByKeyboard();
+        await studio.setViewportSize(desktop);
         await studio.reload();
         await firstMatch.locator('button[aria-pressed=true]').waitFor();
         assert.equal(await target.count(), 0);

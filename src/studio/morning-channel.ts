@@ -61,7 +61,8 @@ function mountVerified(host: HTMLElement, spaceId: string, openDiscovery: () => 
   const newest = button('Newest', () => sort('newest'));
   const undo = button('Undo last decision', () => {});
   undo.disabled = true;
-  controls.append(priority, newest, undo, button('Open Discovery', openDiscovery));
+  const open = button('Open Discovery', openDiscovery);
+  controls.append(priority, newest, undo, open);
   summary.append(title, source, status, controls);
   const list = el('div', '', 'morning-body');
   host.append(summary, list);
@@ -69,7 +70,10 @@ function mountVerified(host: HTMLElement, spaceId: string, openDiscovery: () => 
   function sort(value: typeof order) { order = value; void refresh(); }
 
   let message = '';
-  async function act(write: () => Promise<void>, success: string) {
+  // A refresh may be superseded by a newer storage notification. Move focus
+  // only once the final render has installed the new controls.
+  let pendingFocus: { itemId?: string } | undefined;
+  async function act(write: () => Promise<void>, success: string, restoreItem?: string) {
     if (closed || saving) return;
     saving = true;
     controls.inert = list.inert = true;
@@ -86,8 +90,8 @@ function mountVerified(host: HTMLElement, spaceId: string, openDiscovery: () => 
       if (closed) channel.close();
       if (!closed) {
         controls.inert = list.inert = false;
+        pendingFocus = {itemId: restoreItem};
         await refresh();
-        if (!closed && !undo.disabled) undo.focus({preventScroll: true});
       }
     }
   }
@@ -135,7 +139,10 @@ function mountVerified(host: HTMLElement, spaceId: string, openDiscovery: () => 
       undo.disabled = !token || !view.undoLabel;
       undo.setAttribute('aria-label', view.undoLabel || 'Undo last decision');
       undo.title = view.undoLabel;
-      undo.onclick = () => { if (token) void act(() => saveDecision(spaceId, '', '', 'undo', token), 'Decision undone.'); };
+      undo.onclick = () => {
+        if (token) void act(() => saveDecision(spaceId, '', '', 'undo', token), 'Decision undone.',
+          review.feedback.at(-1)?.itemId);
+      };
       const cards = document.createDocumentFragment();
       if (!count) cards.append(el('p', 'Open Discovery to see all available listings and your review decisions.'));
       for (const {lead, useful, reason} of stories) {
@@ -160,7 +167,18 @@ function mountVerified(host: HTMLElement, spaceId: string, openDiscovery: () => 
           heading, el('p', reason, 'morning-reason'), actions);
         cards.append(card);
       }
+      // A file or settings change can also redraw the list while the user
+      // is tabbing through it. Keep the same action on the same listing.
+      const current = document.activeElement;
+      const previous = current?.closest<HTMLElement>('[data-brief-video]');
+      const hadFocus = previous && list.contains(previous);
+      const oldAction = hadFocus ? Array.from(previous.querySelectorAll('button, a')).indexOf(current!) : -1;
       list.replaceChildren(cards);
+      if (hadFocus && !pendingFocus) {
+        const card = list.querySelector('[data-brief-video="' + CSS.escape(previous.dataset.briefVideo!) + '"]');
+        const action = card?.querySelectorAll<HTMLElement>('button, a')[oldAction];
+        (action && !action.matches(':disabled') ? action : open).focus();
+      }
     } catch {
       if (closed) return;
       title.textContent = 'Brief unavailable';
@@ -171,6 +189,18 @@ function mountVerified(host: HTMLElement, spaceId: string, openDiscovery: () => 
     } finally {
       drawing = false;
       if (again && !closed) void refresh();
+      else if (pendingFocus && !closed && !saving) {
+        const { itemId } = pendingFocus;
+        pendingFocus = undefined;
+        // Do not steal focus if the user moved to a different control while saving.
+        if (document.activeElement && document.activeElement !== document.body &&
+            !host.contains(document.activeElement)) return;
+        const restored = itemId && list.querySelector<HTMLElement>(
+          '[data-brief-video="' + CSS.escape(itemId) + '"] button:enabled');
+        const target = restored || (undo.disabled ? open : undo);
+        target.focus();
+        target.scrollIntoView({block: 'nearest'});
+      }
     }
   }
   const wake = () => { if (document.visibilityState === 'visible') void refresh(); };
