@@ -26,3 +26,16 @@ The browser integration test separately pulls pages directly from a temporary SQ
 There is no hosted D1 migration, real device authentication, live polling, standing scheduler, NLP inference, paid service or independent-host failover. Synthetic grants are test inputs. Do not expose this fixture collector as a service. Ranking uses a fictional watch. Source history is shared by the sample readers, while decisions are keyed by Space and watch. Feedback persists across reloads for this frozen morning. Future mornings need a persistent watch-level action stream and approved source configuration. Human usefulness, accessibility with assistive technology and production reliability remain open.
 
 Close the preview process or revert the pilot commits to remove the view. Pilot databases are separate from the Library. Removing the preview or extension UI does not delete personal data or require any remote cleanup.
+
+## Compare three sources over two mornings
+
+Choose **Compare sources** in **Morning brief**. The tab remembers which exercise you selected. The comparison opens on the first morning in newest-first order. Switch to **Two-video replay** to return to the original sample.
+
+1. Inspect the release that advertises a 12 GB memory limit. A second listing is a mirror. A separate benchmark reports 13 GB at startup. Inspect the source details to see what each publisher actually claimed.
+2. Switch between newest-first and priority. Both orders start from the same eligible stories. The newest member sets the group date. Priority uses the strongest matching member. A mirrored listing never counts as independent support.
+3. Mark an order reviewed. Hide the short clip as already known. Another story fills its place. On the second morning the clip has reverted to its original revision, so the earlier decision still applies. The release has a new revision that clarifies its startup costs.
+4. Undo the decision from the second morning. Reopen the first morning and inspect its saved review. A saved order stays frozen even after the visible order changes. Source mutes require confirmation. Switching Space isolates all these decisions.
+
+The comparison uses two fixed UTC cutoffs and one synthetic watch. Each cutoff gets three isolated, bounded inboxes. They contain 10 and 14 transitions in total, respectively. All three are checked before opening a review. A failed import may leave a valid inbox ready for a retry. The review store freezes each day's input and shares an ordered feedback log across both days of that Space and watch. Concurrent tabs check a version in the write transaction. A failed write leaves the old view visible with decisions disabled until reload.
+
+This exercise does not import live feeds, schedule mornings, expose a real Library or run a model. It covers the fixed sample only. Arbitrary multi-page feeds with a shared import budget, partial-source recovery, topic mute previews and automatic daily refresh remain future work. Human usefulness requires a separate blind comparison before seeing these orders.

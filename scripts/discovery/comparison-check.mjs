@@ -79,6 +79,22 @@ export async function checkComparison(page, url) {
   await shown('Configuration');
   await enter('undo');
   await shown('Short clip');
+  // A failed IndexedDB write must not move any card or silently accept feedback.
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (...args) {
+      if (this.name !== 'timelines') return put.apply(this, args);
+      IDBObjectStore.prototype.put = put;
+      throw new DOMException('Injected storage failure', 'QuotaExceededError');
+    };
+  });
+  await enter('known');
+  await button('retry').waitFor();
+  assert.deepEqual(await names(), original);
+  assert.ok(await button('known').isDisabled());
+  await enter('retry');
+  await page.locator('[data-compare="known"]:enabled').first().waitFor();
+  assert.deepEqual(await names(), original);
   await page.locator('[data-morning="pilot"]').press('Enter');
   await page.locator('[data-morning="sort"]').waitFor();
   assert.equal(await page.locator('.morning-story').count(), 2);
