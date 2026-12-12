@@ -1,6 +1,6 @@
 # CM-114 · Recover a morning after a source failure
 
-Open **Morning brief → Compare sources** in Studio. For a standalone sample, run `npm run preview:discovery` with Node 24 and open the local address it prints. The exercise replays two fictional mornings. No live feed, account, model or scheduler is involved.
+Open **Morning brief → Compare sources** in Studio. For the fixed application preview, run `npm run preview:discovery` with Node 24 and open the local address it prints. The exercise replays two fictional mornings. No live feed, account, model or scheduler is involved.
 
 ## Inspect one story across two clip lengths
 

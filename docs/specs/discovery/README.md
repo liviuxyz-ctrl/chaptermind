@@ -1,77 +1,64 @@
-# CM-108 · ChapterMind architecture and delivery contract
+# CM-108 · Discovery and Studio specification index
 
-**Design review.** Open Studio in the morning. See what changed, inspect the strongest evidence against it and decide what to do next. Collection may continue while the browser sleeps. A failed source, stale profile or missing model must be visible. The first experiment asks whether this saves review time compared with simply displaying the latest items.
+**Application baseline · dev at `7c34b2b`.** This index maps the contracts in this directory to application code, offline exercises and future work. The original CM-108 plan started with one application repository and proposed a scheduled Worker with a separate discovery D1 database. The local exercises now use SQLite and browser storage. The existing Library Worker has no scheduled discovery feed.
 
-This is the specification index. CM-101 ranking, CM-102 Space isolation and CM-103 Studio review are separate offline candidates. All contracts below describe proposed behavior. A signed-off document, a passing offline test, a deployed service and a useful product are separate milestones.
+The product question remains open. Does the ranked morning brief save someone time or surface better evidence than newest-first? Compare the same eligible items at the same cutoff, record useful picks, missed changes and elapsed review time, and keep the human verdict separate from automated checks.
 
-## Human walkthrough
+## Choose a local exercise
 
-```mermaid
-flowchart LR
-  P[Approved publisher] -->|Metadata only| C
-  subgraph Cloudflare
-    C[Scheduled Worker] -->|C1 checkpoint and transitions| D[(Discovery D1)]
-    D --> R[Scoped feed API]
-  end
-  subgraph PC
-    I[Extension importer] -->|C2 inbox and cursor| L[(IndexedDB)]
-    L --> B[Rank and group]
-    B --> S[Studio review]
-    S -->|Undoable feedback| L
-  end
-  R -->|Page requested on wake| I
-  S -. Approved evidence .-> T{Policy and budget}
-  T -->|Local| M[PC model]
-  T -->|Approved snapshot| V[Optional trusted runner]
-  V -->|Cited draft| S
-  M -->|Cited draft| S
-```
+Use Node 24 on Linux or WSL with the application dependencies installed. Run commands from the repository root. Start a preview yourself and use the address printed by that process. Use a disposable browser profile. These exercises need no account, provider key, live publisher or personal Library.
 
-At 02:00 the collector sees a corrected listing. At 07:15 the PC catches up. Studio shows two reports about GPU memory, one on a short clip and one on a full lecture. It can rank both with no model. An approved comparison may return a cited suggestion. Only a reviewer can change a personal conclusion.
-
-| Technical view | Implementer contract | What settles it |
+| Entry point | What to try | Where state lives |
 |---|---|---|
-| 01 · Platform | [CM-113 scheduler](CM-113.md), [CM-109 devices](CM-109.md) | One authority per write. A scheduler change never grants data access. |
-| 02 · Failover | [CM-113 lease and attempt protocol](CM-113.md) | Reject a stale leader. A D1-only outage pauses collection. |
-| 03 · Discovery and Studio | [CM-114 workflow](CM-114.md), [CM-105 brief](CM-105.md), [CM-107 new creators](CM-107.md) | Compare two frozen mornings. Count missed useful items and time spent. |
-| 04 · GPU batch | [CM-110 compute](CM-110.md) | Reject stale shards. Keep provider receipts and a reversible index switch. |
-| 05 · Existing Worker | [CM-112 recovery](CM-112.md) | Match Library, index, profile and object inventories independently. |
-| 06 · D1 pilot | [CM-104 collection](CM-104.md) | Concurrent polls leave one checkpoint and no partial writes. |
-| 07 · Overnight replay | [CM-111 protocol](CM-111.md) | Two readers catch up within the retained window and disclose missing history. |
-| 08 · Records | [CM-111 keys](CM-111.md), [CM-109 conflicts](CM-109.md) | Before compaction A → A → B → A yields two payloads, three transitions and current A. |
-| 09 · Routing | [CM-116 embeddings](CM-116.md), [CM-110 adapters](CM-110.md) | One model. Measure numeric parity on frozen probes. Require representative retrieval tests before switching production nodes. |
-| Research tools | [CM-106 investigation](CM-106.md), [CM-115 tool surface](CM-115.md) | Reject invented citations, revoked grants and extra tool calls. |
-| Android and private runners | [CM-109 sharing](CM-109.md) | Retry by capture ID. Quarantine lost identity. The phone gets no database credential. |
+| Extension Studio → Morning brief, or `npm run preview:discovery` (port 8767) | [Frozen replay and two-morning comparison](MORNING-PILOT.md). Switch Spaces, inspect disagreement, save an order and undo feedback. | The extension and preview each have their own browser origin. The preview serves fixtures. No timer collects listings here. |
+| `npm run preview:local` (port 8779) | [Scheduled exercise](CM-119.md). Mark the short clip known, close Chromium while the local process runs, then import the lecture. | One Node process owns the SQLite log and serves a dedicated review page. A browser profile retains the inbox and decisions for that run. |
+| Standalone Studio with a separate runtime | Local split configuration with a browser client on 8771 and a runtime on 8780. Start each in its own project. | The runtime owns the schedule and SQLite. Studio proxies reads and retains reviews in its own browser origin. Neither application preview starts these processes. |
 
-## Build order after review
+The two fictional listings describe different workloads. A short clip completing and a full lecture failing on a reported 12 GB GPU do not establish a memory requirement. No model or hardware benchmark runs in these exercises.
 
-| Stage | Dependency and acceptance boundary | Explicitly deferred |
+## Follow one correction
+
+1. **Collection (C1).** The local collector commits the checkpoint, payloads, transitions and current pointers together. The clip changes A → A → B → A. That yields two distinct payloads and three events. A fifth poll adds the lecture, for four events and three payloads.
+2. **Import (C2).** Each installation verifies the page and revisions before committing its own inbox and cursor together. On the second morning the CM-119 client resumes at 1, commits through 3, then requests the last event with the bound pinned to 4. A failed last page leaves the cursor at 3. A newer event waits for the next sweep.
+3. **Review.** One Space and watch share a feedback timeline across mornings. Each snapshot preserves its reviewed order. An import never marks a review complete. A failed source can leave useful results from other sources, with incomplete coverage clearly identified.
+4. **Decision.** A reviewer decides whether the evidence changes a conclusion. Ranking, a comparison draft and an automated test cannot make that decision.
+
+## Contracts and evidence
+
+CM-108 is this index. CM-102 is the Space isolation prerequisite, covered here by [Space resolution](../../../src/shared/spaces.ts), [unit tests](../../../tests/spaces.test.ts) and browser switching checks. It has no separate Markdown spec in this directory.
+
+| Area | Application contract | Evidence and remaining boundary |
 |---|---|---|
-| 0 · Existing baseline | Check CM-101, CM-102 and CM-103 together. Preserve the existing synthetic 20-row ranking fixture. | Human usefulness verdict |
-| 1 · Local replay | CM-104 + CM-111, then CM-105 + CM-114. Use two fictional videos at most for the new rehearsal. Inject source failures and crash both commits. No real network, data or model calls. | Hosted D1 and live ingestion |
-| 2 · Recovery and scoped compute | Rehearse CM-112 before migrating data. Verify CM-116 and CM-110 with fixtures before approving real model parity runs. Rehearse CM-113 process loss using WSL as a VPS stand-in. | Production index rebuild and any availability claim |
-| 3 · Conditional expansion | Test CM-107 after the feed-only baseline. Try CM-106 only for a question the deterministic brief leaves unresolved. CM-115 depends on CM-106. Pair devices under CM-109 only with a reviewed authority and recovery plan. | External agents, remote grants, paid workloads and public access |
-| 4 · Independent operation | Consider CM-113 mode B only after an independent-host outage drill. Rehearse reverse migration. | Automatic takeover while all recovery paths share one failure domain |
+| Shortlist | [CM-101 ranking](CM-101.md) and [CM-103 Studio review](CM-103.md) | The original [20-row example](radar.json) and [ranking tests](../../../tests/radar.test.ts) cover deterministic selection. User preference remains open. |
+| Feed and replay | [CM-104 collection](CM-104.md) and [CM-111 records](CM-111.md) | [Shared sweep](SWEEP-PILOT.md) across up to three approved inputs. SQLite and IndexedDB exercise the transactions. Hosted ingestion and device authentication require separate approval. |
+| Morning brief | [CM-105 grouping](CM-105.md) and [CM-114 workflow](CM-114.md) | [Coverage exercise](COVERAGE-PILOT.md) distinguishes failed, empty and recovered reads. A caught-up cursor alone cannot prove freshness. |
+| Exploration | [CM-107 optional discovery](CM-107.md) and [CM-126 failure check](CM-126.md) | [Synthetic provider](EXPLORATION-PILOT.md). CM-126 waits for a persisted failure before checking spend and reload. It changes the test, not the budget. |
+| Investigation | [CM-106 bounded comparison](CM-106.md) and [CM-115 research tools](CM-115.md) | [Draft approval](INVESTIGATION-PILOT.md) and [read-only tools](RESEARCH-PILOT.md) use fixtures. No external agent is enrolled. |
+| Capture and recovery | [CM-109 device boundaries](CM-109.md) and [CM-112 recovery](CM-112.md) | [Capture receipts](CAPTURE-PILOT.md) and [inventory checks](INVENTORY-PILOT.md) use local stores. Phone enrollment and independent-host recovery remain unproven. |
+| Scheduling | [CM-113 leases](CM-113.md) and [CM-119 scheduled replay](CM-119.md) | [Lease tests](../../../tests/discovery-leases.test.mjs) and [browser restart test](../../../scripts/discovery/platform-check.mjs) are separate same-host exercises. A timer does not demonstrate takeover. |
+| Compute and retrieval | [CM-110 adapters](CM-110.md) and [CM-116 embedding identity](CM-116.md) | [Simulated launches](COMPUTE-PILOT.md) and [synthetic retrieval](RETRIEVAL-PILOT.md) cover failure and rollback. Real embedding parity, capacity and cost remain unknown. |
+| Extension policy | [CM-117 scoped search](CM-117.md) and [CM-118 Local-only AI](CM-118.md) | Integrated in the application. Worker support is negotiated at request time. Enabling Local-only AI skips remote search, including the capability probe. |
+| Build and documentation | [CM-127 Chrome build](CM-127.md) and [CM-130 index checks](CM-130.md) | The Chrome-only check excludes Worker source and types. Integrated checks retain both. Documentation coverage checks files and links only. |
 
-**Decision defaults.** One Worker and a separate discovery D1 store for the proposed hosted pilot. Keep private feedback and ranking local. Collecting overnight does not guarantee a personalized brief before wake. Precomputation requires explicit projection approval. WSL can exercise process recovery but shares the PC’s power and network. No standing remote access, production migration or budget follows from these defaults.
+**Application checkpoints.** The offline recovery baseline at `54e3ac5` predates the scoped search merge (`491e9da`, CM-117). Scheduled local replay followed at `fe58254` (CM-119), then Local-only AI at `8c401eb` (CM-118), the exploration test correction at `af9abb3` (CM-126) and the isolated Chrome build at `7c34b2b` (CM-127). These are source revisions. They say nothing about which version a running endpoint serves.
 
-## One repository, explicit interfaces
+## Ownership and the local split
 
-Keep one application repository for now. One contract change can update its handler, consumer, tests and docs in a single review. The rows below describe ownership boundaries inside that repository. They do not create packages or services.
+- **Chrome extension.** Capture, side panel, extension Studio, Library and local policy belong to the application. Standalone Studio is a separate client. Changing origins, profiles or run IDs can produce a different review history.
+- **Runtime.** One writer owns a feed log. Moving a schedule never grants access to private data. A trusted VPS is a possible host. A D1-only outage pauses dispatch. Automatic takeover requires an independent job authority and recovery drill. WSL shares the PC’s failure domain.
+- **Worker.** The application retains the optional Worker and integrated tests. Scoped Ask filters the supplied eligible IDs before dense and keyword limits. An unsupported scoped contract falls back to local retrieval. Synthesis has its own policy. The Library bearer key still spans the whole Library. Multi-user access needs independent authorization.
+- **Contracts.** The [fixture lock](../../../tests/contracts.lock.json) and [wire checks](../../../tests/chrome-contracts.test.mjs) pin examples for feed pages, Space search and compute. Separate builds need compatible readers, a staged writer change and a rollback path. A fixture digest grants no access.
 
-| Boundary | Owns | Dependency rule and possible split |
-|---|---|---|
-| Contracts | Versioned watch, event page, review, evidence, operation, job and embedding records | No runtime imports. Extract only when independent release consumers need a published compatibility window. |
-| Core | Ranking, policy, canonicalization, grouping and transition rules | Takes a clock and typed ports. No Chrome, vendor SDK or filesystem access. |
-| Studio and extension | Capture, scoped views, IndexedDB, local decisions and outbound import | Depend on contracts and core. Release together while navigation and local storage move together. |
-| Runtime | Worker, Node runner, storage adapters, scheduler and source clients | Implement shared ports. Split when deployment ownership or access control needs a separate lifecycle. |
-| Compute | Finite Python batches, artifact validation and conformance fixtures | First split candidate when accelerator dependencies need an independent build. No standing queue access. |
-| Android | Share target, offline outbox and delivery receipts | Future separate build after the capture and enrollment contract passes device tests. |
+Local-only AI is an opt-in inference restriction. A loopback service can forward requests. Backups, pulls, photos, exports and ordinary video traffic have separate controls. No collection permission, spending limit, deployment or release approval follows from these examples.
 
-Version every persisted record and external envelope. Unknown major versions stop before mutation. Add optional fields only with safe defaults. Never ignore an unknown security-sensitive field. During an upgrade, readers replay current and previous compatible fixtures before writer activation. Stage migration, verify, then switch one writer. Before a repository split, identify maintainers, downstream versions, fixture location, CI ownership, coordinated rollback and a reason the current release process cannot handle.
+## Verify the application
 
-## Review and sign-off
+| Command | Scope |
+|---|---|
+| `node scripts/discovery/spec-check.mjs` | Check local documentation links and index coverage without a browser. |
+| `npm run check:chrome` | Use a populated npm cache for an isolated offline install, Chrome typecheck, build and tests. The temporary build is discarded. |
+| `npm run check` | Run both typechecks, the integrated tests and the normal build. This supplies dist for extension checks. |
+| `npm run test:discovery` | Run the fixture export check, browser import and Studio exercises, scheduled replay and local rehearsals with installed Chromium. |
+| `xvfb-run -a npm run test:e2e:offline` | On Linux with Xvfb and cached Chromium, test the built extension and then run the discovery suite. |
 
-For each acceptance ID record preconditions, input digest, expected and actual output, observed failures, network and usage counts, candidate SHA and evidence. Mark unrun checks pending. Keep author checks, non-author review, independent QA, hosted CI, human scoring and release approval distinct. A green documentation check does not exercise proposed behavior.
-
-The owner decides whether to approve implementation, which sources may be contacted, whether pre-wake personalization is valuable, which evidence may leave the PC, acceptable recovery targets and the compute budget. The safe starting point is local synthetic data with no external requests. No source, billing or deployment permission is implied.
+Historical examples and checkpoints in individual specs describe their stated inputs and revisions. For a new decision record the candidate revision, inputs, expected outcome and observed failure modes. Keep unrun checks pending. A passing local check does not establish a live service or human acceptance.

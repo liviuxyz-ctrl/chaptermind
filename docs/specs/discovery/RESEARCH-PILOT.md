@@ -1,6 +1,6 @@
 # CM-115 · Native research exercise
 
-This pilot exposes four synchronous, read-only operations over two fictional listing descriptions from [CM-106](INVESTIGATION-PILOT.md). It exercises permission and disclosure controls. No model, bridge, network service, real Library or external account participates. The human comparison remains pending.
+This pilot exposes four synchronous, read-only operations over two fictional listing descriptions from the [investigation exercise](INVESTIGATION-PILOT.md) in [CM-106](CM-106.md). It exercises permission and disclosure controls. No model, bridge, network service, real Library or external account participates. The human comparison remains pending.
 
 ## Ownership and scope
 
