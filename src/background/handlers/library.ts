@@ -32,6 +32,12 @@ import { getActiveVideoIds } from '../services/library-ids';
 import { runJobAndWait } from '../services/bulk-jobs';
 import type { PartialHandlerRegistry } from '../router';
 
+// An edit reads the entire entry and writes a new copy. Keep the read inside
+// the same per-video lock as the durable write, even across extension tabs.
+async function editVideo<T>(videoId: string, edit: () => Promise<T>): Promise<T> {
+  return await navigator.locks.request('chaptermind:library:edit:' + videoId, edit);
+}
+
 export const libraryHandlers = {
   KB_GET: async (msg) => {
     const entry = await getEntry(msg.videoId);
@@ -45,13 +51,13 @@ export const libraryHandlers = {
     return { entries };
   },
 
-  KB_DELETE: async (msg) => {
+  KB_DELETE: (msg) => editVideo(msg.videoId, async () => {
     await removeEntry(msg.videoId);
     await broadcastQueueUpdated();
     return { ok: true };
-  },
+  }),
 
-  KB_SET_CATEGORY: async (msg) => {
+  KB_SET_CATEGORY: (msg) => editVideo(msg.videoId, async () => {
     const entry = await getEntry(msg.videoId);
     if (!entry) return { ok: false, error: 'Library entry not found.' };
     const category = normalizeCategoryPath(msg.category);
@@ -62,9 +68,9 @@ export const libraryHandlers = {
     };
     await saveEntry(updated);
     return { ok: true, entry: updated };
-  },
+  }),
 
-  KB_SET_WATCH_STATUS: async (msg) => {
+  KB_SET_WATCH_STATUS: (msg) => editVideo(msg.videoId, async () => {
     const entry = await getEntry(msg.videoId);
     if (!entry) return { ok: false, error: 'Library entry not found.' };
     const watchStatus = normalizeWatchStatus(msg.watchStatus);
@@ -80,9 +86,9 @@ export const libraryHandlers = {
     };
     await putEntry(updated);
     return { ok: true, entry: updated };
-  },
+  }),
 
-  KB_UPDATE_WATCH_PROGRESS: async (msg) => {
+  KB_UPDATE_WATCH_PROGRESS: (msg) => editVideo(msg.videoId, async () => {
     const settings = await loadSettings();
     if (settings.autoTrackWatchProgress === false) return { ok: true, changed: false };
     const entry = await getEntry(msg.videoId);
@@ -97,9 +103,9 @@ export const libraryHandlers = {
     };
     await putEntry(updated);
     return { ok: true, changed: true, entry: updated };
-  },
+  }),
 
-  KB_SET_STANCE: async (msg) => {
+  KB_SET_STANCE: (msg) => editVideo(msg.videoId, async () => {
     const entry = await getEntry(msg.videoId);
     if (!entry) return { ok: false, error: 'Library entry not found.' };
     const stance = normalizeStance(msg.stance);
@@ -113,9 +119,9 @@ export const libraryHandlers = {
     // Re-sync with RAG so excluded entries are muted and disagree/adopt notes update.
     await saveEntry(updated);
     return { ok: true, entry: updated };
-  },
+  }),
 
-  KB_SET_SPACE: async (msg) => {
+  KB_SET_SPACE: (msg) => editVideo(msg.videoId, async () => {
     const entry = await getEntry(msg.videoId);
     if (!entry) return { ok: false, error: 'Library entry not found.' };
     const spaceId = (msg.spaceId || '').trim().slice(0, 48);
@@ -126,9 +132,9 @@ export const libraryHandlers = {
     };
     await saveEntry(updated);
     return { ok: true, entry: updated };
-  },
+  }),
 
-  KB_SAVE_CARD: async (msg) => {
+  KB_SAVE_CARD: (msg) => editVideo(msg.videoId, async () => {
     const entry = await getEntry(msg.videoId);
     if (!entry) return { ok: false, error: 'Library entry not found.' };
     const clean = sanitizeKnowledgeCard(msg.card);
@@ -145,9 +151,9 @@ export const libraryHandlers = {
     };
     await saveEntry(updated);
     return { ok: true, entry: updated, card: clean };
-  },
+  }),
 
-  KB_DELETE_CARD: async (msg) => {
+  KB_DELETE_CARD: (msg) => editVideo(msg.videoId, async () => {
     const entry = await getEntry(msg.videoId);
     if (!entry) return { ok: false, error: 'Library entry not found.' };
     const nextCards = (entry.knowledgeCards ?? []).filter((c) => c.id !== msg.cardId);
@@ -158,7 +164,7 @@ export const libraryHandlers = {
     };
     await saveEntry(updated);
     return { ok: true, entry: updated };
-  },
+  }),
 
   KB_EXTRACT_CARDS: async (msg) => {
     const entry = typeof msg.videoId === 'string' ? await getEntry(msg.videoId) : null;
@@ -252,7 +258,7 @@ export const libraryHandlers = {
     return { ok: true, spaces, activeSpaceId };
   },
 
-  KB_SET_TAGS: async (msg) => {
+  KB_SET_TAGS: (msg) => editVideo(msg.videoId, async () => {
     const entry = await getEntry(msg.videoId);
     if (!entry) return { ok: false, error: 'Library entry not found.' };
     const cleanTags = Array.from(
@@ -265,7 +271,7 @@ export const libraryHandlers = {
     };
     await saveEntry(updated);
     return { ok: true, entry: updated };
-  },
+  }),
 
   KB_BULK_SET_CATEGORY: async (msg) => {
     const category = normalizeCategoryPath(msg.category);
@@ -333,7 +339,7 @@ export const libraryHandlers = {
     return { ok: true, updatedCount };
   },
 
-  KB_TRASH: async (msg) => {
+  KB_TRASH: (msg) => editVideo(msg.videoId, async () => {
     const entry = await getEntry(msg.videoId);
     if (!entry) return { ok: false, error: 'Library entry not found.' };
     const updated: KnowledgeEntry = {
@@ -345,9 +351,9 @@ export const libraryHandlers = {
     await saveEntry(updated);
     await broadcastQueueUpdated();
     return { ok: true, entry: updated };
-  },
+  }),
 
-  KB_RESTORE: async (msg) => {
+  KB_RESTORE: (msg) => editVideo(msg.videoId, async () => {
     const entry = await getEntry(msg.videoId);
     if (!entry) return { ok: false, error: 'Library entry not found.' };
     const updated: KnowledgeEntry = { ...entry, updatedAt: Date.now() };
@@ -355,7 +361,7 @@ export const libraryHandlers = {
     await saveEntry(updated);
     await broadcastQueueUpdated();
     return { ok: true, entry: updated };
-  },
+  }),
 
   KB_EMPTY_TRASH: async () => {
     const trashed = getTrashedEntries(await getAllEntries());
@@ -374,7 +380,7 @@ export const libraryHandlers = {
     return { ok: true, count: msg.entries.length };
   },
 
-  SAVE_CLIP_HIGHLIGHT: async (msg) => {
+  SAVE_CLIP_HIGHLIGHT: (msg) => editVideo(msg.meta.videoId, async () => {
     const existing = await getEntry(msg.meta.videoId);
     const now = Date.now();
     const takeaway = {
@@ -416,7 +422,7 @@ export const libraryHandlers = {
     }
     addActivityLog('system', 'success', `Saved clip highlight @ ${Math.round(msg.timestampSec)}s`, msg.meta.videoId);
     return { ok: true };
-  },
+  }),
 
   // Asked on every YouTube page load: served from the cached id list, not a full Library read.
   KB_IDS_GET: async () => ({ ids: await getActiveVideoIds() }),

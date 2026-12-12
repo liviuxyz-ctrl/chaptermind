@@ -1,0 +1,86 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { KnowledgeEntry } from '../src/shared/types';
+import { libraryHandlers as handlers } from '../src/background/handlers/library';
+
+const entries = new Map<string, Partial<KnowledgeEntry>>();
+const persist = vi.fn(async (entry: KnowledgeEntry) => {
+  entries.set(entry.videoId, structuredClone(entry));
+});
+
+vi.mock('../src/shared/kb-storage', async (original) => ({
+  ...await original<typeof import('../src/shared/kb-storage')>(),
+  getEntry: async (id: string) => structuredClone(entries.get(id) ?? null),
+  putEntry: (entry: KnowledgeEntry) => persist(entry),
+}));
+vi.mock('../src/background/services/kb-sync', () => ({
+  saveEntry: (entry: KnowledgeEntry) => persist(entry),
+  removeEntry: async (id: string) => { await Promise.resolve(); entries.delete(id); },
+}));
+vi.mock('../src/background/services/queue', () => ({ broadcastQueueUpdated: async () => {} }));
+
+const videoId = 'sampleA';
+const card = (id: string) => handlers.KB_SAVE_CARD({
+  type: 'KB_SAVE_CARD', videoId, card: { id, kind: 't1', title: id, body: 'Example' },
+});
+const note = () => handlers.KB_SET_STANCE({ type: 'KB_SET_STANCE', videoId, myTake: 'Keep this' });
+const category = (id = videoId) => handlers.KB_SET_CATEGORY({
+  type: 'KB_SET_CATEGORY', videoId: id, category: 'Research',
+});
+
+describe('concurrent Chrome Library edits', () => {
+  beforeEach(() => {
+    entries.clear();
+    for (const id of [videoId, 'sampleB']) entries.set(id, { videoId: id, title: 'Unchanged' });
+    persist.mockClear();
+  });
+
+  it('keeps both cards, a note, a category and watch status from separate messages', async () => {
+    const results = await Promise.all([
+      category(), note(), card('one'), card('two'),
+      handlers.KB_SET_WATCH_STATUS({ type: 'KB_SET_WATCH_STATUS', videoId, watchStatus: 'watched' }),
+    ]);
+    expect(results.every(result => result.ok)).toBe(true);
+    expect(entries.get(videoId)).toMatchObject({
+      title: 'Unchanged', myTake: 'Keep this', category: 'Research', watchStatus: 'watched',
+      knowledgeCards: [{ id: 'two' }, { id: 'one' }],
+    });
+  });
+
+  it('releases the video on a failed commit and never reports that write as successful', async () => {
+    persist.mockRejectedValueOnce(new Error('quota'));
+    const [failed, saved] = await Promise.allSettled([note(), category()]);
+    expect(failed).toMatchObject({ status: 'rejected', reason: new Error('quota') });
+    expect(saved).toMatchObject({ status: 'fulfilled', value: { ok: true } });
+    expect(entries.get(videoId)).toMatchObject({ videoId, title: 'Unchanged', category: 'Research' });
+    expect(entries.get(videoId)?.myTake).toBeUndefined();
+  });
+
+  it('lets an unrelated video finish while one write is blocked, then reads the committed note', async () => {
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    persist.mockImplementationOnce(async entry => {
+      await pending;
+      entries.set(entry.videoId, entry);
+    });
+    const first = note();
+    const second = card('later');
+    try {
+      await category('sampleB');
+      expect(entries.get('sampleB')?.category).toBe('Research');
+      expect(entries.get(videoId)?.knowledgeCards).toBeUndefined();
+    } finally {
+      release();
+      await Promise.all([first, second]);
+    }
+    expect(entries.get(videoId)).toMatchObject({ myTake: 'Keep this', knowledgeCards: [{ id: 'later' }] });
+  });
+
+  it('cannot resurrect a deleted entry from an overlapping card save', async () => {
+    const [deleted, saved] = await Promise.all([
+      handlers.KB_DELETE({ type: 'KB_DELETE', videoId }), card('late'),
+    ]);
+    expect(deleted.ok).toBe(true);
+    expect(saved.ok).toBe(false);
+    expect(entries.has(videoId)).toBe(false);
+  });
+});
