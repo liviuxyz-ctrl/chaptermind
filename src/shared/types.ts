@@ -450,10 +450,13 @@ export interface KbSearchResult {
   matchSnippet: string;
 }
 
+export type TopicSnapshot = Pick<ExtensionSettings, 'topicsCare' | 'topicsIgnore' | 'topicsAllow'>;
+
 export type RuntimeMessage =
   | { type: 'SETTINGS_GET' }
   | {
       type: 'SETTINGS_SAVE';
+      expectedTopics?: TopicSnapshot;
       settings: Partial<ExtensionSettings>;
       /** S-3: the secrets in this save are for the new endpoint origin even if unchanged. Default false. */
       secretsConfirmedForNewOrigin?: boolean;

@@ -139,3 +139,63 @@ describe('Chapter actions and Settings share the topic lock', () => {
     await expect(now({ chapter, action: 'cleared', matchedTopic: 'Garden fruit' })).rejects.toThrow('changed');
   });
 });
+
+describe('Topic edits across the watch page and extension', () => {
+  it.each(['topicsCare', 'topicsIgnore'] as const)('rebases %s without dropping a peer chip', async list => {
+    const current = { topicsCare: ['Old'], topicsIgnore: ['Keep'], topicsAllow: ['Allow'] };
+    let calls = 0;
+    const edit = createTopicEditor(async () => structuredClone(current), async (patch, expected) => {
+      expect(Object.keys(expected).sort()).toEqual(['topicsAllow', 'topicsCare', 'topicsIgnore']);
+      if (++calls === 1) {
+        current[list].push('Peer');
+        return 'conflict';
+      }
+      expect(expected).toEqual(current);
+      Object.assign(current, patch);
+    });
+    await edit({ list, add: 'New, Another' });
+    expect(current[list]).toEqual([list === 'topicsCare' ? 'Old' : 'Keep', 'Peer', 'New', 'Another']);
+    expect(calls).toBe(2);
+  });
+
+  it('refuses to invert a stale chapter button after a concurrent save', async () => {
+    const current = { topicsCare: [], topicsIgnore: [] as string[] };
+    const chapter = { id: 'one', title: 'Paper harbor', startTime: 0, endTime: 60, source: 'youtube' as const };
+    let calls = 0;
+    const edit = createTopicEditor(async () => structuredClone(current), async () => {
+      calls++;
+      current.topicsIgnore.push('Paper harbor');
+      return 'conflict';
+    });
+    await expect(edit({ chapter, action: 'ignored', matchedTopic: undefined })).rejects.toThrow('changed');
+    expect(calls).toBe(1);
+    expect(current.topicsIgnore).toEqual(['Paper harbor']);
+  });
+
+  it('bounds contention and never retries ambiguous storage errors', async () => {
+    const read = async () => ({ topicsCare: [], topicsIgnore: [] });
+    let calls = 0;
+    const conflict = createTopicEditor(read, async () => { calls++; return 'conflict'; });
+    await expect(conflict({ quickIgnore: 'two, words' })).rejects.toThrow('repeatedly');
+    expect(calls).toBe(5);
+    const failed = createTopicEditor(read, async () => { calls++; throw Error('offline'); });
+    await expect(failed({ quickIgnore: 'two, words' })).rejects.toThrow('offline');
+    expect(calls).toBe(6);
+  });
+});
+
+it('retains the competing list and moves only the requested phrase on retry', async () => {
+  const current = { topicsCare: ['First'], topicsIgnore: ['Keep'], topicsAllow: ['Allow'] };
+  let saves = 0;
+  const edit = createTopicEditor(async () => structuredClone(current), async (patch, expected) => {
+    expect(expected).toEqual(current);
+    if (++saves === 1) {
+      current.topicsCare.push('North', 'South');
+      current.topicsIgnore.push('West');
+      return 'conflict';
+    }
+    Object.assign(current, patch);
+  });
+  await edit({ quickIgnore: 'north' });
+  expect(current).toEqual({ topicsCare: ['First', 'South'], topicsIgnore: ['Keep', 'West', 'north'], topicsAllow: ['Allow'] });
+});

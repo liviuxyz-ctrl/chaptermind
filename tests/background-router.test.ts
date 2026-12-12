@@ -834,6 +834,28 @@ describe('#17 persisted RAG outbox in the service worker', () => {
 describe('#16 settings import / export / origin change (S-3, S-7)', () => {
   const secrets = { ragApiKey: 'rag-secret', ragCfAccessClientId: 'cf-id', ragCfAccessClientSecret: 'cf-secret' };
 
+  it('compares the topic snapshot inside the write queue and preserves content rights', async () => {
+    enableRag(secrets);
+    const { topicsCare, topicsIgnore, topicsAllow } = (await send({ type: 'SETTINGS_GET' })).settings as {
+      topicsCare: string[]; topicsIgnore: string[]; topicsAllow: string[];
+    };
+    const expectedTopics = { topicsCare, topicsIgnore, topicsAllow };
+    const [panelSave, hudSave] = await Promise.all([
+      send({ type: 'SETTINGS_SAVE', expectedTopics, settings: { topicsCare: ['North'] } }),
+      send({ type: 'SETTINGS_SAVE', expectedTopics, settings: { topicsIgnore: ['South'] } }, youtubeTab),
+    ]);
+    expect(panelSave.settings).toMatchObject({ topicsCare: ['North'] });
+    expect(hudSave).toEqual({ topicConflict: true });
+    const retry = await send({
+      type: 'SETTINGS_SAVE', expectedTopics: { ...expectedTopics, topicsCare: ['North'] },
+      settings: { topicsIgnore: ['South'], topicsAllow: ['forbidden'], ragApiKey: 'replacement' },
+    }, youtubeTab);
+    expect(retry.settings).toMatchObject({ topicsCare: ['North'], topicsIgnore: ['South'], topicsAllow, ragApiKey: '' });
+    expect((await send({ type: 'SETTINGS_GET' })).settings).toMatchObject({
+      topicsCare: ['North'], topicsIgnore: ['South'], topicsAllow, ragApiKey: secrets.ragApiKey,
+    });
+  });
+
   it('SETTINGS_SAVE clears RAG secrets when the RAG origin changes and the form re-sends them', async () => {
     enableRag(secrets);
     const res = (await send({

@@ -6,6 +6,7 @@ import type {
   KnowledgeEntry,
   SponsorSegment,
   SubscriptionProvider,
+  TopicSnapshot,
 } from '../../shared/types';
 import {
   CATEGORY_COLORS,
@@ -2371,12 +2372,17 @@ export const editTopics = createTopicEditor(
   saveInterestUpdate
 );
 
-export async function saveInterestUpdate(partial: Partial<ExtensionSettings>) {
-  const res = await sendMessage<{ settings: ExtensionSettings }>({
+export async function saveInterestUpdate(partial: Partial<ExtensionSettings>, expectedTopics?: TopicSnapshot) {
+  const beforeSave = settings;
+  const res = await sendMessage<{ settings: ExtensionSettings } | { topicConflict: true }>({
     type: 'SETTINGS_SAVE',
     settings: partial,
+    expectedTopics,
   });
-  setSettings(res.settings);
+  if ('topicConflict' in res) return 'conflict' as const;
+  // Settings and Now share this path. Render from any newer broadcast that
+  // replaced our snapshot while the worker reply was in flight.
+  if (settings === beforeSave) setSettings(res.settings);
   renderInterestFilterBar();
   renderSettingsInterestChips();
   renderWatchingTab();
