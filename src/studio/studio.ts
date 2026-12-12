@@ -31,6 +31,8 @@ import {
   STANCE_META,
   cloneDefaultSpaces,
   createSpace,
+  setActiveSpaceId,
+  updateSpace,
   resolveEntrySpaceId,
   type KnowledgeCard,
   type KnowledgeCardKind,
@@ -247,6 +249,12 @@ function syncSpaceChrome() {
 
 async function switchSpace(spaceId: string, videoId?: string) {
   if (!spaces.some((s) => s.id === spaceId)) return;
+  try {
+    await setActiveSpaceId(spaceId);
+  } catch {
+    showToast('Could not switch Space. Refresh the Library and try again.');
+    return;
+  }
   selectSpace(spaceId);
   statusFilter = 'all';
   cardKindFilter = 'all';
@@ -257,7 +265,6 @@ async function switchSpace(spaceId: string, videoId?: string) {
   if (videoId) currentView = 'library';
   syncSpaceChrome();
   switchView(currentView);
-  void sendMsg({ type: 'SPACES_SAVE', spaces, activeSpaceId }).catch(() => {});
   showToast(`Space: ${sp.name} (${sp.mode === 'full' ? 'Full' : 'Simple'})`);
 }
 
@@ -1266,10 +1273,16 @@ function renderFocusView() {
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
-    sp.allowTopics = parseCsv('sp-allow-inp');
-    sp.blockTopics = parseCsv('sp-block-inp');
-    sp.customIgnores = parseCsv('sp-ignore-inp');
-    await sendMsg({ type: 'SPACES_SAVE', spaces, activeSpaceId }).catch(() => {});
+    const updated = await updateSpace(sp.id, {
+      allowTopics: parseCsv('sp-allow-inp'),
+      blockTopics: parseCsv('sp-block-inp'),
+      customIgnores: parseCsv('sp-ignore-inp'),
+    });
+    if (!updated.space) {
+      showToast('This Space is no longer available. Refresh the Library.');
+      return;
+    }
+    Object.assign(sp, updated.space);
     showToast(`Updated Focus rules for ${sp.name}`);
   });
 }
@@ -1777,8 +1790,8 @@ function bindEvents() {
       .filter(Boolean);
     const created = await createSpace({ name, mode, color, allowTopics: allow.length ? allow : [name] });
     spaces = created.spaces;
+    await setActiveSpaceId(created.space.id);
     selectSpace(created.space.id);
-    await sendMsg({ type: 'SPACES_SAVE', spaces, activeSpaceId }).catch(() => {});
     (document.getElementById('ns-name') as HTMLInputElement).value = '';
     closeModal('new-space-backdrop');
     syncSpaceChrome();

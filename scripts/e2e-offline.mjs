@@ -2183,6 +2183,24 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       await studio.click('#ask-only-sp');
       assert.doesNotMatch(await studio.innerText('#ask-sources'), /Global citation/);
 
+      // A newer Studio tab creates a Space after the first tab loaded its list.
+      const newerStudio = await context.newPage();
+      try {
+        await newerStudio.goto(studio.url(), { waitUntil: 'domcontentloaded' });
+        await newerStudio.waitForSelector('.space-btn[data-space-id="dev"]');
+        await newerStudio.click('#open-new-space-btn');
+        await newerStudio.fill('#ns-name', 'Second Tab');
+        await newerStudio.click('#create-space-confirm-btn');
+        await newerStudio.waitForSelector('.space-btn.active[data-space-id="second-tab"]');
+      } finally {
+        await newerStudio.close();
+      }
+      const readSpaceList = () => panel.evaluate(async () =>
+        (await chrome.runtime.sendMessage({ type: 'SPACES_GET' })).spaces);
+      const latestSpaces = await readSpaceList();
+      assert.ok(latestSpaces.some((space) => space.id === 'second-tab'));
+      assert.equal(await studio.locator('.space-btn[data-space-id="second-tab"]').count(), 0);
+
       await studio.click('#ask-all-sp');
       await studio.click('#ask-sources [data-jump-vid="mindSpeak01"]');
       await studio.waitForSelector('.vrow.selected[data-vid="mindSpeak01"]', { timeout: 3000 });
@@ -2190,6 +2208,7 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
         (await chrome.storage.local.get('chaptermind_active_space_v1')).chaptermind_active_space_v1 === expected,
         id, { timeout: 3000 });
       await waitForActive('mindset');
+      assert.deepEqual(await readSpaceList(), latestSpaces, 'citation navigation preserves newer Spaces');
       await studio.waitForFunction(() => document.getElementById('nav-complexity-tag')?.textContent?.trim() === 'SIMPLE', null, { timeout: 3000 });
       assert.equal(await studio.$eval('#nav-vault-btn', (el) => getComputedStyle(el).display), 'none');
       await studio.click('.nav-btn[data-view="library"]');
@@ -2201,6 +2220,7 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       await studio.fill('#cmd-input', 'all:Production Coding Agents');
       await studio.click('#cmd-list .cmd-row');
       await waitForActive('dev');
+      assert.deepEqual(await readSpaceList(), latestSpaces, 'command navigation preserves newer Spaces');
       await studio.waitForSelector('.vrow.selected[data-vid="devAgentFlow1"]', { timeout: 3000 });
       await studio.waitForSelector('.vrow[data-vid="bDeg7BJWVFU"]', { timeout: 5000 });
       await studio.click('.vrow[data-vid="bDeg7BJWVFU"]');
@@ -2232,7 +2252,7 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
         .evaluate(async () => {
           const cur = await chrome.runtime.sendMessage({ type: 'SPACES_GET' });
           if (cur?.spaces) {
-            await chrome.runtime.sendMessage({ type: 'SPACES_SAVE', spaces: cur.spaces, activeSpaceId: 'dev' });
+            await chrome.runtime.sendMessage({ type: 'SPACES_SAVE', spaces: cur.spaces.filter((s) => s.id !== 'second-tab'), activeSpaceId: 'dev' });
           }
         })
         .catch(() => {});

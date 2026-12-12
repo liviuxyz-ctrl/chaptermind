@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_SPACES,
+  SPACES_STORAGE_KEY,
   createSpace,
   deleteSpace,
   getActiveSpaceId,
@@ -72,6 +73,19 @@ describe('spaces CRUD & defaults', () => {
     expect(del.deleted).toBe(true);
     expect(del.activeSpaceId).toBe('dev');
     expect(del.spaces.some((s) => s.id === 'fishing')).toBe(false);
+  });
+
+  it('rejects a stale navigation target without changing the saved selection or Space list', async () => {
+    const storage = makeMemoryStorage();
+    await createSpace({ name: 'Research' }, storage);
+    await setActiveSpaceId('finance', storage);
+    await deleteSpace('research', storage);
+    const before = await storage.get(SPACES_STORAGE_KEY);
+    await expect(setActiveSpaceId('research', storage)).rejects.toThrow('no longer available');
+    expect(await getActiveSpaceId(storage)).toBe('finance');
+    expect(await storage.get(SPACES_STORAGE_KEY)).toEqual(before);
+    await storage.set({ [SPACES_STORAGE_KEY]: [] });
+    await expect(setActiveSpaceId('dev', storage)).rejects.toThrow('no longer available');
   });
 
   it('resolves legacy entries without spaceId by category heuristic or defaults to dev', () => {
