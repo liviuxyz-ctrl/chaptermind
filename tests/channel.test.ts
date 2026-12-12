@@ -9,7 +9,7 @@ const early = '2026-12-10T00:00:00.000Z';
 const late = '2026-12-10T00:30:00.000Z';
 const source = 'cm.discovery.source.v1';
 const file = (data: unknown) => new File([JSON.stringify(data)], 'channel.json');
-const undo = (space = 'dev') => saveDecision(space, '', '', 'undo');
+const undo = async (space = 'dev') => saveDecision(space, '', '', 'undo', (await loadChannel(space))!.undoToken ?? '');
 
 async function snapshot(full = false, channelId = channel): Promise<ChannelSnapshot> {
   const events: ChannelSnapshot['events'] = [];
@@ -98,7 +98,7 @@ it('extends a packaged prefix, rejects forks, rollback and channel changes, and 
 it('serializes competing decisions, scopes flags by Space and unwinds one action at a time', async () => {
   const data = await snapshot();
   await importChannel(file(data));
-  const decide = (action: 'useful' | 'known') => saveDecision('dev', first, data.events[0]!.revision, action);
+  const decide = (action: 'useful' | 'known') => saveDecision('dev', first, data.events[0]!.revision, action, 1);
   const claims = await Promise.allSettled([decide('useful'), decide('useful')]);
   expect(claims.map(c => c.status)).toEqual(['fulfilled', 'rejected']);
   await decide('known');
@@ -118,15 +118,69 @@ it('resurfaces corrected items and rejects stale or missing subjects and corrupt
   const initial = await snapshot();
   await importChannel(file(initial));
   const rev = initial.events[0]!.revision;
-  await expect(saveDecision('dev', second, rev, 'known')).rejects.toThrow();
-  await saveDecision('dev', first, rev, 'known');
+  await expect(saveDecision('dev', second, rev, 'known', 1)).rejects.toThrow();
+  await saveDecision('dev', first, rev, 'known', 1);
   const full = await snapshot(true);
   await importChannel(file(full));
-  await expect(saveDecision('dev', first, rev, 'useful')).rejects.toThrow();
+  await expect(saveDecision('dev', first, rev, 'useful', 1)).rejects.toThrow();
   expect((await loadChannel('dev'))?.items.find(i => i.itemId === first)).toMatchObject({
     known: false, useful: false, title: 'Correction',
   });
   db[source] = { ...full, events: [] };
   await expect(loadChannel('dev')).rejects.toThrow();
   expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('rejects stale undo after a newer action, including an identical re-vote and concurrent undo', async () => {
+  const data = await snapshot();
+  await importChannel(file(data));
+  const rev = data.events[0]!.revision;
+  const vote = (action: 'useful' | 'known') => saveDecision('dev', first, rev, action, 1);
+  const token = async () => (await loadChannel('dev'))!.undoToken!;
+  const pop = (expected: string, space = 'dev') => saveDecision(space, '', '', 'undo', expected);
+  await vote('useful');
+  const stale = await token();
+  await vote('known');
+  await expect(pop(stale)).rejects.toThrow();
+  const top = await token();
+  const results = await Promise.allSettled([pop(top), pop(top)]);
+  expect(results.map(r => r.status)).toEqual(['fulfilled', 'rejected']);
+  await vote('known');
+  await expect(pop(top)).rejects.toThrow();
+  await saveDecision('finance', first, rev, 'known', 1);
+  await expect(pop(await token(), 'finance')).rejects.toThrow();
+  expect(await loadChannel('dev')).toMatchObject({items: [{known: true, useful: true}]});
+  expect(await loadChannel('finance')).toMatchObject({items: [{known: true, useful: false}]});
+});
+
+it('rejects a stale vote when a title reverts to the original digest in a later event', async () => {
+  const data = await snapshot();
+  await importChannel(file(data));
+  const original = data.events[0]!;
+  const changed = {...original, title:'Correction', seq:2, observedAt:late};
+  changed.revision = await revisionOf(changed);
+  data.events.push(changed, {...original, seq:3, observedAt:late});
+  data.observedAt = late;
+  await importChannel(file(data));
+  await expect(saveDecision('dev', first, original.revision, 'known', 1)).rejects.toThrow();
+  await saveDecision('dev', first, original.revision, 'known', 3);
+  expect(await loadChannel('dev')).toMatchObject({items:[{known:true}]});
+});
+
+it('keeps legacy decisions undoable after restart and rejects a stale undo across a correction', async () => {
+  const data = await snapshot();
+  await importChannel(file(data));
+  const key = 'cm.discovery.decisions.v1.' + JSON.stringify(['dev', channel]);
+  db[key] = [{itemId: first, revision: data.events[0]!.revision, action: 'useful'}];
+  const old = (await loadChannel('dev'))!.undoToken!;
+  db = structuredClone(db);
+  expect((await loadChannel('dev'))!.undoToken).toBe(old);
+  const tampered = structuredClone(data);
+  tampered.events[0]!.title = 'Tampered';
+  await expect(importChannel(file(tampered))).rejects.toThrow();
+  expect(await loadChannel('dev')).toMatchObject({items: [{title: 'Original', useful: true}]});
+  await importChannel(file(await snapshot(true)));
+  await expect(saveDecision('dev', '', '', 'undo', old)).rejects.toThrow();
+  await undo();
+  expect(db[key]).toEqual([]);
 });

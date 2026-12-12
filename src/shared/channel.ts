@@ -6,7 +6,7 @@ export interface ChannelSnapshot {
   observedAt: string;
   events: Array<FeedEvent & {publishedAt: string}>;
 }
-type Decision = {itemId: string; revision: string; action: 'known' | 'useful'};
+type Decision = {id?: string; itemId: string; revision: string; action: 'known' | 'useful'};
 const sourceKey = 'cm.discovery.source.v1';
 const lock = 'cm.discovery.commit.v1';
 const limit = 64 * 1024;
@@ -72,11 +72,19 @@ async function current() {
 async function decisions(key:string) {
   const values = (await chrome.storage.local.get(key))[key] ?? [];
   ensure(Array.isArray(values) && values.every(d => d &&
+    (d.id === undefined || (typeof d.id === 'string' && /^[a-f0-9-]{36}$/.test(d.id))) &&
     (d.action === 'known' || d.action === 'useful') &&
     typeof d.itemId === 'string' && /^[\w-]{11}$/.test(d.itemId) &&
     typeof d.revision === 'string' && /^[a-f0-9]{64}$/.test(d.revision)));
   return values as Decision[];
 }
+// Older journals have no IDs. Every new vote gets a fresh ID so even an
+// undo followed by an identical vote invalidates an outstanding undo.
+function undoToken(key: string, journal: Decision[], source: ChannelSnapshot) {
+  const last = journal.at(-1);
+  return last ? JSON.stringify([key, journal.length, last, latest(source).get(last.itemId)?.seq]) : null;
+}
+
 export async function importChannel(file:File): Promise<boolean> {
   const next = await verifySnapshot(await readFile(file));
   return navigator.locks.request(lock, async () => {
@@ -100,28 +108,31 @@ export async function loadChannel(spaceId:string) {
     const snapshot=await current();
     if (!snapshot) return null;
     const {channelId,observedAt} = snapshot;
-    const feedback=await decisions(journalKey(spaceId,channelId));
-    const items=[...latest(snapshot).values()].map(({itemId,title,canonicalUrl,publishedAt,revision}) => {
+    const key=journalKey(spaceId,channelId);
+    const feedback=await decisions(key);
+    const items=[...latest(snapshot).values()].map(({itemId,title,canonicalUrl,publishedAt,seq,revision}) => {
       const flags=feedback.filter(f=>f.itemId===itemId && f.revision===revision);
-      return {itemId,title,canonicalUrl,publishedAt,revision,
+      return {itemId,title,canonicalUrl,publishedAt,seq,revision,
         known:flags.some(d=>d.action==='known'), useful:flags.some(d=>d.action==='useful')};
     });
-    return {channelId,observedAt,items,canUndo:feedback.length>0};
+    return {channelId,observedAt,items,canUndo:feedback.length>0,undoToken:undoToken(key,feedback,snapshot)};
   });
 }
-export async function saveDecision(spaceId:string,itemId:string,revision:string,action:Decision['action']|'undo') {
+export async function saveDecision(spaceId:string,itemId:string,revision:string,action:Decision['action']|'undo',
+  expected: number | string) {
   await navigator.locks.request(lock,async () => {
     const source=await current();
     ensure(source);
     const key=journalKey(spaceId,source.channelId);
     const journal=await decisions(key);
     if (action==='undo') {
-      ensure(journal.length>0);
+      ensure(journal.length>0 && expected===undoToken(key,journal,source));
       journal.pop();
     } else {
-      ensure(latest(source).get(itemId)?.revision===revision && (action==='known' || action==='useful'));
+      const item=latest(source).get(itemId);
+      ensure(item && item.seq===expected && item.revision===revision && (action==='known' || action==='useful'));
       ensure(!journal.some(d=>d.itemId===itemId && d.revision===revision && (d.action===action || d.action==='known')));
-      journal.push({itemId,revision,action});
+      journal.push({id:crypto.randomUUID(),itemId,revision,action});
     }
     await chrome.storage.local.set({[key]:journal});
   });
