@@ -3627,3 +3627,21 @@ select.input {
   font-size: var(--fs-sm);
   overflow-wrap: anywhere;
 }
+
+/* Keep shortcuts available before a video loads, including on first use. */
+.home-start { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 16px; margin-bottom: 12px;
+  background: linear-gradient(145deg, var(--ok-bg), var(--surface) 60%);
+  border: 1px solid var(--ok-border); border-radius: var(--r-lg); }
+.home-start-head, .home-start-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.home-start-head { justify-content: space-between; }
+.home-start h2 { font-size: 18px; font-weight: 650; }
+.home-start p, .home-start-links a > span { font-size: 13px; color: var(--muted); line-height: 1.45; }
+#home-build { font: 12px ui-monospace, monospace; color: var(--ok-fg); }
+#home-topics:empty { display: none; }
+#home-topics span { max-width: 100%; padding: 4px 8px; font-size: 12px; border-radius: var(--r-sm);
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis; background: var(--info-bg); color: var(--info-fg); }
+.home-start a { text-decoration: none; }
+.home-start-links { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit,minmax(min(150px,100%),1fr)); }
+.home-start-links a { display: grid; align-content: start; gap: 5px; background: var(--surface-raised);
+  padding: 12px; border-radius: var(--r-md); border: 1px solid var(--border-strong); color: var(--link); }
+.home-start-links a:hover { border-color: var(--link); }
