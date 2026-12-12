@@ -1,5 +1,5 @@
 import frozen from './morning.json';
-import { model, type Adapter, type Job, type Ledger, type Packet, type Selection } from './investigation';
+import { model, responseUnits, type Adapter, type Job, type Ledger, type Packet, type Selection } from './investigation';
 
 /** One origin-local ledger for the entire installation. The callback never awaits external work. */
 export const pilotLedger: Ledger = {
@@ -59,7 +59,7 @@ export function fixtureAdapter(format: Format, beforeReply?: (signal: AbortSigna
         ? JSON.parse(JSON.stringify({ claims: packet.excerpts })).claims
         : packet.excerpts.map(e => [e.id, e.revision, e.locator, e.text])
           .map(([id, revision, locator, text]) => ({ id, revision, locator, text }));
-      const outputTokens = new TextEncoder().encode(JSON.stringify({ model, citations })).length;
+      const outputTokens = responseUnits(citations);
       return { model, citations, outputTokens };
     },
   };

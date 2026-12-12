@@ -161,7 +161,27 @@ describe('CM-106 frozen comparison', () => {
     selection.question = 'Question';
     const sendReal = fixtureAdapter('json').send;
     send.mockImplementation(async (...args) => ({ ...await sendReal(...args), outputTokens: 501 }));
-    expect(await start(engine, true)).toMatchObject({ state: 'failed', attempt: 2, reason: 'Output limit exceeded' });
+    expect(await start(engine, true)).toMatchObject({
+      state: 'failed', attempt: 1, output: 501, reason: 'Unexpected output usage',
+    });
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it.each(['json', 'rows'] as const)('AC4 preflights the exact %s reply before every request', async format => {
+    const { engine, selection, adapter } = setup(format);
+    const send = vi.spyOn(adapter, 'send');
+    selection.evidence[0]!.text += 'x'.repeat(551);
+    expect(await start(engine, true)).toMatchObject({
+      state: 'failed', attempt: 1, output: 1000, reason: 'Output limit exceeded',
+    });
+    expect(send).toHaveBeenCalledOnce();
+    selection.evidence[0]!.text += 'x';
+    expect(await start(engine)).toMatchObject({
+      state: 'failed', attempt: 0, output: 0, reason: 'Output limit exceeded',
+    });
+    expect(send).toHaveBeenCalledOnce();
+    selection.evidence[0]!.text = lectureSelection('dev').evidence[0]!.text + 'x'.repeat(51);
+    expect(await start(engine, true)).toMatchObject({ state: 'draft-ready', attempt: 2, output: 1000 });
   });
 
   it('AC4 aborts a hung adapter at the deadline, even when it ignores cancellation', async () => {

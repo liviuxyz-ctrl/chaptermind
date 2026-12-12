@@ -106,6 +106,12 @@ function packet(selection: Selection, phase: Packet['phase']): Packet {
 
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
 
+// The only allowed response is the exact set of supplied quotations. Both
+// fixture formats use this canonical representation for their usage receipt.
+export function responseUnits(citations: Packet['excerpts']) {
+  return bytes({ model, citations }).length;
+}
+
 async function digest(value: unknown) {
   const hash = await crypto.subtle.digest('SHA-256', bytes(value));
   return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('');
@@ -209,6 +215,7 @@ export function investigation(deps: Dependencies) {
         const request = { ...frozen, phase };
         // One UTF-8 byte per synthetic input token, including task and schema fields.
         const cost = bytes(request).length;
+        const expected = responseUnits(request.excerpts);
         const dispatch = await ledger.edit(jobs => {
           const t = now();
           expire(jobs, t);
@@ -222,6 +229,7 @@ export function investigation(deps: Dependencies) {
             j.state = 'waiting';
             j.reason = 'Local adapter unavailable. New approval required.';
           } else if (j.input + cost > limits.input || j.attempt >= limits.calls) stop(j, 'Request limit exceeded');
+          else if (expected > limits.output - j.output) stop(j, 'Output limit exceeded');
           else {
             if (!j.attempt) j.deadline = Math.min(t + limits.duration, grant.expires);
             j.state = 'running';
@@ -254,16 +262,16 @@ export function investigation(deps: Dependencies) {
           else {
             j.spent += j.reserved;
             j.reserved = 0;
+            // Keep reported usage even if the draft or receipt must be rejected.
+            if (valid(reply.outputTokens)) j.output += reply.outputTokens;
             if (!authorize(grant, frozen)) stop(j, 'Evidence or authorization changed');
             else if (!validate(reply, request)) stop(j, 'Invalid evidence citation or response');
-            else if (reply.outputTokens > limits.output - j.output) stop(j, 'Output limit exceeded');
-            else {
-              j.output += reply.outputTokens;
-              if (!grant.critique || phase === 'critique') {
-                j.draft = frozen.excerpts;
-                j.state = 'draft-ready';
-                j.reason = 'Listing citations checked. Human assessment pending.';
-              }
+            else if (j.output > limits.output) stop(j, 'Output limit exceeded');
+            else if (reply.outputTokens !== expected) stop(j, 'Unexpected output usage');
+            else if (!grant.critique || phase === 'critique') {
+              j.draft = frozen.excerpts;
+              j.state = 'draft-ready';
+              j.reason = 'Listing citations checked. Human assessment pending.';
             }
           }
           return j;
