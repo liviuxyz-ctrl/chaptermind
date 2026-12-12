@@ -201,6 +201,19 @@ describe('Library writes keep the RAG index in step (R-1, R-7, G-13)', () => {
     expect(deletedIds()).toEqual([]);
   });
 
+  it('keeps an acknowledged watch edit safe from old trash confirmations', async () => {
+    h.db.set('v1', makeEntry({ trashedAt: Date.now() }));
+    const version = await versionForEntry('v1');
+    expect(await send({ type: 'KB_SET_WATCH_STATUS', videoId: 'v1', watchStatus: 'watched' }))
+      .toMatchObject({ ok: true, entry: { watchStatus: 'watched' } });
+    for (const type of ['KB_DELETE', 'KB_RESTORE', 'KB_EMPTY_TRASH']) {
+      expect(await send({ type, videoId: 'v1', trashVersion: version, trashVersions: { v1: version } }))
+        .toMatchObject({ ok: false, code: 'stale-trash' });
+    }
+    expect(h.db.get('v1')).toMatchObject({ watchStatus: 'watched' });
+    expect(deletedIds()).toEqual([]);
+  });
+
   it('rejects stale permanent delete, Restore and Undo after restore and identical re-trash', async () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(1800000000000);
     try {
@@ -284,6 +297,24 @@ describe('Library writes keep the RAG index in step (R-1, R-7, G-13)', () => {
     } finally {
       resume.resolve();
       await cleanup;
+      deletion.mockRestore();
+    }
+  });
+
+  it('skips a watch edit accepted while Empty Trash deletes the preceding item', async () => {
+    const storage = await import('../src/shared/kb-storage');
+    h.db.set('t1', makeEntry({ videoId: 't1', trashedAt: 20 }));
+    h.db.set('t2', makeEntry({ videoId: 't2', trashedAt: 10 }));
+    const deletion = vi.spyOn(storage, 'deleteEntry').mockImplementationOnce(async id => {
+      expect(await send({ type: 'KB_SET_WATCH_STATUS', videoId: 't2', watchStatus: 'watched' }))
+        .toMatchObject({ ok: true });
+      h.db.delete(id);
+    });
+    try {
+      const trashVersions = await versionsForEntries(['t1', 't2']);
+      expect(await send({ type: 'KB_EMPTY_TRASH', trashVersions })).toEqual({ ok: true, deletedCount: 1 });
+      expect(h.db.get('t2')).toMatchObject({ watchStatus: 'watched' });
+    } finally {
       deletion.mockRestore();
     }
   });

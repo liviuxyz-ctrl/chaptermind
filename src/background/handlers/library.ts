@@ -97,6 +97,9 @@ export const libraryHandlers = {
           : {}),
       updatedAt: Date.now(),
     };
+    // Watch state stays local. A stale Studio tab may still edit a trashed
+    // item, so retire any outstanding confirmation before the local write.
+    if (entry.trashedAt) await invalidateEntryVersions([entry.videoId]);
     await putEntry(updated);
     return { ok: true, entry: updated };
   }),
