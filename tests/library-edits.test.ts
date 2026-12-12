@@ -65,6 +65,35 @@ describe('concurrent Chrome Library edits', () => {
     expect(persist).toHaveBeenCalledTimes(3);
   });
 
+  it.each(['C++', 'C#', 'c++', 'c#', 'c東京'])('allows c alongside a distinct stored %s', async label => {
+    entries.set(videoId, { videoId, tags: [label] });
+    expect((await editTag('add', 'c')).ok).toBe(true);
+    expect(entries.get(videoId)?.tags).toEqual([label, 'c']);
+    expect((await editTag('remove', label)).ok).toBe(true);
+    expect(entries.get(videoId)?.tags).toEqual(['c']);
+  });
+
+  it('keeps new programming language and Unicode tags distinct even across stale panels', async () => {
+    const edits = await Promise.all(['C', '#C++', 'C#', '東京', 'c++', ' C# '].map(tag => editTag('add', tag)));
+    expect(edits.every(r => r.ok)).toBe(true);
+    expect(entries.get(videoId)?.tags).toEqual(['c', 'c++', 'c#', '東京']);
+    expect(persist).toHaveBeenCalledTimes(4);
+  });
+
+  it.each(['', '###', 'too/ambiguous', 'x'.repeat(41)])('refuses invalid additions instead of silently rewriting %s', async tag => {
+    expect((await editTag('add', tag)).ok).toBe(false);
+    expect(persist).not.toHaveBeenCalled();
+  });
+
+  it('rejects invalid tag replacements as a unit and keeps language names distinct', async () => {
+    const replace = (tags: string[]) => handlers.KB_SET_TAGS({ type: 'KB_SET_TAGS', videoId, tags });
+    expect((await replace(['C++', 'c#', 'C', '東京'])).ok).toBe(true);
+    expect((await replace(['good', 'bad/label'])).ok).toBe(false);
+    expect((await replace(Array.from({ length: 21 }, (_, i) => 't' + i))).ok).toBe(false);
+    expect(entries.get(videoId)?.tags).toEqual(['c++', 'c#', 'c', '東京']);
+    expect(persist).toHaveBeenCalledTimes(1);
+  });
+
   it('merges tag edits from stale panels without dropping a concurrent note or reviving removed tags', async () => {
     entries.set(videoId, { videoId, tags: ['old', 'keep'] });
     const results = await Promise.all([

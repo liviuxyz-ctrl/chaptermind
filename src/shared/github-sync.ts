@@ -345,6 +345,18 @@ function readBackupVideo(text: string, id: string): KnowledgeEntry {
   return row;
 }
 
+// The video and index are separate commits. A valid file alone is insufficient
+// evidence of the indexed snapshot. Older retrieval hashes do not cover all fields.
+async function verifiedBackupHash(entry: KnowledgeEntry, indexed?: GithubIndexDocument['videos'][number]) {
+  const hash = await computeBackupHash(entry);
+  // Legacy progress-only edits could advance the index without updating the JSON.
+  if ((indexed && indexed.updatedAt > entry.updatedAt) ||
+      (indexed?.backupHash && (indexed.backupHash.toLowerCase() !== hash || indexed.updatedAt !== entry.updatedAt))) {
+    throw new Error('GitHub video and index disagree. Check the backup before continuing.');
+  }
+  return hash;
+}
+
 export interface GithubPushResult {
   pushedFiles: number;
   skippedFiles: number;
@@ -396,6 +408,17 @@ export async function pushKnowledgeBaseToGithub(
     const removed = trash.get(row.videoId);
     if (row.trashedAt) {
       if (prior && prior.updatedAt >= row.trashedAt) throw conflict();
+      // A prior upload may have changed the video before its index update failed.
+      // Check new or advanced tombstones before writing any file in this batch.
+      if (prior || !removed || row.trashedAt > removed) {
+        const file = await getRemoteFile(owner, repo, branch, `${folder}/videos/${row.videoId}.json`, token, fetchFn);
+        if (prior && !file) throw new Error('Invalid GitHub backup: missing indexed video.');
+        if (file) {
+          const saved = readBackupVideo(file.text, row.videoId);
+          if (saved.updatedAt >= row.trashedAt) throw conflict();
+          if (prior?.backupHash) await verifiedBackupHash(saved, prior);
+        }
+      }
       trash.set(row.videoId, Math.max(removed ?? 0, row.trashedAt));
     } else {
       if ((prior && prior.updatedAt > row.updatedAt) || (removed && removed >= row.updatedAt)) throw conflict();
@@ -428,7 +451,10 @@ export async function pushKnowledgeBaseToGithub(
     contentHashes.set(id, await computeEntryContentHash(entry));
     const prior = indexed.get(id);
     const jsonPath = `${folder}/videos/${id}.json`;
-    if (options.forceFull || prior?.backupHash !== hash) {
+    const indexedHash = prior?.backupHash?.toLowerCase();
+    // An older JSON file cannot break a tie between divergent edits of the same age.
+    if (prior && indexedHash && prior.updatedAt === entry.updatedAt && indexedHash !== hash) throw conflict();
+    if (options.forceFull || indexedHash !== hash || prior?.updatedAt !== entry.updatedAt) {
       const file = await getRemoteFile(owner, repo, branch, jsonPath, token, fetchFn);
       if (prior && !file) throw new Error('Invalid GitHub backup: missing indexed video.');
       const saved = file && readBackupVideo(file.text, id);
@@ -557,6 +583,7 @@ export async function fetchKnowledgeBaseFromGithub(
   );
 
   let videoIds: string[] = [];
+  const indexed = new Map<string, GithubIndexDocument['videos'][number]>();
   let remoteInterests: GithubFetchResult['remoteInterests'];
   let remoteTrashed: Array<{ videoId: string; trashedAt: number }> | undefined;
   const syncedHashes: Record<string, string> = Object.create(null);
@@ -572,7 +599,8 @@ export async function fetchKnowledgeBaseFromGithub(
 
   if (indexFile) {
     const parsed = parseBackupIndex(indexFile.text);
-    videoIds = parsed.videos.map(row => row.videoId);
+    for (const row of parsed.videos) indexed.set(row.videoId, row);
+    videoIds = [...indexed.keys()];
     const { topicsIgnore, topicsCare, topicsAllow, kbCategories, kbCategoryMeta } = parsed;
     if ([topicsIgnore, topicsCare, topicsAllow, kbCategories, kbCategoryMeta].some(value => value !== undefined)) {
       remoteInterests = { topicsIgnore, topicsCare, topicsAllow, kbCategories, kbCategoryMeta };
@@ -597,7 +625,7 @@ export async function fetchKnowledgeBaseFromGithub(
     );
     if (!remoteFile?.text) throw new Error('Invalid GitHub backup: missing video file.');
     const remoteEntry = readBackupVideo(remoteFile.text, vid);
-    syncedHashes[vid] = await computeBackupHash(remoteEntry);
+    syncedHashes[vid] = await verifiedBackupHash(remoteEntry, indexed.get(vid));
 
     const local = localById.get(remoteEntry.videoId);
     if (!local || (remoteEntry.updatedAt ?? 0) > (local.updatedAt ?? 0)) {

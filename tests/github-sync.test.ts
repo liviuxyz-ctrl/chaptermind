@@ -362,6 +362,94 @@ describe('full JSON backup deltas', () => {
     expect(attempts).toBe(1);
   });
 
+  it.each(['modern', 'legacy'])('checks the actual %s file before publishing a trash marker', async version => {
+    const { files, puts, push, index } = fixture();
+    await push([makeEntry()]);
+    const before = index();
+    if (version === 'legacy') delete before.videos[0].backupHash;
+    files.set('index.json', JSON.stringify(before));
+    files.set(path, JSON.stringify(makeEntry({ updatedAt: 5000, myTake: 'Interrupted push' })));
+    puts.length = 0;
+    await expect(push([makeEntry({ videoId: 'other' }), makeEntry({ updatedAt: 3000, trashedAt: 3000 })]))
+      .rejects.toThrow();
+    expect(puts).toEqual([]);
+    expect(index()).toEqual(before);
+  });
+
+  it.each(['missing', 'invalid', 'equal-time'])('fails closed on %s video JSON before trashing', async fault => {
+    const { files, puts, push } = fixture();
+    await push([makeEntry()]);
+    if (fault === 'missing') files.delete(path);
+    else files.set(path, fault === 'invalid' ? '{}' : JSON.stringify(makeEntry({ updatedAt: 3000 })));
+    puts.length = 0;
+    await expect(push([makeEntry({ updatedAt: 3000, trashedAt: 3000 })])).rejects.toThrow();
+    expect(puts).toEqual([]);
+  });
+
+  it.each([2000, 5000, 7000])('rejects a mismatched backup digest on pull with file timestamp %i', async updatedAt => {
+    const { files, push, fetchFn } = fixture();
+    await push([makeEntry({ updatedAt: 5000, myTake: 'Recorded' })]);
+    files.set(path, JSON.stringify(makeEntry({ updatedAt, myTake: 'Different' })));
+    await expect(fetchKnowledgeBaseFromGithub(settings, [], fetchFn)).rejects.toThrow(/index/i);
+  });
+
+  it.each(['modern', 'legacy'])('round-trips an intentional %s trash and newer restore', async version => {
+    const { files, push, fetchFn, index } = fixture();
+    const row = makeEntry();
+    await push([row]);
+    if (version === 'legacy') {
+      const legacy = index();
+      delete legacy.videos[0].backupHash;
+      files.set('index.json', JSON.stringify(legacy));
+    }
+    expect((await fetchKnowledgeBaseFromGithub(settings, [], fetchFn)).entriesToSave).toEqual([row]);
+    await push([makeEntry({ updatedAt: 3000, trashedAt: 3000 })]);
+    const hidden = await fetchKnowledgeBaseFromGithub(settings, [], fetchFn);
+    expect(hidden.entriesToSave).toEqual([]);
+    expect(hidden.remoteTrashed).toEqual([{ videoId: 'vid123', trashedAt: 3000 }]);
+    await expect(push([row])).rejects.toThrow();
+    const restored = makeEntry({ updatedAt: 4000 });
+    await push([restored]);
+    const active = await fetchKnowledgeBaseFromGithub(settings, [], fetchFn);
+    expect(active.remoteTrashed).toEqual([]);
+    expect(active.entriesToSave).toEqual([restored]);
+  });
+
+  it.each([false, true])('requires same-time index agreement even when the file is stale (full %s)', async force => {
+    const { files, puts, push } = fixture();
+    await push([makeEntry({ updatedAt: 5000, myTake: 'Indexed' })]);
+    files.set(path, JSON.stringify(makeEntry({ updatedAt: 2000 })));
+    puts.length = 0;
+    await expect(push([makeEntry({ updatedAt: 5000, myTake: 'Different' })], force)).rejects.toThrow(/conflict/i);
+    expect(puts).toEqual([]);
+  });
+
+  it('refuses stale legacy JSON on restore and allows repair using the current local record', async () => {
+    const { files, puts, push, fetchFn, index } = fixture();
+    const current = makeEntry({ updatedAt: 5000, watchedSec: 501 });
+    await push([current]);
+    const old = index();
+    delete old.videos[0].backupHash;
+    files.set('index.json', JSON.stringify(old));
+    files.set(path, JSON.stringify(makeEntry({ updatedAt: 2000 })));
+    puts.length = 0;
+    await expect(fetchKnowledgeBaseFromGithub(settings, [], fetchFn)).rejects.toThrow(/index/i);
+    expect(puts).toEqual([]);
+    await push([current]);
+    expect((await fetchKnowledgeBaseFromGithub(settings, [], fetchFn)).entriesToSave).toEqual([current]);
+  });
+
+  it.each(['missing', 'invalid'])('detects %s JSON on full verification even with an unchanged delta index', async fault => {
+    const { files, puts, push } = fixture();
+    const row = makeEntry();
+    await push([row]);
+    if (fault === 'missing') files.delete(path);
+    else files.set(path, 'invalid');
+    puts.length = 0;
+    await expect(push([row], true)).rejects.toThrow();
+    expect(puts).toEqual([]);
+  });
+
   it('keeps an unrelated remote trash marker on partial pushes', async () => {
     const { index, push } = fixture();
     await push([makeEntry(), makeEntry({ videoId: 'removed', trashedAt: 4000 })]);
