@@ -375,6 +375,8 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
 };
 
 export interface BridgeTask {
+  /** Local save guard. Never sent to a subscription tab. */
+  analysisTarget?: string | null;
   id: string;
   kind: 'analyze_video' | 'ask_kb';
   provider: SubscriptionProvider;
