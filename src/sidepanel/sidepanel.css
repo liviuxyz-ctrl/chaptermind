@@ -3525,6 +3525,8 @@ select.input {
 }
 
 .confirm-details {
+  max-height: 32vh;
+  overflow-y: auto;
   margin: 0;
   padding-left: var(--sp-4);
   color: var(--muted);

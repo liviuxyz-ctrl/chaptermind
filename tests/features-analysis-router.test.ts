@@ -36,6 +36,11 @@ vi.mock('../src/shared/kb-storage', async (importOriginal) => {
     ...actual,
     getEntry: async (id: string) => h.db.get(id) ?? null,
     getAllEntries: async () => [...h.db.values()],
+    updateEntryAtomic: async (id: string, update: (current?: KnowledgeEntry) => KnowledgeEntry) => {
+      const next = update(h.db.get(id) as KnowledgeEntry | undefined);
+      h.db.set(id, structuredClone(next));
+      return next;
+    },
     putEntry: async (e: { videoId: string }) => {
       h.db.set(e.videoId, structuredClone(e));
     },
