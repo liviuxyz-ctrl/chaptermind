@@ -360,6 +360,35 @@ async function run() {
   let ytTabId;
 
   try {
+    await step('Now keeps a long topic inside the idle panel after reopening', async () => {
+      const idle = await context.newPage();
+      idle.setDefaultTimeout(5000);
+      await idle.goto(`chrome-extension://${extensionId}/sidepanel.html`);
+      const chip = idle.locator('#home-topics span').first();
+      await idle.locator('#no-video-card').waitFor();
+      const original = await idle.evaluate(async () =>
+        (await chrome.runtime.sendMessage({ type: 'SETTINGS_GET' })).settings.topicsCare);
+      const setTopics = topicsCare => idle.evaluate(topicsCare =>
+        chrome.runtime.sendMessage({ type: 'SETTINGS_SAVE', settings: { topicsCare } }), topicsCare);
+      const topic = 'Automating large-scale engineering workflows with multi-agent orchestration';
+      try {
+        await setTopics([topic]);
+        await idle.reload();
+        await chip.waitFor();
+        assert.equal(await chip.textContent(), topic);
+        for (const width of [320, 360, 430]) {
+          await idle.setViewportSize({ width, height: 900 });
+          const fits = await idle.locator('#no-video-card').evaluate(card =>
+            card.scrollWidth <= card.clientWidth && [...card.querySelectorAll('a,button,#home-topics span')]
+              .every(node => node.getBoundingClientRect().right <= card.getBoundingClientRect().right));
+          assert.ok(fits, 'Now overflowed at ' + width + ' px');
+        }
+      } finally {
+        await setTopics(original);
+        await idle.close();
+      }
+    });
+
     // ------------------------------------------------------------ YouTube page
     yt = await context.newPage();
     yt.on('pageerror', (e) => pageErrors.yt.push(e.message));

@@ -3629,7 +3629,7 @@ select.input {
 }
 
 /* Keep shortcuts available before a video loads, including on first use. */
-.home-start { display: grid; gap: 12px; padding: 16px; margin-bottom: 12px;
+.home-start { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 16px; margin-bottom: 12px;
   background: linear-gradient(145deg, var(--ok-bg), var(--surface) 60%);
   border: 1px solid var(--ok-border); border-radius: var(--r-lg); }
 .home-start-head, .home-start-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
