@@ -62,9 +62,9 @@ describe('Home Radar', () => {
   it('does not fill the shelf with unrelated, muted or known listings', async () => {
     vi.mocked(loadChannel).mockResolvedValueOnce({ ...channel, items: [{ ...item, known: true }] });
     expect(await read()).toEqual([]);
-    vi.mocked(loadSettings).mockResolvedValueOnce({ ...DEFAULT_SETTINGS, topicsIgnore: ['systems'] });
+    vi.mocked(loadSettings).mockResolvedValue({ ...DEFAULT_SETTINGS, topicsIgnore: ['systems'] });
     expect(await read()).toEqual([]);
-    vi.mocked(loadSettings).mockResolvedValueOnce({ ...DEFAULT_SETTINGS, topicsCare: [] });
+    vi.mocked(loadSettings).mockResolvedValue({ ...DEFAULT_SETTINGS, topicsCare: [] });
     expect(await read()).toEqual([]);
   });
 
