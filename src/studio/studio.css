@@ -1485,3 +1485,15 @@ svg.ic-sm {
 .morning [data-compare="coverage"] { display: grid; gap: 5px; }
 .morning [data-compare="preview"] { border-top: 1px solid var(--border); padding-top: 12px; }
 .morning [data-compare="source"] { gap: 2px 12px; }
+
+.morning [data-explore="query"] {
+  padding: 10px 12px;
+  color: var(--fg);
+  font-size: 14px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+}
+.morning [data-explore="run"]:enabled, .morning [data-explore="enable"] { background: var(--accent-soft); border-color: var(--accent); }
+.morning [data-explore="card"]:has([data-explore="candidate"]) { border-color: var(--accent); }
+.morning [data-explore="displaced"] { padding: 10px; background: var(--blue-soft); border-radius: var(--r-sm); }

@@ -7,6 +7,7 @@ import { buildSync } from 'esbuild';
 import { chromium } from 'playwright-core';
 import { openCollector } from './collector.mjs';
 import { checkComparison } from './comparison-check.mjs';
+import { checkExploration } from './exploration-check.mjs';
 import { preview } from './preview.mjs';
 
 const day = 86400000;
@@ -158,6 +159,7 @@ try {
   await page.getByText('0 / 4', { exact: true }).waitFor();
   assert.ok(await act('review').isDisabled());
   await checkComparison(await profile(), app.url);
+  await checkExploration(await profile(), app.url);
   assert.deepEqual(errors, []);
   assert.deepEqual(external, []);
   console.log('PASS review, two orders, stale tab, reload, undo, mute, Space switch, mobile, crash and reset. Zero external requests.');

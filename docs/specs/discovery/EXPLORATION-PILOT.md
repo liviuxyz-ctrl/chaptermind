@@ -4,7 +4,7 @@ This is a fictional alternative to the first CM-105 morning. It reuses the two v
 
 ## Walkthrough
 
-1. Open the exploration exercise in one Space. Inspect the five feed leads, exact query and bounds. Search starts off. Enable the watch, then run the 08:00 UTC slot.
+1. In Studio, open **Morning brief** in one Space and choose **Find new creators**. For a local preview use `npm run preview:discovery`. Inspect the five feed leads, exact query and bounds. Search starts off. Enable the watch, then run the 08:00 UTC slot.
 2. Compare the fifth feed lead with the Field Notes listing. Only a title match from an unfamiliar publisher can take the optional slot. The reported failure is a lead to verify. Inspect the retained feed counterevidence and expand Search evidence to see the mirror origins, revision prefixes, rejected count and inert instruction-like title.
 3. Dismiss the creator. Check another Space and return. Undo restores the candidate. A second tab in the same Space shares this exercise's local decisions and allowance.
 4. Simulate an unavailable search at 14:00 UTC. Both requests are spent. The five feed leads remain, with the first search still in evidence. Pause to disable exploration. Re-enabling creates a new approval version and preserves spend. Use an unused Space or a fresh disposable browser profile for a new rehearsal.
