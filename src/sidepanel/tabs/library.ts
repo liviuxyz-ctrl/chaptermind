@@ -22,7 +22,6 @@ import {
   getCategoryLeaf,
   getTrashedEntries,
   normalizeCategoryPath,
-  normalizeTag,
   searchKnowledgeBase,
 } from '../../shared/kb-storage';
 import type { ActivityLogEntry, QueueJob } from '../../shared/types';
@@ -42,13 +41,14 @@ import {
   setQueueJobs,
   setActivityLogs,
 } from '../store';
-import { sendMessage, openOrSeekVideo } from '../messaging';
+import { sendMessage, sendMessageRaw, openOrSeekVideo } from '../messaging';
 import { downloadTextFile, preserveFocus, sanitizeFilename } from '../dom-utils';
 import { stickyScrollMargin } from '../ui-logic';
 import { S } from '../strings';
 import { icon } from '../icons';
 import { type BannerAction, showBanner, showErrorBanner, friendlyActionHandler } from '../components/banner';
-import { confirmAction } from '../components/confirm-dialog';
+import type { ImportPreview, ImportCounts } from '../../shared/kb-import';
+import { confirmAction, confirmDialog } from '../components/confirm-dialog';
 import { renderSetupCard } from '../components/setup-card';
 import { button, iconButton } from '../components/button';
 import { chip, pill, removableChip, setChipPressed } from '../components/chip';
@@ -660,6 +660,20 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
   }
 
   // Tags: click filters the Library, x removes the tag from this video, input adds one.
+  const editTag = async (action: 'add' | 'remove', tag: string) => {
+    try {
+      const result = await sendMessageRaw<{ ok: boolean; error?: string }>({
+        type: 'KB_EDIT_TAG', videoId: entry.videoId, action, tag,
+      });
+      if (!result?.ok) {
+        showBanner(result?.error || 'Could not change the tag. Try again.', 'error');
+        return;
+      }
+      await loadKb();
+    } catch (error) {
+      showErrorBanner(error, 'Could not confirm the tag edit. Refresh the Library and try again.');
+    }
+  };
   const tagWrap = document.createElement('div');
   tagWrap.className = 'token-row';
   entry.tags.forEach((tag, i) => {
@@ -672,10 +686,7 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
         kbTagFilter = tag;
         renderKbTab();
       },
-      onRemove: async () => {
-        await sendMessage({ type: 'KB_SET_TAGS', videoId: entry.videoId, tags: entry.tags.filter((x) => x !== tag) });
-        await loadKb();
-      },
+      onRemove: () => void editTag('remove', tag),
     });
     const rm = t.querySelector<HTMLElement>('.token-remove');
     if (rm) rm.dataset.focusKey = `card:${entry.videoId}:tag:${i}`;
@@ -692,13 +703,9 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
   addTagInput.placeholder = '+ tag';
   addTagInput.dataset.focusKey = `card:${entry.videoId}:tag-add`;
   addTagInput.addEventListener('keydown', async (e) => {
-    if (e.key !== 'Enter') return;
+    if (e.key !== 'Enter' || e.isComposing) return;
     e.preventDefault();
-    const clean = normalizeTag(addTagInput.value);
-    addTagInput.value = '';
-    if (!clean || entry.tags.includes(clean)) return;
-    await sendMessage({ type: 'KB_SET_TAGS', videoId: entry.videoId, tags: [...entry.tags, clean] });
-    await loadKb();
+    if (addTagInput.value.trim()) await editTag('add', addTagInput.value);
   });
   tagWrap.append(addLabel, addTagInput);
   detail.appendChild(tagWrap);
@@ -801,19 +808,15 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
     btn.title = STANCE_META[stKey].ragHint;
     btn.addEventListener('click', async () => {
       const nextStance: VideoStance | undefined = entry.stance === stKey ? undefined : stKey;
-      entry.stance = nextStance;
-      renderKbTab();
       try {
-        const res = await sendMessage<{ entry?: KnowledgeEntry }>({
+        const res = await sendMessage<{ ok?: boolean; entry?: KnowledgeEntry; error?: string }>({
           type: 'KB_SET_STANCE',
           videoId: entry.videoId,
           stance: nextStance,
-          myTake: entry.myTake,
         });
-        if (res?.entry) {
-          setKbEntries(kbEntries.map((e) => (e.videoId === entry.videoId ? res.entry! : e)));
-          renderKbTab();
-        }
+        if (!res?.ok || !res.entry) throw new Error(res?.error || 'Could not save opinion');
+        setKbEntries(kbEntries.map((e) => (e.videoId === entry.videoId ? res.entry! : e)));
+        renderKbTab();
         showBanner(nextStance ? `Opinion: ${STANCE_META[nextStance].label}` : 'Opinion cleared', 'info');
       } catch (err) {
         showErrorBanner(err, 'Could not save opinion');
@@ -2205,11 +2208,30 @@ export function bindLibraryEvents() {
     if (!file) return;
     try {
       const text = await file.text();
-      const parsed = JSON.parse(text) as KnowledgeEntry[];
-      if (!Array.isArray(parsed)) throw new Error(S.jsonExpected);
-      await sendMessage({ type: 'KB_IMPORT_BULK', entries: parsed });
-      await loadKb();
-      showBanner(S.jsonImported(parsed.length), 'success');
+      const entries: unknown = JSON.parse(text);
+      if (!Array.isArray(entries)) throw new Error(S.jsonExpected);
+      const request = { type: 'KB_IMPORT_BULK' as const, entries };
+      const preview = await sendMessage<ImportPreview>({ ...request, preview: true });
+      const { confirmed, checked } = await confirmDialog({
+        title: 'Review JSON import',
+        message: 'Default result. ' + S.jsonImported(preview),
+        details: [
+          'Only import trusted backups. Existing entries stay unchanged by default.',
+          'The first valid row for each video wins. Repeated IDs and unchanged entries count as duplicates.',
+          ...(preview.destinations.length ? ['Destination Spaces: ' + preview.destinations.join(', ')] : []),
+          ...(preview.conflicts ? ['Conflicts by Space and video ID: ' + preview.conflictIds.join(', ')] : []),
+          ...(preview.blocked ? [preview.blocked + ' skipped due to missing or different Spaces.'] : []),
+        ],
+        checkbox: preview.conflicts ? {
+          label: 'Replace ' + preview.conflicts + ' conflicting entries in full, including newer notes, cards, progress and analysis.',
+        } : undefined,
+        confirmLabel: 'Import',
+        danger: Boolean(preview.conflicts),
+      });
+      if (!confirmed) return;
+      const result = await sendMessage<ImportCounts>({ ...request, token: preview.token, replace: checked });
+      if (result.created || result.replaced) await loadKb();
+      showBanner(S.jsonImported(result), result.created || result.replaced ? 'success' : 'info');
     } catch (err) {
       showErrorBanner(err, S.jsonImportFailed);
     } finally {
