@@ -4,6 +4,7 @@
  * and that the per-origin sender policy is enforced (S-9, S-10).
  */
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { versionForEntry, versionsForEntries } from '../src/background/services/entry-version';
 import type { KnowledgeEntry } from '../src/shared/types';
 
 const RUNTIME_ID = 'cmtestextensionid';
@@ -34,8 +35,17 @@ vi.mock('../src/shared/kb-storage', async (importOriginal) => {
     ...actual,
     getEntry: async (id: string) => h.db.get(id) ?? null,
     getAllEntries: async () => [...h.db.values()],
+    updateEntryAtomic: async (id: string, update: (current?: KnowledgeEntry) => KnowledgeEntry) => {
+      const next = update(h.db.get(id) as KnowledgeEntry | undefined);
+      h.db.set(id, structuredClone(next));
+      return next;
+    },
     putEntry: async (e: { videoId: string }) => {
       h.db.set(e.videoId, structuredClone(e));
+    },
+    commitImport: async (expected: Map<string, KnowledgeEntry | undefined>, writes: KnowledgeEntry[]) => {
+      for (const [id, prior] of expected) expect(h.db.get(id)).toEqual(prior);
+      for (const row of writes) h.db.set(row.videoId, structuredClone(row));
     },
     deleteEntry: async (id: string) => {
       h.db.delete(id);
@@ -57,12 +67,14 @@ let listener: Listener;
 
 function makeStorageArea(store: Record<string, unknown>) {
   return {
-    get: async (key: string) => (key in store ? { [key]: store[key] } : {}),
+    get: async (key: string | string[]) => Object.fromEntries(
+      (Array.isArray(key) ? key : [key]).filter(id => id in store).map(id => [id, store[id]])
+    ),
     set: async (items: Record<string, unknown>) => {
       Object.assign(store, structuredClone(items));
     },
-    remove: async (key: string) => {
-      delete store[key];
+    remove: async (key: string | string[]) => {
+      for (const id of Array.isArray(key) ? key : [key]) delete store[id];
     },
   };
 }
@@ -123,6 +135,13 @@ function send(msg: Record<string, unknown>, sender: unknown = panel): Promise<Re
   });
 }
 
+async function reviewedTrash(type: 'KB_DELETE' | 'KB_RESTORE', videoId: string) {
+  if (type === 'KB_DELETE' && !(h.db.get(videoId) as KnowledgeEntry)?.trashedAt) {
+    expect((await send({ type: 'KB_TRASH', videoId })).ok).toBe(true);
+  }
+  return send({ type, videoId, trashVersion: await versionForEntry(videoId) });
+}
+
 function makeEntry(overrides: Partial<KnowledgeEntry> = {}): KnowledgeEntry {
   return {
     videoId: 'v1',
@@ -174,25 +193,163 @@ beforeEach(() => {
 });
 
 describe('Library writes keep the RAG index in step (R-1, R-7, G-13)', () => {
+  it.each(['KB_DELETE', 'KB_RESTORE', 'KB_EMPTY_TRASH'])('%s rejects an unversioned pre-upgrade action', async type => {
+    const row = makeEntry({ trashedAt: Date.now() });
+    h.db.set('v1', row);
+    expect(await send({ type, videoId: 'v1' })).toMatchObject({ ok: false });
+    expect(h.db.get('v1')).toEqual(row);
+    expect(deletedIds()).toEqual([]);
+  });
+
+  it('keeps an acknowledged watch edit safe from old trash confirmations', async () => {
+    h.db.set('v1', makeEntry({ trashedAt: Date.now() }));
+    const version = await versionForEntry('v1');
+    expect(await send({ type: 'KB_SET_WATCH_STATUS', videoId: 'v1', watchStatus: 'watched' }))
+      .toMatchObject({ ok: true, entry: { watchStatus: 'watched' } });
+    for (const type of ['KB_DELETE', 'KB_RESTORE', 'KB_EMPTY_TRASH']) {
+      expect(await send({ type, videoId: 'v1', trashVersion: version, trashVersions: { v1: version } }))
+        .toMatchObject({ ok: false, code: 'stale-trash' });
+    }
+    expect(h.db.get('v1')).toMatchObject({ watchStatus: 'watched' });
+    expect(deletedIds()).toEqual([]);
+  });
+
+  it('rejects stale permanent delete, Restore and Undo after restore and identical re-trash', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1800000000000);
+    try {
+      h.db.set('v1', makeEntry());
+      const trash = () => send({ type: 'KB_TRASH', videoId: 'v1' });
+      const version = (await trash()).trashVersion;
+      const click = (type: string) => send({ type, videoId: 'v1', trashVersion: version });
+      expect((await click('KB_RESTORE')).ok).toBe(true);
+      expect((await click('KB_DELETE')).ok).toBe(false);
+      expect((h.db.get('v1') as KnowledgeEntry).trashedAt).toBeUndefined();
+      const again = await trash();
+      expect(again.trashVersion).not.toEqual(version);
+      expect((await click('KB_RESTORE')).ok).toBe(false);
+      expect((await click('KB_DELETE')).ok).toBe(false);
+      expect(h.db.get('v1')).toEqual(again.entry);
+      expect((await send({ type: 'KB_RESTORE', videoId: 'v1', trashVersion: again.trashVersion })).ok).toBe(true);
+    } finally { now.mockRestore(); }
+  });
+
+  it('refuses to empty a changed set including equal-count trash replacements', async () => {
+    h.db.set('v1', makeEntry());
+    h.db.set('v2', makeEntry({ videoId: 'v2' }));
+    const first = await send({ type: 'KB_TRASH', videoId: 'v1' });
+    const panelList = () => send({ type: 'KB_LIST', withTrashVersions: true });
+    const reviewed = (await panelList()).trashVersions;
+    const empty = () => send({ type: 'KB_EMPTY_TRASH', trashVersions: reviewed });
+    await send({ type: 'KB_TRASH', videoId: 'v2' });
+    expect((await empty()).ok).toBe(false);
+    expect(h.db.size).toBe(2);
+    expect((await send({ type: 'KB_RESTORE', videoId: 'v1', trashVersion: first.trashVersion })).ok).toBe(true);
+    expect((await empty()).ok).toBe(false);
+    expect(h.db.size).toBe(2);
+    expect(await send({ type: 'KB_EMPTY_TRASH', trashVersions: (await panelList()).trashVersions }))
+      .toEqual({ ok: true, deletedCount: 1 });
+    expect([...h.db.keys()]).toEqual(['v1']);
+  });
+
   it('KB_DELETE (permanent delete) removes the video from the RAG index', async () => {
     h.db.set('v1', makeEntry({ trashedAt: 5 }));
-    expect(await send({ type: 'KB_DELETE', videoId: 'v1' })).toEqual({ ok: true });
+    expect(await reviewedTrash('KB_DELETE', 'v1')).toEqual({ ok: true });
     await vi.waitFor(() => expect(deletedIds()).toEqual(['v1']));
     expect(h.db.has('v1')).toBe(false);
+  });
+
+  it.each([
+    ['KB_EMPTY_TRASH', false], ['KB_EMPTY_TRASH', true],
+    ['KB_LIST', false], ['KB_LIST', true],
+  ] as const)('%s skips a later trash candidate restored during cleanup (retrash: %s)', async (type, retrash) => {
+    const storage = await import('../src/shared/kb-storage');
+    h.db.set('t1', makeEntry({ videoId: 't1', trashedAt: 20 }));
+    h.db.set('t2', makeEntry({ videoId: 't2', trashedAt: 10 }));
+    const started = deferred<void>();
+    const resume = deferred<void>();
+    const deletion = vi.spyOn(storage, 'deleteEntry').mockImplementationOnce(async id => {
+      started.resolve();
+      await resume.promise;
+      h.db.delete(id);
+    });
+    const cleanup = send(type === 'KB_EMPTY_TRASH'
+      ? { type, trashVersions: await versionsForEntries(['t1', 't2']) } : { type });
+    try {
+      await started.promise;
+      expect((await reviewedTrash('KB_RESTORE', 't2')).ok).toBe(true);
+      if (retrash) {
+        // A manual batch must also skip a newer trip to Trash at the very
+        // same timestamp. The retention sweep uses the real expiration date.
+        const clock = type === 'KB_EMPTY_TRASH' ? vi.spyOn(Date, 'now').mockReturnValue(10) : null;
+        try {
+          expect((await send({ type: 'KB_TRASH', videoId: 't2' })).ok).toBe(true);
+        } finally { clock?.mockRestore(); }
+      }
+      const changed = h.db.get('t2');
+      expect(changed).toBeDefined();
+      resume.resolve();
+      const result = await cleanup;
+      expect(h.db.has('t1')).toBe(false);
+      expect(h.db.get('t2')).toEqual(changed);
+      expect(deletion.mock.calls).toEqual([['t1']]);
+      if (type === 'KB_EMPTY_TRASH') expect(result).toEqual({ ok: true, deletedCount: 1 });
+      else expect(result.entries).toEqual([changed]);
+    } finally {
+      resume.resolve();
+      await cleanup;
+      deletion.mockRestore();
+    }
+  });
+
+  it('skips a watch edit accepted while Empty Trash deletes the preceding item', async () => {
+    const storage = await import('../src/shared/kb-storage');
+    h.db.set('t1', makeEntry({ videoId: 't1', trashedAt: 20 }));
+    h.db.set('t2', makeEntry({ videoId: 't2', trashedAt: 10 }));
+    const deletion = vi.spyOn(storage, 'deleteEntry').mockImplementationOnce(async id => {
+      expect(await send({ type: 'KB_SET_WATCH_STATUS', videoId: 't2', watchStatus: 'watched' }))
+        .toMatchObject({ ok: true });
+      h.db.delete(id);
+    });
+    try {
+      const trashVersions = await versionsForEntries(['t1', 't2']);
+      expect(await send({ type: 'KB_EMPTY_TRASH', trashVersions })).toEqual({ ok: true, deletedCount: 1 });
+      expect(h.db.get('t2')).toMatchObject({ watchStatus: 'watched' });
+    } finally {
+      deletion.mockRestore();
+    }
+  });
+
+  it('holds the video gate through deletion and does not count a concurrent manual delete twice', async () => {
+    const storage = await import('../src/shared/kb-storage');
+    h.db.set('t1', makeEntry({ videoId: 't1', trashedAt: 20 }));
+    h.db.set('t2', makeEntry({ videoId: 't2', trashedAt: 10 }));
+    const deletion = vi.spyOn(storage, 'deleteEntry').mockImplementationOnce(async id => {
+      const locks = await navigator.locks.query();
+      expect(locks.held?.some(lock => lock.name === 'chaptermind:library:edit:' + id)).toBe(true);
+      expect(await reviewedTrash('KB_DELETE', 't2')).toEqual({ ok: true });
+      h.db.delete(id);
+    });
+    try {
+      expect(await send({ type: 'KB_EMPTY_TRASH', trashVersions: await versionsForEntries(['t1', 't2']) })).toEqual({ ok: true, deletedCount: 1 });
+      expect(deletion.mock.calls).toEqual([['t1'], ['t2']]);
+      expect(h.db.size).toBe(0);
+    } finally {
+      deletion.mockRestore();
+    }
   });
 
   it('KB_EMPTY_TRASH removes every trashed video from the RAG index', async () => {
     h.db.set('t1', makeEntry({ videoId: 't1', trashedAt: 5 }));
     h.db.set('t2', makeEntry({ videoId: 't2', trashedAt: 6 }));
     h.db.set('a1', makeEntry({ videoId: 'a1' }));
-    expect(await send({ type: 'KB_EMPTY_TRASH' })).toEqual({ ok: true, deletedCount: 2 });
+    expect(await send({ type: 'KB_EMPTY_TRASH', trashVersions: await versionsForEntries(['t1', 't2']) })).toEqual({ ok: true, deletedCount: 2 });
     await vi.waitFor(() => expect(deletedIds().sort()).toEqual(['t1', 't2']));
     expect(indexedIds()).toEqual([]);
   });
 
   it('KB_RESTORE re-indexes the restored video', async () => {
     h.db.set('v1', makeEntry({ trashedAt: 5 }));
-    await send({ type: 'KB_RESTORE', videoId: 'v1' });
+    await reviewedTrash('KB_RESTORE', 'v1');
     await vi.waitFor(() => expect(indexedIds()).toEqual(['v1']));
     expect((h.indexEntryToRag.mock.calls[0]![2] as KnowledgeEntry).trashedAt).toBeUndefined();
   });
@@ -207,7 +364,7 @@ describe('Library writes keep the RAG index in step (R-1, R-7, G-13)', () => {
   it('KB_DELETE_TAG_GLOBAL re-indexes every changed video', async () => {
     h.db.set('a', makeEntry({ videoId: 'a', tags: ['alpha'] }));
     h.db.set('b', makeEntry({ videoId: 'b', tags: ['beta'] }));
-    await send({ type: 'KB_DELETE_TAG_GLOBAL', tag: 'alpha' });
+    await send({ type: 'KB_DELETE_TAG_GLOBAL', tag: 'alpha', expectedVideoIds: ['a'] });
     await vi.waitFor(() => expect(indexedIds()).toEqual(['a']));
   });
 
@@ -225,6 +382,68 @@ describe('Library writes keep the RAG index in step (R-1, R-7, G-13)', () => {
     await vi.waitFor(() => expect(indexedIds()).toEqual(['c1']));
   });
 
+  it('restores a blank Library once, counting bad rows, exact repeats and repeated IDs separately', async () => {
+    const first = makeEntry({ myTake: 'keep', spaceId: 'dev' });
+    const second = makeEntry({ videoId: 'v2', spaceId: 'finance' });
+    const entries = [first, second, { ...first, myTake: 'older' }, null, {}, { ...first, videoId: ' ' },
+      { ...first, videoId: undefined }, { ...first, tags: [null] }, { ...first, knowledgeCards: [null] }];
+    const request = { type: 'KB_IMPORT_BULK', entries };
+    const preview = await send({ ...request, preview: true });
+    expect(preview).toMatchObject({ created: 2, replaced: 0, skipped: 0, duplicate: 1, invalid: 6 });
+    expect(h.db.size).toBe(0);
+    expect(indexedIds()).toEqual([]);
+    expect(await send({ ...request, token: preview.token })).toMatchObject({ count: 2,
+      created: 2, replaced: 0, skipped: 0, duplicate: 1, invalid: 6 });
+    expect([...h.db.values()]).toEqual([first, second]);
+    await vi.waitFor(() => expect(indexedIds().sort()).toEqual(['v1', 'v2']));
+    expect(await send(request)).toMatchObject({ count: 0, created: 0, replaced: 0, skipped: 0, duplicate: 3, invalid: 6 });
+    expect(indexedIds()).toHaveLength(2);
+  });
+
+  it('preserves duplicates and requires explicit acceptance to replace a same-Space conflict', async () => {
+    const old = makeEntry({ updatedAt: 1, myTake: 'earlier', spaceId: 'dev' });
+    const current = makeEntry({ myTake: 'local note', watchedSec: 8, spaceId: 'dev' });
+    h.db.set('v1', current);
+    const request = { type: 'KB_IMPORT_BULK', entries: [old] };
+    const preview = await send({ ...request, preview: true });
+    expect(preview).toMatchObject({ conflicts: 1, conflictIds: ['dev / v1'], skipped: 1, replaced: 0 });
+    expect(await send(request)).toMatchObject({ count: 0, skipped: 1 });
+    expect(await send({ ...request, replace: true })).toHaveProperty('error');
+    expect(h.db.get('v1')).toEqual(current);
+    expect(indexedIds()).toEqual([]);
+    expect(await send({ ...request, replace: true, token: preview.token })).toMatchObject({ replaced: 1, skipped: 0 });
+    expect(h.db.get('v1')).toEqual(old);
+    const reordered = Object.fromEntries(Object.entries(old).reverse());
+    expect(await send({ ...request, entries: [reordered] })).toMatchObject({ duplicate: 1, count: 0 });
+    await vi.waitFor(() => expect(indexedIds()).toEqual(['v1']));
+  });
+
+  it('refuses a stale preview after a same-timestamp edit or a file change without a partial restore', async () => {
+    const current = makeEntry({ myTake: 'mine' });
+    h.db.set('v1', current);
+    const entries = [makeEntry({ videoId: 'v2' }), makeEntry()];
+    const request = { type: 'KB_IMPORT_BULK', entries };
+    const { token } = await send({ ...request, preview: true });
+    expect(await send({ ...request, entries: [entries[0]], token })).toHaveProperty('error');
+    const changed = { ...current, myTake: 'changed' };
+    h.db.set('v1', changed);
+    expect(await send({ ...request, token, replace: true })).toHaveProperty('error');
+    expect([...h.db.values()]).toEqual([changed]);
+    expect(indexedIds()).toEqual([]);
+  });
+
+  it('never remaps removed Spaces or overwrites across explicit and inferred Space boundaries', async () => {
+    const current = makeEntry({ category: 'Finance' });
+    h.db.set('v1', current);
+    const entries = [makeEntry({ spaceId: 'dev' }), makeEntry({ videoId: 'v2', spaceId: 'removed' })];
+    const request = { type: 'KB_IMPORT_BULK', entries };
+    const preview = await send({ ...request, preview: true });
+    expect(preview).toMatchObject({ blocked: 2, conflicts: 0, skipped: 2 });
+    expect(await send({ ...request, replace: true, token: preview.token })).toMatchObject({ count: 0, skipped: 2 });
+    expect([...h.db.values()]).toEqual([current]);
+    expect(indexedIds()).toEqual([]);
+  });
+
   it('KB_IMPORT_BULK indexes active entries and does not index trashed ones', async () => {
     await send({
       type: 'KB_IMPORT_BULK',
@@ -237,8 +456,8 @@ describe('Library writes keep the RAG index in step (R-1, R-7, G-13)', () => {
   it('does nothing with RAG when it is not configured', async () => {
     h.local.chaptermind_settings = { ragEnabled: false, ragEndpointUrl: '' };
     h.db.set('v1', makeEntry({ trashedAt: 5 }));
-    await send({ type: 'KB_RESTORE', videoId: 'v1' });
-    await send({ type: 'KB_DELETE', videoId: 'v1' });
+    await reviewedTrash('KB_RESTORE', 'v1');
+    await reviewedTrash('KB_DELETE', 'v1');
     await new Promise((r) => setTimeout(r, 20));
     expect(h.indexEntryToRag).not.toHaveBeenCalled();
     expect(h.deleteVideoFromRag).not.toHaveBeenCalled();
@@ -247,7 +466,7 @@ describe('Library writes keep the RAG index in step (R-1, R-7, G-13)', () => {
   it('a failing RAG delete does not fail the permanent delete', async () => {
     h.deleteVideoFromRag.mockRejectedValueOnce(new Error('offline'));
     h.db.set('v1', makeEntry({ trashedAt: 5 }));
-    expect(await send({ type: 'KB_DELETE', videoId: 'v1' })).toEqual({ ok: true });
+    expect(await reviewedTrash('KB_DELETE', 'v1')).toEqual({ ok: true });
     await vi.waitFor(() => expect(h.deleteVideoFromRag).toHaveBeenCalled());
     expect(h.db.has('v1')).toBe(false);
   });
@@ -411,6 +630,103 @@ describe('#18 one analyzeAndSave() for the API and the queue path (A-2, K15)', (
     sponsorSegments: [],
   });
 
+  it.each(['delete', 'trash', 'replace', 'older backup', 'title only', 'channel only', 'trash and restore', 'delete and import', 'same date import', 'edit'])('checks the original Library target after delayed API reply: %s', async change => {
+    useTestAi();
+    const videoId = 'manualE2e01';
+    const original = makeEntry({ videoId, myTake: 'before' });
+    h.db.set(videoId, original);
+    const reply = deferred<{ text: string; model: string; rateLimit: null }>();
+    h.aiReply.mockImplementationOnce(() => reply.promise);
+    const pending = send(apiMsg(videoId));
+    await vi.waitFor(() => expect(h.aiReply).toHaveBeenCalled());
+    if (change === 'delete') await reviewedTrash('KB_DELETE', videoId);
+    if (change === 'trash') await send({ type: 'KB_TRASH', videoId });
+    if (change === 'replace') h.db.set(videoId, { ...original, savedAt: original.savedAt + 1 });
+    if (change === 'older backup') h.db.set(videoId, { ...original, tldr: 'Restored analysis' });
+    if (change === 'title only') h.db.set(videoId, { ...original, title: 'Corrected title' });
+    if (change === 'channel only') h.db.set(videoId, { ...original, channelName: 'Corrected channel' });
+    if (change === 'trash and restore') {
+      expect((await send({ type: 'KB_TRASH', videoId })).ok).toBe(true);
+      expect((await reviewedTrash('KB_RESTORE', videoId)).ok).toBe(true);
+    }
+    if (change === 'delete and import' || change === 'same date import') {
+      if (change === 'delete and import') expect((await reviewedTrash('KB_DELETE', videoId)).ok).toBe(true);
+      const restored = change === 'delete and import' ? original : { ...original, watchedSec: 8 };
+      const request = { type: 'KB_IMPORT_BULK', entries: [restored] };
+      const preview = await send({ ...request, preview: true });
+      expect(await send({ ...request, replace: true, token: preview.token })).toMatchObject({ ok: true, count: 1 });
+      expect(h.db.get(videoId)).toEqual(restored);
+    }
+    if (change === 'edit') await send({ type: 'KB_SET_STANCE', videoId, myTake: 'Keep my note' });
+    const before = structuredClone(h.db.get(videoId));
+    reply.resolve({ text: VALID_ANALYSIS, model: 'm', rateLimit: null });
+    const result = await pending;
+    if (change === 'edit') {
+      expect(result.ok).toBe(true);
+      expect(h.db.get(videoId)).toMatchObject({ myTake: 'Keep my note', tldr: JSON.parse(VALID_ANALYSIS).tldr });
+    } else {
+      expect(h.db.get(videoId)).toEqual(before);
+      expect(result.ok).toBe(false);
+      expect(result.error).toMatch(/Library/);
+    }
+  });
+
+  it('does not resurrect a queued video deleted during transcript capture', async () => {
+    useTestAi();
+    const videoId = 'queueNoSpon';
+    h.db.set(videoId, makeEntry({ videoId }));
+    h.aiReply.mockImplementationOnce(async () => ({ text: VALID_ANALYSIS, model: 'm', rateLimit: null }));
+    h.tabsCreate.mockClear();
+    expect((await send({ type: 'QUEUE_ADD', urlOrId: videoId })).ok).toBe(true);
+    await vi.waitFor(() => expect(h.tabsCreate).toHaveBeenCalled());
+    await reviewedTrash('KB_DELETE', videoId);
+    expect((await send(captureMessage(videoId), headlessTab(videoId))).ok).toBe(true);
+    await vi.waitFor(() => expect(['done', 'error']).toContain(queueJob(videoId)?.status));
+    expect(h.db.has(videoId)).toBe(false);
+    expect(queueJob(videoId)?.status).toBe('error');
+  });
+
+  it.each(['analysis', 'clip', 'trash'])('checks what arrived during a first save: %s', async arrival => {
+    useTestAi();
+    const videoId = 'manualE2e01';
+    const reply = deferred<{ text: string; model: string; rateLimit: null }>();
+    h.aiReply.mockImplementationOnce(() => reply.promise);
+    const pending = send(apiMsg(videoId));
+    await vi.waitFor(() => expect(h.aiReply).toHaveBeenCalled());
+    if (arrival === 'clip') {
+      await send({ type: 'SAVE_CLIP_HIGHLIGHT', meta: captureMessage(videoId).meta, text: 'My clip', timestampSec: 8 });
+    } else {
+      h.db.set(videoId, makeEntry({ videoId, trashedAt: arrival === 'trash' ? 999 : undefined }));
+    }
+    const before = structuredClone(h.db.get(videoId));
+    reply.resolve({ text: VALID_ANALYSIS, model: 'm', rateLimit: null });
+    const result = await pending;
+    if (arrival === 'clip') {
+      expect(result.ok).toBe(true);
+      expect(h.db.get(videoId)).toMatchObject({ tldr: JSON.parse(VALID_ANALYSIS).tldr,
+        keyTakeaways: expect.arrayContaining([expect.objectContaining({ text: 'My clip' })]) });
+    } else {
+      expect(result.ok).toBe(false);
+      expect(h.db.get(videoId)).toEqual(before);
+    }
+  });
+
+  it('keeps edits made while the provider is still analyzing', async () => {
+    useTestAi();
+    const videoId = 'manualE2e01';
+    h.db.set(videoId, makeEntry({ videoId, savedAt: 123 }));
+    const reply = deferred<{ text: string; model: string; rateLimit: null }>();
+    h.aiReply.mockImplementationOnce(() => reply.promise);
+    const pending = send(apiMsg(videoId));
+    await vi.waitFor(() => expect(h.aiReply).toHaveBeenCalled());
+    const viewer: Partial<KnowledgeEntry> = { savedAt: 123, category: 'mine', watchStatus: 'want', watchedSec: 0, watchedPercent: 0,
+      myTake: 'New note', stance: 'caveat', spaceId: 'finance' };
+    h.db.set(videoId, makeEntry({ videoId, ...viewer, updatedAt: 998 }));
+    reply.resolve({ text: VALID_ANALYSIS, model: 'm', rateLimit: null });
+    expect((await pending).ok).toBe(true);
+    expect(h.db.get(videoId)).toMatchObject({ ...viewer, tldr: JSON.parse(VALID_ANALYSIS).tldr });
+  });
+
   it('API path: a reply that is JSON but not an analysis is rejected and nothing is saved', async () => {
     useTestAi();
     h.aiReply.mockImplementation(async () => ({ text: '{"foo":"bar"}', model: 'm', rateLimit: null }));
@@ -467,7 +783,7 @@ describe('#17 persisted RAG outbox in the service worker', () => {
   it('a failed delete is persisted, reported by RAG_OUTBOX_STATUS, and retried on the next save', async () => {
     h.deleteVideoFromRag.mockRejectedValueOnce(new Error('offline'));
     h.db.set('v1', makeEntry({ trashedAt: 5 }));
-    await send({ type: 'KB_DELETE', videoId: 'v1' });
+    await reviewedTrash('KB_DELETE', 'v1');
     await vi.waitFor(() =>
       expect(outboxRec('v1')?.attempts).toBe(1)
     );
@@ -478,7 +794,7 @@ describe('#17 persisted RAG outbox in the service worker', () => {
     // No chrome.alarms here: the next Library save drains whatever is due.
     outboxRec('v1')!.nextAttemptAt = 0;
     h.db.set('a1', makeEntry({ videoId: 'a1', trashedAt: 9 }));
-    await send({ type: 'KB_RESTORE', videoId: 'a1' });
+    await reviewedTrash('KB_RESTORE', 'a1');
     await vi.waitFor(() => expect(deletedIds()).toEqual(['v1', 'v1']));
     await vi.waitFor(() => expect((h.local[OUTBOX_KEY] as StoredOutbox).records).toEqual({}));
   });
@@ -486,7 +802,7 @@ describe('#17 persisted RAG outbox in the service worker', () => {
   it('keeps operations queued while RAG is turned off (endpoint still set)', async () => {
     enableRag({ ragEnabled: false });
     h.db.set('v1', makeEntry({ trashedAt: 5 }));
-    await send({ type: 'KB_DELETE', videoId: 'v1' });
+    await reviewedTrash('KB_DELETE', 'v1');
     await vi.waitFor(() => expect(outboxRec('v1')?.op).toBe('delete'));
     expect(h.deleteVideoFromRag).not.toHaveBeenCalled();
     const status = (await send({ type: 'RAG_OUTBOX_STATUS' })) as { status: Record<string, unknown> };
@@ -897,6 +1213,122 @@ describe('manual and bridge imports use the same validation + entry path as anal
     providerLabel: 'subscription:e2e',
   });
 
+  it.each(['watched', 'want', 'tldr_only'])('manual reanalysis preserves %s and viewer cards', async watchStatus => {
+    const videoId = 'manualE2e01';
+    const model = { title: 'Model', body: 'Fresh', kind: 't1', origin: 'viewer', id: 'forged' };
+    const raw = JSON.stringify({ ...JSON.parse(VALID_ANALYSIS), knowledgeCards: [model] });
+    const first = (await send(manual(videoId, raw))).entry as KnowledgeEntry;
+    const generated = first.knowledgeCards![0]!;
+    expect(generated.id).not.toBe('forged');
+    const card = { ...generated, body: 'Viewer edit', origin: 'analysis' };
+    expect((await send({ type: 'KB_SAVE_CARD', videoId, card })).ok).toBe(true);
+    const legacy = { id: 'auto-card-2-77', title: 'Older note', body: 'Keep', kind: 't2' };
+    const viewer = { savedAt: 1, watchStatus, watchedSec: 600, watchedPercent: 100,
+      category: 'mine', spaceId: 'finance', stance: 'adopt', myTake: 'Keep this' };
+    const edited = h.db.get(videoId) as KnowledgeEntry;
+    h.db.set(videoId, { ...edited, ...viewer, knowledgeCards: [...edited.knowledgeCards!, legacy] });
+    const updated = JSON.stringify({ ...JSON.parse(raw), tldr: 'Changed summary from a new analysis.',
+      knowledgeCards: [model, { ...model, title: 'Another' }] });
+    const result = (await send(manual(videoId, updated))).entry as KnowledgeEntry;
+    expect(result).toMatchObject({ ...viewer, tldr: JSON.parse(updated).tldr });
+    expect(result.updatedAt).toBeGreaterThan(result.savedAt);
+    expect(result.knowledgeCards).toEqual([{ ...card, origin: 'viewer' }, legacy,
+      expect.objectContaining({ title: 'Another', origin: 'analysis' })]);
+    expect(h.db.get(videoId)).toEqual(result);
+    expect(generated.origin).toBe('analysis');
+    await send(manual(videoId, VALID_ANALYSIS));
+    expect((h.db.get(videoId) as KnowledgeEntry).knowledgeCards).toEqual(result.knowledgeCards!.slice(0, 2));
+  });
+
+  it.each(['analysis', 'import'])('serializes a pending note edit against %s', async kind => {
+    const videoId = 'manualE2e01';
+    const old = makeEntry({ videoId, tldr: 'Before', spaceId: 'dev' });
+    h.db.set(videoId, old);
+    const request = { type: 'KB_IMPORT_BULK', entries: [{ ...old, tldr: 'Replacement' }] };
+    const preview = await send({ ...request, preview: true });
+    const read = deferred<void>();
+    const release = deferred<void>();
+    const storage = await import('../src/shared/kb-storage');
+    const spy = vi.spyOn(storage, 'getEntry').mockImplementationOnce(async () => {
+      read.resolve();
+      await release.promise;
+      return old;
+    });
+    try {
+      const note = send({ type: 'KB_SET_STANCE', videoId, myTake: 'New note' });
+      await read.promise;
+      const competing = send(kind === 'analysis' ? manual(videoId, VALID_ANALYSIS) :
+        { ...request, token: preview.token, replace: true });
+      // Hold the original read until the competing write either queues or incorrectly commits.
+      await vi.waitFor(async () => {
+        const { pending } = await navigator.locks.query();
+        expect(pending?.some(lock => lock.name?.startsWith('chaptermind:library:')) ||
+          h.db.get(videoId) !== old).toBe(true);
+      });
+      release.resolve();
+      expect((await note).ok).toBe(true);
+      const result = await competing;
+      if (kind === 'analysis') expect(result.ok).toBe(true);
+      else expect(result).toHaveProperty('error');
+      expect(h.db.get(videoId)).toMatchObject({
+        myTake: 'New note', tldr: kind === 'analysis' ? JSON.parse(VALID_ANALYSIS).tldr : 'Before',
+      });
+    } finally {
+      release.resolve();
+      spy.mockRestore();
+    }
+  });
+
+  const highlight = (videoId: string, text: string, timestampSec: number) =>
+    send({ type: 'SAVE_CLIP_HIGHLIGHT', meta: captureMessage(videoId).meta, text, timestampSec });
+  const analyzeWith = async (videoId: string, text: string) => {
+    const reply = { ...JSON.parse(VALID_ANALYSIS), tags: [text], tagsOrigin: 'viewer',
+      keyTakeaways: [{ text, timestampSec: 30, origin: 'viewer' }] };
+    return (await send(manual(videoId, JSON.stringify(reply)))).entry as KnowledgeEntry;
+  };
+
+  it('keeps a clip saved before the first analysis while refreshing later model text', async () => {
+    const id = 'manualE2e01';
+    expect((await highlight(id, 'Viewer quote', 10)).ok).toBe(true);
+    const first = h.db.get(id) as KnowledgeEntry;
+    await analyzeWith(id, 'older');
+    const fresh = await analyzeWith(id, 'newer');
+    expect(fresh.savedAt).toBe(first.savedAt);
+    expect(fresh.tldr).toBe(JSON.parse(VALID_ANALYSIS).tldr);
+    expect(fresh.keyTakeaways).toEqual([
+      { text: 'Viewer quote', timestampSec: 10, origin: 'viewer' },
+      { text: 'newer', timestampSec: 30, origin: 'analysis' },
+    ]);
+  });
+
+  it('keeps mixed highlights including viewer saves of a matching generated quote, and explicit tag edits', async () => {
+    const id = 'manualE2e01';
+    await analyzeWith(id, 'first');
+    const second = await analyzeWith(id, 'second');
+    expect(second.tags).toEqual(['second']);
+    await highlight(id, 'second', 32);
+    await highlight(id, 'second', 32);
+    await highlight(id, 'other', 70);
+    await send({ type: 'KB_SET_TAGS', videoId: id, tags: ['mine'] });
+    const overlap = await analyzeWith(id, 'second');
+    expect(overlap.keyTakeaways).toHaveLength(2);
+    const fresh = await analyzeWith(id, 'third');
+    expect(fresh.keyTakeaways.map(t => t.text)).toEqual(['second', 'other', 'third']);
+    expect(fresh.tags).toEqual(['mine']);
+    await send({ type: 'KB_DELETE_TAG_GLOBAL', tag: 'mine', expectedVideoIds: [id] });
+    expect((await analyzeWith(id, 'fourth')).tags).toEqual([]);
+  });
+
+  it('conservatively retains unmarked legacy takeaways and tags without accumulating new model text', async () => {
+    const id = 'manualE2e01';
+    const old = { text: 'unknown', timestampSec: 20 };
+    h.db.set(id, makeEntry({ videoId: id, keyTakeaways: [old], tags: ['legacy'] }));
+    await analyzeWith(id, 'new');
+    const fresh = await analyzeWith(id, 'latest');
+    expect(fresh.tags).toEqual(['legacy']);
+    expect(fresh.keyTakeaways).toEqual([old, { text: 'latest', timestampSec: 30, origin: 'analysis' }]);
+  });
+
   it('PARSE_MANUAL_ANALYSIS rejects a reply that is not an analysis and saves nothing', async () => {
     const res = await send(manual('manualBad01', '{"foo":"bar"}'));
     expect(res.ok).toBe(false);
@@ -932,6 +1364,16 @@ describe('manual and bridge imports use the same validation + entry path as anal
     expect(started.ok).toBe(true);
     return started.taskId as string;
   }
+
+  it('rejects a delayed bridge reply when its original Library entry has been deleted', async () => {
+    const videoId = 'bridgeBad01';
+    h.db.set(videoId, makeEntry({ videoId }));
+    const taskId = await startBridge(videoId);
+    await reviewedTrash('KB_DELETE', videoId);
+    const result = await send({ type: 'IMPORT_BRIDGE_RESPONSE', taskId, rawText: VALID_ANALYSIS }, chatgptTab);
+    expect(h.db.has(videoId)).toBe(false);
+    expect(result.ok).toBe(false);
+  });
 
   it('IMPORT_BRIDGE_RESPONSE rejects a non-analysis reply, saves nothing, and keeps the task', async () => {
     const taskId = await startBridge('bridgeBad01');
@@ -1056,6 +1498,52 @@ describe('persisted bulk jobs through the router (#23)', () => {
     expect(String(res.error)).toContain('server in Settings changed');
     const urls = h.indexEntryToRag.mock.calls.map((c: unknown[]) => c[0]);
     expect(urls).toEqual(['https://rag.example.workers.dev']);
+  });
+
+  it.each(['KB_AUTO_TAG_ALL', 'KB_AUTO_CATEGORIZE_ALL'])('%s keeps edits made during inference', async type => {
+    useTestAi({ kbCategories: ['Work'] });
+    h.db.set('a1', makeEntry({ videoId: 'a1' }));
+    h.db.set('a2', makeEntry({ videoId: 'a2' }));
+    h.aiReply.mockImplementation(async () => {
+      await send({ type: 'KB_SET_STANCE', videoId: 'a1', myTake: 'Saved during inference' });
+      await send({ type: 'KB_SET_CATEGORY', videoId: 'a2', category: 'Manual' });
+      await send({ type: 'KB_SET_TAGS', videoId: 'a2', tags: ['mine'] });
+      return {
+        text: JSON.stringify({ tags: { a1: ['new'], a2: ['new'] }, assignments: { a1: 'Work', a2: 'Work' } }),
+        model: 'm', rateLimit: null,
+      };
+    });
+    const result = await send({ type });
+    expect(result.ok).toBe(true);
+    const patch = type === 'KB_AUTO_TAG_ALL' ? { tags: ['new'] } : { category: 'Work' };
+    expect(h.db.get('a1')).toMatchObject({ ...patch, myTake: 'Saved during inference' });
+    expect(h.db.get('a2')).toMatchObject({ category: 'Manual', tags: ['mine'] });
+  });
+
+  it('adds extracted cards to the current record without losing viewer edits', async () => {
+    useTestAi();
+    h.db.set('a1', makeEntry({ videoId: 'a1' }));
+    h.aiReply.mockImplementation(async () => {
+      await send({ type: 'KB_SET_STANCE', videoId: 'a1', myTake: 'Keep my note' });
+      await send({ type: 'KB_SAVE_CARD', videoId: 'a1', card: { id: 'mine', title: 'Viewer card', body: 'Preserve' } });
+      return { text: '{"cards":[{"id":"new","title":"Generated","body":"Idea"}]}', model: 'm', rateLimit: null };
+    });
+    expect(await send({ type: 'KB_EXTRACT_CARDS', videoId: 'a1' })).toMatchObject({ ok: true, added: 1 });
+    expect(h.db.get('a1')).toMatchObject({ myTake: 'Keep my note', knowledgeCards: [{ id: 'mine' }, { id: 'new' }] });
+  });
+
+  it.each(['remove', 'move', 'change'])('rejects extracted cards after a source %s', async action => {
+    useTestAi();
+    h.db.set('a1', makeEntry({ videoId: 'a1', spaceId: 'dev' }));
+    h.aiReply.mockImplementation(async () => {
+      if (action === 'remove') h.db.delete('a1');
+      else h.db.set('a1', makeEntry({ videoId: 'a1', spaceId: action === 'move' ? 'finance' : 'dev',
+        ...(action === 'change' ? { tldr: 'Changed summary' } : {}) }));
+      return { text: '{"cards":[{"id":"new","title":"Generated","body":"Idea"}]}', model: 'm', rateLimit: null };
+    });
+    expect((await send({ type: 'KB_EXTRACT_CARDS', videoId: 'a1' })).ok).toBe(false);
+    expect(h.db.has('a1')).toBe(action !== 'remove');
+    expect((h.db.get('a1') as KnowledgeEntry | undefined)?.knowledgeCards?.length ?? 0).toBe(0);
   });
 
   it('KB_AUTO_TAG_ALL runs through the runner and keeps its reply shape', async () => {
