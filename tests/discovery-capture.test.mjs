@@ -53,7 +53,9 @@ describe.skipIf(typeof process.getuid !== 'function')('CM-109 fictional device s
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('AC1 saves only a sanitized private draft, survives reboot with no PC and stops at 100', () => {
+  // This case commits 100 separate SQLite drafts to disk. Allow slow fsync
+  // during parallel restores without changing the product deadline or quota.
+  it('AC1 saves only a sanitized private draft, survives reboot with no PC and stops at 100', { timeout: 20_000 }, () => {
     const device = phone();
     const capture = device.draft(clip + '?utm_source=demo');
     const before = device.queued(capture);
