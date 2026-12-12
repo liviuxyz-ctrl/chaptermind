@@ -299,3 +299,34 @@ it('releases the commit lock on timeout and ignores a late policy reply', async 
     vi.useRealTimers();
   }
 });
+
+it('describes the exact Space decision through hidden items, peer edits and corrections', async () => {
+  const data = await snapshot();
+  const revision = data.events[0]!.revision;
+  await importChannel(file(data));
+  await saveDecision('dev', first, revision, 'useful', 1);
+  const prior = (await loadChannel('dev'))!;
+  expect(prior.undoDescription).toBe('Undo will remove “Useful” from “Original”.');
+  await saveDecision('dev', first, revision, 'known', 1);
+  const current = (await loadChannel('dev'))!;
+  expect(current.items[0]?.known).toBe(true);
+  expect(current.undoDescription).toBe('Undo will remove “Already known” from “Original”.');
+  expect((await loadChannel('finance'))!.undoDescription).toBe('');
+  await expect(saveDecision('dev', '', '', 'undo', prior.undoToken!)).rejects.toThrow();
+  await importChannel(file(await snapshot(true)));
+  expect((await loadChannel('dev'))!.undoDescription).toBe('Undo will remove “Already known” from an earlier version of “Original”.');
+  await undo();
+  expect((await loadChannel('dev'))!.undoDescription).toBe('Undo will remove “Useful” from an earlier version of “Original”.');
+  await undo();
+  expect((await loadChannel('dev'))!.undoDescription).toBe('');
+});
+
+it('does not substitute the current title or an identifier for an unavailable revision', async () => {
+  await importChannel(file(await snapshot()));
+  const key = 'cm.discovery.decisions.v1.' + JSON.stringify(['dev', channel]);
+  db[key] = [{itemId: first, revision: 'f'.repeat(64), action: 'known'}];
+  expect((await loadChannel('dev'))!.undoDescription)
+    .toBe('Undo will remove “Already known” from a listing whose original title is unavailable.');
+  await undo();
+  expect(db[key]).toEqual([]);
+});

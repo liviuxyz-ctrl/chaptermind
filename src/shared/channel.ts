@@ -127,6 +127,21 @@ function undoToken(key: string, journal: Decision[], source: ChannelSnapshot) {
   return last ? JSON.stringify([key, journal.length, last, latest(source).get(last.itemId)?.seq]) : null;
 }
 
+// Resolve the journal entry against the same verified history as its token.
+// Hidden or corrected listings may no longer be in the visible results.
+export function channelUndo(snapshot: ChannelSnapshot, feedback: readonly Decision[]) {
+  const last = feedback.at(-1);
+  if (!last) return { label: '', description: '' };
+  const action = last.action === 'known' ? 'Already known' : 'Useful';
+  const event = snapshot.events.find(e => e.itemId === last.itemId && e.revision === last.revision);
+  if (!event) return { label: '', description: 'Undo will remove “' + action + '” from a listing whose original title is unavailable.' };
+  const earlier = latest(snapshot).get(last.itemId)?.revision !== last.revision;
+  return {
+    label: 'Undo ' + action + ' for ' + event.title,
+    description: 'Undo will remove “' + action + '” from ' + (earlier ? 'an earlier version of ' : '') + '“' + event.title + '”.',
+  };
+}
+
 export async function importChannel(file:File): Promise<boolean> {
   const next = await verifySnapshot(await readFile(file));
   return navigator.locks.request(lock, async () => {
@@ -164,7 +179,8 @@ export async function loadChannel(spaceId:string) {
     return {itemId,title,canonicalUrl,publishedAt,seq,revision,description,
       known:flags.some(d=>d.action==='known'), useful:flags.some(d=>d.action==='useful')};
   });
-  return {channelId,observedAt,items,missedSlots:missed(snapshot),canUndo:feedback.length>0,undoToken};
+  return {channelId,observedAt,items,missedSlots:missed(snapshot),canUndo:feedback.length>0,undoToken,
+    undoDescription: channelUndo(snapshot, feedback).description};
 }
 export async function saveDecision(spaceId:string,itemId:string,revision:string,action:Decision['action']|'undo',
   expected: number | string) {
