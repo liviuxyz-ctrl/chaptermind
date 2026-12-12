@@ -1,7 +1,7 @@
 /** GitHub and Cloudflare cloud sync. */
 
-import type { KnowledgeEntry } from '../../shared/types';
-import { getActiveEntries, getAllEntries, getEntry } from '../../shared/kb-storage';
+import type { ExtensionSettings, KnowledgeEntry } from '../../shared/types';
+import { commitImport, editLibraryBatch, getActiveEntries, getAllEntries } from '../../shared/kb-storage';
 import {
   fetchKnowledgeBaseFromGithub,
   pushKnowledgeBaseToGithub,
@@ -13,8 +13,30 @@ import { runJobAndWait } from '../services/bulk-jobs';
 import { addActivityLog } from '../services/logs';
 import { loadSettings, sanitizeSettingsPatch, saveSettings } from '../services/settings-store';
 import { enqueueGithubTask, loadGithubSyncState, saveGithubSyncState } from '../services/github';
-import { ragAuthFrom, kbSync } from '../services/kb-sync';
+import { staleImport } from '../../shared/kb-import';
+import { commitLibraryWrite, ragAuthFrom, kbSync } from '../services/kb-sync';
 import type { PartialHandlerRegistry } from '../router';
+
+// Compare only the affected rows in the IndexedDB transaction. A note or
+// deletion made while the network was pending must survive the entire pull.
+async function commitPull(
+  settings: ExtensionSettings,
+  before: Map<string, KnowledgeEntry>,
+  writes: KnowledgeEntry[]
+) {
+  if (!writes.length) return { saved: 0 };
+  const expected = new Map(writes.map(row => [row.videoId, before.get(row.videoId)]));
+  return editLibraryBatch(() => kbSync.saveEntries(writes, settings, async () => {
+    try {
+      await commitLibraryWrite(() => commitImport(expected, writes));
+    } catch (error) {
+      if (error instanceof Error && error.message === staleImport) {
+        throw new Error('The Library changed during sync. No entries were imported. Review your edits before retrying.');
+      }
+      throw error;
+    }
+  }));
+}
 
 export const syncHandlers = {
   GITHUB_TEST_CONNECTION: async (msg) => {
@@ -54,19 +76,16 @@ export const syncHandlers = {
     addActivityLog('github', 'info', 'Fetching KB updates from GitHub...');
     try {
       const result = await fetchKnowledgeBaseFromGithub(settings, localEntries);
-      // #17: persist entries and their outbox ops first, then drain.
-      await kbSync.saveEntries(result.entriesToSave, settings);
-      // Sync remote Trash state
-      if (result.remoteTrashed?.length) {
-        const toTrash: KnowledgeEntry[] = [];
-        for (const t of result.remoteTrashed) {
-          const local = await getEntry(t.videoId);
-          if (local && !local.trashedAt && t.trashedAt > (local.updatedAt ?? 0)) {
-            toTrash.push({ ...local, trashedAt: t.trashedAt, updatedAt: t.trashedAt });
-          }
+      const before = new Map(localEntries.map(entry => [entry.videoId, entry]));
+      const writes = new Map(result.entriesToSave.map(entry => [entry.videoId, entry]));
+      // A newer trash marker applies to the downloaded version, if present.
+      for (const { videoId, trashedAt } of result.remoteTrashed ?? []) {
+        const row = writes.get(videoId) ?? before.get(videoId);
+        if (row && !row.trashedAt && trashedAt > (row.updatedAt ?? 0)) {
+          writes.set(videoId, { ...row, trashedAt, updatedAt: trashedAt });
         }
-        await kbSync.saveEntries(toTrash, settings);
       }
+      await commitPull(settings, before, [...writes.values()]);
       // Sync full profile: interests + categories + category icons/colors
       if (result.remoteInterests) {
         const mergedIgnore = Array.from(
@@ -156,10 +175,8 @@ export const syncHandlers = {
     if (!settings.ragEndpointUrl.trim()) {
       throw new Error('Configure your Cloudflare Sync + RAG URL in Settings first.');
     }
-    const [remote, localEntries] = await Promise.all([
-      pullCloudSync(settings.ragEndpointUrl, ragAuthFrom(settings), 0),
-      getAllEntries(),
-    ]);
+    const localEntries = await getAllEntries();
+    const remote = await pullCloudSync(settings.ragEndpointUrl, ragAuthFrom(settings), 0);
     const localById = new Map(localEntries.map((e) => [e.videoId, e]));
     const newer = (remote.entries ?? [])
       .filter((entry) => {
@@ -174,8 +191,7 @@ export const syncHandlers = {
           ? { ...entry, frameArtifacts: local.frameArtifacts }
           : entry;
       });
-    // #17: persist entries and their outbox ops first, then drain.
-    const { saved } = await kbSync.saveEntries(newer, settings);
+    const { saved } = await commitPull(settings, localById, newer);
     if (remote.profile) {
       await saveSettings({
         topicsIgnore: Array.from(new Set([...settings.topicsIgnore, ...(remote.profile.topicsIgnore ?? [])])),
