@@ -142,20 +142,28 @@ export async function importChannel(file:File): Promise<boolean> {
     return true;
   });
 }
-export async function loadChannel(spaceId:string) {
-  return navigator.locks.request(lock,async () => {
-    const snapshot=await current();
+// Capture verified history and the current Space journal under one lock.
+// Both views consume the same snapshot. Neither creates a second decision log.
+export async function readChannelReview(spaceId: string) {
+  return navigator.locks.request(lock, async () => {
+    const snapshot = await current();
     if (!snapshot) return null;
-    const {channelId,observedAt} = snapshot;
-    const key=journalKey(spaceId,channelId);
-    const feedback=await decisions(key);
-    const items=[...latest(snapshot).values()].map(({itemId,title,canonicalUrl,publishedAt,seq,revision,description}) => {
-      const flags=feedback.filter(f=>f.itemId===itemId && f.revision===revision);
-      return {itemId,title,canonicalUrl,publishedAt,seq,revision,description,
-        known:flags.some(d=>d.action==='known'), useful:flags.some(d=>d.action==='useful')};
-    });
-    return {channelId,observedAt,items,missedSlots:missed(snapshot),canUndo:feedback.length>0,undoToken:undoToken(key,feedback,snapshot)};
+    const key = journalKey(spaceId, snapshot.channelId);
+    const feedback = await decisions(key);
+    return {snapshot, spaceId, feedback, undoToken: undoToken(key, feedback, snapshot)};
   });
+}
+export async function loadChannel(spaceId:string) {
+  const review = await readChannelReview(spaceId);
+  if (!review) return null;
+  const {snapshot, feedback, undoToken} = review;
+  const {channelId, observedAt} = snapshot;
+  const items = [...latest(snapshot).values()].map(({itemId,title,canonicalUrl,publishedAt,seq,revision,description}) => {
+    const flags = feedback.filter(f => f.itemId === itemId && f.revision === revision);
+    return {itemId,title,canonicalUrl,publishedAt,seq,revision,description,
+      known:flags.some(d=>d.action==='known'), useful:flags.some(d=>d.action==='useful')};
+  });
+  return {channelId,observedAt,items,missedSlots:missed(snapshot),canUndo:feedback.length>0,undoToken};
 }
 export async function saveDecision(spaceId:string,itemId:string,revision:string,action:Decision['action']|'undo',
   expected: number | string) {

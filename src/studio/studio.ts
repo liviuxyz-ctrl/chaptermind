@@ -42,7 +42,7 @@ import {
 } from '../shared/spaces';
 import { normalizeWatchStatus, WATCH_STATUSES } from '../shared/watch-status';
 import { mountChannel } from './channel';
-import { mountMorning } from './morning';
+import { mountChannelMorning } from './morning-channel';
 import { mountRadar } from './radar-live';
 import { renderRadarDemo } from './radar-demo';
 
@@ -286,7 +286,9 @@ function switchView(view: StudioView) {
   closeMorning?.();
   closeMorning = undefined;
   currentView = view;
-  if (view === 'discovery' || location.hash === '#discovery') history.replaceState(null, '', '#' + view);
+  if (view === 'discovery' || view === 'morning' || ['#discovery', '#morning'].includes(location.hash)) {
+    history.replaceState(null, '', '#' + view);
+  }
 
   const headers: Record<StudioView, [string, string]> = {
     library: [
@@ -295,7 +297,7 @@ function switchView(view: StudioView) {
         ? 'W Want · D Watched · T TL;DR · Full Dev Brief with stance, Mermaid & cards'
         : `W Want · D Watched · T TL;DR · Clean summary & notes for ${sp.name}`,
     ],
-    morning: ['Morning brief', 'Offline lab · Fictional sources'],
+    morning: ['Morning brief', 'Discovery · ' + sp.name],
     discovery: ['Discovery', 'Channel snapshot · Decisions in ' + sp.name],
     radar: ['Radar', 'YouTube tabs + Discovery · ' + sp.name],
     cards: [sp.cardsTabName, `Isolated to ${sp.name} · Exports to ${sp.exportName}`],
@@ -317,7 +319,7 @@ function switchView(view: StudioView) {
   if (subEl) subEl.textContent = headers[view][1];
 
   if (view === 'library') renderLibrary();
-  else if (view === 'morning') closeMorning = mountMorning(document.getElementById('morning-root')!, sp.id);
+  else if (view === 'morning') closeMorning = mountChannelMorning(document.getElementById('morning-root')!, sp.id, () => switchView('discovery'));
   else if (view === 'discovery') closeDiscovery = mountChannel(document.getElementById('discovery-root')!, sp.id);
   else if (view === 'radar') {
     closeRadar = mountRadar(document.getElementById('radar-live')!, sp.id);

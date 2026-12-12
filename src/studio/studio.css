@@ -1412,7 +1412,7 @@ svg.ic-sm {
 .morning .morning-status { min-height: 28px; color: var(--fg-2); margin: 0 0 8px; }
 .morning-modes { margin-bottom: 14px; }
 .morning-modes button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
-.morning-body { display: grid; gap: 16px; }
+.morning-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .morning-hero, .morning-story, .morning-replay {
   display: grid;
   align-content: start;
@@ -1445,7 +1445,14 @@ svg.ic-sm {
 .morning summary { cursor: pointer; color: var(--fg-2); }
 .morning details { display: grid; gap: 4px; padding-top: 10px; border-top: 1px solid var(--border); }
 .morning details p, .morning code { font-size: 12.5px; color: var(--muted); }
-.morning .btn { padding: 8px 13px; font-size: 13px; }
+.morning .btn {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding: 8px 13px;
+  font-size: 13px;
+}
 .morning button:disabled { color: var(--muted); cursor: default; }
 .morning button[data-morning="step"]:enabled, .morning button[data-morning="useful"]:enabled {
   background: var(--accent-soft); border-color: var(--accent);
@@ -1470,8 +1477,16 @@ svg.ic-sm {
   .morning-body { gap: 12px; }
 }
 @media (max-width: 630px) {
-  .app:has(#view-morning.active) { grid-template-columns: 1fr; grid-template-rows: 24vh minmax(0, 1fr); }
+  .app:has(#view-morning.active) { grid-template-columns: minmax(0, 1fr); grid-template-rows: 24vh minmax(0, 1fr); }
   .app:has(#view-morning.active) .stage { height: auto; }
+}
+
+@media (max-width: 320px) {
+  #view-morning .page-scroll { padding: 8px; }
+  .morning .morning-hero, .morning .morning-story, .morning .morning-replay { padding: 9px; }
+  .morning .btn { padding: 8px; }
+  .morning-track { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .morning-track > :first-child, .morning-track > :last-child { grid-column: 1 / -1; }
 }
 
 .morning-story { display: flex; flex-direction: column; }
@@ -1547,7 +1562,7 @@ svg.ic-sm {
 @media (max-width: 850px) {
   .stage:has(#view-discovery.active) .stage-header { height: auto; padding: 10px 14px; flex-wrap: wrap; }
   .stage:has(#view-discovery.active) .stage-title-wrap { flex-wrap: wrap; }
-  .stage:has(:is(#view-discovery, #view-radar).active) .header-actions { max-width: 100%; flex-wrap: wrap; }
+  .stage:has(:is(#view-discovery, #view-radar, #view-morning).active) .header-actions { max-width: 100%; flex-wrap: wrap; }
   #view-discovery .page-scroll { padding: 16px 12px 40px; }
 }
 @media (max-width: 630px) {
