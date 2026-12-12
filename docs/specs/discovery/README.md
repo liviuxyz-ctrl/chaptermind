@@ -1,28 +1,77 @@
-# Discovery in Studio
+# CM-108 · ChapterMind architecture and delivery contract
 
-The product question is whether a person can spend less time looking for useful AI videos, releases and research without losing contradictory evidence. The first experiment compares five selections with the five newest eligible items. A good result justifies expanding coverage. A poor result tells us which filtering rule to change.
+**Design review.** Open Studio in the morning. See what changed, inspect the strongest evidence against it and decide what to do next. Collection may continue while the browser sleeps. A failed source, stale profile or missing model must be visible. The first experiment asks whether this saves review time compared with simply displaying the latest items.
 
-These are proposed contracts. Nothing here authorizes a live collector or a billable call.
+This is the specification index. CM-101 ranking, CM-102 Space isolation and CM-103 Studio review are separate offline candidates. All contracts below describe proposed behavior. A signed-off document, a passing offline test, a deployed service and a useful product are separate milestones.
 
-| Step | User outcome | Verification before expansion |
+## Human walkthrough
+
+```mermaid
+flowchart LR
+  P[Approved publisher] -->|Metadata only| C
+  subgraph Cloudflare
+    C[Scheduled Worker] -->|C1 checkpoint and transitions| D[(Discovery D1)]
+    D --> R[Scoped feed API]
+  end
+  subgraph PC
+    I[Extension importer] -->|C2 inbox and cursor| L[(IndexedDB)]
+    L --> B[Rank and group]
+    B --> S[Studio review]
+    S -->|Undoable feedback| L
+  end
+  R -->|Page requested on wake| I
+  S -. Approved evidence .-> T{Policy and budget}
+  T -->|Local| M[PC model]
+  T -->|Approved snapshot| V[Optional trusted runner]
+  V -->|Cited draft| S
+  M -->|Cited draft| S
+```
+
+At 02:00 the collector sees a corrected listing. At 07:15 the PC catches up. Studio shows two reports about GPU memory, one on a short clip and one on a full lecture. It can rank both with no model. An approved comparison may return a cited suggestion. Only a reviewer can change a personal conclusion.
+
+| Technical view | Implementer contract | What settles it |
 |---|---|---|
-| CM-101 · Rank | A deterministic shortlist from 20 fictional records | Compare identical candidate pools, every exclusion and one item below the cut |
-| CM-102 · Isolate | Space changes cannot carry over badges, drafts or citations | Delay a worker reply and navigate from a stale second tab |
-| CM-103 · Review | Compare both orders, dismiss and undo in Studio | Test the decision with a human, including a case where newest wins |
-| [CM-104 · Collect](CM-104.md) | One subscription can catch up on two devices | Restart at both transaction boundaries and verify duplicate suppression |
-| [CM-105 · Brief](CM-105.md) | Five or fewer stories with dissent and coverage | Blind comparison against newest-first and a real time measurement |
-| [CM-106 · Investigate](CM-106.md) | A disputed claim produces a cited draft | Reject made-up locators and enforce cancellation across providers |
-| [CM-107 · Expand](CM-107.md) | Find relevant creators and sources beyond existing subscriptions | Measure useful discoveries unique to search against its actual cost |
+| 01 · Platform | [CM-113 scheduler](CM-113.md), [CM-109 devices](CM-109.md) | One authority per write. A scheduler change never grants data access. |
+| 02 · Failover | [CM-113 lease and attempt protocol](CM-113.md) | Reject a stale leader. A D1-only outage pauses collection. |
+| 03 · Discovery and Studio | [CM-114 workflow](CM-114.md), [CM-105 brief](CM-105.md), [CM-107 new creators](CM-107.md) | Compare two frozen mornings. Count missed useful items and time spent. |
+| 04 · GPU batch | [CM-110 compute](CM-110.md) | Reject stale shards. Keep provider receipts and a reversible index switch. |
+| 05 · Existing Worker | [CM-112 recovery](CM-112.md) | Match Library, index, profile and object inventories independently. |
+| 06 · D1 pilot | [CM-104 collection](CM-104.md) | Concurrent polls leave one checkpoint and no partial writes. |
+| 07 · Overnight replay | [CM-111 protocol](CM-111.md) | Two readers catch up independently after a crash. |
+| 08 · Records | [CM-111 keys](CM-111.md), [CM-109 conflicts](CM-109.md) | A → A → B → A yields two payloads, three transitions and current A. |
+| 09 · Routing | [CM-116 embeddings](CM-116.md), [CM-110 adapters](CM-110.md) | Same model and verified numeric behavior everywhere. Incompatible nodes wait. |
+| Research tools | [CM-106 investigation](CM-106.md), [CM-115 tool surface](CM-115.md) | Reject invented citations, revoked grants and extra tool calls. |
+| Android and private runners | [CM-109 sharing](CM-109.md) | Lost receipts never create duplicate captures. The phone gets no database credential. |
 
-## Who owns each record?
+## Build order after review
 
-| Data | Proposed authority | Client behavior |
+| Stage | Dependency and acceptance boundary | Explicitly deferred |
 |---|---|---|
-| Approved feeds, revisions, health, device grants | One discovery D1 database behind a Worker API | Each reader keeps an independent cursor and replays idempotently |
-| Space preferences, notes and feedback during the experiment | Existing installation | Keep editable local state separate from immutable feed snapshots |
-| Future synchronized Space | One versioned Space API backed by D1, with R2 for large approved artifacts | Use operation IDs, expected versions, deletion records and explicit conflict review. A shared feed alone never synchronizes notes. |
-| Research jobs | One scheduler and durable ledger per job | Authorized PC or VPS runners pull only their assigned snapshot. A temporary GPU runner never owns the queue. |
+| 0 · Existing baseline | Check CM-101, CM-102 and CM-103 together. Preserve the existing synthetic 20-row ranking fixture. | Human usefulness verdict |
+| 1 · Local replay | CM-104 + CM-111, then CM-105 + CM-114. Use two fictional videos at most for the new rehearsal. Inject source failures and crash both commits. No real network, data or model calls. | Hosted D1 and live ingestion |
+| 2 · Recovery and scoped compute | Rehearse CM-112 before migrating data. Verify CM-116 and CM-110 with fixtures before approving real model parity runs. Rehearse CM-113 process loss using WSL as a VPS stand-in. | Production index rebuild and any availability claim |
+| 3 · Conditional expansion | Test CM-107 after the feed-only baseline. Try CM-106 only for a question the deterministic brief leaves unresolved. CM-115 depends on CM-106. Pair devices under CM-109 only with a reviewed authority and recovery plan. | External agents, remote grants, paid workloads and public access |
+| 4 · Independent operation | Consider CM-113 mode B only after an independent-host outage drill. Rehearse reverse migration. | Automatic takeover while all recovery paths share one failure domain |
 
-The initial implementation uses offline examples. For unattended operation, a Cloudflare Worker can poll while the PC sleeps. If the user expects a personalized brief before opening Studio, store an explicitly selected watch profile and evidence snapshot in the cloud. Run the same ranking contract against that version. Reject stale results after a policy change. Keep a last-reviewed copy locally. A D1 outage pauses D1-dependent scheduling. Independent recovery requires separate job state, authentication and inputs.
+**Decision defaults.** One Worker and a separate discovery D1 store for the proposed hosted pilot. Keep private feedback and ranking local. Collecting overnight does not guarantee a personalized brief before wake. Precomputation requires explicit projection approval. WSL can exercise process recovery but shares the PC’s power and network. No standing remote access, production migration or budget follows from these defaults.
 
-Use outbound HTTPS for Worker calls. A private peer network can connect an opted-in phone, PC and VPS to a scoped service. No agent or mobile client needs database credentials. Start with one codebase. Split deployment units only after their contracts and release ownership differ.
+## One repository, explicit interfaces
+
+Keep one application repository for now. One contract change can update its handler, consumer, tests and docs in a single review. The rows below describe ownership boundaries inside that repository. They do not create packages or services.
+
+| Boundary | Owns | Dependency rule and possible split |
+|---|---|---|
+| Contracts | Versioned watch, event page, review, evidence, operation, job and embedding records | No runtime imports. Extract only when independent release consumers need a published compatibility window. |
+| Core | Ranking, policy, canonicalization, grouping and transition rules | Takes a clock and typed ports. No Chrome, vendor SDK or filesystem access. |
+| Studio and extension | Capture, scoped views, IndexedDB, local decisions and outbound import | Depend on contracts and core. Release together while navigation and local storage move together. |
+| Runtime | Worker, Node runner, storage adapters, scheduler and source clients | Implement shared ports. Split when deployment ownership or access control needs a separate lifecycle. |
+| Compute | Finite Python batches, artifact validation and conformance fixtures | First split candidate when accelerator dependencies need an independent build. No standing queue access. |
+| Android | Share target, offline outbox and delivery receipts | Future separate build after the capture and enrollment contract passes device tests. |
+
+Version every persisted record and external envelope. Unknown major versions stop before mutation. Add optional fields only with safe defaults. Never ignore an unknown security-sensitive field. During an upgrade, readers replay current and previous compatible fixtures before writer activation. Stage migration, verify, then switch one writer. Before a repository split, identify maintainers, downstream versions, fixture location, CI ownership, coordinated rollback and a reason the current release process cannot handle.
+
+## Review and sign-off
+
+For each acceptance ID record preconditions, input digest, expected and actual output, observed failures, network and usage counts, candidate SHA and evidence. Mark unrun checks pending. Keep author checks, non-author review, independent QA, hosted CI, human scoring and release approval distinct. A green documentation check does not exercise proposed behavior.
+
+The owner decides whether to approve implementation, which sources may be contacted, whether pre-wake personalization is valuable, which evidence may leave the PC, acceptable recovery targets and the compute budget. The safe starting point is local synthetic data with no external requests. No source, billing or deployment permission is implied.
