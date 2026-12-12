@@ -1,3 +1,4 @@
+import { watchFileIssue } from '../shared/channel-file-state';
 import { getAllEntries } from '../shared/kb-storage';
 import { loadSpaces, SPACES_STORAGE_KEY } from '../shared/spaces';
 import { WATCHLIST_REVISION_KEY } from '../shared/watchlist-scope';
@@ -94,9 +95,12 @@ export function mountRadar(root: HTMLElement, spaceId: string) {
       hint.textContent = 'Could not save your YouTube Home preference. Try again.';
     }
   };
+  const fileIssue = el('p');
+  fileIssue.id = 'radar-file-issue';
+  const stopFileIssue = watchFileIssue(fileIssue);
   header.append(el('h2', 'What’s worth watching?'),
     el('p', 'Up to two open YouTube video tabs in this window plus your latest Discovery listings. Ranked locally using your topics and this Space.'),
-    status, controls, hint);
+    status, fileIssue, controls, hint);
   root.replaceChildren(header, list);
   let closed = false, generation = 0, timer: number | undefined;
   let previous = '';
@@ -186,6 +190,7 @@ export function mountRadar(root: HTMLElement, spaceId: string) {
   void refresh();
   return () => {
     closed = true;
+    stopFileIssue();
     window.clearTimeout(timer);
     chrome.tabs.onUpdated.removeListener(updated);
     chrome.tabs.onRemoved.removeListener(schedule);

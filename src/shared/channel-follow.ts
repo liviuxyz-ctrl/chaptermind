@@ -1,3 +1,4 @@
+import { recordFileIssue } from './channel-file-state';
 import { refreshChannelFile, type OpenChannelFile } from './channel-link';
 
 export const CHANNEL_ALARM = 'cm.discovery.read-file.v1';
@@ -8,15 +9,17 @@ export type LinkStatus = Awaited<ReturnType<typeof refreshChannelFile>> | 'manua
 // used, including after a worker restart. Rechecking cannot grant permission.
 export async function checkChannelFile(open?: OpenChannelFile): Promise<LinkStatus> {
   return navigator.locks.request('cm.discovery.check-file.v1', async () => {
-    const status = await refreshChannelFile(open);
+    let status: LinkStatus = await refreshChannelFile(open);
     const active = status === 'updated' || status === 'unchanged';
     try {
       const alarm = await chrome.alarms.get(CHANNEL_ALARM);
       if (active && !alarm) await chrome.alarms.create(CHANNEL_ALARM, { periodInMinutes: 1 });
       if (!active && alarm) await chrome.alarms.clear(CHANNEL_ALARM);
     } catch {
-      if (active) return 'manual';
+      if (active) status = 'manual';
     }
+    // Storage failure must not mask the check result in open Discovery tabs.
+    await recordFileIssue(status).catch(() => {});
     return status;
   });
 }
