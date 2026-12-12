@@ -57,7 +57,7 @@ export function mountChannel(root: HTMLElement, spaceId: string) {
     follow.classList.toggle('btn-primary', value === 'unlinked' || value === 'permission');
   }
   showFileState('unlinked');
-  const undo = button('Undo last decision', () => void update(() => saveDecision(spaceId, '', '', 'undo')));
+  let undo = button('Undo last decision', () => {});
   undo.disabled = true;
   const status = el('p', '', 'channel-status');
   status.setAttribute('role', 'status');
@@ -107,7 +107,14 @@ export function mountChannel(root: HTMLElement, spaceId: string) {
         return;
       }
       source.textContent = 'You’re reviewing a local snapshot. Opening Discovery makes no request to YouTube.';
-      undo.disabled = !snapshot.canUndo;
+      const token = snapshot.undoToken;
+      const nextUndo = button('Undo last decision', () => {
+        if (token) void update(() => saveDecision(spaceId, '', '', 'undo', token),
+          'The review changed. Check the latest decisions before undoing.');
+      });
+      nextUndo.disabled = !snapshot.canUndo;
+      undo.replaceWith(nextUndo);
+      undo = nextUndo;
       const visible = snapshot.items.filter(item => !item.known)
         .sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt));
       status.textContent = error + 'Recorded ' + date(snapshot.observedAt) + ' · ' + snapshot.channelId +
@@ -120,7 +127,7 @@ export function mountChannel(root: HTMLElement, spaceId: string) {
         title.dir = 'auto';
         const actions = el('div', '', 'channel-actions');
         const decide = (action: 'known' | 'useful') =>
-          void update(() => saveDecision(spaceId, item.itemId, item.revision, action));
+          void update(() => saveDecision(spaceId, item.itemId, item.revision, action, item.seq));
         const useful = button('Useful', () => decide('useful'));
         useful.setAttribute('aria-pressed', String(item.useful));
         useful.disabled = item.useful;
