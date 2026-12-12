@@ -5,37 +5,37 @@ import type { KnowledgeEntry } from '../shared/types';
 
 // The real Space ID only keys local feedback. Ranking always uses the fictional profile.
 const dismissedBySpace = new Map<string, RadarPick[]>();
-const candidates = fixture.rows.map(([videoId, publishedAt, title, description]) => ({
-  videoId: videoId ?? '', publishedAt: publishedAt ?? null, title: title ?? '', description: description ?? '',
-}));
-const entries: KnowledgeEntry[] = fixture.library.map(({ entity, ...row }) => ({
-  ...row,
-  entities: [{ name: entity, type: 'model', note: '', timestampSec: 0 }],
-  url: '', channelName: '', channelUrl: '', durationSec: 0, savedAt: 0, updatedAt: 0,
-  aiProviderUsed: '', tldr: '', chapters: [], aiSponsors: [], sponsorBlockCount: 0,
-  sponsorTimeStrippedSec: 0, keyTakeaways: [], tags: [], cleanedTranscript: [],
-}));
 const date = new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeZone: 'UTC' });
 
-function describe(pick: RadarPick): HTMLElement {
-  const block = document.createElement('div');
-  const title = document.createElement('strong');
-  title.textContent = pick.title;
-  const detail = document.createElement('p');
-  const day = pick.publishedAt ? date.format(new Date(pick.publishedAt)) : 'Date unknown';
-  const description = candidates.find((candidate) => candidate.videoId === pick.videoId)?.description;
-  const reason = pick.reason.replace('your Library', 'the sample Library').replace('your topics', 'demo topics');
-  detail.textContent = `${day} · ${description ? `Topic in description · “${description}”` : reason}`;
-  if (pick.mayUpdate) {
-    const hint = document.createElement('span');
-    hint.textContent = 'Unverified';
-    title.append(hint);
-  }
-  block.append(title, detail);
-  return block;
-}
-
 export function renderRadarDemo(spaceId: string) {
+  const candidates = fixture.rows.map(([videoId, publishedAt, title, description]) => ({
+    videoId: videoId ?? '', publishedAt: publishedAt ?? null, title: title ?? '', description: description ?? '',
+  }));
+  const entries: KnowledgeEntry[] = fixture.library.map(({ entity, ...row }) => ({
+    ...row,
+    entities: [{ name: entity, type: 'model', note: '', timestampSec: 0 }],
+    url: '', channelName: '', channelUrl: '', durationSec: 0, savedAt: 0, updatedAt: 0,
+    aiProviderUsed: '', tldr: '', chapters: [], aiSponsors: [], sponsorBlockCount: 0,
+    sponsorTimeStrippedSec: 0, keyTakeaways: [], tags: [], cleanedTranscript: [],
+  }));
+  function describe(pick: RadarPick): HTMLElement {
+    const block = document.createElement('div');
+    const title = document.createElement('strong');
+    title.textContent = pick.title;
+    const detail = document.createElement('p');
+    const day = pick.publishedAt ? date.format(new Date(pick.publishedAt)) : 'Date unknown';
+    const description = candidates.find((candidate) => candidate.videoId === pick.videoId)?.description;
+    const reason = pick.reason.replace('your Library', 'the sample Library').replace('your topics', 'demo topics');
+    detail.textContent = `${day} · ${description ? `Topic in description · “${description}”` : reason}`;
+    if (pick.mayUpdate) {
+      const hint = document.createElement('span');
+      hint.textContent = 'Unverified';
+      title.append(hint);
+    }
+    block.append(title, detail);
+    return block;
+  }
+
   const dismissed = dismissedBySpace.get(spaceId) ?? [];
   dismissedBySpace.set(spaceId, dismissed);
   const hidden = new Set(dismissed.map((item) => item.videoId));

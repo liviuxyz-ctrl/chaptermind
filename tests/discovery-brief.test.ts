@@ -230,3 +230,63 @@ describe('CM-114 coverage and timing', () => {
     expect(trap).not.toHaveBeenCalled();
   });
 });
+
+describe('CM-161 revision-specific mirror decisions', () => {
+  const original = row(1);
+  const mirror = { ...original, feedId: 'mirror', publisherId: 'Mirror', revision: 'copy' };
+  const report = { ...original, feedId: 'tests', publisherId: 'Tests', revision: 'independent',
+    canonicalUrl: 'https://example.org/independent' };
+  const link = (event: FeedEvent, version = '1') => ({ ...event, reference: 'engine', version });
+  const input = {
+    ...source([original]),
+    additionalSources: [source([mirror], { feedId: 'mirror' }), source([report], { feedId: 'tests' })],
+    upstream: [link(original), link(report)],
+  };
+  const known = action('k', 'known', original);
+
+  it('hides either attributed copy in both orders, retains the independent report and restores attribution on Undo', () => {
+    const initial = brief(input);
+    expect(initial.ranked[0]).toMatchObject({ copies: 1, members: [original, mirror, report] });
+    for (const target of [original, mirror]) {
+      const feedback = [action('k', 'known', target)];
+      const result = brief({ ...input, feedback });
+      for (const order of [result.ranked, result.newest]) {
+        expect(order).toHaveLength(1);
+        expect(order[0]).toMatchObject({ copies: 0, lead: report, members: [report] });
+      }
+      expect(result.exclusions.hidden).toBe(2);
+      expect(brief({ ...input, feedback: [...feedback, action('u', 'undo', target, 'k')] })).toEqual(initial);
+    }
+    for (const patch of [{ watchId: 'other' }, { spaceId: 'finance' }]) {
+      expect(brief({ ...input, feedback: [{ ...known, ...patch }] })).toEqual(initial);
+    }
+  });
+
+  it('retains the evidence for A → B → A without hiding a correction or reading outside the permitted window', () => {
+    const correction = { ...original, seq: 2, revision: 'B', description: 'Corrected measurement' };
+    const reverted = { ...original, seq: 3 };
+    const history = { ...input, ...source([original, correction, reverted]), feedback: [known] };
+    const visible = (patch: Partial<BriefInput>) => brief({ ...history, ...patch }).ranked.flatMap(s => s.members);
+    expect(visible({ cursor: 1 })).toEqual([report]);
+    expect(visible({ cursor: 2 })).toEqual([correction, report]);
+    expect(visible({ cursor: 3 })).toEqual([report]);
+    for (const patch of [{ denied: true }, { floor: 2 }, { requestedStart: 2 }, { disabledFeeds: ['lab'] }]) {
+      expect(visible({ cursor: 2, ...patch })).toContainEqual(mirror);
+    }
+    expect(visible({ cursor: 2, feedback: [action('b', 'known', correction)] })).toContainEqual(mirror);
+  });
+
+  it('requires matching evidence beyond an upstream story, title, video-like ID or shared URL', () => {
+    const show = (event: FeedEvent, upstream = [link(original)]) =>
+      brief({ ...source([original]), feedback: [known], upstream,
+        additionalSources: [source([event],{ feedId: event.feedId })] }).ranked.flatMap(s => s.members);
+    for (const event of [report, { ...mirror, description: 'Another result' }, { ...mirror, publishedAt: day(2) },
+      { ...mirror, kind: 'benchmark' as const }, { ...mirror, canonicalUrl: mirror.canonicalUrl + '?edition=2' }]) {
+      expect(show(event, [link(original),link(event)])).toEqual([event]);
+    }
+    expect(show(mirror, [link(original),link(mirror,'2')])).toEqual([mirror]);
+    const alternate = { ...a, feedId: 'mirror', canonicalUrl: 'https://example.org/video-copy', revision: 'replica' };
+    expect(brief({ ...source([a]), additionalSources: [source([alternate], { feedId: 'mirror' })],
+      feedback: [action('v','known',a)] }).ranked).toEqual([]);
+  });
+});

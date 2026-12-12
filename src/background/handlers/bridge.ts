@@ -8,6 +8,7 @@ import { formatHeatmapForPrompt } from '../../shared/heatmap';
 import { getActiveEntries, getAllEntries, searchKnowledgeBase } from '../../shared/kb-storage';
 import { buildRagQuestionPrompt, searchRag } from '../../shared/rag-client';
 import { toBridgeTaskView } from '../../shared/sender-policy';
+import { captureAnalysisTarget } from '../services/analysis';
 import { addActivityLog } from '../services/logs';
 import { workerInferenceFetch } from '../services/worker-inference';
 import { loadSettings } from '../services/settings-store';
@@ -27,6 +28,8 @@ async function publishTask(task: BridgeTask) {
 
 export const bridgeHandlers = {
   START_SUBSCRIPTION_BRIDGE: async (msg) => {
+    const analysisTarget = msg.kind === 'analyze_video' && msg.meta
+      ? await captureAnalysisTarget(msg.meta.videoId) : undefined;
     const settings = await loadSettings();
     if (settings.aiLocalOnly) throw new Error('Local-only AI blocks subscription tabs.');
     let prompt = '';
@@ -61,6 +64,7 @@ export const bridgeHandlers = {
       task = {
         id: `bridge-${Date.now()}`,
         kind: 'analyze_video',
+        analysisTarget,
         provider: msg.provider,
         prompt,
         createdAt: Date.now(),
