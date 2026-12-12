@@ -1,5 +1,6 @@
 /** CM-110 AC8. One simulated B7 owner, a local SQLite file and no provider interface. */
 import { createHash, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 
 const json = JSON.stringify;
@@ -82,25 +83,36 @@ export function stopReceipt(run, credits) {
 
 /** Inject the existing CM-116 fixture module, a trusted clock and a current grant reader. */
 export async function openGpuBatch(path, { parity, now, read }) {
-  const { rows, shards, pin } = await fixture(parity);
+  // Recovery must not depend on loading the original runtime. Only a verified
+  // fixture may initialize a ledger or authorize artifact operations.
+  const runtime = parity ? await fixture(parity).catch(() => null) : null;
+  const { rows, shards, pin } = runtime ?? {};
+  check(runtime || existsSync(path), 'runtime_unavailable');
   const approvals = new WeakMap();
   const previews = new WeakMap();
   const session = randomUUID();
   const db = new DatabaseSync(path, { timeout: 5000 });
-  db.exec('CREATE TABLE IF NOT EXISTS gpu (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL)');
-  const initial = { pin, clock: 0, runs: [], verified: [], staged: null };
-  db.prepare('INSERT OR IGNORE INTO gpu VALUES (1, ?)').run(json(initial));
+  try {
+    if (runtime) {
+      db.exec('CREATE TABLE IF NOT EXISTS gpu (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL)');
+      const initial = { pin, clock: 0, runs: [], verified: [], staged: null };
+      db.prepare('INSERT OR IGNORE INTO gpu VALUES (1, ?)').run(json(initial));
+    }
+    check(db.prepare('SELECT 1 FROM gpu WHERE id=1').get(), 'missing_ledger');
+  } catch (error) {
+    db.close();
+    throw error;
+  }
 
   // One bounded fixture record. Admission, escrow, checkpoints and settlement each
   // have one serializable transition even when two owner handles race.
-  function edit(fn) {
+  function ledger(fn) {
     db.exec('BEGIN IMMEDIATE');
     try {
       const state = JSON.parse(db.prepare('SELECT body FROM gpu').get().body);
       const time = now();
       check(Number.isSafeInteger(time) && time >= state.clock && time <= 8.64e15 - limits.artifactMs, 'invalid_clock');
       state.clock = time;
-      check(json(state.pin) === json(pin), 'snapshot_changed');
       const current = state.runs.at(-1);
       const result = fn(state, current, time);
       db.prepare('UPDATE gpu SET body=?').run(json(state));
@@ -110,6 +122,14 @@ export async function openGpuBatch(path, { parity, now, read }) {
       db.exec('ROLLBACK');
       throw error;
     }
+  }
+
+  function edit(fn) {
+    return ledger((state, current, time) => {
+      check(runtime, 'runtime_unavailable');
+      check(json(state.pin) === json(pin), 'snapshot_changed');
+      return fn(state, current, time);
+    });
   }
 
   function authorize(plan, time, admission = false) {
@@ -205,7 +225,7 @@ export async function openGpuBatch(path, { parity, now, read }) {
   }
 
   function interrupt(operation) {
-    return edit((_, run) => {
+    return ledger((_, run) => {
       check(run && run.operation === operation && !run.stop, 'stale_attempt');
       run.interrupted = true;
     });
@@ -213,7 +233,7 @@ export async function openGpuBatch(path, { parity, now, read }) {
 
   // Reconciliation is allowed after expiry or revocation. It never accepts new rows.
   function reconcile(receipt) {
-    return edit((_, run) => {
+    return ledger((_, run) => {
       check(run && Number.isSafeInteger(receipt.credits) && receipt.credits >= 0 &&
         receipt.credits <= price.worstCase && json(receipt) === json(stopReceipt(run, receipt.credits)), 'unverified_stop');
       if (run.stop) check(json(receipt) === json(run.stop), 'conflicting_usage');
@@ -246,7 +266,8 @@ export async function openGpuBatch(path, { parity, now, read }) {
       live(run, receipt.operation, time);
       return run.plan.shards.map(s => output(run, s, rows));
     }),
-    status: () => edit((state, run, time) => ({
+    status: () => ledger((state, run, time) => ({
+      runtimeMatches: !!runtime && json(state.pin) === json(pin),
       runs: state.runs.map(({ plan, session, ...record }) => ({
         ...record, lane: plan.lane, attempt: plan.attempt, deadline: plan.deadline, reservation: plan.reservation,
       })),

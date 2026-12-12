@@ -19,8 +19,8 @@ async function setup(lane = 'managed') {
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   let clock = Date.parse('2026-12-12T23:59:30Z');
   const access = { ...gpuAccess(lane, clock), cap: 3 };
-  async function open() {
-    const owner = await openGpuBatch(join(dir, 'owner.sqlite'), { parity, now: () => clock, read: () => access });
+  async function open(runtime = parity) {
+    const owner = await openGpuBatch(join(dir, 'owner.sqlite'), { parity: runtime, now: () => clock, read: () => access });
     let closed = false;
     const close = owner.close;
     owner.close = () => { if (!closed) close(); closed = true; };
@@ -132,6 +132,39 @@ describe.each(['manual', 'launcher', 'managed'])('CM-110 AC8 %s', lane => {
 });
 
 describe('B7 admission, limits and result identity', () => {
+  it.each(['changed build', 'missing runtime', 'failed parity'])(
+    'keeps shutdown evidence accessible after restart with %s', async mode => {
+      const { owner, open } = await setup();
+      const run = launch(owner);
+      const [first, late] = owner.simulate(run);
+      owner.accept(first);
+      owner.interrupt(run.operation);
+      owner.close();
+      const replacement = await parity.syntheticParityFixture();
+      replacement.manifest.candidate.digest = replacement.candidate.build.digest = 'b'.repeat(64);
+      const { manifest, probes, reference, candidate } = replacement;
+      expect((await parity.compareParity(manifest, probes, reference, candidate)).passed).toBe(true);
+      if (mode === 'failed parity') manifest.candidate.verified = false;
+      const restarted = await open(mode === 'missing runtime' ? null :
+        { ...parity, syntheticParityFixture: async () => replacement });
+      expect(restarted.status()).toMatchObject({ runtimeMatches: false, shutdownUnconfirmed: true, checkpoints: [0],
+        runs: [{ operation: run.operation, planHash: run.planHash, reserved: 3 }] });
+      const stop = stopReceipt(run, 2);
+      expect(() => restarted.reconcile({ ...stop, planHash: 'wrong' })).toThrow('unverified_stop');
+      expect(restarted.status().shutdownUnconfirmed).toBe(true);
+      const reason = mode === 'changed build' ? 'snapshot_changed' : 'runtime_unavailable';
+      expect(() => restarted.accept(late)).toThrow(reason);
+      expect(() => restarted.simulate(run)).toThrow(reason);
+      expect(restarted.reconcile(stop)).toEqual(stop);
+      expect(() => restarted.stage()).toThrow(reason);
+      expect(() => restarted.inspect('managed')).toThrow(reason);
+      restarted.close();
+      const restored = await open();
+      expect(restored.status()).toMatchObject({ shutdownUnconfirmed: false, staged: null,
+        checkpoints: [0], runs: [{ reserved: 0, stop }] });
+      expect(restored.inspect('managed').shards.map(s => s.index)).toEqual([1, 2]);
+    });
+
   it('serializes competing approvals across two connections and rejects replay', async () => {
     const { owner, open } = await setup();
     const peer = await open();

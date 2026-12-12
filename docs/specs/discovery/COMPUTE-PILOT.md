@@ -42,6 +42,8 @@ B7 repeats the six synthetic CM-116 document probes under 24 batch IDs. The toy 
 
 The cap defaults to zero. A separately approved attempt reserves three fictional credits for the all-in worst case within its own cap. The six-credit UTC daily ceiling counts each settled charge on the launch day plus the next reservation. An unresolved shutdown blocks every further attempt in the ledger, even after midnight or reopening. A matching stop, cleanup and usage receipt releases the hold. A new approved plan may then cover only missing shards.
 
+Reopen the original SQLite file with `parity: null` for recovery without a runtime. A replacement build or failed parity check also leaves status, interruption and matched settlement available. When `runtimeMatches` is false, execution, artifact reads and staging remain blocked. Restoring the original verified build allows a new review of missing shards.
+
 The owner checks exact fixture bytes and ordered IDs before checkpointing each shard. Invalid output is discarded with a rejection count. A disconnect fences outstanding work. Only a complete, verified, reconciled batch within its deadline can produce a shadow manifest. Even if all three shards arrived on time, a late stop receipt settles usage only. That expired batch remains unstaged, with no remaining work eligible for retry. A later full rebuild would need a separate authorization and batch.
 
 The tests simulate trusted operator decisions and receipts. They do not prove provider eligibility, actual termination, real parity, pricing or physical cleanup. The ledger covers one B7 exercise and has no access to the production index. Remove the disposable fixture after the trial.
