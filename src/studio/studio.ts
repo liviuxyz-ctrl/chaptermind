@@ -41,9 +41,10 @@ import {
   type VideoStance,
 } from '../shared/spaces';
 import { normalizeWatchStatus, WATCH_STATUSES } from '../shared/watch-status';
+import { mountMorning } from './morning';
 import { renderRadarDemo } from './radar-demo';
 
-type StudioView = 'library' | 'cards' | 'vault' | 'ask' | 'focus' | 'routes' | 'radar';
+type StudioView = 'library' | 'cards' | 'vault' | 'ask' | 'focus' | 'routes' | 'radar' | 'morning';
 
 interface AskMessage {
   role: 'user' | 'ai';
@@ -72,6 +73,7 @@ let activeSpaceId = DEFAULT_SPACES[0]!.id;
 let entries: KnowledgeEntry[] = [];
 let settings: ExtensionSettings = { ...DEFAULT_SETTINGS };
 
+let closeMorning: (() => void) | undefined;
 let currentView: StudioView = 'library';
 let statusFilter: 'all' | WatchStatus = 'all';
 let layoutMode: 'split' | 'grid' = 'split';
@@ -273,6 +275,8 @@ async function switchSpace(spaceId: string, videoId?: string) {
 function switchView(view: StudioView) {
   const sp = curSpace();
   if (sp.mode !== 'full' && view === 'vault') view = 'library';
+  closeMorning?.();
+  closeMorning = undefined;
   currentView = view;
 
   const headers: Record<StudioView, [string, string]> = {
@@ -282,6 +286,7 @@ function switchView(view: StudioView) {
         ? 'W Want · D Watched · T TL;DR · Full Dev Brief with stance, Mermaid & cards'
         : `W Want · D Watched · T TL;DR · Clean summary & notes for ${sp.name}`,
     ],
+    morning: ['Morning brief', 'Offline lab · Fictional sources'],
     radar: ['Radar', 'Offline demo'],
     cards: [sp.cardsTabName, `Isolated to ${sp.name} · Exports to ${sp.exportName}`],
     vault: ['Diagrams & Slides Vault', 'Local HD frame photos paired with searchable OCR & Mermaid'],
@@ -302,6 +307,7 @@ function switchView(view: StudioView) {
   if (subEl) subEl.textContent = headers[view][1];
 
   if (view === 'library') renderLibrary();
+  else if (view === 'morning') closeMorning = mountMorning(document.getElementById('morning-root')!, sp.id);
   else if (view === 'radar') renderRadarDemo(sp.id);
   else if (view === 'cards') renderCards();
   else if (view === 'vault') void renderVault();
@@ -1737,8 +1743,8 @@ function renderCmd(query = '') {
 async function loadStudioData() {
   const [spRes, kbRes, setRes] = await Promise.all([
     sendMsg<{ ok?: boolean; spaces?: Space[]; activeSpaceId?: string }>({ type: 'SPACES_GET' }).catch(() => ({})),
-    // KB_LIST purges expired trash and may sync deletions. Radar only needs a snapshot for the sidebar.
-    currentView === 'radar'
+    // Offline views use a read-only sidebar snapshot. KB_LIST can purge expired trash.
+    currentView === 'radar' || currentView === 'morning'
       ? getAllEntries().then((entries) => ({ entries })).catch(() => ({ entries: [] }))
       : sendMsg<{ entries?: KnowledgeEntry[] }>({ type: 'KB_LIST' }).catch(() => ({ entries: [] })),
     sendMsg<{ settings?: ExtensionSettings }>({ type: 'SETTINGS_GET' }).catch(() => ({})),
@@ -1921,7 +1927,7 @@ function bindEvents() {
 }
 
 const initialHash = window.location.hash.replace(/^#/, '') as StudioView;
-if (['library', 'cards', 'vault', 'ask', 'focus', 'routes', 'radar'].includes(initialHash)) {
+if (['library', 'cards', 'vault', 'ask', 'focus', 'routes', 'radar', 'morning'].includes(initialHash)) {
   currentView = initialHash;
 }
 bindEvents();
