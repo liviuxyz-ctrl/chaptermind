@@ -70,12 +70,30 @@ try {
   await focused('Undo last decision');
   await press('Undo last decision');
   await focused('Useful');
+  const radar = page.locator('[data-view="radar"]');
+  const peer = await context.newPage();
+  await peer.goto(page.url());
+  const disconnect = peer.getByRole('button', { name: 'Disconnect', exact: true });
+  await disconnect.waitFor();
+  await page.bringToFront();
+  for (const name of ['Check now', 'Disconnect', 'Radar']) {
+    await disconnect.waitFor();
+    const target = name === 'Radar' ? radar : root.getByRole('button', { name, exact: true });
+    await target.focus();
+    await disconnect.evaluate(node => node.click());
+    await root.getByRole('button', { name: 'Check now' }).waitFor({ state: 'hidden' });
+    await idle();
+    if (name === 'Radar') assert(await radar.evaluate(node => node === document.activeElement));
+    else await focused('Follow file');
+    await press('Follow file');
+    await focused('Follow file');
+  }
+  await peer.close();
   await page.evaluate(async () => (await navigator.storage.getDirectory()).removeEntry('fixture.json'));
   await press('Check now');
   await root.locator('.channel-link-status').filter({ hasText: 'paused' }).waitFor();
   await focused('Check now');
 
-  const radar = page.locator('[data-view="radar"]');
   // A peer refresh replaces the cards. Retain the same action when it had
   // focus, and leave the navigation alone if the user moved there.
   for (const target of [root.getByRole('button', { name: 'Already known' }), radar]) {

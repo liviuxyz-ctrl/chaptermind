@@ -165,8 +165,8 @@ export function mountChannel(root: HTMLElement, spaceId: string) {
           const same = key ? body.querySelector<HTMLElement>(`[data-channel-focus="${CSS.escape(key)}"]`)
             : previous === priorUndo ? undo : previous;
           // A vote can disable or remove its own button. Offer Undo before
-          // moving to another listing. Disconnect hides its own control.
-          const target = previous === disconnect && disconnect.hidden ? follow
+          // moving to another listing. A disconnect hides both file controls.
+          const target = (previous === check || previous === disconnect) && previous.hidden ? follow
             : same?.isConnected && !same.hidden && !same.matches(':disabled') ? same
             : !undo.disabled ? undo : body.querySelector<HTMLButtonElement>('button:enabled') ?? pick;
           target.focus();
@@ -186,11 +186,13 @@ export function mountChannel(root: HTMLElement, spaceId: string) {
       'Import rejected. This snapshot is invalid, older or from another channel.');
   };
   changes.onmessage = ({ data }) => {
+    // Capture focus synchronously in update before a peer disconnect hides
+    // Check now or Disconnect. An in-flight update already holds that target.
+    if (busy) refreshNeeded = true;
+    else void update();
     if (supported && data?.type === 'channel-file' && Object.hasOwn(fileState, data.status)) {
       showFileState(data.status as LinkStatus);
     }
-    if (busy) refreshNeeded = true;
-    else void update();
   };
   void update(undefined, undefined, true);
   return () => {
