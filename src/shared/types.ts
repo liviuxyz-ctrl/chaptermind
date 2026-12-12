@@ -645,6 +645,7 @@ export type RuntimeMessage =
     }
   | { type: 'KB_IDS_GET' }
   // Topic watchlist (F2): batch-score open / listed videos against care topics and the Library.
+  | { type: 'HOME_RADAR_GET' }
   | { type: 'WATCHLIST_SCORE'; videos: Array<{ videoId: string; title: string; channelName?: string }> }
   | { type: 'KB_SET_CATEGORY'; videoId: string; category: string }
   | { type: 'KB_SET_WATCH_STATUS'; videoId: string; watchStatus: WatchStatus }
