@@ -159,6 +159,20 @@ describe('offline SQLite discovery', () => {
     expect(c.state().lastSeq).toBe(1);
   });
 
+  it('reserves the one retry across connections even when its reply is lost', () => {
+    const path = file();
+    const { c, advance } = harness(path);
+    expect(() => c.poll({ status: 503 })).toThrow('transient');
+    advance(hour / 4);
+    c.beginPoll();
+    const peer = openCollector(path, { now: () => start + hour / 4 });
+    cleanup.push(peer.close);
+    expect(() => peer.beginPoll()).toThrow('not_due');
+    expect(c.requestsToday()).toBe(2);
+    advance(6 * hour - hour / 4);
+    expect(c.poll(ok(a)).lastSeq).toBe(1);
+  });
+
   it('pins a sweep through its original high water and leaves the next sweep for new events', () => {
     const { c, read, advance } = harness();
     c.poll(ok(a, other));

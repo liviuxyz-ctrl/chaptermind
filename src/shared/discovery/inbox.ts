@@ -39,7 +39,9 @@ const encoder = new TextEncoder();
 const counter = (n: number) => Number.isSafeInteger(n) && n >= 0;
 const positive = (n: number) => counter(n) && n > 0;
 const normalized = (s: string) => typeof s === 'string' && s === s.trim().normalize('NFC') && !/[\r\uD800-\uDFFF]/u.test(s);
-const identifier = (s: string) => normalized(s) && !!s && !/\p{Cc}/u.test(s) && encoder.encode(s).length <= 128;
+// Opaque publisher IDs are byte-sensitive. Normalize display text only.
+const identifier = (s: string) => typeof s === 'string' && !!s &&
+  !/[\p{Cc}\uD800-\uDFFF]/u.test(s) && encoder.encode(s).length <= 128;
 const instant = (s: string) => typeof s === 'string' && Number.isFinite(Date.parse(s)) && new Date(s).toISOString() === s;
 const nullableInstant = (s: string | null) => s === null || instant(s);
 

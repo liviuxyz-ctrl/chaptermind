@@ -139,6 +139,13 @@ export function openCollector(path = ':memory:', { now = Date.now, maxEvents = 3
       const reserved = run(`INSERT INTO usage_day VALUES (?,1)
         ON CONFLICT(day) DO UPDATE SET requests=requests+1 WHERE requests<8`, day);
       if (!reserved.changes) reject(429, 'daily_limit');
+      if (s.retryAt) {
+        // Consume the retry before returning to the caller. A lost reply or process
+        // crash cannot let another collector spend the same retry a second time.
+        const slot = Date.parse(s.nextDueAt);
+        const next = slot > start ? slot : slot + (1 + Math.floor((start - slot) / cadence)) * cadence;
+        run("UPDATE feed_state SET retryAt=NULL,nextDueAt=? WHERE feedId='lab'", iso(next));
+      }
       return s;
     });
 

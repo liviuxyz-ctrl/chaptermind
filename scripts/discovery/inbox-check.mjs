@@ -1,6 +1,7 @@
 /** Run with Node 24 and the existing offline Playwright Chromium installation. */
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
+import { openCollector } from './collector.mjs';
 import { chromium } from 'playwright-core';
 
 const bundle = await build({
@@ -30,6 +31,26 @@ try {
     return page;
   }
   const [x, y] = await Promise.all([profile(), profile()]);
+  // Check real SQLite bytes across the browser boundary. These two identifiers
+  // have the same appearance but distinct UTF-8 representations.
+  const source = openCollector(':memory:', { now: () => 1 });
+  try {
+    const grant = { installationId: 'offline', grantId: 'check' };
+    source.grant(grant, 1000);
+    const ids = ['Café', 'Cafe\u0301'];
+    source.poll({ status: 200, body: JSON.stringify(ids.map(itemId => ({
+      publisherId: 'lab', kind: 'paper', itemId, title: 'Café', canonicalUrl: 'https://example.org/paper',
+    }))) });
+    const data = source.page(grant, { feedId: 'lab', bootstrap: true, limit: 50 });
+    const actual = await x.evaluate(async page => {
+      const inbox = new pilot.DiscoveryInbox('opaque', 'lab');
+      const committed = await inbox.pull(async () => page);
+      await inbox.close();
+      return committed.events.map(row => row.itemId);
+    }, data);
+    assert.deepEqual(actual.sort(), ids.sort());
+  } finally { source.close(); }
+
   const fixture = await x.evaluate(async () => {
     const time = '2026-12-12T07:15:00.000Z';
     const rows = [];
