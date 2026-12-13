@@ -382,6 +382,17 @@ describe('FRAME_SCREENSHOT_CREATE (screenshot of the tab, cropped to the player)
     expect(frameCalls()).toHaveLength(0);
   });
 
+  it('allows only local Photo Note recovery without a Worker, retaining the screenshot permission check', async () => {
+    h.local.chaptermind_settings = { frameArtifactsEnabled: true, ragEnabled: false, aiLocalOnly: true };
+    for (const mode of ['ocr', 'diagram']) {
+      expect(await shot({ mode })).toMatchObject({ ok: false, code: 'disabled' });
+    }
+    expect(h.captures).toBe(0);
+    expect(await shot({ mode: 'note' })).toMatchObject({ ok: false, code: 'needs-permission' });
+    expect(h.captures).toBe(1);
+    expect(frameCalls()).toHaveLength(0);
+  });
+
   it('checks the settings before capturing anything', async () => {
     h.local.chaptermind_settings = { ...(h.local.chaptermind_settings as object), frameArtifactsEnabled: false };
     expect(await shot()).toMatchObject({ ok: false, code: 'disabled' });

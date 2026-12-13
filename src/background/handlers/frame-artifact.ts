@@ -96,37 +96,39 @@ function minimalEntry(msg: { videoId: string; title?: string; meta?: import('../
 type CreateInput = Omit<MessageOf<'FRAME_ARTIFACT_CREATE'>, 'type'>;
 type CreateReply = Failure | { ok: true; artifact: FrameArtifact; entry: KnowledgeEntry };
 
-/** Settings gate shared by every way in: `failure` is null when Snap frame may run. */
-async function frameGate(): Promise<{ failure: Failure | null; settings: Awaited<ReturnType<typeof loadSettings>> }> {
-  const settings = await loadSettings();
-  if (!settings.frameArtifactsEnabled) return { failure: fail('disabled', FRAME_MESSAGES.disabled), settings };
-  if (settings.aiLocalOnly) return { failure: fail('disabled', FRAME_MESSAGES.localOnly), settings };
-  if (!isRagConfigured(settings)) return { failure: fail('not-configured', FRAME_MESSAGES.notConfigured), settings };
-  return { failure: null, settings };
+function frameGate(settings: ExtensionSettings, mode: CreateInput['mode']): Failure | null {
+  if (!settings.frameArtifactsEnabled) return fail('disabled', FRAME_MESSAGES.disabled);
+  if (mode === 'note') return null;
+  if (settings.aiLocalOnly) return fail('disabled', FRAME_MESSAGES.localOnly);
+  if (!isRagConfigured(settings)) return fail('not-configured', FRAME_MESSAGES.notConfigured);
+  return null;
 }
 
 /**
  * Screenshot path (FRAME_SCREENSHOT_CREATE and the right-click menu): the settings gate first, so
- * nothing is captured while the preview is off or no Worker is set up; then the capture, then the
+ * only Photo Note can capture without a Worker. Pass the original mode through to the
  * same create path as a page capture or a pasted image.
  */
 export async function createFrameArtifactFromScreenshot(
   tabId: number,
-  extra: { title?: string; meta?: import('../../shared/types').VideoMetadata } = {}
+  extra: Pick<CreateInput, 'mode' | 'title' | 'meta'> = {}
 ): Promise<CreateReply | { ok: false; code: FrameCaptureErrorCode; error: string }> {
-  const gate = await frameGate();
-  if (gate.failure) return gate.failure;
+  const failure = frameGate(await loadSettings(), extra.mode);
+  if (failure) return failure;
   const shot = await captureScreenshotFrame(tabId);
   if (!shot.ok) {
     addActivityLog('system', 'warn', `Snap frame screenshot: ${shot.code}`);
     return shot.capture;
   }
   // The panel's title and meta only count when the tab still shows that video.
-  const samePanelVideo = extra.meta?.videoId === shot.frame.videoId;
-  const meta = samePanelVideo ? extra.meta : shot.meta;
-  const title = (samePanelVideo ? extra.title : undefined) || meta?.title;
+  if (extra.meta && extra.meta.videoId !== shot.frame.videoId) {
+    return fail('invalid-request', 'The video changed. Return to the original video and try again.');
+  }
+  const meta = extra.meta ?? shot.meta;
+  const title = (extra.meta ? extra.title : undefined) || meta?.title;
   return createFrameArtifact({
     videoId: shot.frame.videoId,
+    mode: extra.mode ?? 'ocr',
     timeSec: shot.frame.timeSec,
     dataUrl: shot.frame.dataUrl,
     ...(title ? { title } : {}),
@@ -137,11 +139,8 @@ export async function createFrameArtifactFromScreenshot(
 export async function createFrameArtifact(msg: CreateInput): Promise<CreateReply> {
   const mode = msg.mode ?? 'ocr';
   const settings = await loadSettings();
-  if (!settings.frameArtifactsEnabled) return fail('disabled', FRAME_MESSAGES.disabled);
-  if (mode !== 'note' && settings.aiLocalOnly) return fail('disabled', FRAME_MESSAGES.localOnly);
-  if (mode !== 'note' && !isRagConfigured(settings)) {
-    return fail('not-configured', FRAME_MESSAGES.notConfigured);
-  }
+  const failure = frameGate(settings, mode);
+  if (failure) return failure;
 
   if (typeof msg.videoId !== 'string' || !VIDEO_ID_RE.test(msg.videoId)) {
     return fail('invalid-request', 'The frame request has no valid video id.');
@@ -289,7 +288,7 @@ export const frameArtifactHandlers = {
       ...(msg.caption ? { caption: msg.caption } : {}),
       ...(msg.meta ? { meta: msg.meta } : {}),
     });
-    void chrome.runtime?.sendMessage?.({ type: 'FRAME_SNAP_RESULT', reply }).catch(() => {});
+    void chrome.runtime?.sendMessage?.({ type: 'FRAME_SNAP_RESULT', mode: msg.mode, reply }).catch(() => {});
     return reply;
   },
 
@@ -298,6 +297,7 @@ export const frameArtifactHandlers = {
       return fail('invalid-request', 'The screenshot request has no valid tab.');
     }
     return createFrameArtifactFromScreenshot(msg.tabId, {
+      mode: msg.mode ?? 'ocr',
       ...(typeof msg.title === 'string' ? { title: msg.title } : {}),
       ...(msg.meta ? { meta: msg.meta } : {}),
     });

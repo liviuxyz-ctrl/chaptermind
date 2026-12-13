@@ -143,7 +143,7 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, sender) => {
   } else if (msg.type === 'FRAME_SNAP_RESULT') {
     // Snap frame (screenshot) picked from the right-click menu on the YouTube page.
     if (settings.frameArtifactsEnabled === true && msg.reply && typeof msg.reply === 'object') {
-      showFrameSnapReply(msg.reply);
+      showFrameSnapReply(msg.reply, msg.mode);
     }
   } else if (msg.type === 'PROTECTED_SPANS_UPDATED') {
     if (videoState?.meta?.videoId === msg.videoId && Array.isArray(msg.spans)) {
