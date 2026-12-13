@@ -2,6 +2,7 @@
 import type {
   Chapter,
   ChapterFilterMode,
+  FrameSnapMode,
   ExtensionSettings,
   KnowledgeEntry,
   SponsorSegment,
@@ -334,31 +335,43 @@ function renderNowSavedFrames() {
 }
 
 /** Preview on and (for OCR / Diagram modes) a search index set up; 0-AI Photo Note works without Worker. */
-function frameReady(mode: 'note' | 'ocr' | 'diagram' = 'ocr'): boolean {
-  if (settings.frameArtifactsEnabled !== true) return false;
-  if (mode !== 'note' && (!settings.ragEnabled || !settings.ragEndpointUrl.trim())) {
-    showErrorBanner(new Error(S.frameNeedsIndex), S.frameFailed);
+function frameReady(mode: FrameSnapMode = 'ocr'): boolean {
+  if (settings.frameArtifactsEnabled !== true) {
+    showBanner('Turn on Snap frame in Settings to capture a picture.', 'error');
+    return false;
+  }
+  if (mode !== 'note' && (settings.aiLocalOnly || !settings.ragEnabled || !settings.ragEndpointUrl?.trim())) {
+    const message = settings.aiLocalOnly ? 'Local-only AI blocks frame analysis.' : S.frameNeedsIndex;
+    showErrorBanner(new Error(message), S.frameFailed);
+    const box = document.getElementById('frame-artifact-box');
+    if (box) {
+      const feature = mode === 'diagram' ? 'Diagram generation' : 'Text recognition';
+      renderFrameFailure(box, {
+        message: `${feature} needs a vision Worker. You can still save a photo without AI.`,
+        actions: [{ label: 'Save Photo Note', onClick: () => void snapFrame({ mode: 'note' }) }],
+      }, () => closeFrameBox(true));
+    }
     return false;
   }
   return true;
 }
 
-function frameActionHandler(action: FrameRecoveryAction): () => void {
+function frameActionHandler(action: FrameRecoveryAction, mode: FrameSnapMode, retry: () => void): () => void {
   switch (action) {
     case 'retry':
-      return () => void snapFrame();
+      return retry;
     case 'screenshot':
-      return () => void snapScreenshot();
+      return () => void snapScreenshot(mode);
     case 'paste':
-      return () => openPasteZone();
+      return () => openPasteZone(mode);
   }
 }
 
 /** Failure card: what happened in plain words and each next step as a button. */
-export function showFrameFailure(code: FrameCaptureErrorCode) {
+function showFrameFailure(code: FrameCaptureErrorCode, mode: FrameSnapMode, retry: () => void) {
   const box = document.getElementById('frame-artifact-box');
   if (!box) return;
-  const actions = frameRecoveryActions(code).map((a) => ({ label: S.frameActionLabels[a], onClick: frameActionHandler(a) }));
+  const actions = frameRecoveryActions(code).map((a) => ({ label: S.frameActionLabels[a], onClick: frameActionHandler(a, mode, retry) }));
   renderFrameFailure(box, { message: frameCaptureMessage(code), actions }, () => closeFrameBox(true));
 }
 
@@ -367,10 +380,14 @@ export function showFrameFailure(code: FrameCaptureErrorCode) {
  * failure becomes the failure card, any other failure the usual friendly error banner, success the
  * result card.
  */
-export function showFrameSnapReply(reply: FrameSnapReply, retry: () => void = () => void snapFrame()) {
+export function showFrameSnapReply(
+  reply: FrameSnapReply,
+  mode: FrameSnapMode = 'ocr',
+  retry: () => void = () => void snapFrame({ mode })
+) {
   if (!reply.ok) {
     if (isFrameCaptureErrorCode(reply.code)) {
-      showFrameFailure(reply.code);
+      showFrameFailure(reply.code, mode, retry);
       return;
     }
     closeFrameBox(false);
@@ -402,54 +419,84 @@ export function showFrameSnapReply(reply: FrameSnapReply, retry: () => void = ()
   );
 }
 
+// Do not dispatch a save if a browser lookup or content script replies after timeout.
+async function waitForSnapTab<T>(request: Promise<T>): Promise<T> {
+  let timer: number | undefined;
+  try {
+    return await Promise.race([
+      request,
+      new Promise<never>((_, reject) => {
+        timer = window.setTimeout(() => reject(new Error(S.reconnect)), 5000);
+      }),
+    ]);
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+async function resolveSnapTab(videoId: string): Promise<number> {
+  const tabId = await waitForSnapTab(resolveTargetYouTubeTabId());
+  if (!tabId || videoState?.meta?.videoId !== videoId) throw new Error(S.noYouTubeTab);
+  return tabId;
+}
+
 /**
  * "Screenshot the player": the service worker screenshots the visible YouTube tab and crops it to
  * the player. Chrome allows that only with an activeTab grant, so this may come back as
  * `needs-permission`, whose card explains the right-click menu item.
  */
-async function snapScreenshot() {
+async function snapScreenshot(mode: FrameSnapMode) {
   const meta = videoState?.meta;
-  if (!meta || !frameReady()) return;
-  const tabId = await resolveTargetYouTubeTabId();
-  if (!tabId) {
+  if (!meta) {
     showBanner(S.noYouTubeTab, 'error');
     return;
   }
+  hideBanner();
+  if (!frameReady(mode)) return;
   try {
     showFramePending(S.frameScreenshotting);
-    const reply = await runLongJob({ label: S.frameScreenshotting, timeoutMs: 90_000 }, () =>
-      sendMessageRaw<FrameSnapReply>({ type: 'FRAME_SCREENSHOT_CREATE', tabId, title: meta.title, meta })
-    );
-    showFrameSnapReply(reply, () => void snapScreenshot());
+    const reply = await runLongJob({ label: S.frameScreenshotting, timeoutMs: 90_000 }, async () => {
+      const tabId = await resolveSnapTab(meta.videoId);
+      return sendMessageRaw<FrameSnapReply>({ type: 'FRAME_SCREENSHOT_CREATE', mode, tabId, title: meta.title, meta });
+    });
+    showFrameSnapReply(reply, mode, () => void snapScreenshot(mode));
   } catch (err) {
     closeFrameBox(false);
-    showErrorBanner(err, S.frameFailed, { retry: () => void snapScreenshot() });
+    showErrorBanner(err, S.frameFailed, { retry: () => void snapScreenshot(mode) });
   }
 }
 
 /** "Paste image": a focused paste / drop zone in the result slot. */
-function openPasteZone() {
+function openPasteZone(mode: FrameSnapMode = 'ocr') {
   const box = document.getElementById('frame-artifact-box');
   if (!box || !videoState?.meta || settings.frameArtifactsEnabled !== true) return;
   renderPasteZone(box, {
+    modeLabel: mode === 'note' ? 'Paste a Photo Note' : mode === 'diagram' ? 'Paste a diagram' : undefined,
     timeLabel: formatTimestamp(videoState.currentTimeSec ?? 0),
-    onFile: (file) => void snapPastedImage(file),
+    onFile: (file) => void snapPastedImage(file, mode),
     onClose: () => closeFrameBox(true),
   });
 }
 
 /** A pasted, dropped or picked image, saved at the current video time of the current video. */
-async function snapPastedImage(file: File | null) {
+async function snapPastedImage(file: File | null, mode: FrameSnapMode) {
   const meta = videoState?.meta;
-  if (!meta || !frameReady()) return;
+  if (!meta) {
+    showBanner(S.noYouTubeTab, 'error');
+    return;
+  }
+  hideBanner();
+  if (!frameReady(mode)) return;
   const timeSec = videoState?.currentTimeSec ?? 0;
   try {
-    showFramePending(S.frameReadingAt(formatTimestamp(timeSec)));
-    const reply = await runLongJob({ label: S.frameReading, timeoutMs: 90_000 }, async (): Promise<FrameSnapReply> => {
+    const label = mode === 'note' ? 'Saving local photo note' : S.frameReading;
+    showFramePending(label);
+    const reply = await runLongJob({ label, timeoutMs: 90_000 }, async (): Promise<FrameSnapReply> => {
       const frame = await encodePastedImage(file, { timeSec, videoId: meta.videoId });
       if (!frame.ok) return { ok: false, code: frame.code, error: frame.error };
       return sendMessageRaw<FrameSnapReply>({
         type: 'FRAME_ARTIFACT_CREATE',
+        mode,
         videoId: meta.videoId,
         timeSec: frame.frame.timeSec,
         dataUrl: frame.frame.dataUrl,
@@ -457,24 +504,24 @@ async function snapPastedImage(file: File | null) {
         meta,
       });
     });
-    showFrameSnapReply(reply, () => openPasteZone());
+    showFrameSnapReply(reply, mode, () => openPasteZone(mode));
   } catch (err) {
     closeFrameBox(false);
-    showErrorBanner(err, S.frameFailed, { retry: () => openPasteZone() });
+    showErrorBanner(err, S.frameFailed, { retry: () => openPasteZone(mode) });
   }
 }
 
 /** More / Snap menu: capture in the YouTube tab as 0-AI Photo Note, Vision OCR, or Vector Diagram/Mermaid. */
-async function snapFrame(opts: { waitRetries?: number; label?: string; mode?: 'note' | 'ocr' | 'diagram'; caption?: string } = {}) {
+async function snapFrame(opts: { waitRetries?: number; label?: string; mode?: FrameSnapMode; caption?: string } = {}) {
   const mode = opts.mode ?? 'ocr';
   const meta = videoState?.meta;
-  if (!meta || !frameReady(mode)) return;
-  const tabId = await resolveTargetYouTubeTabId();
-  if (!tabId) {
+  if (!meta) {
     showBanner(S.noYouTubeTab, 'error');
     return;
   }
-  const trigger = document.getElementById('now-more-btn') as HTMLButtonElement | null;
+  hideBanner();
+  if (!frameReady(mode)) return;
+  const trigger = document.getElementById('now-quick-snap-btn') as HTMLButtonElement | null;
   const tsLabel = formatTimestamp(videoState?.currentTimeSec ?? 0);
   const label =
     opts.label ||
@@ -486,15 +533,21 @@ async function snapFrame(opts: { waitRetries?: number; label?: string; mode?: 'n
   const retries = opts.waitRetries ?? 1;
   try {
     showFramePending(label);
-    const reply = await runLongJob({ label, trigger, timeoutMs: 90_000 }, async () => {
+    const reply = await runLongJob({ label: label.replace(/…$/, ''), trigger, timeoutMs: 90_000 }, async () => {
+      const tabId = await resolveSnapTab(meta.videoId);
       let capture: FrameCaptureResult | undefined;
       for (let attempt = 0; attempt < retries; attempt++) {
-        capture = await sendTabMessage<FrameCaptureResult | undefined>(tabId, { type: 'CAPTURE_FRAME' });
+        capture = await waitForSnapTab(
+          sendTabMessage<FrameCaptureResult | undefined>(tabId, { type: 'CAPTURE_FRAME' })
+        );
         if (!capture || capture.ok || capture.code !== 'not-ready' || attempt + 1 >= retries) break;
         await new Promise((r) => window.setTimeout(r, 400));
       }
       if (!capture) throw new Error(S.reconnect);
       if (!capture.ok) return { ok: false as const, code: capture.code, error: capture.error };
+      if (capture.frame.videoId !== meta.videoId || videoState?.meta?.videoId !== meta.videoId) {
+        throw new Error('The video changed. Return to the original video and try again.');
+      }
       return sendMessageRaw<FrameSnapReply>({
         type: 'FRAME_ARTIFACT_CREATE',
         videoId: capture.frame.videoId,
@@ -503,10 +556,10 @@ async function snapFrame(opts: { waitRetries?: number; label?: string; mode?: 'n
         title: meta.title,
         mode,
         ...(opts.caption ? { caption: opts.caption } : {}),
-        ...(capture.frame.videoId === meta.videoId ? { meta } : {}),
+        meta,
       });
     });
-    showFrameSnapReply(reply, () => void snapFrame(opts));
+    showFrameSnapReply(reply, mode, () => void snapFrame(opts));
   } catch (err) {
     closeFrameBox(false);
     showErrorBanner(err, S.frameFailed, { retry: () => void snapFrame(opts) });

@@ -567,7 +567,7 @@ export const S = {
   frameScreenshotting: 'Taking a screenshot of the player',
   framePasteTitle: 'Paste a screenshot of the video',
   framePasteHint:
-    'Take a screenshot of the video (Windows: Win+Shift+S; Mac: Cmd+Ctrl+Shift+4), click the box below and press Ctrl+V (Cmd+V on a Mac). You can also drop an image file on it or choose one. Only the text read from it is saved, never the picture.',
+    'Take a screenshot of the video (Windows: Win+Shift+S; Mac: Cmd+Ctrl+Shift+4), click the box below and press Ctrl+V (Cmd+V on a Mac). You can also drop an image file on it or choose one. The picture is saved locally. Your photo sync settings apply.',
   framePasteZone: 'Click here, then paste (Ctrl+V)',
   framePasteZoneLabel: 'Paste or drop a screenshot of the video here',
   framePasteChoose: 'Choose image…',

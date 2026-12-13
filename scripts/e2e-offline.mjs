@@ -1539,6 +1539,60 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       assert.match(await bannerText(), /needs the search index/);
       assert.equal((await panel.textContent('#banner .banner-action'))?.trim(), 'Search index settings');
 
+      // CM-194: click through the picker, including the wait before a tab has been resolved.
+      const pickSnap = async (mode) => {
+        await panel.click('#now-quick-snap-btn');
+        await panel.click(`#snap-mode-${mode}-item`);
+      };
+      await panel.evaluate(() => {
+        const original = chrome.tabs.query;
+        chrome.tabs.query = function (query, ...rest) {
+          if (!Array.isArray(query.url) || query.currentWindow !== undefined) {
+            return original.call(chrome.tabs, query, ...rest);
+          }
+          chrome.tabs.query = original;
+          return new Promise((_, reject) => { self.__rejectSnapTab = () => reject(new Error('Tab unavailable')); });
+        };
+      });
+      await pickSnap('note');
+      await panel.waitForSelector('#now-quick-snap-btn[aria-busy="true"]', { timeout: 3000 });
+      assert.match(await panel.innerText('#frame-artifact-box'), /Saving local photo note/);
+      await panel.evaluate(() => self.__rejectSnapTab());
+      await panel.waitForFunction(() => document.querySelector('#banner.error')?.innerText.includes('Tab unavailable'));
+      assert.equal(await panel.isEnabled('#now-quick-snap-btn'), true);
+      await pickSnap('diagram');
+      await waitFailure(/save a photo without AI/);
+      await panel.click('#frame-artifact-box .frame-failure-action');
+      await waitFailure(/no picture to capture/);
+      await panel.evaluate(() => {
+        const original = chrome.tabs.sendMessage;
+        chrome.tabs.sendMessage = function (tabId, msg, ...rest) {
+          if (msg?.type !== 'CAPTURE_FRAME') return original.call(chrome.tabs, tabId, msg, ...rest);
+          chrome.tabs.sendMessage = original;
+          const cb = rest.find((a) => typeof a === 'function');
+          cb({ ok: false, code: 'tainted', error: 'fixture' });
+        };
+      });
+      await panel.click('#frame-artifact-box .frame-failure-action:has-text("Try again")');
+      await waitFailure(/blocked reading/);
+      await panel.click('#frame-artifact-box .frame-failure-action:has-text("Paste image")');
+      await panel.waitForSelector('#frame-paste-zone', { timeout: 3000 });
+      await panel.evaluate(async () => {
+        const canvas = new OffscreenCanvas(240, 120);
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#008866';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        const dt = new DataTransfer();
+        dt.items.add(new File([await canvas.convertToBlob()], 'local.png', { type: 'image/png' }));
+        document.getElementById('frame-paste-zone').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true }));
+      });
+      await panel.waitForSelector('#frame-artifact-box .frame-thumb-img', { timeout: 5000 });
+      assert.match(await panel.innerText('#frame-artifact-box'), /Local photo bookmark/);
+      assert.equal(await frameCalls(), 0, 'local recovery never invokes vision');
+      const local = (await panel.evaluate((id) => chrome.runtime.sendMessage({ type: 'KB_GET', videoId: id }), VIDEO_ID)).entry;
+      assert.equal(local.frameArtifacts.length, (fixtureBefore?.frameArtifacts?.length ?? 0) + 1);
+      await panel.click('#frame-artifact-box .frame-close-btn');
+
       // Search index on: the fixture <video> plays a silent WAV, so there is no picture to capture.
       await saveSettings({ ragEnabled: true, ragEndpointUrl: 'https://rag.e2e.test', ragAutoIndex: false });
       await panel.waitForTimeout(300); // let SETTINGS_UPDATED reach the panel store

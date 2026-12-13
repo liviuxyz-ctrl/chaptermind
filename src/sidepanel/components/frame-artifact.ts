@@ -263,6 +263,7 @@ export function renderPasteZone(
   box: HTMLElement,
   opts: {
     timeLabel: string;
+    modeLabel?: string;
     onFile: (file: File | null) => void;
     onClose: () => void;
   }
@@ -273,7 +274,7 @@ export function renderPasteZone(
   head.className = 'frame-head';
   const title = document.createElement('span');
   title.className = 'section-title';
-  title.textContent = S.framePasteTitle;
+  title.textContent = opts.modeLabel ?? S.framePasteTitle;
   const btns = document.createElement('div');
   btns.className = 'btn-row';
   btns.append(iconButton({ icon: 'close', label: S.frameClose, className: 'frame-close-btn', onClick: () => opts.onClose() }));

@@ -16,6 +16,7 @@ export type SponsorActionType = 'skip' | 'mute' | 'full' | 'poi' | 'chapter';
 
 export type CategoryRule = 'skip' | 'mute' | 'show' | 'ignore';
 export type PaceMode = 'off' | 'auto' | 'window' | 'chapter' | 'silence';
+export type FrameSnapMode = 'note' | 'ocr' | 'diagram';
 export type FramePhotoSyncMode = 'off' | 'r2' | 'github' | 'both';
 
 export interface SponsorSegment {
@@ -701,7 +702,7 @@ export type RuntimeMessage =
       dataUrl: string;
       title?: string;
       /** Capture mode: 'note' (0 AI local photo), 'ocr' (default Vision OCR), or 'diagram' (OCR + Diagram route). */
-      mode?: 'note' | 'ocr' | 'diagram';
+      mode?: FrameSnapMode;
       /** Optional user caption for local photo note or diagram title. */
       caption?: string;
       /** Used to create a minimal Library entry when the video is not saved yet. */
@@ -714,7 +715,7 @@ export type RuntimeMessage =
       timeSec: number;
       dataUrl: string;
       title?: string;
-      mode?: 'note' | 'ocr' | 'diagram';
+      mode?: FrameSnapMode;
       caption?: string;
       meta?: VideoMetadata;
     }
@@ -727,6 +728,7 @@ export type RuntimeMessage =
        * like FRAME_ARTIFACT_CREATE. Needs Chrome's activeTab grant for that tab (see frame-screenshot.ts).
        */
       type: 'FRAME_SCREENSHOT_CREATE';
+      mode?: FrameSnapMode;
       tabId: number;
       title?: string;
       meta?: VideoMetadata;
@@ -734,7 +736,7 @@ export type RuntimeMessage =
   /** Broadcast to the side panel: a right-click Snap frame has started capturing/reading. */
   | { type: 'FRAME_SNAP_STARTED' }
   /** Broadcast to the side panel: result of a Snap frame started from the right-click menu. */
-  | { type: 'FRAME_SNAP_RESULT'; reply: import('./frame-recovery').FrameSnapReply }
+  | { type: 'FRAME_SNAP_RESULT'; mode?: FrameSnapMode; reply: import('./frame-recovery').FrameSnapReply }
   /** Panel -> YouTube tab (content script): Most Replayed highlight reel controls. */
   | { type: 'START_PEAK_REEL'; startIndex?: number }
   | { type: 'NEXT_PEAK_REEL' }
