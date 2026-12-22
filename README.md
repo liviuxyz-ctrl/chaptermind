@@ -1,14 +1,30 @@
 <p align="center">
-  <img src="docs/hero-banner.svg" width="900" alt="ChapterMind alpha for YouTube with a chapter timeline and SponsorBlock segments">
+  <img src="docs/hero-banner.svg" width="900" alt="ChapterMind play icon above a video timeline with chapters and a sponsor segment">
 </p>
 
-# ChapterMind
+<h1 align="center">ChapterMind</h1>
 
-Search a YouTube transcript and jump straight to the line you remember.
+<p align="center"><strong>Your AI research assistant for YouTube.</strong></p>
 
-ChapterMind is a Chrome extension in **alpha**. Skip sponsors, browse chapters and save videos to topic collections called Spaces. Connect a model to ask questions across saved videos. An optional Cloudflare index adds semantic search.
+<p align="center">
+  <img src="docs/tech-stack.svg" width="380" alt="Chrome extension built with Manifest V3, TypeScript and optional Cloudflare D1">
+</p>
 
-[Quick start](#quick-start) · [Download the alpha](https://github.com/liviuxyz-ctrl/chaptermind/releases) · [Architecture](#how-it-works) · [Privacy and permissions](#privacy-and-permissions)
+<p align="center">
+  <strong>Watch</strong> · Get AI chapters tailored to your interests and a plan for the time you have.<br>
+  <strong>Compare</strong> · See which sections overlap with saved videos and jump to what looks new.<br>
+  <strong>Studio</strong> · AI groups videos by topic and drafts cards with rules, risks and trade-offs.<br>
+  <strong>Ask</strong> · Mark videos <em>Adopt</em> or <em>Disagree</em> to guide AI answers across your library.
+</p>
+
+<p align="center"><a href="#reference">Choose models by task</a> · Try Ollama for chapters and Gemini for answers.</p>
+
+<p align="center">
+  <a href="#quick-start">Install</a> ·
+  <a href="https://github.com/liviuxyz-ctrl/chaptermind/releases">Get alpha</a> ·
+  <a href="#how-it-works">Architecture</a> ·
+  <a href="#privacy-and-permissions">Privacy</a>
+</p>
 
 <a name="install"></a>
 
@@ -43,7 +59,7 @@ Use a current version of Chrome. The [manifest](manifest.json) requires Chrome 1
 
 ### Ask about two saved talks
 
-Try this example with two talks about retries. The Worker is optional.
+Try this example with two talks about retries. A Space is a collection of videos about a topic. The Worker is optional.
 
 1. With an engine configured, choose **Now → Analyze** on each talk. Analyses save by default. In **Library**, assign both videos to the same Space.
 2. Open **Studio**, select the Space in the sidebar, open **Ask Space** and check that **Only** shows its name. Ask “Which speaker recommended exponential backoff, and when did they say to stop retrying?”

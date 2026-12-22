@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="442" height="34" viewBox="0 0 442 34" font-family="system-ui, Segoe UI, sans-serif">
+  <title>Chrome Manifest V3, TypeScript and optional Cloudflare D1</title>
+  <g transform="translate(0,0)">
+    <rect x="1" y="1" width="140" height="32" fill="#101824" rx="9" stroke="#75e4c3" stroke-opacity=".55" />
+    <g color="#75e4c3" transform="translate(20,17)">
+      <circle r="10" fill="none" stroke="currentColor" stroke-width="1.8" />
+      <circle r="4" fill="currentColor" />
+      <path d="M0 -4H9M-3.5 2L-8 -6M3.5 2L-1 10" stroke="currentColor" stroke-width="1.8" />
+    </g>
+    <text x="38" y="22.5" fill="#75e4c3" font-weight="600" font-size="16">Chrome MV3</text>
+  </g>
+  <g transform="translate(151,0)">
+    <rect x="1" y="1" width="126" height="32" fill="#101824" rx="9" stroke="#77c3ff" stroke-opacity=".55" />
+    <g color="#77c3ff" transform="translate(20,17)">
+      <rect width="20" height="20" rx="3" x="-10" y="-10" fill="currentColor" />
+      <text x="-7" y="7" font-size="12" font-weight="800" fill="#0c1a31">TS</text>
+    </g>
+    <text x="38" y="22.5" fill="#77c3ff" font-weight="600" font-size="16">TypeScript</text>
+  </g>
+  <g transform="translate(288,0)">
+    <rect x="1" y="1" width="152" height="32" fill="#101824" rx="9" stroke="#ffb579" stroke-opacity=".55" />
+    <g color="#ffb579" transform="translate(20,17)">
+      <path d="M-11 6H8A5 5 0 0 0 8 -4A8 8 0 0 0 -7 -2Q-13 -2 -11 6" fill="currentColor" />
+      <path d="M-12 3H4" stroke="#161b26" stroke-width="1.6" />
+    </g>
+    <text x="38" y="22.5" fill="#ffb579" font-weight="600" font-size="16">D1 (optional)</text>
+  </g>
+</svg>
