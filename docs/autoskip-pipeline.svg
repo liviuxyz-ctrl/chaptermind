@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 440" width="1200" height="440" role="img" aria-labelledby="pipeTitle pipeDesc">
   <title id="pipeTitle">ChapterMind playback and analysis pipelines</title>
-  <desc id="pipeDesc">Row 1, on every playback tick: SponsorBlock segments are skipped, muted or shown per category; chapters about skip topics are skipped (semantic aliases, with per-chapter un-skip); a Plan ranks chapters Focus, Normal or Skip? and only suggests skips; pinned spans are never skipped, and every skip shows Watch Anyway and can be undone with Alt+Z. Row 2, on Analyze or a queued video: the transcript is read from caption tracks (or a muted background tab for queued videos), sponsor cues are removed and long transcripts sampled evenly, an AI engine or a web tab returns chapters, summary, tags and entities, and the result is saved to the Library, the search-index outbox and optionally GitHub.</desc>
+  <desc id="pipeDesc">Player rules handle SponsorBlock segments and topic skips. Plan can suggest skips. Separately, analysis prepares captions for an API or chat tab. Results can be saved in the Library and optionally indexed or backed up.</desc>
   <defs>
     <linearGradient id="pipeBg" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#0b0f17" />
@@ -34,7 +34,7 @@
   <text x="447" y="88" class="tt" fill="#6ee7b7">SponsorBlock rules</text>
   <text x="447" y="112">Sponsor · Self-promo · Intro · ...</text>
   <text x="447" y="132">Skip, mute or show, per category</text>
-  <text x="447" y="160" class="note" fill="#6ee7b7">AI finds sponsors when SponsorBlock has none</text>
+  <text x="447" y="160" class="note" fill="#6ee7b7">Analysis can suggest sponsor segments</text>
 
   <rect x="608" y="60" width="250" height="124" rx="12" fill="#2a160b" stroke="#f97316" stroke-opacity="0.6" />
   <text x="733" y="88" class="tt" fill="#fdba74">Skip topics and Plan</text>
@@ -44,9 +44,9 @@
 
   <rect x="894" y="60" width="270" height="124" rx="12" fill="#0b2233" stroke="#38bdf8" stroke-opacity="0.6" />
   <text x="1029" y="88" class="tt" fill="#7dd3fc">You stay in control</text>
-  <text x="1029" y="112">Watch Anyway on every skip notice</text>
+  <text x="1029" y="112">Watch Anyway on sponsor skips</text>
   <text x="1029" y="132">Undo the last skip with Alt+Z</text>
-  <text x="1029" y="160" class="note" fill="#7dd3fc">pinned chapters are never skipped</text>
+  <text x="1029" y="160" class="note" fill="#7dd3fc">Pins do not block SponsorBlock skips</text>
 
   <line x1="288" y1="122" x2="318" y2="122" stroke="#10b981" stroke-width="2" marker-end="url(#pGreen)" />
   <line x1="574" y1="122" x2="604" y2="122" stroke="#f97316" stroke-width="2" marker-end="url(#pOrange)" />
@@ -66,8 +66,8 @@
 
   <rect x="322" y="270" width="250" height="124" rx="12" fill="#0b2a1f" stroke="#10b981" stroke-opacity="0.6" />
   <text x="447" y="298" class="tt" fill="#6ee7b7">2 · Clean</text>
-  <text x="447" y="322">Sponsor cues removed</text>
-  <text x="447" y="342">Long videos sampled evenly</text>
+  <text x="447" y="322">Filter known sponsors by default</text>
+  <text x="447" y="342">Sample long transcripts</text>
   <text x="447" y="370" class="note" fill="#6ee7b7">your skip and priority topics added</text>
 
   <rect x="608" y="270" width="250" height="124" rx="12" fill="#1c1733" stroke="#a78bfa" stroke-opacity="0.6" />
@@ -86,5 +86,5 @@
   <line x1="574" y1="332" x2="604" y2="332" stroke="#38bdf8" stroke-width="2" marker-end="url(#pCyan)" />
   <line x1="860" y1="332" x2="890" y2="332" stroke="#38bdf8" stroke-width="2" marker-end="url(#pCyan)" />
 
-  <text x="600" y="422" class="note" fill="#94a3b8">With "Save to Library when I analyze" off, results stay in this browser session until you keep them.</text>
+  <text x="600" y="422" class="note" fill="#94a3b8">Turn off “Save to Library when I analyze” to review a Now → Analyze result before saving it. Queued and chat analyses save directly.</text>
 </svg>

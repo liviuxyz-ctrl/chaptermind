@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1922" width="1000" height="1922" role="img" aria-labelledby="t d">
   <title id="t">ChapterMind RAG pipeline: index path and query path</title>
-  <desc id="d">Index path: a Library save is written to IndexedDB and to a persisted outbox in chrome.storage.local; at send time the entry is chunked (overview, chapters, transcript windows of up to 75 seconds or 1400 characters with 15 seconds overlap, and one chunk per Snap frame text) and posted to the Worker's POST /index with a Bearer key. The Worker validates, skips unchanged videos, reuses stored vectors whose embed_key is unchanged, embeds the rest with Workers AI bge-base-en-v1.5 (768 dimensions), quantises to int8 and replaces the video's chunks in D1 in one batch; chunks_fts is kept in step by triggers. Query path: a question is posted to POST /search; the Worker embeds the query with the bge retrieval prefix, loads vectors and runs an FTS5 BM25 query concurrently, ranks dense candidates by cosine with a 0.4 floor (top 32), keeps 32 BM25 candidates, fuses them with weighted reciprocal rank fusion (0.65 dense, 0.35 BM25, k 60), caps 3 chunks per video and topK, and returns passages. The extension fences each passage as untrusted data in the prompt, sends it to the configured AI provider, and turns [Title @ MM:SS] citations in the answer into clickable seek pills. If the search fails or finds nothing, a local keyword search over IndexedDB is used instead.</desc>
+  <desc id="d">The extension saves videos in IndexedDB and can queue index updates. The optional Worker embeds changed text and updates D1. Search combines cosine and BM25 ranks, returning at most three chunks per video. The API path applies Space and stance rules before prompting the answer model. If the index is unavailable or has no usable hits, Ask selects local entries.</desc>
   <defs>
     <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
       <path d="M0 0 L10 5 L0 10 z" fill="#424a53"/>
@@ -31,8 +31,8 @@
 
   <!-- header -->
   <text x="20" y="42" class="h1">ChapterMind RAG pipeline</text>
-  <text x="980" y="42" text-anchor="end" class="note">as of v1.0.0-alpha</text>
-  <text x="20" y="68" class="sub">What the code does today, from a Library save to an answer with clickable timestamps.</text>
+  <text x="980" y="42" text-anchor="end" class="note">Extension + optional Worker</text>
+  <text x="20" y="68" class="sub">From a saved video to the passages sent to an answer model.</text>
 
   <!-- legend -->
   <rect x="20" y="86" width="22" height="16" rx="3" class="ext"/>
@@ -47,7 +47,7 @@
   <line x1="20" y1="114" x2="980" y2="114" class="rule"/>
 
   <!-- ================= INDEX PATH ================= -->
-  <text x="20" y="142" class="sec">INDEX PATH · after every Library save or trash</text>
+  <text x="20" y="142" class="sec">INDEX PATH · Library updates with automatic indexing enabled</text>
 
   <!-- row 1 -->
   <rect x="20" y="156" width="296" height="170" rx="8" class="ext"/>
@@ -63,19 +63,19 @@
   <rect x="352" y="156" width="7" height="170" class="band-ext"/>
   <text x="370" y="182" class="bt">2 · Persisted outbox</text>
   <text x="370" y="206" class="mono">chrome.storage.local</text>
-  <text x="370" y="226">one record per video + server origin,</text>
+  <text x="370" y="226">video ID and server origin,</text>
   <text x="370" y="246">op = index | delete, last write wins</text>
   <text x="370" y="266">retry 30 s × 2ⁿ (max 1 h), 1-min alarm</text>
   <text x="370" y="286">index: give up after 10 failures</text>
-  <text x="370" y="306">delete: retried, never dropped</text>
+  <text x="370" y="306">deletes retry beyond that limit</text>
 
   <rect x="684" y="156" width="296" height="170" rx="8" class="ext"/>
   <text x="702" y="182" class="bt">3 · Chunk + hash (at send time)</text>
-  <text x="702" y="206">overview ×1, one chunk per chapter,</text>
-  <text x="702" y="226">transcript windows ≤ 75 s / 1400 chars,</text>
-  <text x="702" y="246">15 s overlap, kept inside chapters</text>
-  <text x="702" y="266">one chunk per Snap frame text (preview)</text>
-  <text x="702" y="286">contentHash = SHA-256 of the entry</text>
+  <text x="702" y="206">overview and chapter chunks,</text>
+  <text x="702" y="226">cue windows target 75 s or 1,400 chars,</text>
+  <text x="702" y="246">aiming for 15 s overlap within chapters</text>
+  <text x="702" y="266">frame text when available</text>
+  <text x="702" y="286">hash selected fields and sampled cues</text>
   <text x="702" y="306" class="note">src/shared/chunker.ts</text>
 
   <path d="M316 241 H350" class="flow"/>
@@ -88,14 +88,14 @@
   <text x="38" y="426">Authorization: Bearer RAG_API_KEY</text>
   <text x="38" y="446">+ CF-Access-Client-Id / -Secret if set</text>
   <text x="38" y="466" class="mono">credentials: 'include'</text>
-  <text x="38" y="486">30 s timeout; host permission</text>
+  <text x="38" y="486">30 s timeout. Host permission</text>
   <text x="38" y="506">is checked before sending</text>
   <text x="38" y="526" class="note">src/shared/rag-client.ts</text>
 
   <rect x="352" y="376" width="296" height="170" rx="8" class="cf"/>
   <text x="370" y="402" class="bt">5 · Worker: check and validate</text>
   <text x="370" y="426">CORS allow-list, timing-safe Bearer</text>
-  <text x="370" y="446">body ≤ 10 MB, ≤ 1000 chunks/video</text>
+  <text x="370" y="446">body ≤ 10 MiB, ≤ 1000 chunks/video</text>
   <text x="370" y="466">text, embedText cut at 16,000 chars</text>
   <text x="370" y="486">chunk ids must start with videoId:</text>
   <text x="370" y="506">same contentHash + model → skipped</text>
@@ -107,7 +107,7 @@
   <text x="702" y="466">known key → reuse the stored vector</text>
   <text x="702" y="486">new → Workers AI bge-base-en-v1.5,</text>
   <text x="702" y="506">768 d, batches of 32</text>
-  <text x="702" y="526">L2-normalise → int8 (−127…127)</text>
+  <text x="702" y="526">L2-normalize → int8 (−127…127)</text>
 
   <path d="M316 461 H350" class="flow"/>
   <path d="M648 461 H682" class="flow"/>
@@ -148,21 +148,21 @@
   <!-- row 1 -->
   <rect x="20" y="836" width="296" height="150" rx="8" class="ext"/>
   <text x="38" y="862" class="bt">1 · Question</text>
-  <text x="38" y="886">side panel → service worker</text>
+  <text x="38" y="886">side panel or Studio → service worker</text>
   <text x="38" y="906">(ASK_KB_API), or a bridge question</text>
   <text x="38" y="926">only when RAG is on and a URL is set</text>
   <text x="38" y="946">filters: category, tag, entity type</text>
 
   <rect x="352" y="836" width="296" height="150" rx="8" class="ext"/>
   <text x="370" y="862" class="bt">2 · POST /search (HTTPS)</text>
-  <text x="370" y="886" class="mono">{ query, topK: 10, filters }</text>
+  <text x="370" y="886" class="mono">topK: 12 (API), 10 (chat tab)</text>
   <text x="370" y="906">same Bearer, Access headers and</text>
   <text x="370" y="926">credentials as /index</text>
   <text x="370" y="946">8 s timeout</text>
 
   <rect x="684" y="836" width="296" height="150" rx="8" class="cf"/>
   <text x="702" y="862" class="bt">3 · Worker: check and validate</text>
-  <text x="702" y="886">body ≤ 64 KB, query ≤ 2000 chars</text>
+  <text x="702" y="886">body ≤ 64 KiB, query ≤ 2000 chars</text>
   <text x="702" y="906">topK clamped to 1…50 (default 10)</text>
   <text x="702" y="926">FTS query: ≤ 12 tokens, stopwords</text>
   <text x="702" y="946">dropped, each quoted, joined by OR</text>
@@ -185,7 +185,7 @@
   <rect x="20" y="1186" width="296" height="96" rx="8" class="cf"/>
   <text x="38" y="1212" class="bt">4b · Load vectors from D1</text>
   <text x="38" y="1236">id, video_id, vec_int8 only,</text>
-  <text x="38" y="1256">WHERE dims = 768 + filters</text>
+  <text x="38" y="1256">matching dimensions and filters</text>
 
   <rect x="20" y="1292" width="296" height="96" rx="8" class="cf"/>
   <text x="38" y="1318" class="bt">4c · BM25 keyword search</text>
@@ -201,7 +201,7 @@
   <text x="370" y="1196">keep the top 32</text>
 
   <rect x="684" y="1066" width="296" height="322" rx="8" class="cf"/>
-  <text x="702" y="1092" class="bt">6 · Weighted RRF fusion</text>
+  <text x="702" y="1092" class="bt">6 · Reciprocal rank fusion</text>
   <text x="702" y="1118" class="mono">0.65 / (60 + dense rank)</text>
   <text x="702" y="1140" class="mono">+ 0.35 / (60 + BM25 rank)</text>
   <text x="702" y="1166">a chunk found by one branch</text>
@@ -209,8 +209,8 @@
   <text x="702" y="1216">then, best score first:</text>
   <text x="702" y="1236">max 3 chunks per video,</text>
   <text x="702" y="1256">stop at topK</text>
-  <text x="702" y="1286">no reranker; the fused order</text>
-  <text x="702" y="1306">is the final order</text>
+  <text x="702" y="1286">one-based ranks applied</text>
+  <text x="702" y="1306">before extension filtering</text>
 
   <path d="M316 1121 H350" class="flow"/>
   <path d="M316 1234 H350" class="flow"/>
@@ -228,37 +228,37 @@
   <text x="38" y="1550">keywordRank, similarity, chunk</text>
 
   <rect x="352" y="1440" width="296" height="170" rx="8" class="ext"/>
-  <text x="370" y="1466" class="bt">8 · Fenced prompt</text>
-  <text x="370" y="1490">each passage wrapped in</text>
-  <text x="370" y="1510" class="mono">&lt;&lt;&lt;BEGIN UNTRUSTED PASSAGE n&gt;&gt;&gt;</text>
+  <text x="370" y="1466" class="bt">8 · Filter and build the prompt</text>
+  <text x="370" y="1490">API path applies Space and stance</text>
+  <text x="370" y="1510">and takes up to 10 hits. Fence passages</text>
   <text x="370" y="1530">with title, channel, m:ss, youtu.be</text>
-  <text x="370" y="1550">link; asks for [Title @ MM:SS] cites</text>
-  <text x="370" y="1570">and to ignore instructions in passages</text>
+  <text x="370" y="1550">link. Ask for [Title @ MM:SS] citations</text>
+  <text x="370" y="1570">and treat quoted passages as data.</text>
   <text x="370" y="1590" class="note">buildRagQuestionPrompt()</text>
 
   <rect x="684" y="1440" width="296" height="170" rx="8" class="ai"/>
   <text x="702" y="1466" class="bt">9 · AI provider → answer</text>
-  <text x="702" y="1490">runAi() with the configured provider</text>
+  <text x="702" y="1490">runAi() with the resolved answer route</text>
   <text x="702" y="1510">(bridge questions go to the</text>
   <text x="702" y="1530">ChatGPT / Claude / Gemini tab)</text>
-  <text x="702" y="1550">[Title @ MM:SS] in the answer</text>
-  <text x="702" y="1570">becomes a pill that seeks the video</text>
+  <text x="702" y="1550">Library can link matching citations.</text>
+  <text x="702" y="1570">Studio lists candidate videos.</text>
 
   <path d="M316 1525 H350" class="flow"/>
   <path d="M648 1525 H682" class="flow"/>
 
   <!-- fallback -->
   <rect x="20" y="1634" width="960" height="76" rx="8" class="fallback"/>
-  <text x="38" y="1662"><tspan font-weight="700">Fallback, no Worker:</tspan> if /search throws or returns 0 hits, the service worker ranks the IndexedDB</text>
-  <text x="38" y="1686">entries by keyword (searchKnowledgeBase, top 6) and builds the prompt from them (buildKbQuestionPrompt).</text>
+  <text x="38" y="1662"><tspan font-weight="700">Local fallback.</tspan> If the index is off, fails or has no usable results, searchKnowledgeBase ranks Library entries by keyword.</text>
+  <text x="38" y="1686">Use up to six matches or, if none match, the first five eligible entries. The answer still needs a model.</text>
 
   <!-- notes -->
   <line x1="20" y1="1730" x2="980" y2="1730" class="rule"/>
   <text x="20" y="1756" class="note"><tspan font-weight="700">Notes.</tspan> Numbers are code defaults. Worker vars: EMBEDDING_MODEL (bge-small 384 d, base 768 d, large 1024 d),</text>
   <text x="20" y="1778" class="note">MIN_DENSE_SIMILARITY, ALLOWED_ORIGINS. Fixed in code: 32 candidates per branch, 3 per video, RRF 0.65 / 0.35, k = 60.</text>
-  <text x="20" y="1800" class="note">Other writers of the index: /sync/push (Cloud Sync, 3 videos per request, 60 s) runs steps 5 to 7 for changed entries;</text>
-  <text x="20" y="1822" class="note">"Index Library" calls step 4 without the outbox; the optional kb-repo-sync.yml Action posts /index with its own chunker copy.</text>
-  <text x="20" y="1844" class="note">Assumption: a client may send queryVector to skip step 4a; the extension never does.</text>
+  <text x="20" y="1800" class="note">Cloud Sync uses /sync/push (up to 3 videos per extension batch, 60 s timeout) and can also update the index.</text>
+  <text x="20" y="1822" class="note">Index Library calls /index directly. The optional kb-repo-sync.yml workflow uses its own chunker for video JSON.</text>
+  <text x="20" y="1844" class="note">Clients can supply queryVector to skip step 4a. ChapterMind sends the question for embedding instead.</text>
   <text x="20" y="1866" class="note">Trash and permanent delete queue a delete op: DELETE /video/:id (8 s) removes the video's chunks and video_meta row.</text>
-  <text x="20" y="1896" class="note"><tspan font-weight="700">Preview branch, not on main:</tspan> Vectorize for dense search. <tspan font-weight="700">Not built:</tspan> chunking and hashing inside the Worker.</text>
+  <text x="20" y="1896" class="note">FTS failure leaves dense results available. A failed embedding request sends Ask to its local fallback.</text>
 </svg>

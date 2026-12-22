@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 660" width="1200" height="660" role="img" aria-labelledby="archTitle archDesc">
   <title id="archTitle">ChapterMind system architecture</title>
-  <desc id="archDesc">Three columns. YouTube tab: a MAIN-world script reads the player response, chapters and caption tracks and talks to the isolated content script over a private MessageChannel; the isolated script draws the chapter strip, runs skips and playback speed, adds the + CM thumbnail buttons and captures Snap frames. Extension core: the service worker routes messages, makes every network call, runs the persisted job runner and queue, drains the search-index outbox and syncs to GitHub; the side panel has five tabs (Now, Transcript, Library, Settings, Limits) and a playback port to the YouTube tab; IndexedDB holds the Library and chrome.storage holds settings, keys, jobs and the outbox. External services: SponsorBlock, AI provider APIs, AI web tabs through the Bridge content script, the user's own Cloudflare Worker and the user's own GitHub repository.</desc>
+  <desc id="archDesc">YouTube content scripts collect captions and control playback. The side panel and Studio use the extension service worker for model calls, Library writes, jobs and optional connections to a Cloudflare Worker and GitHub.</desc>
   <defs>
     <linearGradient id="archBg" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#0b0f17" />
@@ -30,7 +30,7 @@
   <rect width="1200" height="660" rx="16" fill="url(#archBg)" stroke="#243044" stroke-width="1.5" />
 
   <text x="36" y="42" class="h">System architecture (Manifest V3)</text>
-  <text x="36" y="66" class="sub">Every network call starts in the service worker · content scripts never see keys · no ChapterMind server</text>
+  <text x="36" y="66" class="sub">Captions and playback in the YouTube tab · Library in the browser · optional model, index and backup connections</text>
 
   <!-- ============ COLUMN 1: YOUTUBE TAB ============ -->
   <rect x="36" y="90" width="340" height="520" rx="14" fill="#111622" stroke="#dc2626" stroke-opacity="0.45" stroke-width="1.5" />
@@ -42,18 +42,18 @@
   <text x="68" y="194">• Player response, chapters, caption tracks</text>
   <text x="68" y="215">• Transcript panel fallback</text>
   <text x="68" y="236">• Most replayed peaks · seeks the player</text>
-  <text x="68" y="257" class="dim">• Starts at document_start, before page scripts</text>
+  <text x="68" y="257" class="dim">• Starts at document_start</text>
 
   <line x1="206" y1="290" x2="206" y2="342" stroke="#38bdf8" class="ln" marker-start="url(#aCyan)" marker-end="url(#aCyan)" />
   <rect x="122" y="305" width="168" height="22" rx="6" fill="#0f172a" stroke="#38bdf8" stroke-opacity="0.5" />
-  <text x="206" y="320" text-anchor="middle" class="m" fill="#7dd3fc">private MessageChannel</text>
+  <text x="206" y="320" text-anchor="middle" class="m" fill="#7dd3fc">MessageChannel</text>
 
   <rect x="54" y="346" width="304" height="246" rx="10" class="box" />
   <text x="68" y="370" class="t" fill="#6ee7b7">content-youtube (isolated)</text>
   <text x="68" y="394">• Chapter strip below the player (Shadow DOM)</text>
   <text x="68" y="416">• Sponsor and chapter marks on the progress bar</text>
   <text x="68" y="438">• Sponsor and topic skips, Watch Anyway, undo</text>
-  <text x="68" y="460">• Plan speeds, Smart Pace, Silence boost, Crisp voice</text>
+  <text x="68" y="460">• Plan speeds, Silence boost, Crisp voice</text>
   <text x="68" y="482">• + CM thumbnail buttons and topic badges</text>
   <text x="68" y="504">• Snap frame: player frame to WebP (preview)</text>
   <text x="68" y="526">• Shortcuts  [  ]  Alt+S  Alt+Z  Alt+C</text>
@@ -67,18 +67,18 @@
   <rect x="448" y="146" width="304" height="196" rx="10" class="box" />
   <text x="462" y="170" class="t" fill="#6ee7b7">Service worker</text>
   <text x="462" y="194">• Router and sender policy</text>
-  <text x="462" y="215">• runAi(): the one entry point for AI calls</text>
+  <text x="462" y="215">• runAi() routes model requests by task</text>
   <text x="462" y="236">• Persisted job runner and queue (alarms)</text>
   <text x="462" y="257">• Index outbox to the Worker, retried with backoff</text>
   <text x="462" y="278">• GitHub delta sync · Limits · Snap frame</text>
   <text x="462" y="299">• Headless queue: no tab, or a muted one if needed</text>
-  <text x="462" y="326" class="dim">All network calls start here</text>
+  <text x="462" y="326" class="dim">Checks message senders and routes requests</text>
 
   <rect x="448" y="356" width="304" height="112" rx="10" class="box" />
-  <text x="462" y="380" class="t" fill="#7dd3fc">Side panel</text>
+  <text x="462" y="380" class="t" fill="#7dd3fc">Side panel and Studio</text>
   <text x="462" y="404">• Now · Transcript · Library · Settings · Limits</text>
   <text x="462" y="425">• Live position over the cm-playback port</text>
-  <text x="462" y="446" class="dim">• No network calls of its own</text>
+  <text x="462" y="446" class="dim">• Studio opens in a separate extension tab</text>
 
   <rect x="448" y="482" width="304" height="110" rx="10" class="box" />
   <text x="462" y="506" class="t" fill="#c4b5fd">Browser storage</text>
@@ -94,7 +94,7 @@
   <rect x="842" y="146" width="304" height="82" rx="10" class="box" stroke="#10b981" stroke-opacity="0.5" />
   <text x="856" y="170" class="tt" fill="#6ee7b7">SponsorBlock</text>
   <text x="856" y="192">Segments and chapters</text>
-  <text x="856" y="212" class="dim">Asked with a hash prefix, not the video ID</text>
+  <text x="856" y="212" class="dim">Video ID hash prefix by default</text>
 
   <rect x="842" y="238" width="304" height="82" rx="10" class="box" stroke="#f59e0b" stroke-opacity="0.5" />
   <text x="856" y="262" class="tt" fill="#fcd34d">AI provider APIs</text>
@@ -109,11 +109,11 @@
   <rect x="842" y="422" width="304" height="82" rx="10" class="box opt" stroke="#fb923c" stroke-opacity="0.7" />
   <text x="856" y="446" class="tt" fill="#fdba74">Your Cloudflare Worker (optional)</text>
   <text x="856" y="468" class="m" style="font-size:10.5px">/index /search /sync /limits /frame-artifact</text>
-  <text x="856" y="488" class="dim">D1 + Workers AI on your account</text>
+  <text x="856" y="488" class="dim">D1 + Workers AI · optional R2 photo sync</text>
 
   <rect x="842" y="514" width="304" height="78" rx="10" class="box opt" stroke="#94a3b8" stroke-opacity="0.7" />
   <text x="856" y="538" class="tt" fill="#e2e8f0">Your GitHub repo (optional)</text>
-  <text x="856" y="560">Library backup as JSON and Markdown</text>
+  <text x="856" y="560">JSON, Markdown and optional photos</text>
   <text x="856" y="580" class="dim">Delta push, fetch in another browser</text>
 
   <!-- ============ ARROWS ============ -->
@@ -138,9 +138,9 @@
     <line x1="0" y1="-4" x2="22" y2="-4" stroke="#10b981" stroke-width="2" />
     <text x="30" y="0" class="dim">chrome.runtime messages</text>
     <line x1="200" y1="-4" x2="222" y2="-4" stroke="#38bdf8" stroke-width="2" />
-    <text x="230" y="0" class="dim">port or private channel</text>
+    <text x="230" y="0" class="dim">port or message channel</text>
     <line x1="400" y1="-4" x2="422" y2="-4" stroke="#f59e0b" stroke-width="2" />
-    <text x="430" y="0" class="dim">HTTPS from the service worker</text>
+    <text x="430" y="0" class="dim">service worker requests</text>
     <line x1="640" y1="-4" x2="662" y2="-4" stroke="#94a3b8" stroke-width="2" stroke-dasharray="6 4" />
     <text x="670" y="0" class="dim">optional, only if you set it up</text>
   </g>

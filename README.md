@@ -1,274 +1,262 @@
 <p align="center">
-  <img src="docs/hero-banner.svg" width="900" alt="ChapterMind v1.12.0-alpha: Adaptive Spaces Studio, Stance-aware RAG, Local &amp; Tailscale AI nodes, 3-mode Snap, and Work Focus Mode">
+  <img src="docs/hero-banner.svg" width="900" alt="ChapterMind alpha for YouTube with a chapter timeline and SponsorBlock segments">
 </p>
+
+# ChapterMind
+
+Search a YouTube transcript and jump straight to the line you remember.
+
+ChapterMind is a Chrome extension in **alpha**. Skip sponsors, browse chapters and save videos to topic collections called Spaces. Connect a model to ask questions across saved videos. An optional Cloudflare index adds semantic search.
+
+[Quick start](#quick-start) · [Download the alpha](https://github.com/liviuxyz-ctrl/chaptermind/releases) · [Architecture](#how-it-works) · [Privacy and permissions](#privacy-and-permissions)
+
+<a name="install"></a>
+
+## Quick start
+
+1. Under **Assets** on [Releases](https://github.com/liviuxyz-ctrl/chaptermind/releases), download `chaptermind-v<version>-chrome.zip` from the newest prerelease. Skip GitHub’s **Source code** archives.
+2. Extract the ZIP. Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked** and select the folder containing `manifest.json`.
+3. Open a captioned YouTube video. Reload the tab if it was open during installation. Click the ChapterMind toolbar icon (**Open ChapterMind Side Panel**).
+4. Select **Transcript**, type a word you just heard in **Search transcript** and click a matching line. Playback jumps to that moment. No account, API key or deployment needed.
 
 <p align="center">
-  A YouTube extension &amp; full-window Knowledge Studio that skips sponsors and fluff (while keeping good jokes), organizes videos into compartmentalized Spaces, routes tasks across cloud or local/Tailscale AI nodes, and answers questions from what you've watched — respecting your stance.
+  <a href="docs/screenshot-transcript.png"><img src="docs/screenshot-transcript.png" width="510" alt="ChapterMind finds four transcript lines for backoff. The highlighted line at 2:35 explains how the delay doubles."></a><br>
+  <em>Offline demo with synthetic captions</em>
 </p>
 
-<p align="center">
-  <a href="https://github.com/liviuxyz-ctrl/chaptermind/actions/workflows/release.yml"><img src="https://github.com/liviuxyz-ctrl/chaptermind/actions/workflows/release.yml/badge.svg?branch=main" alt="Build"></a>
-  <a href="https://github.com/liviuxyz-ctrl/chaptermind/releases"><img src="https://img.shields.io/badge/version-1.12.0--alpha-10b981.svg" alt="Version 1.12.0-alpha"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
-  <a href="manifest.json"><img src="https://img.shields.io/badge/manifest-v3-informational.svg" alt="Manifest V3"></a>
-</p>
+No lines? Try **Show transcript** in YouTube’s description, then **Refresh active video** in the panel. Some videos lack captions, and YouTube layout changes can interrupt capture.
 
-<p align="center">
-  <img src="docs/screenshot-studio-dev.png" width="880" alt="ChapterMind Adaptive Spaces Studio: compartmentalized Spaces switcher, split Inbox and Brief reader, and My Opinion / Stance bar">
-</p>
-
-<table>
-  <tr>
-    <td align="center" width="50%"><img src="docs/screenshot-studio-mermaid.png" width="420" alt="Rules and Concepts cards with live offline Mermaid SVG pipeline preview and Code toggle"><br><sub><b>Live Mermaid SVG Preview</b> · CSP-safe offline rendering + AGENTS.md export</sub></td>
-    <td align="center" width="50%"><img src="docs/screenshot-studio-routes.png" width="420" alt="Per-Task Multi-AI Routing Matrix and Local/Tailscale Custom AI Nodes with Ping and discovered models"><br><sub><b>Multi-AI Routing &amp; Tailscale Nodes</b> · Ping &amp; auto-discover models</sub></td>
-  </tr>
-  <tr>
-    <td align="center" width="50%"><img src="docs/screenshot-studio-focus.png" width="420" alt="Work and Learning Focus Mode YouTube cleaner plus Smart Junk vs Personality filter keeping good jokes"><br><sub><b>Work Focus Mode &amp; Smart Junk</b> · Hide distractions, keep good jokes</sub></td>
-    <td align="center" width="50%"><img src="docs/screenshot-studio-mindset.png" width="420" alt="Mindset and Speaking Simple Space hiding code and diagram clutter"><br><sub><b>Adaptive Complexity</b> · Simple Spaces hide Diagrams &amp; code clutter</sub></td>
-  </tr>
-</table>
-
-<table>
-  <tr>
-    <td align="center" width="20%"><img src="docs/screenshot-snap-modes.png" width="160" alt="Now tab with 3-mode Snap picker: Photo Note (0 AI), Photo + OCR, and Vector Diagram / Mermaid"><br><sub><b>Now</b> · chapters, plan, 3-mode Snap</sub></td>
-    <td align="center" width="20%"><img src="docs/screenshot-transcript.png" width="160" alt="Transcript tab: timestamped lines with search and copy"><br><sub><b>Transcript</b> · search, copy, seek</sub></td>
-    <td align="center" width="20%"><img src="docs/screenshot-library.png" width="160" alt="Library tab: visual video cards, watch triage, Space &amp; Opinion controls"><br><sub><b>Library</b> · visual cards, Stance, Ask</sub></td>
-    <td align="center" width="20%"><img src="docs/screenshot-settings-ai-engine.png" width="160" alt="Settings tab: AI engine provider cards and OpenRouter free request meter"><br><sub><b>Settings</b> · engine, sync, privacy</sub></td>
-    <td align="center" width="20%"><img src="docs/screenshot-limits.png" width="160" alt="Limits tab: quota rows for the AI engine, GitHub and the Cloudflare Worker"><br><sub><b>Limits</b> · every quota you use</sub></td>
-  </tr>
-</table>
-
-## What it does
-
-- **Full-Window Adaptive Spaces Studio (`studio.html`)**: Launch from the Side Panel into compartmentalized Spaces — **Full** spaces (`Dev, Agents & Infra`: Rules, Code, Diagrams Vault, Mermaid SVG) and **Simple** spaces (`Finance & Business`, `Mindset & Speaking`: clean summaries & principles with zero code/diagram clutter).
-- **My Opinion / Stance-Aware RAG**: Mark videos as **Adopt**, **Caveat**, **Disagree** (strictly counter-example — never promoted into a DO rule), or **Low Signal** (`0x` RAG weight), right from Studio or Side Panel Library cards.
-- **Per-Task Multi-AI Routing & Local / Tailscale Nodes**: Assign separate models per task (`chapters`, `deepScan`, `visionOcr`, `diagramSvg`, `ragSynthesis`), add Ollama / LM Studio / Tailscale GPU boxes (`http://localhost:11434/v1`, `http://100.x.y.z:11434/v1`, `*.ts.net`), **Ping & auto-discover models**, and auto-fallback to cloud when a local box is asleep.
-- **3-Mode Interactive Snap Picker (`Alt+V`)**: Capture slides right from the YouTube player strip or Side Panel as **Photo Note (0 AI · Local)** (works with no Worker/API key), **Photo + OCR (Vision)**, or **Vector Diagram / Mermaid** (via your dedicated SVG route).
-- **Work / Learning Focus Mode (`Alt+W`) & Smart Junk Filter**: Opt-in YouTube recommendation cleaner (`Off` / `Soft` dim / `Strict` hide + 1-click `Peek`, Hide Shorts) plus granular Deep Scan rules that skip fake retention hooks and boilerplate while **keeping good jokes** by default.
-- **Most Replayed Peaks, Hover Storyboard & Big Frame Preview**: Jump to crowd-replayed moments, auto-slow to `1.0x` during peaks (`Alt+F`), play a **Play Peaks** highlight reel, hover timestamps for storyboard frames without seeking, and auto-classify Spaces + knowledge cards during Analyze.
-- **Skips sponsors & ignored topics** with SponsorBlock, Watch Anyway, and `Alt+Z` undo — and works without any API key via ChatGPT, Claude, or Gemini web tabs.
-
-## Architecture
-
-<p align="center">
-  <img src="docs/architecture.svg" width="900" alt="System architecture: YouTube tab scripts, the extension's service worker, side panel and storage, and the external services">
-</p>
-<p align="center"><sub>Every network call starts in the service worker; the page scripts talk over a private MessageChannel and never see keys.</sub></p>
-
-<p align="center">
-  <img src="docs/autoskip-pipeline.svg" width="900" alt="Two pipelines: playback skips (SponsorBlock rules, skip topics and Plan, Watch Anyway and undo) and analysis (transcript, clean, AI engine, save)">
-</p>
-<p align="center"><sub>What gets skipped while you watch, and how a transcript becomes a Library entry.</sub></p>
-
-<table>
-  <tr>
-    <td align="center" width="50%"><a href="docs/rag-architecture.svg"><img src="docs/rag-architecture.svg" width="420" alt="Trust boundaries: browser, your Cloudflare Worker with D1 and Workers AI, your GitHub repo, and the AI providers, with the credential used on each connection"></a><br><sub>Trust boundaries: who calls whom, with which credential.</sub></td>
-    <td align="center" width="50%"><a href="docs/rag-pipeline.svg"><img src="docs/rag-pipeline.svg" width="420" alt="Search index pipeline: save, outbox, chunk, POST /index, embed, D1; then question, POST /search, dense and BM25 search, weighted fusion, cited answer"></a><br><sub>Search index: from a Library save to a cited answer.</sub></td>
-  </tr>
-</table>
-
-## Install
-
-1. Download `chaptermind-v1.12.0-alpha-chrome.zip` from [Releases](https://github.com/liviuxyz-ctrl/chaptermind/releases) and unzip it, or build from source:
-   ```bash
-   git clone https://github.com/liviuxyz-ctrl/chaptermind.git && cd chaptermind
-   npm ci && npm run build      # output in dist/
-   ```
-2. Open `chrome://extensions` (Chrome 116+, Edge, or `brave://extensions`) and turn on **Developer mode**.
-3. Click **Load unpacked** → pick the unzipped folder or `dist/`.
+Use a current version of Chrome. The [manifest](manifest.json) requires Chrome 116 or newer. The [build](scripts/build.mjs) targets Chrome 120. Offline tests cover Chromium. Edge (`edge://extensions`) and Brave (`brave://extensions`) are untested by this suite.
 
 ## Setup
 
-Sponsor skipping, YouTube chapters, transcripts, Work Focus Mode, and 0-AI Photo Notes work right away.
+| Goal | Required setup | What leaves the browser |
+| --- | --- | --- |
+| Search and skip | None | YouTube requests and a video ID hash prefix to SponsorBlock by default |
+| Use a chat tab | Sign in to ChatGPT, Claude or Gemini | The prompt you send, including captions or Library context |
+| Analyze or ask by API | **Settings → AI engine** and a provider key | Video details, captions or your question and selected context go to the provider |
+| Run a local model | **Local / Custom** and a running server | Prompts go to that server or the default engine on fallback |
+| Add semantic search | [Deploy a Worker](cloudflare-rag/README.md) and index the Library | Passages, metadata and questions go to your Worker. Workers AI embeds text |
+| Back up videos | GitHub repository and token | Library JSON, Markdown and optional photos go to GitHub |
 
-1. **AI engine** (Settings → AI engine): **Connect with OpenRouter** for free models, paste a DeepSeek / Gemini / OpenAI / Claude key, or add a local/Tailscale node in **Studio → AI Routes & Nodes**. No key? Use **More → Send to … tab**.
-2. **Search index** (optional): deploy your own Cloudflare Worker ([guide](cloudflare-rag/README.md)), then enter its URL and key in Settings → Search index.
-3. **GitHub backup** (optional): a repo plus a fine-grained token with Contents read/write, in Settings → Library and sync.
+**Check the default engine before choosing a local override.** If the node is missing, disabled or fails its health check, ChapterMind can send the prompt to your default provider without another confirmation. Provider quotas and charges may apply.
+
+### Ask about two saved talks
+
+Try this example with two talks about retries. The Worker is optional.
+
+1. With an engine configured, choose **Now → Analyze** on each talk. Analyses save by default. In **Library**, assign both videos to the same Space.
+2. Open **Studio**, select the Space in the sidebar, open **Ask Space** and check that **Only** shows its name. Ask “Which speaker recommended exponential backoff, and when did they say to stop retrying?”
+3. Pick a video under **Cited Sources**, choose **Open Video** and search its transcript for `backoff`. Listen around each match. These cards list candidate videos. The model can misattribute a quote or timestamp.
+
+<details>
+<summary>See the example in Studio</summary>
+
+[![Studio showing two sample talks, a saved note, two rules and the Open Video button](docs/screenshot-studio-dev.png)](docs/screenshot-studio-dev.png)
+
+Offline example with synthetic Library entries. The highlighted talk corresponds to the transcript above.
+
+</details>
+
+<a name="architecture"></a>
+
+## How it works
+
+[![YouTube content scripts, the extension service worker, side panel, Studio, browser storage and external services.](docs/architecture.svg)](docs/architecture.svg)
+
+**Playback and analysis.** YouTube content scripts [read captions](src/content/main-world/transcript.ts) and control playback. The extension service worker coordinates [analysis](src/background/services/analysis.ts), background jobs and saves. By default, analysis removes identified sponsor cues before prompting the model and stores the cleaned transcript and validated results in IndexedDB.
+
+**Finding evidence.** Without a Worker, Ask ranks Library entries by keywords. For the optional index, the extension splits transcripts into overlapping, timestamped passages before upload. D1 full-text search favors terms like `Retry-After`. Cosine similarity can find paraphrases like “wait before trying again.” The Worker combines rank positions and returns at most three passages per video. That leaves room for other talks but can omit useful detail from one.
+
+**When search fails.** Keyword search errors still allow semantic hits. If the Worker fails or returns no usable hits, Ask searches browser storage. Even without a keyword match, it can send a few eligible entries to the answer model. A high ranking doesn’t imply a reliable answer.
+
+**Keeping saves responsive.** A persistent queue retries failed index updates using the latest saved entry. Your Library can be ahead of the index while retries are pending.
+
+### Architecture deep dive
+
+[Open the retrieval pipeline](docs/rag-pipeline.svg) · [Ranking formula and trade-offs](cloudflare-rag/README.md#how-search-works)
+
+<details>
+<summary>Trace a save and a question through D1 and Workers AI</summary>
+
+[![Indexing, parallel query steps, reciprocal rank fusion, prompt construction and local fallback](docs/rag-pipeline.svg)](docs/rag-pipeline.svg)
+
+Follow the blue boxes for the extension, orange for Cloudflare and purple for answer generation. In step 6 the Worker caps results per video. In step 8 the extension applies the selected Space and stance rules to API results. A narrowly scoped question can therefore run out of eligible passages even when the Worker found matches.
+
+</details>
+
+<details>
+<summary>Inspect service boundaries, credentials and storage</summary>
+
+[![Connections between browser storage, the extension service worker, Cloudflare, GitHub and model providers](docs/rag-architecture.svg)](docs/rag-architecture.svg)
+
+[Open the connections diagram](docs/rag-architecture.svg) to trace which credentials accompany each request.
+
+</details>
+
+<details>
+<summary>Compare playback decisions with transcript analysis</summary>
+
+[![Playback checks and skip rules alongside transcript preparation, analysis and saving](docs/autoskip-pipeline.svg)](docs/autoskip-pipeline.svg)
+
+[Open the playback diagram](docs/autoskip-pipeline.svg) or inspect the [player shortcuts](src/content/shortcuts.ts).
+
+</details>
+
+### Explore the code
+
+| Question | TypeScript | Tests |
+| --- | --- | --- |
+| Which browser messages are allowed? | [Sender policy](src/shared/sender-policy.ts) | [Senders](tests/sender-policy.test.ts) |
+| What happens when a node is asleep? | [Routing](src/shared/ai-routing.ts) · [Caller](src/background/services/ai.ts) | [Fallback](tests/deepseek-and-routing.test.ts) |
+| What gets indexed after a save? | [Chunker](src/shared/chunker.ts) · [Sync](src/shared/kb-rag-sync.ts) | [Retries](tests/kb-rag-sync.test.ts) |
+| How are matches combined? | [Search handler](cloudflare-rag/src/index.ts) · [Ranking](cloudflare-rag/src/lib.ts) | [Fusion](tests/worker-lib.test.ts) |
+| What goes into an answer? | [Ask](src/background/handlers/rag.ts) · [Prompts](src/shared/rag-client.ts) | [Stances](tests/stance-rag.test.ts) |
+
+## Privacy and permissions
+
+Library entries are stored in the browser by default. The extension requests access to YouTube, supported AI sites, SponsorBlock and GitHub at install time. A configured Worker or custom model can require additional host access.
+
+<details>
+<summary>Permissions, storage, exports and retention</summary>
+
+**Installed permissions** in [manifest.json](manifest.json)
+
+| Permission | Use |
+| --- | --- |
+| `storage` | Settings, credentials, queue, jobs and logs |
+| `sidePanel` | Open the panel alongside a video |
+| `identity` | Connect with OpenRouter |
+| `clipboardWrite` | Copy transcripts, prompts and exports |
+| `contextMenus` | Queue a video or capture a screenshot |
+| `activeTab` | Capture the visible tab for the screenshot command |
+| `alarms` | Resume jobs and retry uploads |
+
+**Installed host access**
+
+- `www.youtube.com` for playback and captions. Thumbnail requests to `i.ytimg.com` can include video IDs.
+- `sponsor.ajay.app` for SponsorBlock. Turning off the hash prefix in **Settings → Privacy and data** sends the full video ID.
+- `api.github.com` for backup and restore.
+- `openrouter.ai`, `api.openai.com`, `api.anthropic.com`, `generativelanguage.googleapis.com` and `api.deepseek.com` for provider requests. The panel can fetch OpenRouter’s model catalog even without a key.
+- `chatgpt.com`, `claude.ai` and `gemini.google.com` for the prompt and reply controls in chat tabs.
+
+**Runtime access.** The manifest allows optional HTTP and HTTPS hosts, including Workers and loopback addresses. The extension requests a pattern for the configured scheme and hostname. It can cover multiple ports and paths. Check the destination before granting access.
+
+**Storage and retention**
+
+- IndexedDB holds Library entries, including cleaned captions, analysis, notes and progress, plus a separate database for frame images. Trash defaults to 30 days. Removing a local entry need not erase synced copies, photos or Git history.
+- `chrome.storage.local` holds settings, Spaces, keys, tokens, logs and queued work. Session storage holds pending chat tasks and unsaved analyses. To review **Now → Analyze** results before saving, turn off **Settings → Library and sync → Save to Library when I analyze**, then choose **Keep in Library** for results you want. Queued and captured chat analyses save directly.
+- **Treat both settings exports as sensitive.** **Export settings** omits top-level provider, GitHub, Worker and Access credentials but can include custom node API keys. **Export with secrets** includes the other credentials too. Inspect and redact files before sharing.
+- The [Worker guide](cloudflare-rag/README.md) distinguishes indexed text in D1 from full Library sync and optional photo storage. Provider and chat histories follow the policies of the services you use.
+
+</details>
 
 ## Reference
 
 <details>
-<summary><b>AI engines &amp; Per-Task Routing</b></summary>
+<summary>Choose a model for each task</summary>
 
-| Engine | You need |
-| --- | --- |
-| OpenRouter | **Connect with OpenRouter** or a key. Free models auto-picked; **Free models only** is on by default (with optional per-slot paid override for Diagram SVG). |
-| DeepSeek | API key (`deepseek-chat` V3 and `deepseek-reasoner` R1) |
-| Gemini | Google AI Studio key |
-| OpenAI | API key |
-| Claude | Anthropic API key |
-| Local / Tailscale Nodes | OpenAI-compatible server (Ollama, LM Studio, vLLM) over `https://`, `http://localhost`, Tailscale (`http://100.64–127.x.x`, `*.ts.net`), or private LAN — with live **Ping & Models** discovery and automatic cloud fallback if asleep. |
-| ChatGPT, Claude, Gemini web tab | Your signed-in tab. The Bridge Pill pastes the prompt and captures the reply. |
+Set the default in **Settings → AI engine** first. **Now → Set up AI** checks that default even if you have assigned individual tasks.
 
-Each provider keeps its own key. Per-task slots (`chapters`, `deepScan`, `visionOcr` [vision-only], `diagramSvg`, `ragSynthesis`) are configured in **Studio → AI Routes & Nodes**.
+- Choose **Connect with OpenRouter** or enter a key for OpenRouter, DeepSeek, Gemini, OpenAI or Claude. Keys are saved per provider. OpenRouter defaults to **Free models only**. Check any paid overrides in Studio.
+- For an OpenAI-compatible server such as Ollama, choose **Local / Custom**, enter its base URL (for example `http://localhost:11434/v1`) and a model served there. Use HTTPS for remote servers. The client also accepts HTTP for loopback, supported LAN and Tailscale hosts.
+- In **Studio → AI Routes & Nodes**, choose **Add Node**, then **Ping & Models** to check access and discover models. For example, assign chapters to Ollama and answers to Gemini with its own key and model. Deep Scan and diagram generation have separate routes. **Ask this video** uses the default engine.
+- The [resolver](src/shared/ai-routing.ts) can revert to the default before sending a task, including when a vision override lacks the required capability. See **Library → Organize → Activity logs** for fallback warnings. A later model request can still fail. For Snap OCR, see the separate Worker path below.
+- For a chat tab, use **Now → More → Send to ChatGPT tab** or **Library → Organize → Ask in ChatGPT tab**. Claude and Gemini are also available. Choose **Paste Prompt**, review and send it, then **Capture Reply**. The prompt may also be copied to the clipboard.
 
 </details>
 
 <details>
-<summary><b>Features by surface</b></summary>
+<summary>Search scope, notes and playback controls</summary>
 
-**On YouTube**
-- Chapter strip: prev/next, **Peak** jump, 3-mode **Snap** (`0-AI Note` / `OCR` / `Diagram SVG`), speed menu, auto-skip switch, `⊘` skip / `↩` un-skip.
-- Sponsor, chapter, and Most Replayed peak marks on the progress bar.
-- **Work / Learning Focus Mode (`Alt+W`)**: dims (`Soft`) or collapses with 1-click `Peek` (`Strict`) distracting homepage/sidebar cards & Shorts based on your active Space.
-- **+ CM** on thumbnails, **Queue & Analyze (Headless)** on right-click, and local topic watchlist badges.
-
-**Adaptive Spaces Studio (`studio.html`)**
-- Left Spaces Switcher (`Alt+1..9` + `+ New Space`) with **Adaptive Complexity** (`FULL` vs `SIMPLE`).
-- **Inbox & Brief**: Split/Grid view, keyboard triage (`W`/`D`/`T`), **My Opinion / Stance** bar (`Adopt` / `Caveat` / `Disagree` / `Low Signal` + `Save Counter-Rule`), extracted cards, and 1-click Markdown export (`AGENTS.md` / `SKILL.md` / `.md`).
-- **Rules & Concepts / Theses / Principles**: live offline **Mermaid SVG Preview** (`Preview` | `Code` toggle).
-- **Diagrams & Slides Vault** (`FULL` spaces): local snapped frame photos with `Vector SVG` ↔ `Original Frame` lightbox.
-- **Ask Space**: scoped to active Space (or All Spaces), respecting your Stance ratings.
-- **Work Mode & Junk** + **AI Routes & Nodes**, global `Ctrl+K` Command Palette, `?` shortcuts map, Dark/Light toggle.
-
-**Side Panel (Now / Transcript / Library / Settings / Limits)**
-- **Now**: Analyze (auto-Space + auto-Cards), pinned 3-mode **Snap** picker, Plan (`Focus 1.0x`, `Normal`, `Skip?`), Most Replayed peaks & **Play Peaks** reel, hover storyboard & clickable **Big Frame Preview**, Smart Pace / Silence boost / Crisp voice, Deep Scan (with optional save).
-- **Transcript**: search, hide sponsors, follow playback, copy, `.txt`.
-- **Library**: visual cards with thumbnails, duration, TL;DR preview, watch triage (`Want` / `Watched` / `TL;DR`), **Space** selector, **Opinion / Stance** pills, Ask, Queue, Weekly digest, Clip collections, Trash (30 days), GitHub & Worker sync.
-- **Settings**: AI engine, routing summary link to Studio, skip topics, playback, sync, search index, privacy, export/import, theme.
-- **Limits**: OpenRouter, GitHub API, D1 size, Workers AI calls/neurons, browser storage.
-
-**Preview branch, not on `main`**: Vectorize dense store for the Worker (`preview/worker-v2-vectorize`, PR #7).
+- **Library → Ask** searches across Spaces. A recognized title and time in the model’s reply can become a jump button. Check the video it opens. Studio shows the answer as text.
+- In [indexed API answers](src/shared/spaces.ts), **Adopt** boosts a match, **Caveat** keeps its weight and can add your note, **Disagree** lowers it and asks the model to treat it as a counterexample, and **Low Signal** drops known matches. The model may ignore instructions. The [chat tab path](src/background/handlers/bridge.ts) can query the index without Studio’s Space and stance filtering. These controls are unsuitable for isolating sensitive material.
+- **Studio → Inbox & Brief** lets you change Spaces, save a counter-rule, export Markdown or use **Auto-Extract Cards** on older videos. Full Spaces include **Diagrams & Slides**. Simple Spaces hide that view.
+- **Now** offers Plan, Deep Scan and **Play Peaks** when replay data is available. Use **Settings → Skip topics and interests** to review the initial skip list and automatic skipping. **Studio → Work Mode & Junk** can dim or hide distractions.
+- **Library** includes the queue, digest, clip collections and Trash. **Limits** shows available usage information for connected services.
 
 </details>
 
 <details>
-<summary><b>Keyboard shortcuts</b></summary>
+<summary>Frame capture, OCR and diagrams</summary>
 
-**YouTube Player**
+Enable **Settings → Search index → Snap frame (preview)**, then open **Now → Snap**.
 
-| Key | Action |
-| --- | --- |
-| `[` / `]` | Previous / next chapter |
-| `Alt+V` | Quick-Snap current slide / frame |
-| `Alt+W` | Toggle Work / Learning Focus Mode (`Off` ↔ `Strict`) |
-| `Alt+F` | Toggle Focus `1.0x` slowdown on Most Replayed peaks |
-| `Alt+S` | Skip the current sponsor/fluff segment, or jump to highlight |
-| `Alt+Z` | Undo the last skip (works on YouTube and in the Side Panel) |
-| `Alt+C` | Collapse or expand the chapter strip |
+- **Photo Note** saves a frame in the browser without OCR or a Worker. Saved note text can still be indexed or backed up.
+- **Photo + OCR** sends the image, video ID, time and title to your enabled Worker. Workers AI reads the image using the Worker’s vision model. The Studio vision setting doesn’t route this call.
+- **Vector Diagram / Mermaid** also sends extracted text and a summary or caption to the diagram model. If generation fails or the reply lacks a recognized flowchart prefix, the capture keeps the OCR result. Studio renders a [subset of Mermaid](src/shared/mermaid-mini.ts) and offers **Generate Mermaid** on older frames with text.
+- **Snapped photo sync across devices** is off by default. Enabling it can upload photos from any mode to GitHub, Cloudflare R2 or both. See the [capture handler](src/background/handlers/frame-artifact.ts).
 
-**Adaptive Spaces Studio**
-
-| Key | Action |
-| --- | --- |
-| `Ctrl+K` | Command Palette (search videos, switch Spaces, jump views) |
-| `Alt+1..9` | Switch active Space |
-| `1` – `6` | Switch Studio view |
-| `W` / `D` / `T` | Mark selected video as Want / Watched / TL;DR |
-| `?` | Open Keyboard Shortcuts map |
+[Open the Snap menu screenshot from the offline test](docs/screenshot-snap-modes.png)
 
 </details>
 
 <details>
-<summary><b>Privacy and data</b></summary>
+<summary>Keyboard shortcuts</summary>
 
-There is no ChapterMind server.
-
-| Stored | Where |
-| --- | --- |
-| Library (videos, chapters, summaries, transcripts, cards, stances) | IndexedDB (`ChapterMindKB`) |
-| Snapped frame thumbnails (local-only, never uploaded) | IndexedDB (`chaptermind_frame_thumbs_db`) |
-| Spaces, settings, keys, tokens, queue, jobs, logs | `chrome.storage.local` |
-| Unsaved analyses, pending web-tab tasks | `chrome.storage.session` |
-
-| Sent to | What | When |
+| Where | Keys | Action |
 | --- | --- | --- |
-| youtube.com | Page and caption requests | Always |
-| SponsorBlock | A hash prefix of the video ID | SponsorBlock on (default) |
-| Your AI engine / Local or Tailscale node | Transcript (sponsors removed by default), title, channel, your topics/Spaces, your question | Analyze, Plan, Ask, Deep Scan, Diagram SVG, auto-categorize |
-| ChatGPT / Claude / Gemini tab | The same prompt | Only when you use a web tab |
-| Your Cloudflare Worker | Library entries, transcript chunks, questions; one frame per Vision OCR Snap (not stored) | Only with the search index set up (0-AI Photo Notes never leave your browser) |
-| Your GitHub repo | Library JSON and Markdown | Only with backup set up |
+| YouTube | `[` / `]` | Previous / next chapter |
+| YouTube | `Alt+S` | Skip current segment or jump to highlight |
+| YouTube or panel | `Alt+Z` | Undo last skip |
+| YouTube | `Alt+C` | Collapse or expand the strip |
+| YouTube | `Alt+V` | Quick Snap when enabled. Uses OCR with an enabled index and URL, otherwise a photo note |
+| Transcript list | `↑` / `↓`, `Enter` | Select a match and seek |
+| Studio | `Ctrl+K` / `Cmd+K`, `?` | Command palette, shortcuts |
+| Studio | `Alt+1` to `Alt+9` | Switch Spaces |
+| Studio | `1` to `6` | Inbox, cards, diagrams, Ask, focus, routes |
+| Studio Inbox | `W` / `D` / `T` | Want, Watched, TL;DR |
 
-- Keys and tokens (including custom node API keys) are redacted before settings reach YouTube content scripts.
-- AI and GitHub requests carry no cookies; Worker requests do, to reuse a Cloudflare Access sign-in.
-- Custom AI node URLs require `https://`, or `http://` restricted to localhost, Tailscale (`100.64.0.0/10`, `*.ts.net`), or private LAN hosts. Public plaintext `http://` is always rejected.
-- Settings export leaves out secrets unless you pick **Export with secrets**.
-
-</details>
-
-<details>
-<summary><b>Permissions</b></summary>
-
-| Permission | Why |
-| --- | --- |
-| `storage` | Spaces, settings, queue, jobs, logs |
-| `sidePanel` | The side panel |
-| `identity` | **Connect with OpenRouter** sign-in |
-| `clipboardWrite` | Copy prompts, transcripts, Markdown exports, logs |
-| `contextMenus` | **Queue & Analyze (Headless)**, and **Snap frame (screenshot)** while that preview is on |
-| `activeTab` | Player screenshot for Snap frame, only when you pick that right-click item |
-| `alarms` | Resume queued jobs, retry index uploads |
-| `youtube.com` | Strip, transcript, playback, opt-in Focus Mode |
-| `sponsor.ajay.app` | SponsorBlock |
-| `api.github.com` | GitHub backup |
-| `openrouter.ai`, `api.deepseek.com`, `generativelanguage.googleapis.com`, `api.openai.com`, `api.anthropic.com` | AI engines |
-| `chatgpt.com`, `claude.ai`, `gemini.google.com` | The Bridge Pill in web tabs |
-| Optional: `https://*/*`, `http://*/*`, `*.workers.dev`, localhost | Asked at runtime **only for the exact host** you configure for your Cloudflare Worker or Local / Tailscale AI node |
+The player’s `Alt+W` and `Alt+F` toggles may show a notice without saving the change. Use **Work Mode & Junk** and the **1.0x peaks** control in **Now** instead.
 
 </details>
 
 <details>
-<summary><b>GitHub backup layout</b></summary>
+<summary>GitHub backup and restore</summary>
+
+In **Settings → Library and sync**, enter an existing repository (`owner/repo`), branch, folder and fine-grained token with Contents read and write access. Anyone with read access to that repository can see the backup. Save, then use **Library → Sync → Push to GitHub** or **Fetch from GitHub**. Automatic push after analysis is off by default.
+
+The [extension backup](src/shared/github-sync.ts) uses this layout by default.
 
 ```text
 knowledge-base/
-├── index.json                    # videos, categories, topics, Trash state
-├── videos/<videoId>.json         # full entry, for Fetch in another browser
-└── notes/<videoId>-<title>.md    # Markdown note with clickable timestamps
+  index.json
+  videos/<videoId>.json
+  notes/<videoId>-<title>.md
+  frames/<videoId>/<artifactId>.webp
 ```
 
-Pushes upload only what changed.
+The index includes categories, topics and Trash state. JSON holds entries for restore. Markdown has timestamp links. Photos use the separate sync setting.
 
 </details>
 
 <details>
-<summary><b>Development</b></summary>
+<summary>Troubleshooting</summary>
 
-Node.js 22+. The offline e2e test needs Chromium (`npx playwright-core install chromium`, or `CHROMIUM_PATH`).
+- **No matches** — Search for a single word within one caption. Turn off **No sponsors** to include hidden lines.
+- **Grant access** — Check the URL, then allow the host. For a node, retry **Ping & Models**. For a Worker, save and run **Test** again.
+- **Needs redeploy** — Check the [Worker migrations](cloudflare-rag/README.md#schema-migrations) and redeploy. For Cloudflare Access, enter the client ID and secret under **Search index**.
+- **Rate limit** — Check **Limits**, wait or change models. If a chat page changes, you may need to paste the prompt manually.
 
-```bash
+</details>
+
+## Development
+
+Use Node.js 24 and npm from the repository root.
+
+```sh
 npm ci
-npm run build              # typecheck + bundle into dist/
-npm test                   # Vitest unit tests (1,088 tests)
-npm run typecheck:worker   # Cloudflare Worker types
-npm run test:e2e:offline   # dist/ in Chromium against mocked YouTube + Studio (30 steps)
-npm run check              # typecheck + worker typecheck + unit tests + build
+npm run check
+npx playwright-core install chromium
+npm run test:e2e:offline
 ```
 
-- `E2E_OUT_DIR=<dir>` saves e2e screenshots; the ones in `docs/` come from it.
-- After a rebuild, reload the extension, then any open YouTube tab.
-- CI runs on every pull request (`.github/workflows/ci.yml`).
-- Release: push a tag equal to the manifest `version_name` (e.g. `v1.12.0-alpha`). `release.yml` builds, zips `dist/` with `SHA256SUMS.txt` and publishes a GitHub Release; `-` versions are pre-releases.
+`npm run check` type-checks both projects, runs Vitest and builds `dist/`. Load that folder unpacked. For extension changes alone, use `npm run build`, reload the extension and refresh open YouTube tabs.
 
-```text
-src/background/   service worker: router, handlers, jobs, sync, limits
-src/content/      YouTube scripts, Focus Mode, HUD strip, AI-site Bridge
-src/sidepanel/    side panel and its five tabs
-src/studio/       full-window Adaptive Spaces Studio (studio.html)
-src/shared/       spaces, ai-routing, mermaid-mini, focus-filter, prompts, storage
-cloudflare-rag/   optional search-index Worker and D1 migrations
-scripts/          esbuild bundler and offline Chromium e2e suite
-tests/            Vitest unit tests
-```
+[Pull request CI](.github/workflows/ci.yml) also runs the [offline Chromium suite](scripts/e2e-offline.mjs). Set `CHROMIUM_PATH` to use an existing binary and `E2E_OUT_DIR` to save screenshots. Fixtures exercise the interface without validating live providers, YouTube compatibility or answer quality.
 
-</details>
-
-<details>
-<summary><b>Troubleshooting</b></summary>
-
-| You see | Do this |
-| --- | --- |
-| "Reload the YouTube tab" | Reload the tab once (F5) after reloading the extension. |
-| "No transcript is loaded for this video yet." | Press Refresh in the panel. The video may have no captions; skips still work. |
-| Local / Tailscale node shows "Needs Access" | Click **Ping & Models** in Studio → AI Routes & Nodes and approve Chrome's single-host permission prompt. |
-| **Needs redeploy** in Limits | Deploy the current [Worker](cloudflare-rag/README.md) and apply its migrations. |
-| Cloudflare Access sign-in request | Add the Access client ID and secret in Settings → Search index. |
-| **Grant access** banner | Click it: your Worker or custom AI URL needs a host permission. |
-| "The AI provider is limiting requests" | Wait and retry, or pick another model. OpenRouter free limits reset at 00:00 UTC. |
-
-</details>
+[Pushes to main](.github/workflows/release.yml) run checks and package a ZIP and checksum as build artifacts. Matching `v*` tags publish them on GitHub Releases. Hyphenated versions become prereleases.
 
 ## Licence
 
-MIT — see [LICENSE](LICENSE).
+[MIT](LICENSE)
