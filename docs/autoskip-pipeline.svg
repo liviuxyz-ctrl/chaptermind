@@ -1,90 +1,114 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 440" width="1200" height="440" role="img" aria-labelledby="pipeTitle pipeDesc">
-  <title id="pipeTitle">ChapterMind playback and analysis pipelines</title>
-  <desc id="pipeDesc">Row 1, on every playback tick: SponsorBlock segments are skipped, muted or shown per category; chapters about skip topics are skipped (semantic aliases, with per-chapter un-skip); a Plan ranks chapters Focus, Normal or Skip? and only suggests skips; pinned spans are never skipped, and every skip shows Watch Anyway and can be undone with Alt+Z. Row 2, on Analyze or a queued video: the transcript is read from caption tracks (or a muted background tab for queued videos), sponsor cues are removed and long transcripts sampled evenly, an AI engine or a web tab returns chapters, summary, tags and entities, and the result is saved to the Library, the search-index outbox and optionally GitHub.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 810" width="1000" height="810" role="img" aria-labelledby="title desc">
+  <title id="title">ChapterMind playback and analysis</title>
+  <desc id="desc">The YouTube tab applies sponsor and topic rules during playback. Plan suggests skips. A separate analysis path prepares captions, asks a model for chapters and validates the reply. Saved results go to IndexedDB and can be indexed by a Cloudflare Worker.</desc>
   <defs>
-    <linearGradient id="pipeBg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0b0f17" />
-      <stop offset="100%" stop-color="#111827" />
-    </linearGradient>
-    <marker id="pGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#10b981" /></marker>
-    <marker id="pOrange" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#f97316" /></marker>
-    <marker id="pCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" /></marker>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#424a53"/>
+    </marker>
     <style>
-      text { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 12px; fill: #cbd5e1; text-anchor: middle; }
-      .row { font-size: 17px; font-weight: 800; fill: #f8fafc; text-anchor: start; }
-      .rsub { font-size: 12.5px; fill: #94a3b8; text-anchor: start; }
-      .tt { font-size: 13px; font-weight: 700; }
-      .note { font-size: 11px; }
+      text { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; fill: #1f2328; font-size: 17px; }
+      .title { font-size: 27px; font-weight: 700; }
+      .section { font-size: 19px; font-weight: 700; letter-spacing: 0.03em; }
+      .label { font-size: 18px; font-weight: 700; }
+      .note { fill: #424a53; }
+      .ext { fill: #eaf2ff; stroke: #1f6feb; }
+      .cf { fill: #fff1e5; stroke: #d4570b; }
+      .ai { fill: #f3edff; stroke: #7c3aed; }
+      .ext, .cf, .ai { stroke-width: 1.5; }
+      .band { fill: #1f6feb; }
+      .flow { fill: none; stroke: #424a53; stroke-width: 2; marker-end: url(#arrow); }
+      .callout { fill: #f6f8fa; stroke: #8c959f; stroke-width: 1.5; stroke-dasharray: 6 4; }
+      .rule { stroke: #d0d7de; }
     </style>
   </defs>
 
-  <rect width="1200" height="440" rx="16" fill="url(#pipeBg)" stroke="#243044" stroke-width="1.5" />
+  <rect x="1" y="1" width="998" height="808" rx="13" fill="#fff" stroke="#d0d7de" stroke-width="2"/>
+  <text x="20" y="42" class="title">ChapterMind playback and analysis</text>
+  <text x="980" y="42" text-anchor="end" class="note">Manifest V3</text>
+  <text x="20" y="71" class="note">Playback rules run in the YouTube tab. Analysis turns captions into chapters and a searchable Library entry.</text>
 
-  <!-- ============ ROW 1: PLAYBACK ============ -->
-  <text x="36" y="40" class="row">1. Playback: what gets skipped</text>
-  <text x="330" y="40" class="rsub">runs in the YouTube tab on every playback tick</text>
+  <rect x="20" y="91" width="22" height="16" rx="3" class="ext"/>
+  <text x="52" y="105">Browser extension</text>
+  <rect x="240" y="91" width="22" height="16" rx="3" class="cf"/>
+  <text x="272" y="105">Cloudflare (optional)</text>
+  <rect x="482" y="91" width="22" height="16" rx="3" class="ai"/>
+  <text x="514" y="105">Local or hosted model</text>
+  <rect x="752" y="91" width="22" height="16" rx="3" class="ext"/>
+  <rect x="752" y="91" width="6" height="16" class="band"/>
+  <text x="784" y="105">Stored data</text>
 
-  <rect x="36" y="60" width="250" height="124" rx="12" fill="#161f30" stroke="#334155" />
-  <text x="161" y="88" class="tt" fill="#e2e8f0">Playback tick</text>
-  <text x="161" y="112">Position, rate and ad state</text>
-  <text x="161" y="132">Live to the side panel</text>
-  <text x="161" y="160" class="note" fill="#94a3b8">no action while an ad is playing</text>
+  <!-- Playback decisions are independent of transcript analysis. -->
+  <path class="rule" d="M20 124 H980"/>
+  <text x="20" y="156" class="section">PLAYBACK · What gets skipped?</text>
+  <rect x="20" y="174" width="296" height="122" rx="8" class="ext"/>
+  <text x="38" y="204" class="label">1 · Check the player</text>
+  <text x="38" y="232">Read the playback time and</text>
+  <text x="38" y="256">speed. Suspend skip checks</text>
+  <text x="38" y="280">during YouTube ads.</text>
 
-  <rect x="322" y="60" width="250" height="124" rx="12" fill="#0b2a1f" stroke="#10b981" stroke-opacity="0.6" />
-  <text x="447" y="88" class="tt" fill="#6ee7b7">SponsorBlock rules</text>
-  <text x="447" y="112">Sponsor · Self-promo · Intro · ...</text>
-  <text x="447" y="132">Skip, mute or show, per category</text>
-  <text x="447" y="160" class="note" fill="#6ee7b7">AI finds sponsors when SponsorBlock has none</text>
+  <rect x="352" y="174" width="296" height="122" rx="8" class="ext"/>
+  <text x="370" y="204" class="label">2 · Apply segment rules</text>
+  <text x="370" y="232">Use SponsorBlock categories</text>
+  <text x="370" y="256">to skip, mute or suggest a skip</text>
+  <text x="370" y="280">for the current segment.</text>
 
-  <rect x="608" y="60" width="250" height="124" rx="12" fill="#2a160b" stroke="#f97316" stroke-opacity="0.6" />
-  <text x="733" y="88" class="tt" fill="#fdba74">Skip topics and Plan</text>
-  <text x="733" y="112">"image models" also matches Flux, DALL-E</text>
-  <text x="733" y="132">Plan: Focus · Normal · Skip? (suggests)</text>
-  <text x="733" y="160" class="note" fill="#fdba74">⊘ skip a topic · ↩ un-skip one chapter</text>
+  <rect x="684" y="174" width="296" height="122" rx="8" class="ext"/>
+  <text x="702" y="204" class="label">3 · Check the chapter</text>
+  <text x="702" y="232">Skip matching topics when</text>
+  <text x="702" y="256">auto-skip is on. In a Plan,</text>
+  <text x="702" y="280">“Skip?” is a suggestion.</text>
+  <path class="flow" d="M316 235 H350"/>
+  <path class="flow" d="M648 235 H682"/>
 
-  <rect x="894" y="60" width="270" height="124" rx="12" fill="#0b2233" stroke="#38bdf8" stroke-opacity="0.6" />
-  <text x="1029" y="88" class="tt" fill="#7dd3fc">You stay in control</text>
-  <text x="1029" y="112">Watch Anyway on every skip notice</text>
-  <text x="1029" y="132">Undo the last skip with Alt+Z</text>
-  <text x="1029" y="160" class="note" fill="#7dd3fc">pinned chapters are never skipped</text>
+  <rect x="20" y="314" width="960" height="66" rx="8" class="callout"/>
+  <text x="38" y="341"><tspan font-weight="700">Undo a skip</tspan> · Press Alt+Z for the last skip or choose Undo on the sponsor notice.</text>
+  <text x="38" y="365">Watch Anyway restores a skipped chapter and pins it. SponsorBlock rules still apply inside pins.</text>
 
-  <line x1="288" y1="122" x2="318" y2="122" stroke="#10b981" stroke-width="2" marker-end="url(#pGreen)" />
-  <line x1="574" y1="122" x2="604" y2="122" stroke="#f97316" stroke-width="2" marker-end="url(#pOrange)" />
-  <line x1="860" y1="122" x2="890" y2="122" stroke="#38bdf8" stroke-width="2" marker-end="url(#pCyan)" />
+  <!-- Analysis can run from Now, a queued video or a chat handoff. -->
+  <path class="rule" d="M20 400 H980"/>
+  <text x="20" y="432" class="section">ANALYSIS · How captions become a Library entry</text>
+  <rect x="20" y="450" width="296" height="122" rx="8" class="ext"/>
+  <text x="38" y="480" class="label">1 · Read captions</text>
+  <text x="38" y="508">Try the caption track, then</text>
+  <text x="38" y="532">the transcript panel. Queued</text>
+  <text x="38" y="556">videos may use a muted tab.</text>
 
-  <line x1="36" y1="214" x2="1164" y2="214" stroke="#334155" stroke-dasharray="4 6" />
+  <rect x="352" y="450" width="296" height="122" rx="8" class="ext"/>
+  <text x="370" y="480" class="label">2 · Prepare the prompt</text>
+  <text x="370" y="508">Filter known sponsor cues by</text>
+  <text x="370" y="532">default, sample long transcripts</text>
+  <text x="370" y="556">and include your topic settings.</text>
 
-  <!-- ============ ROW 2: ANALYSIS ============ -->
-  <text x="36" y="250" class="row">2. Analyze: transcript to Library</text>
-  <text x="330" y="250" class="rsub">from the Analyze button, the + CM button, the right-click menu or the Queue</text>
+  <rect x="684" y="450" width="296" height="122" rx="8" class="ai"/>
+  <text x="702" y="480" class="label">3 · Ask the model</text>
+  <text x="702" y="508">Request chapters, a summary</text>
+  <text x="702" y="532">and tags through an API or a</text>
+  <text x="702" y="556">signed-in chat tab.</text>
+  <path class="flow" d="M316 511 H350"/>
+  <path class="flow" d="M648 511 H682"/>
+  <path class="flow" d="M832 572 V592 H168 V610"/>
 
-  <rect x="36" y="270" width="250" height="124" rx="12" fill="#161f30" stroke="#334155" />
-  <text x="161" y="298" class="tt" fill="#7dd3fc">1 · Transcript</text>
-  <text x="161" y="322">Caption tracks (no audio download)</text>
-  <text x="161" y="342">Transcript panel as fallback</text>
-  <text x="161" y="370" class="note" fill="#94a3b8">queued: in background, muted tab if needed</text>
+  <rect x="20" y="612" width="296" height="122" rx="8" class="ext"/>
+  <text x="38" y="642" class="label">4 · Validate the reply</text>
+  <text x="38" y="670">Parse the JSON. Require at</text>
+  <text x="38" y="694">least one chapter or a TL;DR</text>
+  <text x="38" y="718">longer than 10 characters.</text>
 
-  <rect x="322" y="270" width="250" height="124" rx="12" fill="#0b2a1f" stroke="#10b981" stroke-opacity="0.6" />
-  <text x="447" y="298" class="tt" fill="#6ee7b7">2 · Clean</text>
-  <text x="447" y="322">Sponsor cues removed</text>
-  <text x="447" y="342">Long videos sampled evenly</text>
-  <text x="447" y="370" class="note" fill="#6ee7b7">your skip and priority topics added</text>
+  <rect x="352" y="612" width="296" height="122" rx="8" class="ext"/>
+  <rect x="352" y="612" width="7" height="122" class="band"/>
+  <text x="370" y="642" class="label">5 · Save in IndexedDB</text>
+  <text x="370" y="670">Store the cleaned transcript</text>
+  <text x="370" y="694">and analysis in the Library.</text>
+  <text x="370" y="718">Update the chapter strip.</text>
 
-  <rect x="608" y="270" width="250" height="124" rx="12" fill="#1c1733" stroke="#a78bfa" stroke-opacity="0.6" />
-  <text x="733" y="298" class="tt" fill="#c4b5fd">3 · AI engine</text>
-  <text x="733" y="322">API: OpenRouter, Claude, Gemini, ...</text>
-  <text x="733" y="342">or a ChatGPT / Claude / Gemini tab</text>
-  <text x="733" y="370" class="note" fill="#c4b5fd">chapters, summary, tags, entities (JSON)</text>
+  <rect x="684" y="612" width="296" height="122" rx="8" class="cf"/>
+  <text x="702" y="642" class="label">6 · Index if enabled</text>
+  <text x="702" y="670">The extension queues updates.</text>
+  <text x="702" y="694">Your Worker embeds passages</text>
+  <text x="702" y="718">with Workers AI for D1 search.</text>
+  <path class="flow" d="M316 673 H350"/>
+  <path class="flow" d="M648 673 H682"/>
 
-  <rect x="894" y="270" width="270" height="124" rx="12" fill="#0b2233" stroke="#38bdf8" stroke-opacity="0.6" />
-  <text x="1029" y="298" class="tt" fill="#7dd3fc">4 · Save</text>
-  <text x="1029" y="322">Library in IndexedDB, strip updated</text>
-  <text x="1029" y="342">Search-index outbox, if set up</text>
-  <text x="1029" y="370" class="note" fill="#7dd3fc">optional push to your GitHub repo</text>
-
-  <line x1="288" y1="332" x2="318" y2="332" stroke="#38bdf8" stroke-width="2" marker-end="url(#pCyan)" />
-  <line x1="574" y1="332" x2="604" y2="332" stroke="#38bdf8" stroke-width="2" marker-end="url(#pCyan)" />
-  <line x1="860" y1="332" x2="890" y2="332" stroke="#38bdf8" stroke-width="2" marker-end="url(#pCyan)" />
-
-  <text x="600" y="422" class="note" fill="#94a3b8">With "Save to Library when I analyze" off, results stay in this browser session until you keep them.</text>
+  <text x="20" y="762" class="note">Turn off “Save to Library when I analyze” to review a Now → Analyze result before saving it.</text>
+  <text x="20" y="785" class="note">Queued and captured chat analyses save directly. GitHub backup is a separate option.</text>
 </svg>

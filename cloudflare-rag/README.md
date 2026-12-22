@@ -1,184 +1,163 @@
-# ChapterMind Cloudflare RAG Worker ($0 Free Tier)
+# ChapterMind search index
 
-A zero-ops, always-on **Hybrid Semantic + Exact Keyword RAG** backend for ChapterMind running 100% on Cloudflare's free tier:
-- **D1 SQLite** (`chunks` + `chunks_fts` FTS5 BM25 + scalar `int8` vectors)
-- **Workers AI** (`@cf/baai/bge-base-en-v1.5`, 10,000 neurons/day free)
-- **Reciprocal Rank Fusion (RRF)**: `0.65 × Dense Cosine + 0.35 × BM25` with hierarchical Category, Tag & Entity filters and a per-video diversity cap (max 3 chunks/video)
-- **Timing-safe Bearer auth** (`RAG_API_KEY` secret)
+This optional Cloudflare Worker adds passage search to [ChapterMind](../README.md). Ask can already search saved videos by keyword in the browser. Deploy the Worker if you want to retrieve passages by meaning as well. You operate the endpoint, D1 database and Workers AI binding in your own account. Check your account’s allowances before indexing a large Library. Storage, requests and model usage can incur charges.
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/liviuxyz-ctrl/chaptermind/tree/main/cloudflare-rag)
+[Setup](#setup) · [Ranking](#how-search-works) · [Connections](../docs/rag-architecture.svg) · [Index and query diagram](../docs/rag-pipeline.svg)
 
-Diagrams drawn from the current code: [architecture and trust boundaries](../docs/rag-architecture.svg) (who calls the Worker, with which credential, where each secret lives) and [index and query pipeline](../docs/rag-pipeline.svg) (chunking, `/index` with vector reuse, `/search` with dense + BM25 and weighted RRF).
+## Setup
 
-## Quick Deploy (CLI — 2 minutes)
+For a new deployment, start at the repository root with Node.js, npm and a Cloudflare account. For an existing database, see [upgrades](#upgrades).
 
-```bash
+```sh
 cd cloudflare-rag
 npm install
-
-# 1. Create the free D1 database (copy the returned database_id into wrangler.jsonc)
+npx wrangler login
 npx wrangler d1 create chaptermind-rag-db
+```
 
-# 2. Apply the D1 migrations in migrations/ (chunks + FTS5 + video_meta + sync tables)
-npm run db:init:remote   # = wrangler d1 migrations apply chaptermind-rag-db --remote
+Replace the placeholder `database_id` in your local [wrangler.jsonc](wrangler.jsonc) with the returned ID. Keep the `DB` and `AI` bindings. In the same directory, run the following commands. Enter a new secret when Wrangler prompts and keep it for the extension.
 
-# 3. Set a strong secret API key for ChapterMind
+```sh
+npm run db:init:remote
 npx wrangler secret put RAG_API_KEY
-
-# 4. Deploy!
 npm run deploy
 ```
 
-Then open **ChapterMind → Settings → Search index**, paste your Worker URL (`https://chaptermind-rag.<your-subdomain>.workers.dev`) and `RAG_API_KEY`, click **Test**, and hit **Index Library**.
+1. In **Settings → Search index**, enter the deployed **Worker URL** and the same **API key (Bearer secret)**. If you placed Cloudflare Access in front of the Worker, configure the optional Access credentials as needed.
+2. Enable **Use the search index for Ask**. Review **Index newly analyzed or edited videos automatically**, which is on by default. Click **Save**, allow the host and run **Test**.
+3. Choose **Index Library** for existing videos. Check job progress in **Library** and test again. Look for indexed chunks. A count of zero synced videos is possible when you use indexing alone.
+4. Configure an answer model under **Settings → AI engine**. Ask a question with **Library → Ask** or narrow it to a collection in **Studio → Ask Space**.
 
-## Zero-Click GitHub Action (Auto-Sync on Push)
-Copy [`kb-repo-sync.yml`](kb-repo-sync.yml) into `.github/workflows/sync-rag.yml` inside your GitHub Knowledge Base repo and add `RAG_ENDPOINT_URL` + `RAG_API_KEY` as repo secrets. Every push (including Obsidian edits) automatically updates your D1 index.
+## What you send
+
+- **Index Library** and background indexing send derived chunks to `POST /index`. These can include transcript text, summaries, frame text, saved notes, titles, video IDs, channel names, timestamps, categories and tags. D1 stores text and vectors. The Worker sends embedding inputs to Workers AI.
+- **Ask** sends a question and any search filters to `POST /search`. The extension sends the question and selected evidence to the answer model or prepares a prompt for your chat tab. The Worker returns search results.
+- **Library → Sync → Push to Cloudflare and index** also sends full entries, including Trash, plus topic and category settings to `POST /sync/push`. D1 keeps these for `GET /sync/pull`. This is separate from index maintenance. `DELETE /video/:id` removes chunks and index metadata only. It leaves synced entries, photos and backups in place.
+- Requests use the Worker’s bearer secret and can include Access cookies or service token headers. Treat the key as access to the whole database. Spaces and stance preferences are extension-side filters.
+- [Frame processing and photo storage](#frames-and-photos) are separate options.
+
+## How search works
+
+The [extension chunker](../src/shared/chunker.ts) builds overview, chapter, overlapping transcript and frame chunks when available. It adds context such as chapter titles to the text used for embedding. Automatic updates go through a [persisted queue](../src/shared/kb-rag-sync.ts). A retry reads the latest Library entry, so edits can supersede earlier work.
+
+The [Worker](src/index.ts) skips unchanged videos based on the submitted content hash and model. The extension hashes selected fields and samples transcript cues, so a change to an unsampled cue alone can be missed. On reindex, the Worker reuses stored vectors for matching model and input within that video. It replaces the chunks and metadata in one D1 batch. Database triggers maintain the contentless FTS5 table.
+
+For each query, `handleSearch` starts query embedding, vector loading and keyword search concurrently. Category (including children), tag and entity type filters apply to both rankings.
+
+1. **Semantic search.** Workers AI embeds the prefixed question. [rankDense](src/lib.ts) scans matching D1 rows of the configured dimension, computes cosine similarity on quantized `int8` vectors and drops scores below the floor. Search work grows with the filtered row count. There is no separate vector index.
+2. **Keyword search.** FTS5 ranks by BM25. The Worker removes stopwords and quotes up to 12 distinct tokens joined by OR. If FTS fails or there are no searchable tokens, dense results can still be returned. If query embedding fails, the request fails too.
+3. **Weighted reciprocal rank fusion.** Each list supplies up to 32 candidates. [fuseRrf](src/lib.ts) uses one-based positions. A chunk absent from one list gets zero from that list.
+
+```text
+0.65 / (60 + denseRank)
++ 0.35 / (60 + keywordRank)
+```
+
+The Worker takes the best combined ranks, with a fixed maximum of three chunks per video. Clients can set `topK` (default 10, range 1–50) but cannot raise that cap. Text and metadata are fetched for the selected IDs. No matches yield an empty `hits` array.
+
+The [API answer path](../src/background/handlers/rag.ts) requests 12 results, filters by Space when selected, applies [stance weights](../src/shared/spaces.ts) and uses up to 10 passages. The [prompt](../src/shared/rag-client.ts) marks passages as untrusted text and asks for title and time citations. If **Use the search index for Ask** is off, search fails or no usable hits remain, the extension uses up to six [local matches](../src/shared/kb-storage.ts) or the first five eligible entries if nothing matches. This can include material outside the query filters. A model is still needed for the answer.
+
+The [web tab path](../src/background/handlers/bridge.ts) requests 10 results and skips that Space and stance reranking. Marking a video **Low Signal** stops the extension chunker from producing new chunks for it. It does not erase previously indexed passages.
+
+[Ranking tests](../tests/worker-lib.test.ts) exercise fusion and the cap. [Handler tests](../tests/worker-handler.test.ts) use SQLite to exercise filters, reuse and rollback. Neither measures retrieval relevance or factual accuracy.
+
+## GitHub integration
+
+Use [the extension’s GitHub backup](../README.md#reference) to save files directly. The Worker can also queue a server-side backup when a single push request both changes entries and requests backup. The [bulk sync job](../src/background/services/bulk-jobs.ts) sends its backup flag in a final request with no entries, so use **Push to GitHub** separately.
+
+For indexing from a backup repository, copy [kb-repo-sync.yml](kb-repo-sync.yml) to `.github/workflows/sync-rag.yml` there and set repository secrets `RAG_ENDPOINT_URL` and `RAG_API_KEY`. It runs manually or on pushes to `main` touching the configured videos, notes or index paths. It reads existing video JSON using its own chunker. Editing Markdown can trigger the job but does not feed that text into the index. Deleted files do not remove indexed videos.
 
 ## Configuration, limits and security
 
-Optional `vars` in `wrangler.jsonc`:
+Set optional variables in [wrangler.jsonc](wrangler.jsonc).
 
-| Var | Default | Notes |
-|---|---|---|
-| `EMBEDDING_MODEL` | `@cf/baai/bge-base-en-v1.5` (768 d) | Must be one of `@cf/baai/bge-small-en-v1.5` (384), `bge-base-en-v1.5` (768), `bge-large-en-v1.5` (1024). Anything else returns 500. Changing it requires a re-index: search only reads rows whose `dims` match the model (see `staleDimChunkCount` in `/health`). |
-| `ALLOWED_ORIGINS` | empty | Comma-separated exact origins that get CORS headers in addition to `chrome-extension://<id>`. `*` is ignored. Requests from any other `Origin` get 403. Requests without an `Origin` (curl, GitHub Actions) are unaffected. |
-| `MIN_DENSE_SIMILARITY` | `0.4` | Dense candidates below this cosine are dropped, so off-topic questions return no hits and the extension falls back to local search. Calibrate against your library. |
-| `VISION_MODEL` | `@cf/meta/llama-4-scout-17b-16e-instruct` | Workers AI vision model for `POST /frame-artifact` (preview). Must look like `@cf/<org>/<model>`; anything else returns 500. The call is written for chat models that take `messages` with an `image_url` data-URL part (the shape `@cloudflare/workers-types` gives Llama 4 Scout and Llama 3.2 11B Vision). |
+- `EMBEDDING_MODEL` defaults to `@cf/baai/bge-base-en-v1.5` (768 dimensions). The small and large variants use 384 and 1,024 dimensions. See the [allowlist](src/lib.ts). Reindex after changing models. Check `staleDimChunkCount` in `/health`. The dimension filter applies to dense results only.
+- `MIN_DENSE_SIMILARITY` defaults to 0.4. Keyword hits can still qualify below this cosine floor.
+- `ALLOWED_ORIGINS` adds comma-separated exact origins alongside Chrome extension origins. Wildcards are ignored. Other supplied origins get 403. Requests without an Origin header still need authentication.
+- `VISION_MODEL` selects a Workers AI vision chat model for OCR. See the [adapter and default](src/frame-artifact.ts) for the expected image input format.
 
-Behaviour:
-- Queries are embedded with the bge retrieval prefix (`Represent this sentence for searching relevant passages: `); indexed passages are not.
-- A client-supplied `embeddingModel` must equal the server model (400 otherwise). Vectors whose dimension does not match the model are rejected on write (400) and ignored on search; a `queryVector` of the wrong size is a 400.
-- Category / tag / entity filters apply to both the dense and the BM25 branch. FTS input is sanitised (operators and quotes removed, every token quoted).
-- `topK` is clamped to 1..50 (default 10). `/search` scores on `id, video_id, vec_int8` only and loads text for the final hits.
-- Size caps: 10 MB body for `/index` and `/sync/push`, 64 KB for `/search`, 1000 chunks per video, 16,000 characters per chunk `text` / `embedText`, 25 entries per `/sync/push`, 2000 characters per query (longer queries are truncated). Over-limit requests get 413.
-- Unexpected errors return `{ ok: false, error: "Internal error", requestId }`; details are written to the Worker log with the same `requestId`.
+### Request limits
 
-- Re-indexing a video is all-or-nothing: the delete, every chunk insert and the `video_meta` update run in one `db.batch`, which D1 executes as one transaction. If anything fails, the previous chunks stay searchable and the next attempt re-indexes.
-- Chunk ids must start with `<videoId>:` (400 otherwise).
-- One rule for video ids everywhere: `^[A-Za-z0-9_-]{4,32}$`. `/index` answers 400 for any other id; `/sync/push` stores and indexes the rest of the batch and lists such entries in `rejected` (`[{ videoId, error }]`); `DELETE /video/:id` answers 404. So every video that can be indexed can also be deleted, and ids never put `..`, `/` or quotes into GitHub backup paths or Markdown front matter.
-- When a video is re-indexed, a chunk whose embedding input (model + `embedText`, first 2000 characters) is unchanged keeps its stored vector; only new or changed chunks are sent to Workers AI. Client-supplied vectors are never reused.
-- `chunks_fts` is a contentless FTS5 table maintained by triggers on `chunks`, so deleting or replacing chunks (including by hand in the D1 console) always updates keyword search.
-- `GET /sync/pull` without parameters (or with `?since=`) returns every entry newest-first, as before. With `?limit=N` (1..500) it pages in ascending `(updated_at, video_id)` order and returns `nextCursor`; pass it back as `?cursor=` until it is `null`.
-- A failed server-side GitHub backup step is logged (`GitHub backup failed: ...`) instead of being dropped silently.
-- `GET /limits` (same Bearer auth) feeds the extension's Limits tab with what the Worker can measure: the D1 database size (`meta.size_after`), video / chunk / Library entry counts, today's number of Workers AI calls made by this Worker (table `ai_usage_daily`, migration `0003`; one upsert per request that called the model, never failing the request), and the GitHub `core` rate limit of `GITHUB_TOKEN` when it is set (the token is never returned). Workers AI does not report neurons to the binding, and daily request / row quotas are account-wide, so none of these are reported unless Cloudflare analytics is turned on (below). A Worker deployed before this route answers 404 and the extension asks for a redeploy.
+- Write bodies may be up to 10 MiB for `/index` and `/sync/push`. Allow up to 1,000 chunks per video and 25 entries per push. The Worker truncates each chunk’s `text` and `embedText` to 16,000 characters, and uses up to 2,000 characters for embedding.
+- Video IDs must match `^[A-Za-z0-9_-]{4,32}$`. Chunk IDs must start with `<videoId>:`. Check `rejected` and `notIndexed` in push results. An entry with invalid chunks can sync without being indexed.
+- Search bodies may be up to 64 KiB. Questions are truncated to 2,000 characters. Supplied vectors must match the model dimension and any supplied embedding model must match the server setting.
+- `GET /sync/pull` returns entries newest first by default. With `?limit=N` (1–500), it pages in ascending update time and video ID order. Pass `nextCursor` as `?cursor=` until it is null.
+- Unexpected failures return a request ID for matching the error in Worker logs. Check logs separately for background backup failures.
+
+### Frames and photos
+
+**Snap frame (preview)** starts off. **Photo Note** bypasses vision. For OCR or diagram capture, `POST /frame-artifact` takes a video ID, time, optional title and a WebP, PNG or JPEG data URL. The body limit is 2 MiB and the decoded image limit is 1,500,000 bytes. The handler passes the frame and title to Workers AI and returns structured text. A missing AI binding yields 503 and a model failure or unreadable reply yields 502. [Vision tests](../tests/worker-frame-artifact.test.ts) use a fake binding.
+
+This endpoint does not write the image to D1. The [extension](../src/background/handlers/frame-artifact.ts) saves a browser copy and can send OCR text to a separate diagram model. Photo sync can also upload frames, including Photo Notes, to GitHub or R2. To use R2, create the bucket described in [wrangler.jsonc](wrangler.jsonc), enable the `FRAMES_BUCKET` binding and redeploy. The separate `/frame-image/:videoId/:artifactId` route supports PUT, GET and DELETE.
 
 ### Cloudflare usage in the Limits tab (optional)
 
-With two extra settings, `GET /limits` also reports today's (UTC) **Workers AI neurons**, **Worker requests** and **D1 rows read / written** for the whole account, read from the [GraphQL Analytics API](https://developers.cloudflare.com/analytics/graphql-api/), and the Limits tab shows them as meters against the Free allowance.
+`GET /limits` reports D1 size, Library and index counts, daily Workers AI calls and the GitHub core rate limit if a Worker token is set. The call counter is distinct from billable usage. For account-wide analytics, including other applications, configure both settings below.
 
 1. In the dashboard, open **Account API tokens** → **Create Token** → **Custom token**, and give it one permission: **Account** · **Account Analytics** · **Read** ([how](https://developers.cloudflare.com/analytics/graphql-api/getting-started/authentication/api-token-auth/)).
 2. `npx wrangler secret put CF_ANALYTICS_TOKEN` and paste the token.
 3. Set `CF_ACCOUNT_ID` to your account ID ([where to find it](https://developers.cloudflare.com/fundamentals/account/find-account-and-zone-ids/)), as a var in `wrangler.jsonc` or in the dashboard, and deploy.
 
-Answers are cached in the Worker for 60 s (the API allows 300 queries per 5 minutes per token), and each call times out after 5 s. If a call fails, `/limits` still answers and the affected rows read "Cloudflare analytics unavailable" with the HTTP status only. The token is never returned or logged. Without both settings the reply is unchanged.
-
-**Workers AI neurons** come from the `aiInferenceAdaptiveGroups` dataset (`sum { totalNeurons }`). That dataset is not documented on developers.cloudflare.com; its names are taken from Cloudflare's [notebook-examples](https://github.com/cloudflare/notebook-examples/blob/ba52f8f689ef75dc215146c6c4b23e90878f518c/notebooks/compute_ai.py#L301-L317) repository. It is sent as a separate request, so if Cloudflare changes or removes it, only the neurons row falls back to "unavailable"; requests and D1 rows are unaffected.
-
-### `POST /frame-artifact` (preview)
-
-Used by the extension's Snap frame preview, which is off by default (Settings, Search index). Body: `{ videoId, timeSec, dataUrl, title? }`, where `dataUrl` is a base64 `image/webp`, `image/png` or `image/jpeg` data URL whose bytes must match that type. Limits: 2 MB body, 1.5 MB decoded image (413 above that, 415 for anything that is not one of those images). The Worker sends the image and a fenced copy of the title to `VISION_MODEL` through the `AI` binding, asks for one JSON object and reads it strictly (code fences stripped, unknown `kind` becomes `other`, text capped at 6000 and summary at 400 characters). Reply: `{ ok: true, kind: 'code' | 'table' | 'diagram' | 'slide' | 'other', text, summary, model }`. No `AI` binding: 503. Model error or an unreadable reply: 502. The image is not written to D1, logs or anywhere else; the extension keeps only the returned text on the video's Library entry, where it is indexed as a `frame` chunk at the frame's second.
-
-The request shape has only been checked against the type definitions and with a fake binding in `tests/worker-frame-artifact.test.ts`, not against the live Workers AI service.
-
-Tests for the Worker live in the repo root (`tests/worker-*.test.ts`) and run with `npx vitest run`. The handler tests apply every file in `migrations/` in order to an in-memory SQLite (`node:sqlite`).
+The Worker caches results for 60 seconds and times out each request after five seconds. Neuron data uses the [Cloudflare notebook example](https://github.com/cloudflare/notebook-examples/blob/ba52f8f689ef75dc215146c6c4b23e90878f518c/notebooks/compute_ai.py#L301-L317) as a reference. A failed analytics request leaves other measurements available.
 
 ## Schema migrations
 
-The schema lives in numbered files under [`migrations/`](migrations/), configured with `"migrations_dir": "migrations"` in `wrangler.jsonc`. Wrangler records applied files in the `d1_migrations` table of the database and only applies the ones not listed there.
+Wrangler tracks applied [migrations](migrations/) in `d1_migrations`. The first creates the original schema, the second adds sequence keys, embedding reuse and FTS triggers, and the third adds daily AI call counts. From `cloudflare-rag/` use `npm run db:migrations:list:remote` to check pending changes or `npm run db:init:local` for local development.
 
-| File | Change |
-|---|---|
-| `0001_init.sql` | The original schema (what `schema.sql` used to create). |
-| `0002_chunk_seq_embed_key_fts_triggers.sql` | Rebuilds `chunks` with a stable `seq INTEGER PRIMARY KEY` and an `embed_key` column; replaces `chunks_fts` with a contentless FTS5 table keyed by `seq` and kept in sync by triggers; repopulates it from `chunks`. Existing chunks are kept. |
-| `0003_ai_usage_daily.sql` | Adds `ai_usage_daily` (UTC day, call count), the per-day counter of Workers AI calls shown in the extension's Limits tab. |
+## Upgrades
 
-Commands (run from `cloudflare-rag/`):
+Back up D1 and pause sync during schema changes. The Worker needs migration 0002 for indexing and 0003 for the usage counter. Versions predating the FTS triggers can fail against the newer schema. For a database originally created with `schema.sql`, the [deployment script](scripts/deploy.mjs) can register the baseline before applying newer migrations.
 
-```bash
-npm run db:migrations:list:remote   # what is not applied yet
-npm run db:init:remote              # apply pending migrations (wrangler d1 migrations apply chaptermind-rag-db --remote)
-npm run db:init:local               # same against the local dev database
-npx wrangler d1 migrations create chaptermind-rag-db <name>   # new empty numbered file
-```
+For a database already managed by Wrangler, run these commands from the repository root.
 
-### Upgrading an existing database (created from the old `schema.sql`)
-
-A database created with `wrangler d1 execute --file=schema.sql` already has everything in `0001_init.sql` but no `d1_migrations` table, so `migrations apply` would try to run `0001` first. It is written with `IF NOT EXISTS` and would succeed, but the safe path is to record `0001` as applied without running it, then apply the rest:
-
-```bash
-cd cloudflare-rag
-# 1. Record 0001_init.sql as applied. Table layout and name format match what wrangler itself creates.
-npx wrangler d1 execute chaptermind-rag-db --remote --command "CREATE TABLE IF NOT EXISTS d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL); INSERT OR IGNORE INTO d1_migrations (name) VALUES ('0001_init.sql');"
-
-# 2. Check: only 0002_... (and later) should be listed as pending.
-npm run db:migrations:list:remote
-
-# 3. Apply the remaining migrations.
-npm run db:init:remote
-```
-
-If a migration has to be undone, D1 Time Travel can restore the database to a point before it (see `npx wrangler d1 time-travel --help`).
-
-## Deploying this change
-
-This release changes the schema (migration `0002`) and the Worker code together. The new Worker needs `chunks.seq` / `chunks.embed_key` and the FTS triggers; the old Worker writes `chunks_fts` columns that no longer exist after `0002`. Run the two steps back to back, and avoid syncing from the extension in between (an `/index` or `/sync/push` that lands in the gap fails with a 500 without leaving a partly indexed video; run the sync again afterwards and it re-indexes).
-
-```bash
+```sh
 cd cloudflare-rag
 npm install
-
-# Existing database created from schema.sql: do the "Upgrading an existing database" step 1 first.
-
-npm run db:migrations:list:remote   # expect 0002_chunk_seq_embed_key_fts_triggers.sql pending
-npm run db:init:remote              # wrangler d1 migrations apply chaptermind-rag-db --remote
-npm run deploy                      # wrangler deploy
-
-# Smoke test (needs the RAG_API_KEY value):
-curl -s -H "Authorization: Bearer $RAG_API_KEY" https://chaptermind-rag.<your-subdomain>.workers.dev/health
+npm run db:migrations:list:remote
+npm run db:init:remote
+npm run deploy
 ```
 
-Environment (unchanged by this release):
+Check **Test** in the extension and rerun any interrupted sync. For an authenticated health check from a shell with the URL and key set in the environment, use the following command.
 
-| Name | Kind | Required |
-|---|---|---|
-| `RAG_API_KEY` | secret (`npx wrangler secret put RAG_API_KEY`) | yes |
-| `EMBEDDING_MODEL` | var | no (default `@cf/baai/bge-base-en-v1.5`) |
-| `ALLOWED_ORIGINS` | var | no |
-| `MIN_DENSE_SIMILARITY` | var | no (default `0.4`) |
-| `GITHUB_TOKEN` | secret | only for server-side GitHub backup |
-| `GITHUB_REPO`, `GITHUB_BRANCH`, `GITHUB_FOLDER` | vars | only for server-side GitHub backup (defaults `main`, `knowledge-base`) |
-| `CF_ANALYTICS_TOKEN` | secret (`npx wrangler secret put CF_ANALYTICS_TOKEN`), permission Account Analytics Read | only for Cloudflare usage in the Limits tab |
-| `CF_ACCOUNT_ID` | var | only for Cloudflare usage in the Limits tab (with `CF_ANALYTICS_TOKEN`) |
+```sh
+curl -fsS "$RAG_ENDPOINT_URL/health" \
+  -H "Authorization: Bearer $RAG_API_KEY"
+```
 
-After the upgrade, chunks indexed before `0002` have no `embed_key`; each video is embedded once more the next time it is re-indexed, and vectors are reused from then on.
+### Worker credentials
+
+Keep `RAG_API_KEY`, `GITHUB_TOKEN` and `CF_ANALYTICS_TOKEN` in Wrangler secrets. Only the first is required. For server-side GitHub backup, also set `GITHUB_REPO` and optionally `GITHUB_BRANCH` and `GITHUB_FOLDER` (defaults `main` and `knowledge-base`). See [GitHub integration](#github-integration).
 
 ## One-command deploy
 
-`scripts/deploy.mjs` runs the whole release from the repo root, printing each step and stopping at the first failure:
+For subsequent deployments, install the Worker dependencies and sign in to Wrangler as described in [Setup](#setup). From the repository root run the deployment script. Omit the smoke configuration for an empty index.
 
-```bash
-npx wrangler login                     # once; the script never logs in for you
-node cloudflare-rag/scripts/deploy.mjs --smoke-config .local-cf-rag-import.json   # add --yes to skip the prompt
+```sh
+node cloudflare-rag/scripts/deploy.mjs \
+  --smoke-config .local-cf-rag-import.json
 ```
 
-1. `wrangler whoami` must show a logged-in account (otherwise it prints `run: npx wrangler login`).
-2. Build check: `wrangler deploy --dry-run --outdir <temp dir>` (compiles and bundles, uploads nothing). If the Worker does not build, the script stops before anything touches the database.
-3. With `--smoke-config`: `/health` and one `/search` before the deploy (counts remembered).
-4. Backup into `cloudflare-rag/backups/<timestamp>.sql` (gitignored), plus `<timestamp>.restore.sql`. A plain `wrangler d1 export` refuses databases that contain an FTS5 table, so the script exports the real tables with `--table` and rebuilds `chunks_fts`, the indexes and the triggers in the restore script. Before the export it counts the rows of every table (`SELECT count(*)`); the number of `INSERT` statements per table in the export must match, otherwise it stops (nothing changed yet; writes during the export cause this too, so just re-run). A database with no tables at all stops the deploy unless you pass `--allow-empty` (a brand-new database).
-5. `wrangler d1 migrations list --remote`.
-6. Confirmation prompt (unless `--yes`).
-7. Records `0001_init.sql` as applied if the database came from the old `schema.sql` (no `d1_migrations` table), then `wrangler d1 migrations apply --remote`.
-8. `wrangler deploy`.
-9. With `--smoke-config`: `/health` counts must equal the "before" counts and report `expectedDims`, `/search` must return hits, a wrong key must get 401. It prints `SMOKE TEST: PASS` or `FAIL` with the restore commands (`wrangler d1 time-travel restore ... --timestamp=<before>`, `wrangler d1 execute --remote --file=backups/<timestamp>.restore.sql` when that file was written, and `wrangler rollback`).
+The [script](scripts/deploy.mjs) checks the Wrangler login, builds with a dry run, then backs up D1 under `cloudflare-rag/backups/`. It verifies export row counts and writes a companion restore script that rebuilds FTS. Avoid writes during the backup. A database with no tables requires `--allow-empty`. The script lists migrations, asks for confirmation unless given `--yes`, applies migrations and deploys.
 
-The smoke config is a JSON file with `ragEndpointUrl`, `ragApiKey`, and `ragCfAccessClientId` / `ragCfAccessClientSecret` if the Worker is behind Cloudflare Access. Add `smokeQuery` with a phrase from your library if the default query finds nothing. The script never prints the URL, key or headers. `--dry-run` prints the wrangler commands without running them (no login needed).
+Use a gitignored JSON file with `ragEndpointUrl`, `ragApiKey` and, for Access, `ragCfAccessClientId` and `ragCfAccessClientSecret`. Set `smokeQuery` to a phrase in your Library. With this file, the script tests health and search before and after deployment, checks counts and dimensions, and expects a 401 for a wrong key. Review the printed restore commands if verification fails. Use `--dry-run` to inspect commands without executing them.
 
-Rotating the API key:
+### Rotate the API key
 
-```bash
-node cloudflare-rag/scripts/rotate-rag-key.mjs .local-cf-rag-import.json   # --dry-run to check first
+```sh
+script=cloudflare-rag/scripts
+node "$script/rotate-rag-key.mjs" \
+  .local-cf-rag-import.json
 ```
 
-It generates a new 32-byte key, writes it to `<name>.tmp.json` next to the file, sets it with `wrangler secret put RAG_API_KEY` (key piped on stdin, never shown) and then moves the temp file over the original, so the file's `ragApiKey` changes and the other fields stay. The file and its temp file must both be gitignored (`.local-*.json` covers both). If `secret put` fails, the temp file is deleted and nothing changed; if only the final move fails, the new key is already active and the script names the temp file that holds it. Then paste the new key from that file into the extension's Search index settings. The Cloudflare Access service token is not rotated by the script: create a new one in the Zero Trust dashboard (Access → Service Auth), paste its client id and secret into the same file and the same settings, then revoke the old token.
+The [rotation script](scripts/rotate-rag-key.mjs) prepares a 32-byte key in a temporary JSON file, updates the Wrangler secret, then replaces the config file. Both files must be gitignored. If the final move fails, the new key is already active. The script identifies the temporary file containing it. Update **Settings → Search index** and other callers. Rotate Cloudflare Access service tokens separately.
 
-Local checks (no Cloudflare account needed): `node cloudflare-rag/test-local/verify-local.mjs` runs the migrations, a backup and restore of both the old and the migrated schema, and the Worker on wrangler's local runtime (workerd + local D1), and `node cloudflare-rag/test-local/deploy-dry-run.mjs` tests both scripts against local stubs (an HTTP stub Worker and a stub wrangler; `CHAPTERMIND_WRANGLER_BIN` points the scripts at the stub).
+### Local Worker checks
+
+With the Worker dependencies installed, run these from the repository root. The [local verifier](test-local/verify-local.mjs) checks migrations, backup, restore and the local Worker runtime. The [deployment tests](test-local/deploy-dry-run.mjs) use a stub Worker and Wrangler.
+
+```sh
+checks=cloudflare-rag/test-local
+node "$checks/verify-local.mjs"
+node "$checks/deploy-dry-run.mjs"
+```
