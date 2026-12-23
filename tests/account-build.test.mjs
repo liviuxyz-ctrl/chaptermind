@@ -11,6 +11,78 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it('renews after a restart, serializes racing panels and removes the rotating grant on logout', async () => {
+  vi.stubGlobal('__CHAPTERMIND_ACCOUNT__', configured);
+  const local = {}, session = {};
+  const area = data => ({
+    get: async () => ({ ...data }), set: async items => Object.assign(data, items), remove: async k => delete data[k],
+  });
+  const protect = vi.fn();
+  const locks = new Map();
+  vi.stubGlobal('navigator', { locks: { request: (k, fn) => {
+    const next = (locks.get(k) ?? Promise.resolve()).then(fn);
+    locks.set(k, next.catch(() => {}));
+    return next;
+  } } });
+  vi.stubGlobal('chrome', { storage: { local: { ...area(local), setAccessLevel: protect }, session: area(session) } });
+  const name = 'chaptermind.account.v1:' + origin + ':' + client.CHAPTERMIND_WORKOS_CLIENT_ID;
+  const grant = name + ':renewal';
+  const deadline = Date.now() + 600000;
+  local[grant] = { refreshToken: 'a'.repeat(43), refreshExpires: deadline };
+  let renewed = 0;
+  let offline = false;
+  const net = vi.fn(async (url, opts) => {
+    if (offline) throw new Error('offline');
+    expect(opts.credentials).toBe('omit');
+    if (url.endsWith('/renew')) {
+      expect(opts.headers.Authorization).toBe('Bearer ' + 'a'.repeat(43));
+      renewed++;
+      return Response.json({ token: 'new', refreshToken: 'b'.repeat(43), refreshExpires: deadline });
+    }
+    if (url.endsWith('/logout')) {
+      expect(opts.headers.Authorization).toBe('Bearer ' + 'b'.repeat(43));
+      return Response.json({});
+    }
+    return Response.json({ id: 'alice', email: 'alice@example.org', expires: Date.now() + 300000 });
+  });
+  vi.stubGlobal('fetch', net);
+  const { currentAccount, signOut } = await import('../src/sidepanel/account');
+  offline = true;
+  await expect(currentAccount()).rejects.toThrow('offline');
+  expect(local[grant].refreshToken).toBe('a'.repeat(43));
+  offline = false;
+  const results = await Promise.all([currentAccount(), currentAccount()]);
+  expect(results.map(a => a.id)).toEqual(['alice','alice']);
+  expect(renewed).toBe(1);
+  expect(protect).toHaveBeenCalledWith({ accessLevel: 'TRUSTED_CONTEXTS' });
+  expect(local[grant]).toEqual({ refreshToken: 'b'.repeat(43), refreshExpires: deadline });
+  expect(session[name]).toBe('new');
+  await signOut();
+  expect(local).toEqual({});
+  expect(session).toEqual({});
+});
+
+it('forgets a rejected renewal, preserves a grant on Access redirects and never follows redirects', async () => {
+  vi.stubGlobal('__CHAPTERMIND_ACCOUNT__', accountBuildConfig({ ...client, CHAPTERMIND_AUTH_ORIGIN: origin, CHAPTERMIND_AUTH_ACCESS: '1' }));
+  const key = 'chaptermind.account.v1:' + origin + ':' + client.CHAPTERMIND_WORKOS_CLIENT_ID;
+  const values = { [key + ':renewal']: { refreshToken: 'x'.repeat(43), refreshExpires: Date.now() + 50000 } };
+  const old = { [key]: 'old' };
+  const area = obj => ({ get: async () => ({ ...obj }), remove: async k => delete obj[k] });
+  vi.stubGlobal('chrome', { storage: { local: area(values), session: area(old) } });
+  vi.stubGlobal('navigator', { locks: { request: async (_, fn) => fn() } });
+  const net = vi.fn().mockResolvedValueOnce({ type: 'opaqueredirect' })
+    .mockResolvedValue(Response.json({}, { status: 401 }));
+  vi.stubGlobal('fetch', net);
+  const { currentAccount } = await import('../src/sidepanel/account');
+  await expect(currentAccount()).rejects.toThrow('Cloudflare Access');
+  expect(net.mock.calls[0][1]).toMatchObject({ credentials: 'include', redirect: 'manual' });
+  expect(old[key]).toBe('old');
+  expect(values[key + ':renewal']).toBeTruthy();
+  expect(await currentAccount()).toBeNull();
+  expect(values).toEqual({});
+  expect(old).toEqual({});
+});
+
 it('defaults to guest, allows local development and embeds only public config', () => {
   expect(accountBuildConfig({}).clientId).toBe('');
   expect(accountBuildConfig(client).origin).toBe('http://127.0.0.1:8791');

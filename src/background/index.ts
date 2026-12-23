@@ -17,6 +17,9 @@ import { jobRunner } from './services/bulk-jobs';
 import { getPendingHeadlessCaptures } from './state';
 import { dispatch } from './router';
 
+// Keep local credentials out of content scripts on every service worker startup.
+void chrome.storage.local.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' });
+
 const pendingHeadlessCaptures = getPendingHeadlessCaptures();
 
 const EXTENSION_ORIGIN = chrome.runtime.getURL('');

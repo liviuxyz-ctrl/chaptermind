@@ -48,10 +48,12 @@ Use a bare canonical HTTPS origin remotely. With just the client ID, the build t
 
 ## Chrome service contract
 
-All three calls are POSTs from the registered Chrome extension origin. Requests omit cookies and reject redirects. A Cloudflare Access login redirect cannot serve as an API response. Verify API routes independently of the site root without weakening access controls.
+Authentication calls are POSTs from the registered extension origin. By default requests omit cookies and reject redirects. For a service behind Cloudflare Access, build with `CHAPTERMIND_AUTH_ACCESS=1` and an explicit HTTPS origin. The panel checks the service's JSON `/health` endpoint before opening WorkOS. This mode allows browser cookies on the configured service only. A redirect stops the flow and offers a link to complete Access in the same profile. No code or bearer is forwarded to the login site. The service must accept authenticated extension requests under the existing policy.
 
 - `/exchange` receives JSON with the authorization code in `code` and the S256 PKCE verifier in `verifier`. The client reads an opaque `token` from the JSON response.
-- `/session` receives the bearer and returns `id`, `email` and `expires` (Unix milliseconds). A 401 clears the session. Chrome session storage is scoped by client ID and origin. Chrome has no refresh flow.
-- `/logout` receives the bearer after local removal. A failed request leaves remote revocation unconfirmed. The hosted service may end just this installation's session. The local Worker requests WorkOS session revocation.
+- `/session` receives the bearer and returns `id`, `email` and `expires` (Unix milliseconds). If the access credential expires, the panel tries to renew it. The Chrome-only reference Worker has no renewal route and continues to use session-only login.
+- Compatible services can accept the `X-ChapterMind-Renewal: 1` exchange header. If they return a ChapterMind `refreshToken` and `refreshExpires` in Unix milliseconds, the extension keeps that opaque grant in extension-local storage restricted to trusted contexts. Access tokens stay in session storage. Both keys are scoped to the service origin and public client ID. A person with access to the browser profile could still access your account. Use a separate profile on shared devices.
+- `/renew` accepts the rotating ChapterMind grant as bearer. A successful response replaces both credentials. A renewal 401 or grant expiry clears both. Transient failures preserve the grant for retry. The staging service sets a seven-day maximum at sign-in and keeps the WorkOS refresh credential sealed on the server. No library or provider keys are included.
+- `/logout` receives the renewal grant if present or the access bearer after local removal. A failed request leaves remote revocation unconfirmed. The hosted service may end just this installation's session. The local Worker requests WorkOS session revocation.
 
 Run `npm test -- tests/account.test.ts tests/account-build.test.mjs` for offline checks.

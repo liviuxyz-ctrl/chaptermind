@@ -12,5 +12,5 @@ export function accountBuildConfig(env) {
   if (!URL.canParse(origin) || !origin.startsWith('https://') || new URL(origin).origin !== origin) {
     throw new Error('CHAPTERMIND_AUTH_ORIGIN must be a canonical HTTPS origin without a path.');
   }
-  return { clientId, origin };
+  return env.CHAPTERMIND_AUTH_ACCESS === '1' ? { clientId, origin, access: true } : { clientId, origin };
 }

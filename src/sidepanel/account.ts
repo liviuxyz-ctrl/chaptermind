@@ -1,10 +1,14 @@
 // Only the build may select where the extension sends a bearer.
-declare const __CHAPTERMIND_ACCOUNT__: { origin: string; clientId: string };
-const { origin, clientId } = typeof __CHAPTERMIND_ACCOUNT__ === 'undefined'
+declare const __CHAPTERMIND_ACCOUNT__: { origin: string; clientId: string; access?: boolean };
+const { origin, clientId, access = false } = typeof __CHAPTERMIND_ACCOUNT__ === 'undefined'
   ? { origin: 'http://127.0.0.1:8791', clientId: '' }
   : __CHAPTERMIND_ACCOUNT__;
 const key = 'chaptermind.account.v1:' + origin + ':' + clientId;
+const renewalKey = key + ':renewal';
 class AccountNotice extends Error {}
+class AccessRequired extends AccountNotice {
+  constructor() { super('Open Cloudflare Access for this account service, then return here and retry.'); }
+}
 export type Account = { id: string; email: string; expires: number };
 
 const random = () => Array.from(crypto.getRandomValues(new Uint8Array(32)),
@@ -19,16 +23,57 @@ export function callbackCode(result: string, redirect: string, state: string) {
   return params.get('code')!;
 }
 
-function post(path: string, token?: string, body?: object) {
-  return fetch(origin + path, {
-    method: 'POST', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(15000),
-    headers: token ? { Authorization: 'Bearer ' + token } : { 'Content-Type': 'application/json' },
+async function post(path: string, token?: string, body?: object) {
+  const response = await fetch(origin + path, {
+    method: 'POST', credentials: access ? 'include' : 'omit', redirect: access ? 'manual' : 'error', signal: AbortSignal.timeout(15000),
+    headers: token ? { Authorization: 'Bearer ' + token } : {
+      'Content-Type': 'application/json', 'X-ChapterMind-Renewal': '1',
+    },
     body: JSON.stringify(body),
   });
+  // Never follow an Access redirect with a bearer or an authorization code.
+  if (access && (response.type === 'opaqueredirect' || response.headers.get('content-type')?.includes('text/html'))) {
+    throw new AccessRequired();
+  }
+  return response;
 }
 
 async function token() {
   return (await chrome.storage.session.get(key))[key] as string | undefined;
+}
+
+type Renewal = { refreshToken: string; refreshExpires: number };
+
+// Only the installation-specific, rotating ChapterMind grant is persisted.
+// The WorkOS refresh token stays sealed on the service.
+async function renewal(): Promise<Renewal | null> {
+  if (!clientId || !chrome.storage.local) return null;
+  const item = (await chrome.storage.local.get(renewalKey))[renewalKey];
+  return item && typeof item.refreshToken === 'string' && Number.isSafeInteger(item.refreshExpires) ? item : null;
+}
+
+async function clearSession() {
+  await chrome.storage.local?.remove(renewalKey);
+  await chrome.storage.session.remove(key);
+}
+
+async function saveSession(response: Response) {
+  const data = await response.json();
+  if (typeof data.token !== 'string' || !data.token) throw new Error('Missing session');
+  if (data.refreshToken !== undefined) {
+    if (typeof data.refreshToken !== 'string' || !/^[\w-]{43}$/.test(data.refreshToken) ||
+        !Number.isSafeInteger(data.refreshExpires) || data.refreshExpires <= Date.now()) {
+      throw new Error('Invalid renewal');
+    }
+    await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+    await chrome.storage.local.set({
+      [renewalKey]: { refreshToken: data.refreshToken, refreshExpires: data.refreshExpires },
+    });
+  } else {
+    await chrome.storage.local?.remove(renewalKey);
+  }
+  await chrome.storage.session.set({ [key]: data.token });
+  return data.token as string;
 }
 
 async function requestAccess() {
@@ -43,6 +88,12 @@ export async function signIn(publicId: string) {
 }
 
 async function authorize(publicId: string) {
+  if (access) {
+    const probe = await fetch(origin + '/health', {
+      credentials: 'include', redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(10000),
+    });
+    if (!probe.ok || !probe.headers.get('content-type')?.includes('application/json')) throw new AccessRequired();
+  }
   const redirect = chrome.identity.getRedirectURL('chaptermind');
   const state = random();
   const verifier = random();
@@ -63,20 +114,42 @@ async function authorize(publicId: string) {
   if (response.status === 403) throw new AccountNotice('Access denied. Check the registered extension ID and service access.');
   if (response.status === 429) throw new AccountNotice('Too many sign-in attempts. Wait a moment and try again.');
   if (!response.ok) throw new Error('Exchange failed');
-  const data = await response.json();
-  if (typeof data.token !== 'string' || !data.token) throw new Error('Missing session');
-  await chrome.storage.session.set({ [key]: data.token });
+  await saveSession(response);
+}
+
+async function renew(stale: string | undefined) {
+  if (!await renewal()) {
+    if (stale && stale === await token()) await chrome.storage.session.remove(key);
+    return null;
+  }
+  // Serialize rotation with sign-in, sign-out and other open panels.
+  return navigator.locks.request(key, async () => {
+    const latest = await token();
+    if (latest !== stale) return latest;
+    const grant = await renewal();
+    if (!grant || grant.refreshExpires <= Date.now()) {
+      await clearSession();
+      return null;
+    }
+    const result = await post('/renew', grant.refreshToken);
+    if (result.status === 401) {
+      await clearSession();
+      return null;
+    }
+    if (!result.ok) throw new Error('Renewal unavailable');
+    return saveSession(result);
+  });
 }
 
 export async function currentAccount(): Promise<Account | null> {
-  const saved = await token();
-  if (!saved) return null;
-  const response = await post('/session', saved);
-  if (saved !== await token()) return null;
-  if (response.status === 401) {
-    await chrome.storage.session.remove(key);
-    return null;
+  let saved = await token();
+  let response = saved ? await post('/session', saved) : null;
+  if (!response || response.status === 401) {
+    saved = await renew(saved) ?? undefined;
+    if (!saved) return null;
+    response = await post('/session', saved);
   }
+  if (saved !== await token()) return null;
   if (!response.ok) throw new Error('Unavailable');
   const account = await response.json();
   if (!account || typeof account.id !== 'string' || !account.id ||
@@ -86,14 +159,14 @@ export async function currentAccount(): Promise<Account | null> {
 }
 
 export async function signOut() {
-  const saved = await token();
-  await chrome.storage.session.remove(key);
+  const saved = (await renewal())?.refreshToken ?? await token();
+  await clearSession();
   if (saved && !(await post('/logout', saved)).ok) throw new Error('Revocation failed');
 }
 
-/** Pin one explicit backup workflow to the same verified account and session. */
 export const localAccountService = origin === 'http://127.0.0.1:8791';
 
+/** Pin one explicit backup workflow to the same verified account and session. */
 export async function backupSession(owner: string) {
   const saved = await token();
   async function check() {
@@ -128,6 +201,8 @@ export function bindAccount(openAccount: () => void = () => {}, onAccount?: (acc
   const notice = document.getElementById('welcome-status');
   if (shortcut) shortcut.onclick = openAccount;
   if (!clientId) return;
+  const accessLink = document.getElementById('account-access') as HTMLAnchorElement | null;
+  if (accessLink && access) accessLink.href = origin + '/health';
   let revision = 0;
   let busy = false;
   let hasSession = false;
@@ -157,9 +232,15 @@ export function bindAccount(openAccount: () => void = () => {}, onAccount?: (acc
     status.textContent = 'Checking account…';
     disableActions(true);
     onAccount?.(null);
-    const account = await currentAccount().catch(() => null);
-    const saved = await token();
+    let blocked = false;
+    const account = await currentAccount().catch(error => {
+      blocked = error instanceof AccessRequired;
+      return null;
+    });
+    const saved = (await token()) || (await renewal());
     if (run !== revision || busy) return;
+    if (account && accessLink) delete accessLink.dataset.required;
+    if (accessLink) accessLink.hidden = !access || !(blocked || (!saved && accessLink.dataset.required));
     hasSession = Boolean(saved);
     renderProfile(account);
     onAccount?.(account);
@@ -172,10 +253,16 @@ export function bindAccount(openAccount: () => void = () => {}, onAccount?: (acc
     disableActions(false);
     if (account) setTimeout(() => {
       if (run === revision) void refresh();
-    }, Math.max(0, account.expires - Date.now()));
+    }, Math.max(500, account.expires - Date.now() + 250));
+    else if (saved && !blocked) setTimeout(() => {
+      if (run === revision) void refresh();
+    }, 60000);
   }
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'session' && changes[key] && !busy) void refresh();
+  });
+  if (access) window.addEventListener('focus', () => {
+    if (!busy && accessLink && !accessLink.hidden && hasSession) void refresh();
   });
   window.addEventListener('online', refresh);
   window.addEventListener('offline', refresh);
@@ -209,8 +296,12 @@ export function bindAccount(openAccount: () => void = () => {}, onAccount?: (acc
         else if (!await token()) await authorize(clientId);
       });
     } catch (error) {
+      if (error instanceof AccessRequired && accessLink) {
+        accessLink.dataset.required = 'true';
+        openAccount();
+      }
       note.textContent = error instanceof AccountNotice ? error.message
-        : leaving ? (await token().catch(() => true)
+        : leaving ? ((await token().catch(() => true)) || (await renewal().catch(() => true))
           ? 'Could not sign out on this device. Try again.'
           : 'Signed out on this device. Remote sign-out could not be confirmed.')
         : 'Could not reach or verify the ChapterMind account service. Check your connection and service access.';
