@@ -232,3 +232,27 @@ it('requests the built host on click and explains permission failure and local-o
   expect(elements['account-shortcut'].ariaLabel).not.toContain('alice');
   expect(store).toEqual({});
 });
+
+it('only sends an explicit video ID and time, pinning the account and retaining one ID on retry', async () => {
+  vi.stubGlobal('__CHAPTERMIND_ACCOUNT__', configured);
+  const key = 'chaptermind.account.v1:' + origin + ':' + client.CHAPTERMIND_WORKOS_CLIENT_ID;
+  const store = { [key]: 'fixture' };
+  vi.stubGlobal('chrome', { storage: { session: { get: async () => store } } });
+  const sent = [];
+  vi.stubGlobal('fetch', async (url, opts) => {
+    if (url.endsWith('/session')) return Response.json({ id: 'alice', email: 'alice@example.org', expires: Date.now()+60000 });
+    expect(url).toBe(origin + '/saves');
+    expect(opts.headers.Authorization).toBe('Bearer fixture');
+    expect(opts.headers['Content-Type']).toBe('application/json');
+    const save = JSON.parse(opts.body);
+    sent.push(save);
+    return Response.json({ save });
+  });
+  const { sendBookmark } = await import('../src/sidepanel/account');
+  await expect(sendBookmark('bob','aqz-KE-bpKQ',0)).rejects.toThrow('Session changed');
+  await expect(sendBookmark('alice','aqz-KE-bpKQ',-1)).rejects.toThrow('Invalid bookmark');
+  await expect(sendBookmark('alice','invalid',1)).rejects.toThrow('Invalid bookmark');
+  for (let n=0; n<2; n++) await sendBookmark('alice','aqz-KE-bpKQ',0);
+  const expected = { id: 'bookmark-aqz-KE-bpKQ-0', videoId: 'aqz-KE-bpKQ', timestampSeconds: 0 };
+  expect(sent).toEqual([expected, expected]);
+});

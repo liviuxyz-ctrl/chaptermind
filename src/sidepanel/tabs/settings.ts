@@ -5,6 +5,7 @@
  */
 import type {
   CategoryRule,
+  KnowledgeEntry,
   ExtensionSettings,
   SponsorCategory,
   SubscriptionProvider,
@@ -27,7 +28,7 @@ import {
   settingsSavedMessage,
 } from '../settings-transfer';
 import { errorText } from '../friendly-error';
-import { bindAccount, accountMoments, type Account } from '../account';
+import { bindAccount, accountMoments, sendBookmark, type Account } from '../account';
 import { bindBackup } from '../backup-controls';
 import {
   FREE_TIER_DAILY_LIMIT,
@@ -914,6 +915,55 @@ function bindMoments() {
     if (!panel || !button || !list) return;
     const current = ++revision;
     panel.hidden = !account;
+    const form = document.querySelector<HTMLDetailsElement>('#send-bookmark');
+    const videos = document.querySelector<HTMLSelectElement>('#bookmark-video');
+    const time = document.querySelector<HTMLInputElement>('#bookmark-time');
+    const send = document.querySelector<HTMLButtonElement>('#send-moment');
+    const status = document.getElementById('send-result');
+    if (form && videos && time && send && status) {
+      form.open = false;
+      videos.replaceChildren();
+      time.value = '0';
+      send.disabled = true;
+      status.textContent = '';
+      form.ontoggle = !account ? null : async () => {
+        if (!form.open) return;
+        send.disabled = true;
+        status.textContent = 'Loading Library…';
+        try {
+          const { entries } = await sendMessage<{ entries: KnowledgeEntry[] }>({ type: 'KB_LIST' });
+          if (current !== revision || !form.open) return;
+          const items = entries.filter(row => !row.trashedAt && /^[\w-]{11}$/.test(row.videoId));
+          videos.replaceChildren(...items.map(row => new Option(row.title || row.videoId, row.videoId)));
+          const select = () => {
+            const row = items[videos.selectedIndex];
+            time.value = String(Math.max(0, Math.floor(row?.watchedSec || 0)));
+            status.textContent = row ? '' : 'Save a video in your browser Library first.';
+            send.disabled = !row;
+          };
+          videos.onchange = select;
+          select();
+        } catch {
+          if (current === revision) status.textContent = 'Could not load the browser Library.';
+        }
+      };
+      send.onclick = !account ? null : async () => {
+        if (!videos.value || !time.value || !time.reportValidity()) return;
+        send.disabled = videos.disabled = time.disabled = true;
+        status.textContent = 'Sending…';
+        try {
+          await sendBookmark(account.id, videos.value, time.valueAsNumber);
+          if (current !== revision) return;
+          status.textContent = 'Saved to your account. Refresh Library on Android.';
+          button.click();
+        } catch {
+          if (current === revision) status.textContent = 'Could not confirm the save. Check sign-in and retry.';
+        } finally {
+          if (current === revision) send.disabled = videos.disabled = time.disabled = false;
+        }
+      };
+      videos.disabled = time.disabled = false;
+    }
     list.replaceChildren();
     button.disabled = false;
     button.textContent = 'Show saves';

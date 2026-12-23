@@ -3691,3 +3691,8 @@ select.input {
   font-size: var(--fs-sm);
   overflow-wrap: anywhere;
 }
+
+#send-bookmark { margin-top: 12px; overflow-wrap: anywhere; }
+#send-bookmark summary { cursor: pointer; font-weight: 600; }
+#send-bookmark label, #send-result { display: block; margin-top: 10px; }
+#bookmark-video, #bookmark-time { box-sizing: border-box; display: block; width: 100%; padding: 6px; margin-top: 4px; color: inherit; background: var(--bg, Canvas); border: 1px solid currentColor; border-radius: var(--r-sm); }
