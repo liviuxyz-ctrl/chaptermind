@@ -205,13 +205,21 @@ function renderDirectProvider() {
   }
   test.hidden = true;
   try {
-    const selected = localProviders(settings).selection;
+    const { selection: selected, repair } = localProviders(settings);
+    if (repair) {
+      label.textContent = 'Choose an OpenRouter model such as openrouter/free, then save. Your key is already here.';
+      return;
+    }
     if (!selected) {
       label.textContent = 'Choose OpenAI, OpenRouter or another built-in provider to use a saved key. Provider charges may apply.';
       return;
     }
     const { provider, model } = selected;
     const blocked = provider === 'openrouter' && settings.openrouterFreeOnly && !isFreeModelId(model);
+    if (!settings.apiKey) {
+      label.textContent = 'A saved key is ready. Confirm the provider and model before testing. Provider charges may apply.';
+      return;
+    }
     test.hidden = blocked;
     label.textContent = PROVIDER_META[provider].label + ' · ' + model + '. ' + (blocked
       ? 'Free models only is enabled on this device. Choose a free model or change that setting to allow charges.'
@@ -959,8 +967,8 @@ export async function connectOpenRouterOAuth() {
     });
     setSettings(res.settings);
     orStatus = res.status;
-    for (const k of Object.keys(keyDrafts)) delete keyDrafts[k as AiProviderId];
-    (document.getElementById('set-api-key') as HTMLInputElement).value = settings.apiKey;
+    renderProviderFields();
+    applyProviderUi('openrouter');
     updateKeyHint();
     renderOpenRouterPanel();
     renderEngineChip();

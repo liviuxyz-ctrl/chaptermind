@@ -5,7 +5,7 @@ const builtins = ['openrouter', 'gemini', 'openai', 'anthropic', 'deepseek'] as 
 type Provider = typeof builtins[number];
 type Keys = Partial<Record<Provider, string>>;
 type Selection = { provider: Provider; model: string };
-export type ProviderSnapshot = { keys: Keys; selection: Selection | null };
+export type ProviderSnapshot = { keys: Keys; selection: Selection | null; repair?: true };
 export type ProviderStamp = { revision: number; hash: string; selected?: string; versions?: Keys };
 export type ProviderRecord = ProviderSnapshot & { revision: number };
 export type ProviderApply = (patch: Partial<ExtensionSettings>, expectedConnections?: string) => Promise<void>;
@@ -20,11 +20,17 @@ function isKey(value: unknown): value is string {
 }
 
 // Match the Android client's accepted built-in model IDs. Custom servers are local-only.
-function isModel(provider: Provider, value: unknown): value is string {
+export function isModel(provider: Provider, value: unknown): value is string {
   if (typeof value !== 'string' || value.length > 128 || /^(sk-|AIza|cm1-)/.test(value)) return false;
   return provider === 'openrouter'
     ? /^[a-zA-Z0-9][a-zA-Z0-9._-]*\/[a-zA-Z0-9][a-zA-Z0-9._-]*(:[a-zA-Z0-9_-]+)?$/.test(value)
     : /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(value);
+}
+
+// Earlier releases could store a direct provider model against OpenRouter. Isolate that
+// one bad preference without accepting arbitrary model URLs or exposing raw model text.
+function legacyOpenRouter(provider: Provider, model: unknown) {
+  return provider === 'openrouter' && isModel('openai', model);
 }
 
 export function localProviders(s: ExtensionSettings): ProviderSnapshot {
@@ -37,6 +43,7 @@ export function localProviders(s: ExtensionSettings): ProviderSnapshot {
   const provider = s.apiProvider;
   if (provider === 'custom' || !builtins.includes(provider) || !keys[provider]) return { keys, selection: null };
   const model = provider === 'openrouter' && s.openrouterAutoFree ? 'openrouter/free' : s.apiModel;
+  if (legacyOpenRouter(provider, model)) return { keys, selection: null, repair: true };
   if (!isModel(provider, model)) throw new Error('provider-format');
   return { keys, selection: { provider, model } };
 }
@@ -44,7 +51,8 @@ export function localProviders(s: ExtensionSettings): ProviderSnapshot {
 // Guard an incoming write against changes made while the network request was pending.
 // This digest is transient and never includes a custom server's key.
 export function connectionVersion(s: ExtensionSettings) {
-  return fingerprint([localProviders(s), s.apiProvider, s.apiModel, s.openrouterAutoFree, s.aiMode]);
+  return fingerprint([localProviders(s), s.apiProvider, s.apiModel, s.openrouterAutoFree, s.openrouterFreeOnly,
+    s.aiMode, s.apiProvider === 'custom' ? null : s.apiKey]);
 }
 
 export function remoteProviders(data: ProviderRecord): ProviderRecord {
@@ -55,12 +63,27 @@ export function remoteProviders(data: ProviderRecord): ProviderRecord {
   const keys: Keys = {};
   for (const p of builtins) if (data.keys[p]) keys[p] = data.keys[p];
   const picked = data.selection;
-  if (picked != null && (!builtins.includes(picked.provider) || !keys[picked.provider] || !isModel(picked.provider, picked.model)))
-    throw new Error('provider-format');
+  if (picked != null && (!builtins.includes(picked.provider) || !keys[picked.provider])) throw new Error('provider-format');
+  if (picked && legacyOpenRouter(picked.provider, picked.model))
+    return { keys, revision: data.revision, selection: null, repair: true };
+  if (picked && !isModel(picked.provider, picked.model)) throw new Error('provider-format');
   return {
     keys, revision: data.revision,
     selection: picked ? { provider: picked.provider, model: picked.model } : null,
   };
+}
+
+/** During repair only fill empty, unedited slots. Never change the current provider, enable its
+ * legacy apiKey field, or overwrite a key the viewer already changed or removed. */
+export async function restorableKeys(settings: ExtensionSettings, remote: ProviderRecord, previous?: ProviderStamp) {
+  const local = localProviders(settings);
+  const added: Keys = {};
+  if (previous && previous.revision > remote.revision) return added;
+  if (previous && !previous.versions && await fingerprint(local.keys) !== previous.hash) return added;
+  for (const p of builtins) {
+    if (!local.keys[p] && remote.keys[p] && !previous?.versions?.[p]) added[p] = remote.keys[p];
+  }
+  return added;
 }
 
 export async function keyVersions(keys: Keys) {
@@ -134,7 +157,8 @@ export async function reconcileProviders(
     // Re-select the current provider to refresh the legacy single-key field as well.
     if (settings.apiProvider === p) patch.apiProvider = p;
   }
-  if (selection && settings.apiProvider !== 'custom' && JSON.stringify(selection) !== JSON.stringify(local.selection)) {
+  if (selection && settings.apiProvider !== 'custom' &&
+      (!settings.apiKey || JSON.stringify(selection) !== JSON.stringify(local.selection))) {
     patch.apiProvider = selection.provider;
     patch.apiModel = selection.model;
     if (selection.provider === 'openrouter') patch.openrouterAutoFree = selection.model === 'openrouter/free';

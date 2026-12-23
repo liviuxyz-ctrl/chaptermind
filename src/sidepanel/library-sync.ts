@@ -1,13 +1,13 @@
 import type { KnowledgeEntry } from '../shared/types';
 import { fingerprint } from '../shared/account-providers';
+import type { LibraryState, LibraryStamp } from '../shared/account-trash';
+export type { LibraryState } from '../shared/account-trash';
 import { getAllEntries, putSyncedEntry } from '../shared/kb-storage';
 import type { librarySession } from './account';
 
 type Call = Awaited<ReturnType<typeof librarySession>>;
 type Moment = { id: string; videoId: string; seconds: number; note?: string | null; createdAt: number; spaceId?: string | null };
-type Stamp = { revision: number; hash: string; momentsThrough?: number };
-export type LibraryState = { items: Record<string, Stamp> };
-export type Conflict = { video: string; title: string; revision: number; hash: string };
+export type Conflict = { video: string; title: string; revision: number; hash: string; purged?: boolean };
 export type Decision = Conflict & { keep: 'local' | 'remote' };
 
 const validId = (id: unknown): id is string => typeof id === 'string' && /^[\w-]{11}$/.test(id);
@@ -60,9 +60,12 @@ export function mergeMoment(entry: KnowledgeEntry | undefined, row: Moment): Kno
     keyTakeaways: [], aiSponsors: [], sponsorBlockCount: 0, sponsorTimeStrippedSec: 0,
     ...(row.spaceId ? { spaceId: row.spaceId } : {}),
   };
-  if (base.keyTakeaways.some(k => k.timestampSec === seconds && k.text === text)) return base;
+  const existing = base.keyTakeaways.find(k => k.timestampSec === seconds && k.text === text);
+  if (existing && existing.source !== 'analysis') return base;
+  // A bookmark that matches an AI takeaway still belongs to the viewer after reanalysis.
+  const bookmark = { text, timestampSec: seconds, source: 'bookmark' as const };
   return { ...base, updatedAt: Math.max(base.updatedAt, createdAt),
-    keyTakeaways: [...base.keyTakeaways, { text, timestampSec: seconds }] };
+    keyTakeaways: existing ? base.keyTakeaways.map(k => k === existing ? bookmark : k) : [...base.keyTakeaways, bookmark] };
 }
 
 function isNamed(entry: KnowledgeEntry) {
@@ -135,6 +138,18 @@ function onlyBookmarks(entry: KnowledgeEntry, moments: Moment[]) {
       (!entry.spaceId || entry.spaceId === m.spaceId)));
 }
 
+function pendingMoments(known: LibraryStamp | undefined, saves: Moment[]) {
+  // IDs are ordered by the service, but a new save can sort before an existing one in the
+  // same millisecond. Remember the entire boundary instead of a single timestamp or last ID.
+  const boundary = known?.momentsThrough ?? -1;
+  const seen = new Set(known?.momentIds);
+  const fresh = saves.filter(row => row.createdAt > boundary || (row.createdAt === boundary && !seen.has(row.id)));
+  const momentsThrough = fresh.reduce((at, row) => Math.max(at, row.createdAt), boundary);
+  const ids = momentsThrough === boundary ? seen : new Set<string>();
+  for (const row of fresh) if (row.createdAt === momentsThrough) ids.add(row.id);
+  return { fresh, position: { momentsThrough, momentIds: [...ids].sort() } };
+}
+
 export async function syncVideos(call: Call, state: LibraryState, check: () => void,
     persist: () => Promise<void>, refresh: () => Promise<void>, decision?: Decision) {
   const local = new Map((await getAllEntries()).map(e => [e.videoId, e]));
@@ -152,13 +167,15 @@ export async function syncVideos(call: Call, state: LibraryState, check: () => v
       const original = local.get(video);
       let revision = remote.get(video) ?? 0;
       const saves = moments.get(video) ?? [];
-      const fresh = saves.filter(row => row.createdAt > (known?.momentsThrough ?? -1));
-      const momentsThrough = fresh.reduce((at, row) => Math.max(at, row.createdAt), known?.momentsThrough ?? -1);
+      const { fresh, position } = pendingMoments(known, saves);
+      const purge = !original && known?.trash;
+      const previousPosition = { momentsThrough: known?.momentsThrough, momentIds: known?.momentIds };
       // Do not republish a server deletion, or restore a local purge from an old index.
-      if (known && revision < known.revision) { if (original) skipped++; continue; }
-      if (!original && known && revision === known.revision && (!fresh.length || known.momentsThrough == null)) {
-        if (known.momentsThrough == null) {
-          known.momentsThrough = momentsThrough;
+      if (known && revision < known.revision) { if (original || purge) skipped++; continue; }
+      if (!original && known && !purge && revision === known.revision &&
+          (!fresh.length || known.purgedTrash || known.momentsThrough == null)) {
+        if (known.momentsThrough == null && !known.purgedTrash) {
+          Object.assign(known, position);
           await persist();
         }
         continue;
@@ -169,7 +186,8 @@ export async function syncVideos(call: Call, state: LibraryState, check: () => v
       let entry = original;
       let prior = known?.hash;
       try {
-        if (revision && (revision !== known?.revision || !entry)) {
+        const unboundTrash = original?.trashedAt && !known?.trash && known?.hash !== before;
+        if (revision && (revision !== known?.revision || !entry || unboundTrash)) {
           check();
           const incoming = await call('read', { video });
           if (!validRevision(incoming.revision) || incoming.revision < revision || !validVideo(incoming.entry, video)) {
@@ -178,7 +196,32 @@ export async function syncVideos(call: Call, state: LibraryState, check: () => v
           }
           revision = incoming.revision;
           prior = await fingerprint(incoming.entry);
-          if (original && onlyBookmarks(incoming.entry, saves) && !onlyBookmarks(original, saves)) {
+          if (!original && known && (purge || incoming.entry.trashedAt)) {
+            // Permanent removal here only purged the local row. A recorded intent permits
+            // changing the matching remote revision's Trash flag, never a server deletion.
+            const intentHash = await fingerprint([known.hash, known.trash]);
+            const approved = decision?.video === video && decision.hash === intentHash && decision.revision === revision;
+            const keepAccount = approved && decision?.keep === 'remote';
+            if (!incoming.entry.trashedAt && purge && revision !== purge.revision && !approved) {
+              conflicts.push({ video, title: incoming.entry.title, revision, hash: intentHash, purged: true });
+              continue;
+            }
+            if (!keepAccount) {
+              const trashed: KnowledgeEntry = incoming.entry;
+              if (purge && !trashed.trashedAt) {
+                const marked = { ...trashed, trashedAt: purge.at, updatedAt: Math.max(trashed.updatedAt + 1, purge.at) };
+                check();
+                const result = await call('write', { video, revision, entry: marked });
+                if (result.revision !== revision + 1) throw new Error('invalid revision');
+                revision = result.revision;
+                prior = await fingerprint(marked);
+              }
+              state.items[video] = { revision, hash: prior, ...previousPosition, purgedTrash: true };
+              await persist();
+              continue;
+            }
+          }
+          if (original && !original.trashedAt && onlyBookmarks(incoming.entry, saves) && !onlyBookmarks(original, saves)) {
             entry = original;
           } else if (original && known?.hash !== before && prior !== before && !onlyBookmarks(original, saves)) {
             const decided = decision?.video === video && decision.hash === before && decision.revision === revision;
@@ -189,7 +232,8 @@ export async function syncVideos(call: Call, state: LibraryState, check: () => v
             if (decided && decision.keep === 'remote') entry = incoming.entry;
           } else entry = incoming.entry;
         }
-        for (const row of fresh) entry = mergeMoment(entry, row);
+        // A bookmark alone never restores a trashed video. Leave it pending until a restore.
+        if (!entry?.trashedAt) for (const row of fresh) entry = mergeMoment(entry, row);
         if (!entry) continue;
         if (!entry.trashedAt) entry = await withTitle(entry, original);
         const hash = await fingerprint(entry);
@@ -205,8 +249,11 @@ export async function syncVideos(call: Call, state: LibraryState, check: () => v
           await putSyncedEntry(entry, original, check);
           changed = true;
         }
-        if (known?.hash !== hash || known.revision !== revision || known.momentsThrough !== momentsThrough) {
-          state.items[video] = { hash, revision, momentsThrough };
+        const cursor = entry.trashedAt ? previousPosition : position;
+        if (known?.hash !== hash || known.revision !== revision || known.trash || known.purgedTrash ||
+            known.momentsThrough !== cursor.momentsThrough ||
+            JSON.stringify(known.momentIds) !== JSON.stringify(cursor.momentIds)) {
+          state.items[video] = { hash, revision, ...cursor };
           await persist();
         }
         if (!entry.trashedAt) active++;

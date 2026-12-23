@@ -49,6 +49,7 @@ export interface TranscriptCue {
   startSec: number;
   durationSec: number;
   text: string;
+  translation?: string;
 }
 
 export interface CaptionTrackInfo {
@@ -80,6 +81,8 @@ export interface KnowledgeEntity {
 export interface KnowledgeTakeaway {
   text: string;
   timestampSec: number;
+  /** Only marked analysis output can be replaced automatically on re-analysis. */
+  source?: 'analysis' | 'bookmark';
 }
 
 export interface DetectedSponsor {
@@ -148,7 +151,7 @@ export interface KnowledgeEntry {
   stance?: import('./spaces').VideoStance;
   /** Optional 1-line user opinion note explaining why they agree or disagree. */
   myTake?: string;
-  phoneAnalysis?: { summary: string; language: string; lines: (TranscriptCue & { translation?: string })[]; chapters: Chapter[] };
+  phoneAnalysis?: { summary: string; language: string; lines: TranscriptCue[]; chapters: Chapter[] };
   /** Structured knowledge cards (rules, notes, snippets, Mermaid) distilled from this video. */
   knowledgeCards?: import('./spaces').KnowledgeCard[];
 }

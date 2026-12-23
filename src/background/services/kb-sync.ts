@@ -41,16 +41,17 @@ export const ragOutbox = createRagOutbox({
 
 export const kbSync = createKbRagSync<ExtensionSettings>({
   // Every Library write passes here: drop the cached active-id list (library-ids.ts).
-  putEntry: async (entry) => {
+  putEntry: async (entry, original) => {
     try {
-      await putEntry(entry);
+      if (original === undefined) await putEntry(entry);
+      else await putEntry(entry, original);
     } finally {
       noteLibraryWrite();
     }
   },
-  deleteEntry: async (videoId) => {
+  deleteEntry: async (videoId, original) => {
     try {
-      await deleteEntry(videoId);
+      await deleteEntry(videoId, original);
     } finally {
       noteLibraryWrite();
     }
@@ -112,20 +113,20 @@ export function scheduleRagOutboxDrain(): void {
   });
 }
 
-export async function saveEntry(entry: KnowledgeEntry, settings?: ExtensionSettings): Promise<void> {
-  await kbSync.saveEntry(entry, settings);
+export async function saveEntry(entry: KnowledgeEntry, settings?: ExtensionSettings, original?: KnowledgeEntry | null): Promise<void> {
+  await kbSync.saveEntry(entry, settings, original);
   void kbSync.drainDue();
 }
 
-export async function removeEntry(videoId: string, settings?: ExtensionSettings): Promise<void> {
-  await kbSync.removeEntry(videoId, settings);
+export async function removeEntry(videoId: string, settings?: ExtensionSettings, original?: KnowledgeEntry): Promise<void> {
+  await kbSync.removeEntry(videoId, settings, original);
   void kbSync.drainDue();
 }
 
 export async function purgeExpiredTrash(retentionDays = 30): Promise<void> {
   const entries = await getAllEntries();
-  const expiredIds = getExpiredTrashIds(entries, retentionDays);
-  for (const id of expiredIds) {
-    await removeEntry(id);
+  const expiredIds = new Set(getExpiredTrashIds(entries, retentionDays));
+  for (const entry of entries) {
+    if (expiredIds.has(entry.videoId)) await removeEntry(entry.videoId, undefined, entry);
   }
 }

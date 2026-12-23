@@ -75,12 +75,13 @@ export function buildKnowledgeEntryFromAnalysis(
     aiSponsors,
     sponsorBlockCount,
     sponsorTimeStrippedSec,
-    keyTakeaways: parsed.keyTakeaways,
+    keyTakeaways: parsed.keyTakeaways.map(item => ({ ...item, source: 'analysis' as const })),
     entities: parsed.entities,
     tags: parsed.tags,
     cleanedTranscript,
     ...(resolvedSpaceId ? { spaceId: resolvedSpaceId } : {}),
-    ...(parsed.knowledgeCards?.length ? { knowledgeCards: parsed.knowledgeCards } : {}),
+    ...(parsed.knowledgeCards?.length
+      ? { knowledgeCards: parsed.knowledgeCards.map(card => ({ ...card, source: 'analysis' as const })) } : {}),
   };
 }
 
@@ -108,6 +109,8 @@ export interface AnalysisReplyInput {
 export interface SaveAnalysisOptions {
   logScope: LogScope;
   startedAt?: number;
+  /** Do not re-create a video purged while the provider was working. */
+  startedWithEntry?: boolean;
   /** Cancelled jobs stop here, before anything is saved. */
   signal?: AbortSignal;
   /** Panel broadcast after the save (the bridge path has its own). Default ANALYSIS_COMPLETED. */
@@ -156,24 +159,54 @@ export function buildValidatedEntry(settings: ExtensionSettings, input: Analysis
   return entry;
 }
 
-/**
- * A re-analysis rebuilds the entry from the AI reply; snapped-frame text and viewer opinion/stance
- * are not part of that reply, so keep the Library's existing user metadata for this video.
- */
-async function carryOverFrameArtifacts(entry: KnowledgeEntry): Promise<void> {
-  let existing: KnowledgeEntry | null = null;
-  try {
-    existing = await getEntry(entry.videoId);
-  } catch {
-    return;
+/** Refresh generated content without losing work done in the Library or on a phone. */
+export function retainViewerData(entry: KnowledgeEntry, existing: KnowledgeEntry): void {
+  if (entry.videoId !== existing.videoId) throw new Error('Cannot combine different videos.');
+  if (existing.trashedAt) throw new Error('Restore this video from Trash before re-analyzing it.');
+  if (!entry.title?.trim() || entry.title === entry.videoId || entry.title === 'Saved YouTube video') {
+    entry.title = existing.title || entry.title;
   }
-  if (!existing) return;
-  if (!entry.frameArtifacts?.length && existing.frameArtifacts?.length) {
-    entry.frameArtifacts = existing.frameArtifacts;
+  entry.channelName ||= existing.channelName;
+  entry.channelUrl ||= existing.channelUrl;
+  if (!entry.durationSec) entry.durationSec = existing.durationSec;
+  entry.savedAt = existing.savedAt ?? entry.savedAt;
+  entry.updatedAt = Math.max(entry.updatedAt, (existing.updatedAt ?? 0) + 1);
+  if (existing.phoneAnalysis) entry.phoneAnalysis = existing.phoneAnalysis;
+  // Retain the complete phone selection separately, even if the new transcript is shorter or
+  // a different language. Never attach a translation to a different cue at the same second.
+  if (!entry.cleanedTranscript.length && existing.cleanedTranscript?.length) entry.cleanedTranscript = existing.cleanedTranscript;
+  const translations = new Map<string, string>();
+  for (const lines of [existing.cleanedTranscript ?? [], existing.phoneAnalysis?.lines ?? []]) {
+    for (const cue of lines) if (cue.translation) translations.set(JSON.stringify([cue.startSec, cue.text]), cue.translation);
   }
-  if (!entry.stance && existing.stance) entry.stance = existing.stance;
-  if (!entry.myTake && existing.myTake) entry.myTake = existing.myTake;
-  if (!entry.spaceId && existing.spaceId) entry.spaceId = existing.spaceId;
+  if (translations.size) entry.cleanedTranscript = entry.cleanedTranscript.map(cue => {
+    const translation = translations.get(JSON.stringify([cue.startSec, cue.text]));
+    return translation && !cue.translation ? { ...cue, translation } : cue;
+  });
+  if (existing.frameArtifacts?.length) entry.frameArtifacts = existing.frameArtifacts;
+  if (existing.stance) entry.stance = existing.stance;
+  if (existing.myTake) entry.myTake = existing.myTake;
+  if (existing.spaceId) entry.spaceId = existing.spaceId;
+  if (existing.category) entry.category = existing.category;
+  if (existing.watchStatus) entry.watchStatus = existing.watchStatus;
+  if (existing.watchedSec != null) entry.watchedSec = existing.watchedSec;
+  if (existing.watchedPercent != null) entry.watchedPercent = existing.watchedPercent;
+  entry.tags = [...new Set([...(existing.tags ?? []), ...entry.tags])];
+  // Older saves did not distinguish bookmarks from generated takeaways. Keep unmarked text.
+  const kept = (existing.keyTakeaways ?? []).filter(item => item.source !== 'analysis');
+  const seen = new Set(kept.map(item => JSON.stringify([item.timestampSec, item.text])));
+  for (const item of entry.keyTakeaways) {
+    const key = JSON.stringify([item.timestampSec, item.text]);
+    if (seen.has(key)) continue;
+    kept.push(item);
+    seen.add(key);
+  }
+  entry.keyTakeaways = kept;
+  const cards = (existing.knowledgeCards ?? []).filter(card => card.source !== 'analysis');
+  if (cards.length) {
+    const ids = new Set(cards.map(card => card.id));
+    entry.knowledgeCards = [...cards, ...(entry.knowledgeCards ?? []).filter(card => !ids.has(card.id))];
+  }
 }
 
 /** The normal save path: Library save (+ index outbox), push to YouTube tabs, broadcast, log, GitHub auto-push. */
@@ -183,8 +216,12 @@ export async function persistAnalyzedEntry(
   opts: SaveAnalysisOptions
 ): Promise<void> {
   const startedAt = opts.startedAt ?? Date.now();
-  await carryOverFrameArtifacts(entry);
-  await saveEntry(entry, settings);
+  // A read failure, concurrent edit or purge must stop the write before any success notification.
+  const original = await getEntry(entry.videoId);
+  if (!original && opts.startedWithEntry) throw new Error('This video was deleted during analysis. Nothing was saved.');
+  if (original) retainViewerData(entry, original);
+  throwIfCancelled(opts.signal);
+  await saveEntry(entry, settings, original ?? null);
   await pushAnalysisToYouTubeTabs(entry, opts.preferredTabId);
   chrome.runtime
     .sendMessage({ type: opts.completedMessage ?? 'ANALYSIS_COMPLETED', entry })
@@ -211,8 +248,12 @@ export async function analyzeAndSave(
   opts: { logScope: LogScope; startedAt?: number; signal?: AbortSignal }
 ): Promise<KnowledgeEntry> {
   const startedAt = opts.startedAt ?? Date.now();
+  const before = await getEntry(input.meta.videoId);
+  if (before?.trashedAt) throw new Error('Restore this video from Trash before re-analyzing it.');
   const reply = await requestAnalysisReply(settings, input, opts.signal);
-  return saveValidatedAnalysis(settings, reply, { logScope: opts.logScope, startedAt, signal: opts.signal });
+  return saveValidatedAnalysis(settings, reply, {
+    logScope: opts.logScope, startedAt, signal: opts.signal, startedWithEntry: !!before,
+  });
 }
 
 /**

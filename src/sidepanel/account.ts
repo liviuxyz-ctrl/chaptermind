@@ -1,3 +1,5 @@
+import { bindLibrarySession } from '../shared/account-trash';
+
 // Only the build may select where the extension sends a bearer.
 declare const __CHAPTERMIND_ACCOUNT__: { origin: string; clientId: string; access?: boolean };
 const { origin, clientId, access = false } = typeof __CHAPTERMIND_ACCOUNT__ === 'undefined'
@@ -182,10 +184,14 @@ export async function currentAccount(): Promise<Account | null> {
   return (await verifiedSession())?.account ?? null;
 }
 
-async function ownerBearer(owner: string) {
+async function ownerSession(owner: string) {
   const session = await verifiedSession();
   if (!session || session.account.id !== owner || await token() !== session.bearer) throw new Error('Session changed');
-  return session.bearer;
+  return session;
+}
+
+async function ownerBearer(owner: string) {
+  return (await ownerSession(owner)).bearer;
 }
 
 export async function signOut() {
@@ -212,7 +218,8 @@ export async function sendBookmark(owner: string, videoId: string, seconds: numb
 }
 
 export async function librarySession(owner: string) {
-  const bearer = await ownerBearer(owner);
+  const { bearer, account } = await ownerSession(owner);
+  await bindLibrarySession(owner, account.expires, key, bearer);
   async function check() {
     if (!bearer || bearer !== await token()) throw new Error('Account changed');
   }

@@ -277,7 +277,9 @@ it('pins a Library response to its original account even if the session changed 
   vi.stubGlobal('__CHAPTERMIND_ACCOUNT__', configured);
   const key = 'chaptermind.account.v1:' + origin + ':' + client.CHAPTERMIND_WORKOS_CLIENT_ID;
   const store = { [key]: 'first-session' };
-  vi.stubGlobal('chrome', { storage: { session: { get: async () => store } } });
+  vi.stubGlobal('chrome', { storage: { session: {
+    get: async () => store, set: async items => Object.assign(store, items),
+  } } });
   vi.stubGlobal('fetch', async (url, opts) => {
     if (url.endsWith('/session')) return Response.json({ id: 'alice', email: 'alice@example.org', expires: Date.now() + 60000 });
     expect(opts.headers.Authorization).toBe('Bearer first-session');

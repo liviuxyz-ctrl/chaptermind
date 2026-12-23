@@ -63,7 +63,7 @@ describe('account AI connections', () => {
     const provider = 'openrouter';
     const record = (model: string) => ({ keys: { openrouter: 'value' }, revision: 1, selection: { provider, model } } as ProviderRecord);
     expect(remoteProviders(record('org/name-v1.2:free')).selection?.model).toBe('org/name-v1.2:free');
-    for (const invalid of ['no-slash', 'custom/extra/name', 'org/a b', 'sk-test/model', 'a/'.padEnd(129, 'x')])
+    for (const invalid of ['custom/extra/name', 'org/a b', 'sk-test/model', 'a/'.padEnd(129, 'x')])
       expect(() => remoteProviders(record(invalid))).toThrow('provider-format');
     expect(() => remoteProviders({ revision: 1, keys: {}, selection: selected })).toThrow('provider-format');
     expect(() => remoteProviders({ revision: 1, keys: { openai: 'with space' }, selection: selected })).toThrow();
@@ -162,5 +162,107 @@ describe('account AI connections', () => {
     expect(account.keys.openai).toBe('first');
     await sync();
     expect(account.keys.openai).toBe('late');
+  });
+  it('restores valid keys from a legacy vault without uploading a changed key or switching models', async () => {
+    const legacy = { provider: 'openrouter', model: 'gpt-4.1-mini' } as const;
+    const { account, state, sync } = vault({ keys: { openrouter: 'router', gemini: 'different' }, selection: legacy, revision: 3 });
+    const first = await sync();
+    expect(first.repair).toBe(true);
+    expect((await loadSettings()).apiProvider).toBe('openai');
+    expect((await loadSettings()).providerKeys).toMatchObject({ openrouter: 'router', gemini: 'different', openai: 'first' });
+    expect(account.keys.openai).toBeUndefined();
+    expect(account.selection).toEqual(legacy);
+    expect(state.ai).toBeUndefined();
+    account.revision++;
+    if (!first.repair) throw new Error('expected a choice');
+    const changed = await sync({ ...first, repair: true });
+    expect(changed.repair).toBe(true);
+    expect(account.revision).toBe(4);
+    if (!changed.repair) throw new Error('stale choice accepted');
+    await sync({ ...changed, repair: true });
+    expect(account.selection).toEqual(selected);
+    expect(account.keys).toEqual({ openrouter: 'router', gemini: 'different', openai: 'first' });
+    expect(account.revision).toBe(5);
+  });
+
+  it('keeps restored router credentials inactive until the chosen model is confirmed', async () => {
+    const { account, sync } = vault({ keys: { openrouter: 'router' },
+      selection: { provider: 'openrouter', model: 'gpt-4.1-mini' }, revision: 1 });
+    await saveSettings({ apiProvider: 'openrouter', apiModel: 'openrouter/free', apiKey: '' });
+    const result = await sync();
+    expect(result.repair).toBe(true);
+    expect((await loadSettings()).apiKey).toBe('');
+    expect((await loadSettings()).providerKeys.openrouter).toBe('router');
+    await sync();
+    expect(account.revision).toBe(1);
+    if (!result.repair) throw new Error('expected repair');
+    await sync({ ...result, repair: true });
+    expect(account.selection).toEqual({ provider: 'openrouter', model: 'openrouter/free' });
+    expect((await loadSettings()).apiKey).toBe('router');
+  });
+
+  it('allows explicit repair from a valid account selection when the browser has a slashless router ID', async () => {
+    await saveSettings({ apiProvider: 'openrouter', apiModel: 'gpt-4.1-mini', openrouterAutoFree: false, apiKey: 'router' });
+    const { sync, account } = vault({ keys: { openai: 'first' }, selection: selected, revision: 1 });
+    const result = await sync();
+    if (!result.repair) throw new Error('expected repair');
+    expect(result.selected).toEqual(selected);
+    expect((await loadSettings()).apiProvider).toBe('openrouter');
+    expect(account.revision).toBe(1);
+    await sync({ ...result, repair: true });
+    expect((await loadSettings()).apiProvider).toBe('openai');
+    expect((await loadSettings()).apiKey).toBe('first');
+    expect(account.keys.openrouter).toBe('router');
+  });
+
+  it('keeps the legacy preference untouched if the selected key disappeared from the vault', async () => {
+    const { sync, account } = vault();
+    await sync();
+    account.keys = { openrouter: 'router' };
+    account.selection = { provider: 'openrouter', model: 'old-model' };
+    account.revision++;
+    const review = await sync();
+    if (!review.repair) throw new Error('expected repair');
+    const unresolved = await sync({ ...review, repair: true });
+    expect(unresolved).toMatchObject({ repair: true, selected: null });
+    expect(account.selection.model).toBe('old-model');
+    expect(account.revision).toBe(2);
+  });
+
+  it('rejects a stale repair choice after a local key or model edit', async () => {
+    const { sync, account } = vault({ keys: { openrouter: 'router' },
+      selection: { provider: 'openrouter', model: 'old-model' }, revision: 1 });
+    const result = await sync();
+    if (!result.repair) throw new Error('expected repair');
+    await saveSettings({ apiModel: 'new-model' });
+    expect((await sync({ ...result, repair: true })).repair).toBe(true);
+    expect(account.revision).toBe(1);
+  });
+
+  it('uses a router model after an explicit OAuth connection and preserves a valid router selection on reconnect', async () => {
+    const { openrouterHandlers } = await import('../src/background/handlers/openrouter');
+    Object.assign(chrome, { identity: { getRedirectURL: () => 'https://unit.chromiumapp.org/openrouter',
+      launchWebAuthFlow: async () => 'https://unit.chromiumapp.org/openrouter?code=unit' } });
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', async (url: string) => {
+      calls.push(url);
+      return Response.json(url.endsWith('/auth/keys') ? { key: 'router' } : { data: {} });
+    });
+    const first = (await openrouterHandlers.OPENROUTER_OAUTH_CONNECT()).settings;
+    expect(first).toMatchObject({ apiProvider: 'openrouter', apiModel: 'openrouter/free', openrouterAutoFree: true, apiKey: 'router' });
+    expect(first.providerKeys.openai).toBe('first');
+    await saveSettings({ apiModel: 'org/specific-model', openrouterAutoFree: false });
+    const again = (await openrouterHandlers.OPENROUTER_OAUTH_CONNECT()).settings;
+    expect(again).toMatchObject({ apiModel: 'org/specific-model', openrouterAutoFree: false });
+    expect(calls.some(url => url.includes('/completions'))).toBe(false);
+  });
+
+  it('rejects an invalid local router model before any provider or catalog call', async () => {
+    const { runAi } = await import('../src/background/services/ai');
+    const network = vi.fn();
+    vi.stubGlobal('fetch', network);
+    const settings = { ...initial, apiProvider: 'openrouter' as const, openrouterAutoFree: false };
+    await expect(runAi(settings, 'test', false)).rejects.toThrow('valid OpenRouter model');
+    expect(network).not.toHaveBeenCalled();
   });
 });

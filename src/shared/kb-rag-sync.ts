@@ -24,8 +24,8 @@ export type RagSettings = Pick<ExtensionSettings, 'ragEnabled' | 'ragAutoIndex' 
 export type RagSyncOutcome = 'indexed' | 'unchanged' | 'deleted' | 'noop' | 'failed' | 'queued';
 
 export interface KbRagSyncDeps<S extends RagSettings = RagSettings> {
-  putEntry(entry: KnowledgeEntry): Promise<void>;
-  deleteEntry(videoId: string): Promise<void>;
+  putEntry(entry: KnowledgeEntry, original?: KnowledgeEntry | null): Promise<void>;
+  deleteEntry(videoId: string, original?: KnowledgeEntry): Promise<void>;
   /** Latest stored entry, used when a queued 'index' record is retried. */
   getEntry(videoId: string): Promise<KnowledgeEntry | null>;
   loadSettings(): Promise<S>;
@@ -206,14 +206,14 @@ export function createKbRagSync<S extends RagSettings>(deps: KbRagSyncDeps<S>) {
   }
 
   /** Persist an entry, then schedule its RAG index update. Storage errors still throw. */
-  async function saveEntry(entry: KnowledgeEntry, settings?: S): Promise<KbWriteResult> {
-    await deps.putEntry(entry);
+  async function saveEntry(entry: KnowledgeEntry, settings?: S, original?: KnowledgeEntry | null): Promise<KbWriteResult> {
+    await deps.putEntry(entry, original);
     return { rag: syncEntry(entry, settings) };
   }
 
   /** Permanently delete an entry, then schedule its removal from the RAG index. */
-  async function removeEntry(videoId: string, settings?: S): Promise<KbWriteResult> {
-    await deps.deleteEntry(videoId);
+  async function removeEntry(videoId: string, settings?: S, original?: KnowledgeEntry): Promise<KbWriteResult> {
+    await deps.deleteEntry(videoId, original);
     const rag = (async () => scheduleNow(settings ?? (await deps.loadSettings()), videoId, 'delete'))().catch(
       () => 'failed' as const
     );

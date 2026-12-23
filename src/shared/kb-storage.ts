@@ -72,7 +72,9 @@ export async function getEntry(videoId: string): Promise<KnowledgeEntry | null> 
   });
 }
 
-export async function putEntry(entry: KnowledgeEntry): Promise<void> {
+export async function putEntry(entry: KnowledgeEntry, original?: KnowledgeEntry | null): Promise<void> {
+  // null means insert only. Omitting the second argument retains the ordinary write path.
+  if (original !== undefined) return putSyncedEntry(entry, original ?? undefined, () => {});
   const db = await openKbDatabase();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');
@@ -87,17 +89,24 @@ export async function putEntry(entry: KnowledgeEntry): Promise<void> {
 export async function putSyncedEntry(
   entry: KnowledgeEntry, original: KnowledgeEntry | undefined, active: () => void
 ): Promise<void> {
+  return changeEntry(entry.videoId, entry, original, active);
+}
+
+async function changeEntry(
+  videoId: string, entry: KnowledgeEntry | null, original: KnowledgeEntry | undefined, active: () => void
+): Promise<void> {
   const db = await openKbDatabase();
   try {
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
-      const req = store.get(entry.videoId);
+      const req = store.get(videoId);
       req.onsuccess = () => {
         try {
           active();
           if (JSON.stringify(req.result) !== JSON.stringify(original)) throw new Error('conflict');
-          store.put(entry);
+          if (entry) store.put(entry);
+          else store.delete(videoId);
         } catch (error) {
           tx.abort();
           reject(error);
@@ -109,7 +118,8 @@ export async function putSyncedEntry(
   } finally { db.close(); }
 }
 
-export async function deleteEntry(videoId: string): Promise<void> {
+export async function deleteEntry(videoId: string, original?: KnowledgeEntry): Promise<void> {
+  if (original) return changeEntry(videoId, null, original, () => {});
   const db = await openKbDatabase();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');

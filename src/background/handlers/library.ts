@@ -1,6 +1,7 @@
 /** Library CRUD, trash, categories, tags, bulk import and clip highlights. */
 
 import type { KnowledgeEntry } from '../../shared/types';
+import { changeLibraryTrash } from '../../shared/account-trash';
 import {
   getActiveEntries,
   getAllEntries,
@@ -46,7 +47,9 @@ export const libraryHandlers = {
   },
 
   KB_DELETE: async (msg) => {
-    await removeEntry(msg.videoId);
+    const entry = await getEntry(msg.videoId);
+    if (!entry?.trashedAt) return { ok: false, error: 'The video is no longer in Trash.' };
+    await removeEntry(msg.videoId, undefined, entry);
     await broadcastQueueUpdated();
     return { ok: true };
   },
@@ -342,7 +345,7 @@ export const libraryHandlers = {
       updatedAt: Date.now(),
     };
     // saveEntry removes trashed entries from the RAG index.
-    await saveEntry(updated);
+    await changeLibraryTrash(updated, () => saveEntry(updated, undefined, entry));
     await broadcastQueueUpdated();
     return { ok: true, entry: updated };
   },
@@ -352,7 +355,7 @@ export const libraryHandlers = {
     if (!entry) return { ok: false, error: 'Library entry not found.' };
     const updated: KnowledgeEntry = { ...entry, updatedAt: Date.now() };
     delete updated.trashedAt;
-    await saveEntry(updated);
+    await changeLibraryTrash(updated, () => saveEntry(updated, undefined, entry));
     await broadcastQueueUpdated();
     return { ok: true, entry: updated };
   },
@@ -361,7 +364,7 @@ export const libraryHandlers = {
     const trashed = getTrashedEntries(await getAllEntries());
     const settings = await loadSettings();
     for (const item of trashed) {
-      await removeEntry(item.videoId, settings);
+      await removeEntry(item.videoId, settings, item);
     }
     await broadcastQueueUpdated();
     return { ok: true, deletedCount: trashed.length };
@@ -382,15 +385,15 @@ export const libraryHandlers = {
       timestampSec: Math.max(0, Math.round(msg.timestampSec)),
     };
     if (existing) {
-      const already = existing.keyTakeaways.some(
+      const already = existing.keyTakeaways.find(
         (t) => Math.abs(t.timestampSec - takeaway.timestampSec) <= 3 && t.text === takeaway.text
       );
-      if (!already) {
+      if (!already || already.source === 'analysis') {
         await saveEntry({
           ...existing,
-          keyTakeaways: [...existing.keyTakeaways, takeaway],
+          keyTakeaways: already ? existing.keyTakeaways.map(t => t === already ? takeaway : t) : [...existing.keyTakeaways, takeaway],
           updatedAt: now,
-        });
+        }, undefined, existing);
       }
     } else {
       await saveEntry({
@@ -412,7 +415,7 @@ export const libraryHandlers = {
         entities: [],
         tags: ['clip-highlight'],
         cleanedTranscript: [],
-      });
+      }, undefined, null);
     }
     addActivityLog('system', 'success', `Saved clip highlight @ ${Math.round(msg.timestampSec)}s`, msg.meta.videoId);
     return { ok: true };

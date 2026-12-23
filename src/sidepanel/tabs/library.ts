@@ -43,6 +43,7 @@ import {
   setActivityLogs,
 } from '../store';
 import { sendMessage, openOrSeekVideo } from '../messaging';
+import { refreshAccountLibrary } from '../account-sync';
 import { downloadTextFile, preserveFocus, sanitizeFilename } from '../dom-utils';
 import { stickyScrollMargin } from '../ui-logic';
 import { S } from '../strings';
@@ -550,6 +551,14 @@ function renderBulkBar(categories: string[]) {
   }
 }
 
+// Batch quick Trash → Undo or Trash → Delete actions. The persisted intent also survives
+// closing the panel before this refresh runs.
+let trashTimer: ReturnType<typeof setTimeout>;
+function refreshAfterTrashChange() {
+  clearTimeout(trashTimer);
+  trashTimer = setTimeout(() => void refreshAccountLibrary(), 750);
+}
+
 /** Banner action that restores a just-trashed entry via the existing KB_RESTORE message (U-3). */
 function undoTrashAction(entry: KnowledgeEntry): BannerAction {
   return {
@@ -557,6 +566,7 @@ function undoTrashAction(entry: KnowledgeEntry): BannerAction {
     onClick: async () => {
       try {
         await sendMessage({ type: 'KB_RESTORE', videoId: entry.videoId });
+        refreshAfterTrashChange();
         await loadKb();
         showBanner(S.restored(entry.title), 'success');
       } catch (err) {
@@ -569,6 +579,7 @@ function undoTrashAction(entry: KnowledgeEntry): BannerAction {
 async function moveToTrash(entry: KnowledgeEntry) {
   const retentionDays = settings.trashRetentionDays || 30;
   await sendMessage({ type: 'KB_TRASH', videoId: entry.videoId });
+  refreshAfterTrashChange();
   await loadKb();
   showBanner(S.movedToTrash(retentionDays), 'info', undoTrashAction(entry));
   document.getElementById('kb-search-input')?.focus();
@@ -600,11 +611,7 @@ function renderTrashCard(entry: KnowledgeEntry, retentionDays: number): HTMLElem
     icon: 'restore',
     variant: 'secondary',
     focusKey: `trash:${entry.videoId}:restore`,
-    onClick: async () => {
-      await sendMessage({ type: 'KB_RESTORE', videoId: entry.videoId });
-      await loadKb();
-      showBanner(S.restored(entry.title), 'success');
-    },
+    onClick: undoTrashAction(entry).onClick,
   });
   restoreBtn.setAttribute('aria-label', S.restoreLabel(entry.title));
   const delBtn = button({
@@ -612,7 +619,7 @@ function renderTrashCard(entry: KnowledgeEntry, retentionDays: number): HTMLElem
     icon: 'trash',
     variant: 'danger',
     focusKey: `trash:${entry.videoId}:delete`,
-    title: 'Delete permanently now',
+    title: 'Permanently delete this browser copy',
     onClick: async () => {
       // U-3: permanent delete needs an explicit confirmation.
       const ok = await confirmAction({
@@ -621,9 +628,14 @@ function renderTrashCard(entry: KnowledgeEntry, retentionDays: number): HTMLElem
         confirmLabel: S.deleteForever,
       });
       if (!ok) return;
-      await sendMessage({ type: 'KB_DELETE', videoId: entry.videoId });
+      try {
+        await sendMessage({ type: 'KB_DELETE', videoId: entry.videoId });
+        refreshAfterTrashChange();
+        showBanner(S.deleted(entry.title), 'info');
+      } catch (error) {
+        showErrorBanner(error, 'Could not delete the browser copy. Review Trash and try again.');
+      }
       await loadKb();
-      showBanner(S.deleted(entry.title), 'info');
     },
   });
   delBtn.setAttribute('aria-label', S.deleteLabel(entry.title));
@@ -2232,9 +2244,14 @@ export function bindLibraryEvents() {
       confirmLabel: S.emptyTrashConfirm(count),
     });
     if (!ok) return;
-    const res = await sendMessage<{ ok: boolean; deletedCount: number }>({ type: 'KB_EMPTY_TRASH' });
+    try {
+      const res = await sendMessage<{ ok: boolean; deletedCount: number }>({ type: 'KB_EMPTY_TRASH' });
+      refreshAfterTrashChange();
+      showBanner(S.emptiedTrash(res.deletedCount), 'info');
+    } catch (error) {
+      showErrorBanner(error, 'Could not empty every local copy. Review Trash and try again.');
+    }
     await loadKb();
-    showBanner(S.emptiedTrash(res.deletedCount), 'info');
   });
 
   document.getElementById('import-json-input')?.addEventListener('change', async (e) => {

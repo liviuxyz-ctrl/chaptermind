@@ -207,4 +207,99 @@ describe('account Library', () => {
     expect(reads).toHaveLength(205);
     expect(writes).toHaveLength(205);
   });
+  it('imports every save at the boundary timestamp even if a later page sorts before the first ID', async () => {
+    const rows = [{ ...moment, id: 'm2' }];
+    const { sync, writes } = replica(rows);
+    await sync();
+    rows.unshift({ ...moment, id: 'm1', seconds: 42, note: 'Same millisecond' });
+    await sync();
+    await sync();
+    expect(store.get(video)?.keyTakeaways.map(k => k.timestampSec)).toEqual([0, 42]);
+    expect(writes).toHaveLength(2);
+  });
+
+  it('retains a bookmark that happened to match an AI-generated takeaway', () => {
+    const saved = mergeMoment({ ...entry(), keyTakeaways: [{ text: 'Opening', timestampSec: 0, source: 'analysis' }] }, moment);
+    expect(saved.keyTakeaways).toEqual([{ text: 'Opening', timestampSec: 0, source: 'bookmark' }]);
+    expect(mergeMoment(saved, moment)).toBe(saved);
+  });
+
+  it('moves a purged local copy into remote Trash by revision and retries after a failed write', async () => {
+    const rows: Moment[] = [];
+    const { sync, remote, state, writes, fail } = replica(rows);
+    const original = { ...entry(), phoneAnalysis: phone, myTake: 'Retain account details' };
+    store.set(video, original);
+    await sync();
+    const stamp = state.items[video]!;
+    stamp.trash = { at: 3000, revision: stamp.revision };
+    store.delete(video);
+    fail.set(video, 409);
+    expect((await sync()).skipped).toBe(1);
+    expect(state.items[video]?.trash?.revision).toBe(1);
+    fail.clear();
+    await sync();
+    expect(remote.get(video)?.entry).toEqual({ ...original, trashedAt: 3000, updatedAt: 3000 });
+    expect(state.items[video]?.trash).toBeUndefined();
+    rows.push({ ...moment, createdAt: 4000 });
+    await sync();
+    expect(store.has(video)).toBe(false);
+    expect(writes).toHaveLength(2);
+    // A brand new browser profile also receives this video in Trash, never active.
+    state.items = {};
+    expect((await sync()).count).toBe(0);
+    expect(store.get(video)?.trashedAt).toBe(3000);
+    expect(remote.get(video)!.entry.keyTakeaways).toEqual([]);
+    const restored = store.get(video)!;
+    delete restored.trashedAt;
+    await sync();
+    expect(restored.videoId).toBe(video);
+    expect(remote.get(video)!.entry.keyTakeaways[0]?.text).toBe('Opening');
+  });
+
+  it('asks before applying a pending Trash action to a newer remote revision', async () => {
+    const { sync, remote, state } = replica();
+    store.set(video, entry());
+    await sync();
+    state.items[video]!.trash = { at: 3000, revision: 1 };
+    store.delete(video);
+    remote.set(video, { revision: 2, entry: { ...entry(), myTake: 'Changed on phone' } });
+    const first = (await sync()).conflicts[0]!;
+    expect(first.purged).toBe(true);
+    expect(store.has(video)).toBe(false);
+    expect(remote.get(video)!.entry.trashedAt).toBeUndefined();
+    remote.get(video)!.revision++;
+    const second = (await sync({ ...first, keep: 'local' })).conflicts[0]!;
+    expect(second.revision).toBe(3);
+    await sync({ ...second, keep: 'local' });
+    expect(remote.get(video)?.entry).toMatchObject({ myTake: 'Changed on phone', trashedAt: 3000 });
+    expect(store.has(video)).toBe(false);
+  });
+
+  it('does not infer a Trash request from a missing local row or an unbound local Trash flag', async () => {
+    const { sync, remote, writes } = replica();
+    store.set(video, entry());
+    await sync();
+    store.delete(video);
+    await sync();
+    expect(writes).toHaveLength(1);
+    store.set(video, { ...entry(), trashedAt: 4000 });
+    const next = await sync();
+    expect(next.conflicts).toHaveLength(1);
+    expect(remote.get(video)?.entry.trashedAt).toBeUndefined();
+    await sync({ ...next.conflicts[0]!, keep: 'remote' });
+    expect(store.get(video)?.trashedAt).toBeUndefined();
+  });
+
+  it('recognizes a completed trash write after interruption without resending or repopulating it', async () => {
+    const { sync, remote, state, writes } = replica();
+    store.set(video, entry());
+    await sync();
+    state.items[video]!.trash = { at: 3000, revision: 1 };
+    store.delete(video);
+    remote.set(video, { revision: 2, entry: { ...entry(), trashedAt: 3000 } });
+    expect((await sync()).conflicts).toEqual([]);
+    expect(state.items[video]?.purgedTrash).toBe(true);
+    expect(store.has(video)).toBe(false);
+    expect(writes).toHaveLength(1);
+  });
 });

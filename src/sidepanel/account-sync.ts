@@ -1,15 +1,16 @@
 import type { ExtensionSettings } from '../shared/types';
 import {
-  connectionVersion, fingerprint, keyVersions, localProviders, reconcileProviders, remoteProviders, sameProviders,
+  connectionVersion, fingerprint, keyVersions, localProviders, reconcileProviders, remoteProviders, restorableKeys, sameProviders,
   type ProviderApply, type ProviderStamp,
 } from '../shared/account-providers';
 import { librarySession, type Account } from './account';
-import { syncVideos, type Decision, type LibraryState } from './library-sync';
+import { syncVideos, type Decision } from './library-sync';
+import { syncLock, syncOwnerKey, syncStateKey, type LibraryState } from '../shared/account-trash';
 import { sendMessage } from './messaging';
 
 type Call = Awaited<ReturnType<typeof librarySession>>;
 type State = LibraryState & { enabled: boolean; ai?: ProviderStamp };
-type ProviderDecision = { version: string; revision: number; keep: 'local' | 'remote' };
+type ProviderDecision = { version: string; revision: number; keep?: 'local' | 'remote'; repair?: boolean };
 type Options = { enabled?: boolean; video?: Decision; providers?: ProviderDecision };
 const readSettings = async () => (await sendMessage<{ settings: ExtensionSettings }>({ type: 'SETTINGS_GET' })).settings;
 
@@ -21,7 +22,22 @@ export async function syncProviders(call: Call, state: State, check: () => void,
   const remote = remoteProviders(await call('providers'));
   check();
   let revision = remote.revision;
-  const keep = decision?.version === version && decision.revision === revision ? decision.keep : undefined;
+  const confirmed = decision?.version === version && decision.revision === revision ? decision : undefined;
+  const keep = confirmed?.keep;
+  const local = localProviders(settings);
+  if ((local.repair || remote.repair) && !(confirmed?.repair && (local.selection || remote.selection))) {
+    // The Worker expects the whole vault with each write. Do not send an invalid ID, clear the
+    // old selection, or choose a default model. Restore usable keys without activating them.
+    const providerKeys = await restorableKeys(settings, remote, state.ai);
+    if (Object.keys(providerKeys).length) {
+      await call.check();
+      check();
+      await apply({ providerKeys }, version);
+    }
+    const current = await readSettings();
+    const selected = localProviders(current).selection ?? (current.apiProvider !== 'custom' ? remote.selection : null);
+    return { repair: true as const, selected, version: await connectionVersion(current), revision };
+  }
   let plan: Awaited<ReturnType<typeof reconcileProviders>>;
   try {
     plan = await reconcileProviders(settings, remote, state.ai, keep);
@@ -31,12 +47,17 @@ export async function syncProviders(call: Call, state: State, check: () => void,
       const describe = ({ keys, selection }: typeof current) =>
         (selection ? selection.provider + ' · ' + selection.model : 'No model selected') +
         ' (' + (Object.keys(keys).join(', ') || 'no saved keys') + ')';
-      return { version, revision, details: 'Browser — ' + describe(current) +
+      return { version, revision, confirmedRepair: confirmed?.repair, details: 'Browser — ' + describe(current) +
         '. Account — ' + describe(remote) + '. Choose which changes to keep where they differ.' };
     }
     throw issue;
   }
   const { next, patch } = plan;
+  if ((local.repair || remote.repair) && !next.selection) {
+    // The chosen key may have been deleted in a competing edit. Clearing the preference would
+    // cause Android to choose a default, so ask for a different selection instead.
+    return { repair: true as const, selected: null, version, revision };
+  }
   if (!sameProviders(next, remote)) {
     if (await connectionVersion(await readSettings()) !== version) throw new Error('conflict');
     check();
@@ -71,14 +92,14 @@ function action(parent: HTMLElement, label: string, handler: () => void) {
   parent.append(button);
 }
 
-function review(parent: HTMLElement, label: string, pick: (keep: 'local' | 'remote') => void, details?: string) {
+function review(parent: HTMLElement, label: string, pick: (keep: 'local' | 'remote') => void, details?: string, purged = false) {
   const section = document.createElement('details');
   const summary = document.createElement('summary');
   summary.textContent = label;
   const warning = document.createElement('p');
   warning.textContent = details ?? 'Both copies changed. Choose which copy to keep on both devices. This replaces the other copy.';
   section.append(summary, warning);
-  action(section, 'Keep browser copy', () => pick('local'));
+  action(section, purged ? 'Move account copy to Trash' : 'Keep browser copy', () => pick('local'));
   action(section, 'Keep account copy', () => pick('remote'));
   parent.append(section);
 }
@@ -108,8 +129,8 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
     };
     report('');
     if (!account) return;
-    const key = 'cm.sync.1.' + account.id;
-    const ownerKey = 'cm.sync.active-owner';
+    const key = syncStateKey(account.id);
+    const ownerKey = syncOwnerKey;
     const check = () => { if (version !== generation) throw new Error('changed'); };
     let pending: Promise<void> | null = null;
     let queued: Options | undefined;
@@ -121,7 +142,7 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
         return pending;
       }
       toggle.disabled = retry.disabled = true;
-      pending = navigator.locks.request('cm-library-sync', async () => {
+      pending = navigator.locks.request(syncLock, async () => {
         const saved = await chrome.storage.local.get([key, ownerKey]);
         const state: State = saved[key] ?? { enabled: false, items: {} };
         const persist = async () => { check(); await chrome.storage.local.set({ [key]: state }); };
@@ -148,11 +169,23 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
         try {
           const ai = await syncProviders(call, state, check, apply, options.providers);
           check();
-          if ('version' in ai && ai.version !== undefined) {
+          if (ai.repair) {
+            problem = true;
+            messages.push('Choose a valid AI model in Account to resume uploads');
+            const notice = document.createElement('p');
+            notice.textContent = 'An older OpenRouter model is invalid. Available keys are saved here. Choose a provider and model below, then confirm. No AI request is sent.';
+            reviewList.append(notice);
+            if (ai.selected) {
+              const { version, revision, selected } = ai;
+              action(reviewList, 'Use ' + selected.provider + ' · ' + selected.model,
+                () => void run({ providers: { version, revision, repair: true } }));
+            }
+          } else if ('version' in ai && ai.version !== undefined) {
             problem = true;
             messages.push('Review AI changes');
             const { version, revision } = ai;
-            review(reviewList, 'AI keys and model', keep => void run({ providers: { version, revision, keep } }), ai.details);
+            review(reviewList, 'AI keys and model', keep =>
+              void run({ providers: { version, revision, keep, repair: ai.confirmedRepair } }), ai.details);
           } else {
             await persist();
             messages.push(ai.count + (ai.count === 1 ? ' AI connection' : ' AI connections'));
@@ -175,7 +208,9 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
           messages.push(videos.conflicts.length + ' to review in Account');
           for (const conflict of videos.conflicts) {
             review(reviewList, conflict.title && conflict.title !== conflict.video ? conflict.title : 'Saved YouTube video',
-              keep => void run({ video: { ...conflict, keep } }));
+              keep => void run({ video: { ...conflict, keep } }),
+              conflict.purged ? 'The account video changed since you emptied local Trash. Keep the new version or move it to account Trash.' : undefined,
+              conflict.purged);
           }
         }
         problem ||= Boolean(videos.skipped || videos.conflicts.length);
