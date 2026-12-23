@@ -74,6 +74,23 @@ Offline example with synthetic Library entries. The highlighted talk corresponds
 
 </details>
 
+### Follow saved videos in Studio
+
+Open **Studio → Subscriptions** or press **7**. In **From library**, click **+** beside a channel. Choose **New subscription** to follow a topic across the Space. Any of the comma-separated phrases can match a video title. The optional end date includes that day.
+
+- Bookmark channels in **Lists** to follow a group or export its YouTube links.
+- Open a saved summary, chapter, card, visual or transcript in the feed. Search by title, channel or video link, or put a phrase in quotes to search inside saved material across the Space. **Full brief** opens the reader and **Back to feed** restores your place.
+- **Watch history** optionally reads a YouTube Takeout `watch-history.json` file (up to 60 MB). It keeps only matching video IDs in local extension storage. A match marks an otherwise unknown video **Played**. Saved progress and manual status take priority. **Clear matches** leaves the Library unchanged.
+
+Follows, lists and history matches stay in this browser profile, separately for each Space. The feed does not poll for new uploads, change your YouTube subscriptions or require browser history access.
+
+<details>
+<summary>See the subscription feed with sample videos</summary>
+
+[![Studio showing one followed channel, one topic, a list, saved notes and a resume link](docs/screenshot-studio-subscriptions.png)](docs/screenshot-studio-subscriptions.png)
+
+</details>
+
 <a name="architecture"></a>
 
 ## How it works

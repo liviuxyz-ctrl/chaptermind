@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
+import { testStudioSubscriptions } from './e2e-subscriptions.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -2195,6 +2196,10 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
         })
         .catch(() => {});
     }
+  });
+
+  await step('Studio subscriptions: Space-local follows, saved material, lists, history and mobile', async () => {
+    await testStudioSubscriptions({ context, extensionId, panel, shot });
   });
 
   await step('v2.1: Tailscale Node Ping & model discovery, 0-AI Photo Note snap without Worker, and Side Panel Stance pills', async () => {

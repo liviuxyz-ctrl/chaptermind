@@ -195,6 +195,10 @@ async function build() {
     path.join(rootDir, 'src/studio/studio.css'),
     path.join(distDir, 'studio.css')
   );
+  fs.copyFileSync(
+    path.join(rootDir, 'src/studio/subscriptions.css'),
+    path.join(distDir, 'subscriptions.css')
+  );
   // Every side panel stylesheet (sidepanel.css plus the feature sheets sidepanel.html links).
   const sidepanelDir = path.join(rootDir, 'src/sidepanel');
   for (const file of fs.readdirSync(sidepanelDir).filter((f) => f.endsWith('.css'))) {

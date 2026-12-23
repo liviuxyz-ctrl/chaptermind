@@ -5,11 +5,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>ChapterMind Studio</title>
     <link rel="stylesheet" href="studio.css" />
+    <link rel="stylesheet" href="subscriptions.css" />
   </head>
   <body>
     <div class="app">
       <!-- LEFT SIDEBAR -->
-      <aside class="sidebar" aria-label="Studio navigation">
+      <aside class="sidebar" id="studio-nav" aria-label="Studio navigation">
         <div class="brand-row">
           <div class="brand">
             <div class="logo-box" aria-hidden="true">C</div>
@@ -46,6 +47,13 @@
               <span>Inbox &amp; Brief</span>
             </span>
             <span class="nav-count" id="nc-lib">0</span>
+          </button>
+          <button class="nav-btn" type="button" data-view="subscriptions">
+            <span class="nav-btn-l">
+              <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7.5" width="18" height="13" rx="2"/><path d="M6 4h12M10 11v6l5-3z"/></svg>
+              <span>Subscriptions</span>
+            </span>
+            <span class="nav-count" id="nc-subscriptions">0</span>
           </button>
           <button class="nav-btn" type="button" data-view="cards">
             <span class="nav-btn-l">
@@ -97,6 +105,9 @@
       <div class="stage">
         <header class="stage-header">
           <div class="stage-title-wrap">
+            <button type="button" class="btn btn-sm s-collapse" id="toggle-nav" aria-expanded="false" aria-controls="studio-nav" aria-label="Studio navigation">
+              <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+            </button>
             <span class="pill space-pill" id="header-space-pill"></span>
             <h1 class="stage-title" id="stage-title">Inbox &amp; Brief</h1>
             <span class="stage-sub" id="stage-sub"></span>
@@ -106,6 +117,8 @@
             <button id="theme-toggle-btn" type="button" class="btn btn-ghost btn-sm">Light</button>
           </div>
         </header>
+
+        <section class="view-wrap" id="view-subscriptions" aria-label="Subscriptions"></section>
 
         <!-- VIEW 1: INBOX & BRIEF -->
         <section class="view-wrap active" id="view-library">
