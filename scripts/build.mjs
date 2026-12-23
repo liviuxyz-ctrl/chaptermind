@@ -123,7 +123,10 @@ function createIconPng(size) {
   ]);
 }
 
+import { accountBuildConfig } from './account-config.mjs';
+
 async function build() {
+  const account = accountBuildConfig(process.env);
   fs.rmSync(distDir, { recursive: true, force: true });
   fs.mkdirSync(path.join(distDir, 'icons'), { recursive: true });
 
@@ -166,6 +169,7 @@ async function build() {
     }),
     esbuild.build({
       ...common,
+      define: { __CHAPTERMIND_ACCOUNT__: JSON.stringify(account) },
       entryPoints: [path.join(rootDir, 'src/sidepanel/main.ts')],
       outfile: path.join(distDir, 'sidepanel.js'),
       format: 'iife',

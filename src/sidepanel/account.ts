@@ -1,7 +1,10 @@
-// Local development only. Never read an auth destination from imported settings.
-const origin = 'http://127.0.0.1:8791';
-const clientId = ''; // Dedicated ChapterMind public WorkOS client ID
-const key = 'chaptermind.account.v1';
+// Only the build may select where the extension sends a bearer.
+declare const __CHAPTERMIND_ACCOUNT__: { origin: string; clientId: string };
+const { origin, clientId } = typeof __CHAPTERMIND_ACCOUNT__ === 'undefined'
+  ? { origin: 'http://127.0.0.1:8791', clientId: '' }
+  : __CHAPTERMIND_ACCOUNT__;
+const key = 'chaptermind.account.v1:' + origin + ':' + clientId;
+class AccountNotice extends Error {}
 export type Account = { id: string; email: string; expires: number };
 
 const random = () => Array.from(crypto.getRandomValues(new Uint8Array(32)),
@@ -28,8 +31,18 @@ async function token() {
   return (await chrome.storage.session.get(key))[key] as string | undefined;
 }
 
+async function requestAccess() {
+  const url = new URL(origin);
+  const granted = await chrome.permissions.request({ origins: [url.protocol + '//' + url.hostname + '/*'] });
+  if (!granted) throw new AccountNotice('Allow access to ' + url.hostname + ' to sign in. You can continue as a guest.');
+}
+
 export async function signIn(publicId: string) {
-  if (!await chrome.permissions.request({ origins: ['http://127.0.0.1/*'] })) throw new Error('Permission denied');
+  await requestAccess();
+  await authorize(publicId);
+}
+
+async function authorize(publicId: string) {
   const redirect = chrome.identity.getRedirectURL('chaptermind');
   const state = random();
   const verifier = random();
@@ -42,10 +55,13 @@ export async function signIn(publicId: string) {
   });
   const result = await chrome.identity.launchWebAuthFlow({
     interactive: true, url: 'https://api.workos.com/user_management/authorize?' + params,
-  });
-  if (!result) throw new Error('Canceled');
+  }).catch(() => undefined);
+  if (!result) throw new AccountNotice('Sign-in was canceled or Chrome could not open it. Try again when ready.');
   const code = callbackCode(result, redirect, state);
   const response = await post('/exchange', undefined, { code, verifier });
+  if (response.status === 401) throw new AccountNotice('Sign-in was not accepted. Try again with an authorized account.');
+  if (response.status === 403) throw new AccountNotice('Access denied. Check the registered extension ID and service access.');
+  if (response.status === 429) throw new AccountNotice('Too many sign-in attempts. Wait a moment and try again.');
   if (!response.ok) throw new Error('Exchange failed');
   const data = await response.json();
   if (typeof data.token !== 'string' || !data.token) throw new Error('Missing session');
@@ -62,7 +78,11 @@ export async function currentAccount(): Promise<Account | null> {
     return null;
   }
   if (!response.ok) throw new Error('Unavailable');
-  return response.json();
+  const account = await response.json();
+  if (!account || typeof account.id !== 'string' || !account.id ||
+      typeof account.email !== 'string' || !account.email ||
+      !Number.isSafeInteger(account.expires) || account.expires <= Date.now()) throw new Error('Invalid session');
+  return account;
 }
 
 export async function signOut() {
@@ -104,14 +124,21 @@ export function bindAccount() {
     const note = document.getElementById('account-note')!;
     note.textContent = '';
     note.classList.remove('is-visible', 'is-error');
+    button.textContent = leaving ? 'Signing out…' : 'Signing in…';
     try {
+      // Request permission within the button gesture, before waiting for a lock.
+      if (!leaving) await requestAccess();
       await navigator.locks.request(key, { ifAvailable: true }, async lock => {
-        if (!lock) throw new Error('Account change in progress');
+        if (!lock) throw new AccountNotice('An account change is in progress in another panel. Try again shortly.');
         if (leaving) await signOut();
-        else if (!await token()) await signIn(clientId);
+        else if (!await token()) await authorize(clientId);
       });
-    } catch {
-      note.textContent = leaving ? 'Could not confirm sign-out.' : 'Sign-in canceled or unavailable.';
+    } catch (error) {
+      note.textContent = error instanceof AccountNotice ? error.message
+        : leaving ? (await token().catch(() => true)
+          ? 'Could not sign out on this device. Try again.'
+          : 'Signed out on this device. Remote sign-out could not be confirmed.')
+        : 'Could not reach or verify the ChapterMind account service. Check your connection and service access.';
       note.classList.add('is-visible', 'is-error');
     } finally {
       busy = false;
