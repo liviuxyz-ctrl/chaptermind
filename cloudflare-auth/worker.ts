@@ -82,11 +82,61 @@ async function exchange(env: Env, request: Request): Promise<Session | null> {
 const saveFields = 'id, video_id AS videoId, timestamp_seconds AS timestampSeconds, note, space_id AS spaceId, created_at AS createdAt';
 const validId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id);
 
-async function saves(request: Request, db: Env['SAVES_DB'], owner: string) {
-  if (!db) return reply(503);
+// Construct only after session verification. Route handlers never receive a raw
+// binding or an owner selector, including on conflict and retry paths.
+function accountStore(db: NonNullable<Env['SAVES_DB']>, owner: string) {
+  return {
+    recent() {
+      return db.prepare(`SELECT ${saveFields} FROM saves
+        WHERE owner_id = ? ORDER BY created_at DESC, id DESC LIMIT 100`).bind(owner).all();
+    },
+    save(id: string, videoId: string, timestampSeconds: number, note: string | null, spaceId: string | null) {
+      // An identical retry returns the original row. A conflicting payload returns no row.
+      return db.prepare(`INSERT INTO saves
+        (owner_id, id, video_id, timestamp_seconds, note, space_id, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(owner_id, id) DO UPDATE SET id = excluded.id
+        WHERE video_id = excluded.video_id AND timestamp_seconds = excluded.timestamp_seconds
+          AND note IS excluded.note AND space_id IS excluded.space_id
+        RETURNING ${saveFields}`)
+        .bind(owner, id, videoId, timestampSeconds, note, spaceId, Date.now()).all();
+    },
+    preferences() {
+      return db.prepare(`SELECT theme, target_wpm AS targetWpm FROM preferences
+        WHERE owner_id = ?`).bind(owner).all();
+    },
+    setPreferences(theme: string, targetWpm: number) {
+      return db.prepare(`INSERT INTO preferences(owner_id, theme, target_wpm) VALUES (?, ?, ?)
+        ON CONFLICT(owner_id) DO UPDATE SET theme = excluded.theme, target_wpm = excluded.target_wpm
+        RETURNING theme, target_wpm AS targetWpm`).bind(owner, theme, targetWpm).all();
+    },
+  };
+}
+
+type AccountStore = ReturnType<typeof accountStore>;
+
+async function preferences(request: Request, store: AccountStore) {
   if (request.method === 'GET') {
-    const { results } = await db.prepare(`SELECT ${saveFields} FROM saves
-      WHERE owner_id = ? ORDER BY created_at DESC, id DESC LIMIT 100`).bind(owner).all();
+    const { results } = await store.preferences();
+    return reply(200, { preferences: results[0] ?? null });
+  }
+  // Accept a complete, typed replacement only. Never serialize extension settings or API keys.
+  const body: unknown = await request.json().catch(() => null);
+  if (!body || typeof body !== 'object' || Object.keys(body).some(k => k !== 'theme' && k !== 'targetWpm')) {
+    return reply(400);
+  }
+  const { theme, targetWpm } = body as Record<string, unknown>;
+  if (typeof theme !== 'string' || !['light', 'dark', 'system'].includes(theme) ||
+      typeof targetWpm !== 'number' || !Number.isInteger(targetWpm) || targetWpm < 120 || targetWpm > 280) {
+    return reply(400);
+  }
+  const { results } = await store.setPreferences(theme, targetWpm);
+  return reply(200, { preferences: results[0] });
+}
+
+async function saves(request: Request, store: AccountStore) {
+  if (request.method === 'GET') {
+    const { results } = await store.recent();
     return reply(200, { saves: results });
   }
   const body: unknown = await request.json().catch(() => null);
@@ -98,22 +148,15 @@ async function saves(request: Request, db: Env['SAVES_DB'], owner: string) {
       (note !== null && (typeof note !== 'string' || note.length > 2000)) ||
       (spaceId !== null && !validId(spaceId))) return reply(400);
 
-  // An identical retry returns the original row. A conflicting payload returns no row.
-  const { results } = await db.prepare(`INSERT INTO saves
-    (owner_id, id, video_id, timestamp_seconds, note, space_id, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(owner_id, id) DO UPDATE SET id = excluded.id
-    WHERE video_id = excluded.video_id AND timestamp_seconds = excluded.timestamp_seconds
-      AND note IS excluded.note AND space_id IS excluded.space_id
-    RETURNING ${saveFields}`)
-    .bind(owner, id, videoId, timestampSeconds, note, spaceId, Date.now()).all();
+  const { results } = await store.save(id, videoId, timestampSeconds, note, spaceId);
   return results.length ? reply(200, { save: results[0] }) : reply(409);
 }
 
 async function handle(request: Request, env: Env) {
-  const path = new URL(request.url).pathname;
-  if (!['/exchange', '/session', '/logout', '/saves'].includes(path)) return reply(404);
-  if (request.method !== 'POST' && !(path === '/saves' && request.method === 'GET')) return reply(405);
+  const { pathname: path, search } = new URL(request.url);
+  const privateRoute = path === '/saves' ? saves : path === '/preferences' ? preferences : null;
+  if (!privateRoute && !['/exchange', '/session', '/logout'].includes(path)) return reply(404);
+  if (request.method !== 'POST' && !(privateRoute && request.method === 'GET')) return reply(405);
   if (!/^[a-p]{32}$/.test(env.EXTENSION_ID) ||
       request.headers.get('Origin') !== 'chrome-extension://' + env.EXTENSION_ID) return reply(403);
   if (!env.WORKOS_API_KEY || !env.WORKOS_CLIENT_ID || bytes(env.SESSION_KEY).length !== 32) return reply(503);
@@ -141,7 +184,11 @@ async function handle(request: Request, env: Env) {
     return reply(revoked.ok ? 200 : 503);
   }
   if (!await active(env, session)) return reply(401);
-  if (path === '/saves') return saves(request, env.SAVES_DB, session.id);
+  if (privateRoute) {
+    if (search) return reply(400);
+    if (!env.SAVES_DB) return reply(503);
+    return privateRoute(request, accountStore(env.SAVES_DB, session.id));
+  }
   return reply(200, { id: session.id, email: session.email, expires: session.expires });
 }
 

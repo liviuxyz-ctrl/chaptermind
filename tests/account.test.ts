@@ -135,13 +135,16 @@ it('rejects wrong state, ambiguous callbacks and foreign origins', async () => {
 const moment = { id: 'save-1', videoId: 'abcdefghijk', timestampSeconds: 42 };
 type SavesDb = Parameters<typeof worker.fetch>[1]['SAVES_DB'];
 
-function savesRequest(token: string, db?: SavesDb, body?: unknown, source = origin) {
-  return worker.fetch(new Request('https://example.org/saves', {
+function accountRequest(path: string, token: string, db?: SavesDb, body?: unknown, source = origin) {
+  return worker.fetch(new Request('https://example.org' + path, {
     method: body === undefined ? 'GET' : 'POST',
     headers: { Origin: source, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   }), { ...env, SAVES_DB: db });
 }
+
+const savesRequest = accountRequest.bind(null, '/saves');
+const preferencesRequest = accountRequest.bind(null, '/preferences');
 
 it('requires an active session before accessing the optional saves binding', async () => {
   const { store } = setup();
@@ -158,15 +161,18 @@ it('requires an active session before accessing the optional saves binding', asy
   await signOut();
   expect((await savesRequest(token, db, moment)).status).toBe(401);
   expect((await savesRequest(token, db)).status).toBe(401);
+  expect((await preferencesRequest(token, db)).status).toBe(401);
+  expect((await preferencesRequest(token, db, { theme: 'dark', targetWpm: 185 })).status).toBe(401);
   expect(db.prepare).not.toHaveBeenCalled();
 });
 
-it('isolates identical save IDs by owner and preserves the first payload on retries', async () => {
+async function withAccounts(run: (db: SavesDb, alice: string, bob: string) => Promise<void>) {
   const { DatabaseSync } = await import('node:sqlite' as string);
   const { readFileSync } = await import('node:fs' as string);
   const sqlite = new DatabaseSync(':memory:');
   try {
     sqlite.exec(readFileSync(new URL('../cloudflare-auth/migrations/0001_saves.sql', import.meta.url), 'utf8'));
+    sqlite.exec(readFileSync(new URL('../cloudflare-auth/migrations/0002_preferences.sql', import.meta.url), 'utf8'));
     const db: SavesDb = {
       prepare: sql => ({ bind: (...args) => ({
         all: async () => ({ results: sqlite.prepare(sql).all(...args) }),
@@ -175,6 +181,15 @@ it('isolates identical save IDs by owner and preserves the first payload on retr
     const { store, switchUser } = setup();
     await signIn('client_test');
     const alice = Object.values(store)[0]!;
+    switchUser();
+    await signIn('client_test');
+    const bob = Object.values(store)[0]!;
+    await run(db, alice, bob);
+  } finally { sqlite.close(); }
+}
+
+it('isolates identical save IDs by owner and preserves the first payload on retries', async () => {
+  await withAccounts(async (db, alice, bob) => {
     const payload = { ...moment, note: 'Private', spaceId: 'research' };
     const first = await savesRequest(alice, db, payload);
     expect(first.status).toBe(200);
@@ -183,9 +198,6 @@ it('isolates identical save IDs by owner and preserves the first payload on retr
     expect(await (await savesRequest(alice, db, payload)).json()).toEqual(saved);
     expect((await savesRequest(alice, db, moment)).status).toBe(409);
 
-    switchUser();
-    await signIn('client_test');
-    const bob = Object.values(store)[0]!;
     expect(await (await savesRequest(bob, db)).json()).toEqual({ saves: [] });
     expect((await savesRequest(bob, db, moment)).status).toBe(200);
     expect((await savesRequest(bob, db, moment)).status).toBe(200);
@@ -193,5 +205,28 @@ it('isolates identical save IDs by owner and preserves the first payload on retr
       saves: [{ ...moment, note: null, spaceId: null, createdAt: expect.any(Number) }],
     });
     expect(await (await savesRequest(alice, db)).json()).toEqual({ saves: [saved.save] });
-  } finally { sqlite.close(); }
+  });
+});
+
+it('isolates account preferences and rejects owner selectors, secrets and unknown fields', async () => {
+  await withAccounts(async (db, alice, bob) => {
+    const dark = { theme: 'dark', targetWpm: 185 };
+    const light = { theme: 'light', targetWpm: 240 };
+    const prefs = async (token: string, body?: unknown) => (await preferencesRequest(token, db, body)).json();
+    expect(await prefs(alice, dark)).toEqual({ preferences: dark });
+    expect(await prefs(bob)).toEqual({ preferences: null });
+    expect(await prefs(bob, light)).toEqual({ preferences: light });
+    for (const extra of [{ owner_id: 'user_bob' }, { ownerId: 'user_bob' }, { apiKey: 'secret' },
+      { token: 'token' }, { theme: 'purple' }, { targetWpm: 119 }, { targetWpm: 280.1 }, { targetWpm: '185' }]) {
+      expect((await preferencesRequest(alice, db, { ...dark, ...extra })).status).toBe(400);
+    }
+    for (const route of ['/preferences', '/saves']) {
+      expect((await accountRequest(route + '?owner_id=user_bob', alice, db)).status).toBe(400);
+    }
+    expect(await prefs(alice)).toEqual({ preferences: dark });
+    const updated = { theme: 'system', targetWpm: 120 };
+    expect(await prefs(alice, updated)).toEqual({ preferences: updated });
+    expect(await prefs(alice)).toEqual({ preferences: updated });
+    expect(await prefs(bob)).toEqual({ preferences: light });
+  });
 });
