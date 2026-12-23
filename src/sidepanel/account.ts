@@ -186,6 +186,31 @@ export async function signOut() {
 
 export const localAccountService = origin === 'http://127.0.0.1:8791';
 
+export async function accountMoments(owner: string) {
+  const saved = await token();
+  if (!saved || (await currentAccount())?.id !== owner || await token() !== saved) {
+    throw new Error('Session changed');
+  }
+  // A bodyless POST carries the extension Origin even when a cross-origin GET would omit it.
+  const response = await post('/saves/list', saved);
+  if (!response.ok) throw new Error('Library unavailable');
+  const { saves } = await response.json();
+  if (await token() !== saved || !Array.isArray(saves) || saves.length > 100) {
+    throw new Error('Invalid library or session');
+  }
+  return saves.map(row => {
+    if (!row || typeof row.videoId !== 'string' || !/^[\w-]{11}$/.test(row.videoId) ||
+        !Number.isSafeInteger(row.timestampSeconds) || row.timestampSeconds < 0 ||
+        (row.note != null && typeof row.note !== 'string')) throw new Error('Invalid bookmark');
+    const seconds: number = row.timestampSeconds;
+    return {
+      label: String(row.note || row.videoId),
+      time: Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0'),
+      url: 'https://www.youtube.com/watch?v=' + row.videoId + '&t=' + seconds + 's',
+    };
+  });
+}
+
 /** Pin one explicit backup workflow to the same verified account and session. */
 export async function backupSession(owner: string) {
   const saved = await token();

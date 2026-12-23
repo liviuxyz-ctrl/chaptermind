@@ -3231,6 +3231,8 @@ select.input {
 }
 #account-profile:not([hidden]) + #account-action:hover { border-color: var(--muted); }
 #account-card:has(#account-profile:not([hidden])) #account-status { color: var(--accent-text); }
+#account-moments[hidden] { display: none; }
+#moment-list { max-height: 240px; overflow-y: auto; overflow-wrap: anywhere; }
 #account-access:not([hidden]) {
   display: flex;
   align-items: center;
