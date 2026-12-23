@@ -306,6 +306,34 @@ kbd {
   border-color: var(--border-strong);
 }
 #account-shortcut:hover { background: var(--surface-hover); }
+#account-shortcut[data-state='verified'], #profile-initial {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid #8fe6d4;
+  color: #0c3032;
+  background: linear-gradient(140deg, #9df9d3, #73c1f3);
+  font-size: 15px;
+  font-weight: 750;
+}
+#account-shortcut[data-state='verified']::after {
+  content: '';
+  position: absolute;
+  right: -2px;
+  bottom: -1px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--bg);
+}
+#account-shortcut[data-state='verified']:hover { box-shadow: 0 0 0 2px var(--accent); }
+#account-shortcut[data-state='unavailable'] { color: var(--warn-fg); }
 @media (max-width: 355px) {
   #open-studio-btn .btn-label { display: none; }
 }
@@ -3156,6 +3184,26 @@ select.input {
   text-align: right;
 }
 
+.account-identity, #account-profile:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+#account-profile:not([hidden]) {
+  flex: 1 1 160px;
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+#profile-email { overflow-wrap: anywhere; min-width: 0; }
+#account-profile[hidden] + #account-action { width: 100%; }
+#account-profile:not([hidden]) + #account-action {
+  background: var(--surface-hover);
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+#account-profile:not([hidden]) + #account-action:hover { border-color: var(--muted); }
+#account-card:has(#account-profile:not([hidden])) #account-status { color: var(--accent-text); }
 #account-status {
   white-space: normal;
   overflow-wrap: anywhere;

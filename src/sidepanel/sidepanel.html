@@ -27,10 +27,10 @@
             <span class="btn-label">Studio</span>
             <span data-icon="external" data-icon-size="13"></span>
           </button>
-          <button id="account-shortcut" class="btn btn-sm" type="button">Account</button>
           <button id="refresh-btn" class="icon-btn icon-btn-sm" type="button" title="Refresh active video" aria-label="Refresh active video">
             <span data-icon="refresh"></span>
           </button>
+          <button id="account-shortcut" class="btn btn-sm" type="button">Account</button>
         </div>
       </header>
 
@@ -570,7 +570,13 @@
             <span class="section-status" id="account-status" role="status">Guest</span>
           </summary>
           <div class="section-body">
-            <button type="button" class="btn btn-md btn-primary" id="account-action" disabled>Sign-in unavailable in this build</button>
+            <div class="account-identity">
+              <div id="account-profile" hidden>
+                <span id="profile-initial" aria-hidden="true"></span>
+                <strong id="profile-email"></strong>
+              </div>
+              <button type="button" class="btn btn-md btn-primary" id="account-action" disabled>Sign-in unavailable in this build</button>
+            </div>
             <p class="save-status" id="account-note" role="status"></p>
             <p class="section-desc">Signing in does not sync your library. Anyone using this browser profile shares its library, API keys and sync settings, even after sign-out. Use separate profiles on shared devices.</p>
             <div class="welcome-links">
