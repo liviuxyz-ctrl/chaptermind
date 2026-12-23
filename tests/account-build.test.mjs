@@ -26,7 +26,8 @@ it('defaults to guest, allows local development and embeds only public config', 
 it('requests the built host on click and explains permission failure and local-only sign-out', async () => {
   vi.useFakeTimers();
   vi.stubGlobal('__CHAPTERMIND_ACCOUNT__', configured);
-  const elements = Object.fromEntries(['account-status', 'account-action', 'account-note', 'account-shortcut', 'setup-card', 'welcome-sign-in', 'welcome-status'].map(id =>
+  const elements = Object.fromEntries(['account-status', 'account-action', 'account-note', 'account-shortcut',
+    'account-profile', 'profile-initial', 'profile-email', 'setup-card', 'welcome-sign-in', 'welcome-status'].map(id =>
     [id, { dataset: {}, classList: { add() {}, remove() {} } }]));
   vi.stubGlobal('document', { getElementById: id => elements[id] });
   vi.stubGlobal('window', { addEventListener() {} });
@@ -66,10 +67,15 @@ it('requests the built host on click and explains permission failure and local-o
   expect(elements['account-note'].textContent).toContain('Allow access');
   expect(network).not.toHaveBeenCalled();
   await button.onclick();
-  expect(elements['account-status'].textContent).toBe('alice@example.org');
+  expect(elements['account-status'].textContent).toBe('Signed in');
+  expect(elements['account-profile'].hidden).toBe(false);
+  expect(elements['profile-email'].textContent).toBe('alice@example.org');
+  expect(elements['profile-initial'].textContent).toBe('A');
   expect(button.textContent).toBe('Sign out');
   expect(elements['setup-card'].dataset.account).toBe('session');
-  expect(elements['account-shortcut'].textContent).toBe('Account');
+  expect(elements['account-shortcut'].textContent).toBe('A');
+  expect(elements['account-shortcut'].ariaLabel).toContain('alice@example.org');
+  expect(elements['account-shortcut'].dataset.state).toBe('verified');
   elements['account-shortcut'].onclick();
   expect(openAccount).toHaveBeenCalledOnce();
   expect(button.disabled).toBe(false);
@@ -77,5 +83,9 @@ it('requests the built host on click and explains permission failure and local-o
   expect(network.mock.calls.map(([url]) => url)).toEqual(['/exchange', '/session', '/logout'].map(p => origin + p));
   expect(elements['account-note'].textContent).toContain('Signed out on this device');
   expect(elements['account-status'].textContent).toBe('Guest');
+  expect(elements['account-profile'].hidden).toBe(true);
+  expect(elements['profile-email'].textContent).toBe('');
+  expect(elements['account-shortcut'].textContent).toBe('Sign in');
+  expect(elements['account-shortcut'].ariaLabel).not.toContain('alice');
   expect(store).toEqual({});
 });

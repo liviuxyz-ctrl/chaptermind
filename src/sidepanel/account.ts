@@ -95,6 +95,9 @@ export function bindAccount(openAccount: () => void = () => {}) {
   const status = document.getElementById('account-status')!;
   const button = document.getElementById('account-action') as HTMLButtonElement;
   const shortcut = document.getElementById('account-shortcut') as HTMLButtonElement | null;
+  const profile = document.getElementById('account-profile');
+  const profileEmail = document.getElementById('profile-email');
+  const profileInitial = document.getElementById('profile-initial');
   const welcome = document.getElementById('setup-card');
   const start = document.getElementById('welcome-sign-in') as HTMLButtonElement | null;
   const notice = document.getElementById('welcome-status');
@@ -102,7 +105,22 @@ export function bindAccount(openAccount: () => void = () => {}) {
   if (!clientId) return;
   let revision = 0;
   let busy = false;
-  let signedIn = false;
+  let hasSession = false;
+
+  function renderProfile(account: Account | null) {
+    // The session has no photo. Derive a local avatar only from a verified identity.
+    const initial = account?.email.split('@')[0]?.match(/[\p{L}\p{N}]/u)?.[0].toUpperCase() ?? '?';
+    if (profile) profile.hidden = !account;
+    if (profileEmail) profileEmail.textContent = account?.email ?? '';
+    if (profileInitial) profileInitial.textContent = account ? initial : '';
+    if (!shortcut) return;
+    shortcut.dataset.state = account ? 'verified' : hasSession ? 'unavailable' : 'guest';
+    shortcut.textContent = account ? initial : hasSession ? 'Account' : 'Sign in';
+    shortcut.title = account ? 'Signed in as ' + account.email + ' · Open account'
+      : hasSession ? 'Account unavailable · Open account' : 'Sign in to ChapterMind';
+    shortcut.ariaLabel = shortcut.title;
+  }
+
   function disableActions(disabled: boolean) {
     button.disabled = disabled;
     if (shortcut) shortcut.disabled = disabled;
@@ -116,11 +134,11 @@ export function bindAccount(openAccount: () => void = () => {}) {
     const account = await currentAccount().catch(() => null);
     const saved = await token();
     if (run !== revision || busy) return;
-    signedIn = Boolean(saved);
-    status.textContent = account ? account.email : saved ? 'Offline or unavailable · using guest mode' : 'Guest';
+    hasSession = Boolean(saved);
+    renderProfile(account);
+    status.textContent = account ? 'Signed in' : saved ? 'Offline or unavailable · using guest mode' : 'Guest';
     button.textContent = saved ? 'Sign out' : 'Sign in';
     if (welcome) welcome.dataset.account = saved ? 'session' : 'guest';
-    if (shortcut) shortcut.textContent = saved ? 'Account' : 'Sign in';
     if (start) start.textContent = 'Sign in to ChapterMind';
     if (notice && saved) notice.textContent = account ? 'Signed in to ChapterMind' : 'Account unavailable. Using guest mode.';
     if (notice && !saved && !document.getElementById('account-note')?.textContent) notice.textContent = '';
@@ -138,10 +156,10 @@ export function bindAccount(openAccount: () => void = () => {}) {
   // synchronously so the browser permission prompt retains the user gesture.
   if (shortcut) shortcut.onclick = () => {
     openAccount();
-    if (!signedIn) button.click();
+    if (!hasSession) button.click();
   };
   if (start) start.onclick = () => {
-    if (!signedIn) button.click();
+    if (!hasSession) button.click();
   };
   button.onclick = async () => {
     if (busy || button.disabled) return;
@@ -149,7 +167,7 @@ export function bindAccount(openAccount: () => void = () => {}) {
     disableActions(true);
     if (notice) notice.textContent = '';
     if (start) start.textContent = 'Signing in…';
-    const leaving = signedIn;
+    const leaving = hasSession;
     const note = document.getElementById('account-note')!;
     note.textContent = '';
     note.classList.remove('is-visible', 'is-error');
