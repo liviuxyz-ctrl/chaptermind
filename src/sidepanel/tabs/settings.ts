@@ -27,6 +27,7 @@ import {
   settingsSavedMessage,
 } from '../settings-transfer';
 import { errorText } from '../friendly-error';
+import { bindAccount } from '../account';
 import {
   FREE_TIER_DAILY_LIMIT,
   OPENROUTER_FREE_ROUTER,
@@ -904,6 +905,7 @@ function setInlineMsg(id: string, msg: string | null) {
 }
 
 export function bindSettingsEvents() {
+  bindAccount();
   bindSettingsUx();
   // Settings Interest Profile add controls
   const addSetIgnore = () => {

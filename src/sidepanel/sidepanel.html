@@ -565,6 +565,18 @@
           </label>
         </div>
         <p id="settings-search-empty" class="muted-small settings-empty hidden" role="status">No setting matches that search.</p>
+        <details class="settings-section" data-section="account">
+          <summary class="section-summary">
+            <span data-icon="chevron-right" data-icon-size="14"></span>
+            <span class="section-name">ChapterMind account</span>
+            <span class="section-status" id="account-status" role="status">Guest</span>
+          </summary>
+          <div class="section-body">
+            <p class="section-desc">Sign-in is optional. This browser profile keeps the same local library, keys and sync settings across accounts. Use separate Chrome profiles on a shared device.</p>
+            <button type="button" class="btn" id="account-action" disabled>Sign-in not configured</button>
+            <p class="save-status" id="account-note" role="status"></p>
+          </div>
+        </details>
 
         <!-- AI engine -->
         <details class="settings-section" id="ai-config-card" data-section="ai">

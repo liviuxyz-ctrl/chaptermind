@@ -3181,6 +3181,12 @@ select.input {
   text-align: right;
 }
 
+#account-status {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding-block: var(--sp-2);
+}
+
 .section-body {
   display: flex;
   flex-direction: column;

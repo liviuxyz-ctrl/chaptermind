@@ -584,6 +584,24 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
     await panel.click('.tab[data-tab="watching"]');
   });
 
+  await step('optional account is usable in guest mode on a narrow panel', async () => {
+    await panel.click('.tab[data-tab="settings"]');
+    const card = panel.locator('[data-section="account"]');
+    const original = panel.viewportSize();
+    try {
+      await panel.setViewportSize({ width: 360, height: 800 });
+      await card.locator('summary').click();
+      await card.locator('#account-action').waitFor({ state: 'visible' });
+      assert.equal((await card.locator('#account-status').innerText()).trim(), 'Guest');
+      assert.ok(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+      await card.screenshot({ path: path.join(outDir, '02-account-guest.png') });
+    } finally {
+      await card.evaluate(el => { el.open = false; });
+      await panel.setViewportSize(original);
+      await panel.click('.tab[data-tab="watching"]');
+    }
+  });
+
   await step('transcript tab lists the cues instead of "unavailable" (U-11)', async () => {
     await panel.click('.tab[data-tab="transcript"]');
     await panel.waitForTimeout(300);

@@ -208,7 +208,7 @@ describe('markup structure', () => {
 
   it('settings sections: summary with name and status, a description, a "Saved" slot, one nesting level', () => {
     const sections = html.split('<details class="settings-section"').slice(1);
-    expect(sections.length).toBe(7);
+    expect(sections.length).toBe(8);
     for (const sec of sections) {
       const body = sec.slice(0, sec.indexOf('</details>'));
       expect(body).toMatch(/class="section-name">[^<]+</);
