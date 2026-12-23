@@ -448,6 +448,8 @@ export type RuntimeMessage =
   | {
       type: 'SETTINGS_SAVE';
       settings: Partial<ExtensionSettings>;
+      /** Apply an account import only if the built-in provider settings are still current. */
+      expectedConnections?: string;
       /** S-3: the secrets in this save are for the new endpoint origin even if unchanged. Default false. */
       secretsConfirmedForNewOrigin?: boolean;
     }
@@ -600,7 +602,7 @@ export type RuntimeMessage =
       /** Optional isolated Space id ('all' or omitted searches all spaces). */
       spaceId?: string;
     }
-  | { type: 'TEST_API_CONNECTION'; settings?: ExtensionSettings }
+  | { type: 'TEST_API_CONNECTION'; settings?: ExtensionSettings; expectedConnections?: string }
   | { type: 'OPENROUTER_MODELS'; forceRefresh?: boolean }
   | { type: 'OPENROUTER_STATUS'; apiKey?: string; forceRefresh?: boolean }
   | { type: 'OPENROUTER_OAUTH_CONNECT' }

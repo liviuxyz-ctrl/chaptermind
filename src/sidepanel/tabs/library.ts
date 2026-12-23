@@ -632,6 +632,26 @@ function renderTrashCard(entry: KnowledgeEntry, retentionDays: number): HTMLElem
   return card;
 }
 
+function timedLink(video: string, seconds: number, text: string, secondary?: string) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'takeaway-link';
+  button.addEventListener('click', () => void openOrSeekVideo(video, seconds));
+  const badge = document.createElement('span');
+  badge.className = 'ts-badge';
+  badge.textContent = formatTimestamp(seconds);
+  const label = document.createElement('span');
+  label.textContent = text;
+  if (secondary) {
+    const translation = document.createElement('span');
+    translation.className = 'phone-secondary';
+    translation.textContent = secondary;
+    label.append(translation);
+  }
+  button.append(badge, label);
+  return button;
+}
+
 function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLElement {
   const detail = document.createElement('div');
   detail.className = 'kb-detail';
@@ -641,19 +661,31 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
   tldr.className = 'tldr';
   tldr.textContent = entry.tldr || S.noSummary;
   detail.appendChild(tldr);
-  if (entry.phoneAnalysis && Array.isArray(entry.phoneAnalysis.lines)) {
+  const analysis = entry.phoneAnalysis;
+  if (analysis && Array.isArray(analysis.lines)) {
     const phone = document.createElement('details');
+    phone.className = 'phone-analysis';
     const title = document.createElement('summary');
-    title.textContent = 'Phone analysis · ' + (entry.phoneAnalysis.language || 'Original');
+    title.textContent = 'Phone analysis · ' + (analysis.language || 'Original');
     phone.append(title);
-    const description = document.createElement('p');
-    description.textContent = entry.phoneAnalysis.summary;
-    phone.append(description);
-    for (const cue of entry.phoneAnalysis.lines) {
-      const line = document.createElement('p');
-      line.textContent = formatTimestamp(cue.startSec) + ' · ' + cue.text + (cue.translation ? ' — ' + cue.translation : '');
-      phone.append(line);
-    }
+    // Construct the cue list only when opened. Full transcripts can span thousands of lines.
+    phone.addEventListener('toggle', () => {
+      if (!phone.open || phone.childElementCount > 1) return;
+      if (analysis.summary && analysis.summary !== entry.tldr) {
+        const description = document.createElement('p');
+        description.textContent = analysis.summary;
+        phone.append(description);
+      }
+      const list = document.createElement('div');
+      list.className = 'takeaways';
+      for (const chapter of analysis.chapters ?? []) {
+        list.append(timedLink(entry.videoId, chapter.startTime, chapter.title, chapter.summary));
+      }
+      for (const cue of analysis.lines) {
+        list.append(timedLink(entry.videoId, cue.startSec, cue.text, cue.translation));
+      }
+      phone.append(list);
+    });
     detail.append(phone);
   }
 
@@ -724,16 +756,7 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
     entry.keyTakeaways.forEach((tk, i) => {
       const wrap = document.createElement('div');
       wrap.className = 'takeaway-row';
-      const row = document.createElement('button');
-      row.type = 'button';
-      row.className = 'takeaway-link';
-      row.addEventListener('click', () => void openOrSeekVideo(entry.videoId, tk.timestampSec));
-      const tkTs = document.createElement('span');
-      tkTs.className = 'ts-badge';
-      tkTs.textContent = formatTimestamp(tk.timestampSec);
-      const tkText = document.createElement('span');
-      tkText.textContent = tk.text;
-      row.append(tkTs, tkText);
+      const row = timedLink(entry.videoId, tk.timestampSec, tk.text);
       // F5: "Add to collection" menu (existing collections, then "New collection…").
       const clip = clipInputFromTakeaway(entry.videoId, tk);
       const collect = createMenu({

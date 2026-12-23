@@ -18,6 +18,7 @@ import {
 import { addUniqueTopic, removeTopic } from '../../shared/interests';
 import { parseImportedSettingsJson } from '../../shared/settings-export';
 import { parseGithubRepo } from '../../shared/github-sync';
+import { connectionVersion, localProviders } from '../../shared/account-providers';
 import { applyOriginSecretPolicy } from '../../shared/settings-security';
 import {
   buildSettingsExport,
@@ -147,15 +148,116 @@ export function renderSettingsInterestChips() {
   });
 }
 
-export function renderSettingsTab() {
+/** Only update provider fields after an account import. Preserve other in-progress form edits. */
+function hasProviderDraft() {
+  const provider = settings.apiProvider;
+  return formProvider !== provider ||
+    currentFormKey() !== (settings.providerKeys?.[provider] ?? settings.apiKey) ||
+    (document.getElementById('set-api-model') as HTMLInputElement).value !== settings.apiModel ||
+    (document.getElementById('set-or-autofree') as HTMLInputElement).checked !== settings.openrouterAutoFree ||
+    (Object.keys(keyDrafts) as AiProviderId[]).some(p => keyDrafts[p] !== (settings.providerKeys?.[p] ?? ''));
+}
+
+function renderProviderFields() {
   (document.getElementById('set-api-provider') as HTMLSelectElement).value = settings.apiProvider;
   setFormProvider(settings.apiProvider);
   for (const k of Object.keys(keyDrafts)) delete keyDrafts[k as AiProviderId];
   (document.getElementById('set-api-key') as HTMLInputElement).value =
     settings.providerKeys?.[settings.apiProvider] ?? settings.apiKey;
   (document.getElementById('set-api-model') as HTMLInputElement).value = settings.apiModel;
-  (document.getElementById('set-custom-url') as HTMLInputElement).value = settings.customBaseUrl;
   (document.getElementById('set-or-autofree') as HTMLInputElement).checked = settings.openrouterAutoFree;
+}
+
+/** Keep the form in step with saves from other panels unless this one has unsaved edits. */
+export function applyIncomingSettings(next: ExtensionSettings) {
+  const changed = settings.apiProvider !== next.apiProvider || settings.apiModel !== next.apiModel ||
+    settings.apiKey !== next.apiKey || settings.openrouterAutoFree !== next.openrouterAutoFree ||
+    JSON.stringify(settings.providerKeys) !== JSON.stringify(next.providerKeys);
+  const updateForm = changed && !hasProviderDraft();
+  setSettings(next);
+  if (changed) {
+    const status = document.getElementById('account-test-result');
+    if (status) status.textContent = '';
+  }
+  if (updateForm) {
+    renderProviderFields();
+    applyProviderUi(next.apiProvider);
+  }
+}
+
+function renderDirectProvider() {
+  const label = document.getElementById('account-model');
+  const test = document.getElementById('account-test') as HTMLButtonElement | null;
+  if (!label || !test) return;
+  const saved = document.getElementById('account-saved');
+  saved?.replaceChildren();
+  for (const id of ['openai', 'openrouter', 'anthropic', 'gemini', 'deepseek'] as const) {
+    if (!saved || !settings.providerKeys[id] || settings.apiProvider === id) continue;
+    const select = document.createElement('button');
+    select.type = 'button';
+    select.className = 'btn btn-secondary btn-sm';
+    select.textContent = 'Configure ' + PROVIDER_META[id].label;
+    select.onclick = () => {
+      switchFormProvider(id);
+      openAiEngineSettings();
+    };
+    saved.append(select);
+  }
+  test.hidden = true;
+  try {
+    const selected = localProviders(settings).selection;
+    if (!selected) {
+      label.textContent = 'Choose OpenAI, OpenRouter or another built-in provider to use a saved key. Provider charges may apply.';
+      return;
+    }
+    const { provider, model } = selected;
+    const blocked = provider === 'openrouter' && settings.openrouterFreeOnly && !isFreeModelId(model);
+    test.hidden = blocked;
+    label.textContent = PROVIDER_META[provider].label + ' · ' + model + '. ' + (blocked
+      ? 'Free models only is enabled on this device. Choose a free model or change that setting to allow charges.'
+      : 'Test sends a short check without Library content. Provider charges may apply.');
+  } catch {
+    label.textContent = 'Check the saved provider key and model ID in AI settings.';
+  }
+}
+
+function bindDirectProvider() {
+  document.getElementById('account-provider')?.addEventListener('click', () => openAiEngineSettings());
+  const button = document.querySelector<HTMLButtonElement>('#account-test');
+  const status = document.getElementById('account-test-result');
+  let generation = 0;
+  return (account: Account | null) => {
+    const current = ++generation;
+    if (!button || !status) return;
+    button.disabled = !account;
+    status.textContent = '';
+    button.onclick = !account ? null : async () => {
+      if (settings.apiProvider === 'custom' || !settings.apiKey) return;
+      const snapshot = settings;
+      const name = PROVIDER_META[snapshot.apiProvider].label;
+      button.disabled = true;
+      status.textContent = 'Testing ' + name + '…';
+      try {
+        const res = await sendMessage<{ reply: string }>({
+          type: 'TEST_API_CONNECTION', expectedConnections: await connectionVersion(snapshot),
+        });
+        if (generation !== current) return;
+        status.textContent = settings.apiKey !== snapshot.apiKey || settings.apiProvider !== snapshot.apiProvider ||
+          settings.apiModel !== snapshot.apiModel || settings.openrouterAutoFree !== snapshot.openrouterAutoFree
+          ? 'Connection changed. Test again.'
+          : res.reply.trim().toUpperCase() === 'OK' ? name + ' connection verified.' : 'Unexpected provider reply.';
+      } catch {
+        if (generation === current) status.textContent = 'Could not verify ' + name + '. Check the key, model and provider limits.';
+      } finally {
+        if (generation === current) button.disabled = false;
+      }
+    };
+  };
+}
+
+export function renderSettingsTab() {
+  renderProviderFields();
+  (document.getElementById('set-custom-url') as HTMLInputElement).value = settings.customBaseUrl;
   (document.getElementById('set-or-freeonly') as HTMLInputElement).checked = settings.openrouterFreeOnly;
   (document.getElementById('set-or-daily-cap') as HTMLInputElement).value = String(
     settings.openrouterDailyCap ?? 0
@@ -481,7 +583,7 @@ function updateKeyHint() {
   hint.textContent =
     formProvider === 'custom'
       ? 'Only needed if your server requires one.'
-      : `Stored in this browser and only sent to ${PROVIDER_META[formProvider].keyHost}.`;
+      : `Used with ${PROVIDER_META[formProvider].keyHost}. Account sync also shares this key when enabled.`;
 }
 
 function switchFormProvider(next: AiProviderId) {
@@ -815,6 +917,7 @@ function engineLabel(): { text: string; ready: boolean } {
 }
 
 export function renderEngineChip() {
+  renderDirectProvider();
   const { text, ready } = engineLabel();
   const chip = document.getElementById('engine-chip');
   const label = document.getElementById('engine-chip-label');
@@ -861,6 +964,7 @@ export async function connectOpenRouterOAuth() {
     updateKeyHint();
     renderOpenRouterPanel();
     renderEngineChip();
+    void refreshAccountLibrary();
     showBanner('Connected to OpenRouter.', 'success');
   } catch (err) {
     showErrorBanner(err, 'OpenRouter sign-in failed', { retry: () => void connectOpenRouterOAuth() });
@@ -1007,20 +1111,25 @@ export function bindSettingsEvents() {
   const moments = bindMoments();
   document.getElementById('refresh-btn')?.addEventListener('click', () => {
     const saves = document.querySelector<HTMLButtonElement>('#load-moments');
-    if (!document.getElementById('account-moments')?.hidden && saves) saves.click();
+    if (!document.getElementById('account-moments')?.hidden && saves && !saves.disabled) saves.click();
     else void loadKb();
   });
-  const applyAccountPatch = async (patch: Partial<ExtensionSettings>) => {
+  document.getElementById('library-sync-settings')?.addEventListener('click', () => openSettingsSection('account-card'));
+  const direct = bindDirectProvider();
+  const applyAccountPatch = async (patch: Partial<ExtensionSettings>, expectedConnections?: string) => {
+    if (expectedConnections && hasProviderDraft()) throw new Error('unsaved');
     const { settings: updated } = await sendMessage<{ settings: ExtensionSettings }>({
-      type: 'SETTINGS_SAVE', settings: patch,
+      type: 'SETTINGS_SAVE', settings: patch, expectedConnections,
     });
-    setSettings(updated);
-    renderSettingsTab();
+    applyIncomingSettings(updated);
+    if (!expectedConnections) renderSettingsTab();
+    else renderEngineChip();
   };
   const backup = bindBackup(applyAccountPatch);
   const sync = bindSync(applyAccountPatch, loadKb);
-  bindAccount(() => openSettingsSection('account-card'), account => {
-    sync(account);
+  bindAccount(() => openSettingsSection('account-card'), (account, enable) => {
+    sync(account, enable);
+    direct(account);
     moments(account);
     backup(account);
   });
@@ -1240,7 +1349,7 @@ export function bindSettingsEvents() {
     const ok = await confirmAction({
       title: 'Disconnect OpenRouter?',
       message:
-        'The stored OpenRouter key will be removed from this browser. You will need to reconnect or paste a key again to use the API.',
+        'This removes the OpenRouter key from this browser. With account sync enabled, the removal also syncs to your other devices.',
       confirmLabel: 'Disconnect',
     });
     if (!ok) return;
@@ -1254,6 +1363,7 @@ export function bindSettingsEvents() {
       (document.getElementById('set-api-key') as HTMLInputElement).value = '';
       updateKeyHint();
       await loadOpenRouterStatus(true);
+      void refreshAccountLibrary();
       showBanner('Disconnected OpenRouter key from this browser.', 'info');
     } catch (err) {
       showErrorBanner(err, 'Disconnect failed');
@@ -1291,6 +1401,7 @@ export function bindSettingsEvents() {
     if (settings.apiProvider === 'openrouter') void loadOpenRouterStatus(true);
     void refreshPermissionBanner();
     flashSaved('ai-save-status');
+    void refreshAccountLibrary();
     if (saved.clearedSecrets.length > 0) showBanner(settingsSavedMessage('AI engine saved.', saved.clearedSecrets), 'success');
   });
 

@@ -82,13 +82,17 @@
           </svg>
           <h2 id="setup-card-title">Welcome to ChapterMind</h2>
           <p class="welcome-copy">Follow the transcript and skip sponsors as you watch YouTube.</p>
+          <label class="sync-choice" id="welcome-sync">
+            <input id="welcome-enable-sync" type="checkbox" />
+            <span>Sync my Library, built-in AI keys and model after sign-in. The account service can unlock these keys. Previously enabled sync resumes automatically.</span>
+          </label>
           <div class="welcome-actions">
             <button type="button" class="btn btn-primary btn-md" id="welcome-sign-in">Sign in to ChapterMind</button>
             <a class="btn btn-primary btn-md" id="welcome-watch" href="https://www.youtube.com/" target="_blank" rel="noopener noreferrer">Open YouTube <span data-icon="external" data-icon-size="15"></span></a>
             <button type="button" class="btn btn-ghost btn-md" id="setup-dismiss-btn">Continue as guest</button>
           </div>
           <p id="welcome-status" role="status"></p>
-          <p class="welcome-privacy">Your library stays in this browser profile unless you set up sync separately.</p>
+          <p class="welcome-privacy">Use a separate profile on shared devices. Sync is optional.</p>
           <div class="welcome-links">
             <button type="button" class="account-link" data-preferences="account-card">Account, data &amp; privacy <span data-icon="chevron-right"></span></button>
             <details>
@@ -464,6 +468,10 @@
             <h3 class="section-title">Account saves</h3>
             <button type="button" class="btn btn-secondary btn-sm" id="load-moments">Show saves</button>
           </div>
+          <div class="lib-panel-head">
+            <p id="library-progress" role="status"></p>
+            <button type="button" class="account-link" id="library-sync-settings">Manage sync</button>
+          </div>
           <div id="moment-list" aria-live="polite"></div>
           <details id="send-bookmark">
             <summary>Send a Library video to my phone</summary>
@@ -585,6 +593,10 @@
             <span class="section-status" id="account-status" role="status">Guest</span>
           </summary>
           <div class="section-body">
+            <label id="guest-sync" class="sync-choice" hidden>
+              <input id="account-enable-sync" type="checkbox" />
+              <span>Sync this profile’s Library, built-in AI keys and model after sign-in. The service encrypts keys and can unlock them on signed-in devices.</span>
+            </label>
             <div class="account-identity">
               <div id="account-profile" hidden>
                 <span id="profile-initial" aria-hidden="true"></span>
@@ -594,15 +606,28 @@
             </div>
             <a id="account-access" hidden target="_blank" rel="noopener noreferrer">Open Cloudflare Access <span data-icon="external" data-icon-size="14"></span></a>
             <p class="save-status" id="account-note" role="status"></p>
-            <p class="section-desc">Sign-in can last up to 7 days. Enable account sync below to share this profile’s Library and built-in AI keys. Anyone using this browser profile can access its library, API keys and sync settings after sign-out. Use a separate profile on shared devices.</p>
-            <div id="connection-backup" hidden>
-              <section id="account-sync" hidden>
-                <h3 class="section-title">Library &amp; AI sync</h3>
-                <p class="section-desc">Share videos, notes, transcripts, AI model and built-in provider keys with your signed-in devices. The service encrypts keys and can unlock them. Other connections stay here.</p>
+            <p class="section-desc">Sign-in lasts up to 7 days. Your Library and keys stay here after sign-out. Enabled sync resumes for the same account. Use separate profiles on shared devices.</p>
+            <section id="account-sync" hidden>
+              <h3 class="section-title">Library &amp; AI sync</h3>
+              <p>Share videos, notes, transcripts and built-in AI keys while this side panel is open. The service encrypts keys and can unlock them. Other connections stay here.</p>
+              <div class="sync-actions">
                 <button type="button" class="btn btn-primary btn-md" id="account-enable">Enable account sync</button>
                 <button type="button" class="btn btn-secondary btn-sm" hidden id="account-retry">Sync now</button>
-                <p class="save-status is-visible" role="status" id="account-progress"></p>
-              </section>
+              </div>
+              <p class="save-status is-visible" role="status" id="account-progress"></p>
+              <div id="account-conflicts"></div>
+              <div class="direct-provider">
+                <h3 class="section-title">Direct AI</h3>
+                <p id="account-model"></p>
+                <div class="sync-actions" id="account-saved" role="group" aria-label="Saved providers"></div>
+                <div class="sync-actions">
+                  <button type="button" class="btn btn-secondary btn-sm" id="account-provider">Choose provider</button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="account-test" hidden>Test connection</button>
+                </div>
+                <p id="account-test-result" role="status"></p>
+              </div>
+            </section>
+            <div id="connection-backup" hidden>
               <button type="button" class="account-link" id="backup-toggle" aria-expanded="false" aria-controls="backup-body">Encrypted connection backup <span data-icon="chevron-right"></span></button>
               <div id="backup-body" hidden>
                 <p>Optional separate backup protected by your own recovery code.</p>
@@ -627,7 +652,7 @@
             <span id="sum-ai" class="section-status"></span>
           </summary>
           <div class="section-body">
-            <p class="section-desc">The AI that writes chapters, summaries and plans. Keys stay in this browser.</p>
+            <p class="section-desc">Choose the AI that writes chapters, summaries and plans. Built-in keys are shared with your account only when Library &amp; AI sync is enabled.</p>
             <div class="provider-grid" id="provider-grid" role="radiogroup" aria-label="AI provider">
               <button type="button" class="provider-card" data-provider="openrouter" role="radio">
                 <span class="pv-name">OpenRouter</span>

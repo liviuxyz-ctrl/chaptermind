@@ -1,6 +1,7 @@
 /** Settings persistence: load with defaults/migration, sanitise patches, save and broadcast. */
 
 import { DEFAULT_SETTINGS, redactSecrets, type ExtensionSettings } from '../../shared/types';
+import { connectionVersion } from '../../shared/account-providers';
 import { applyOriginSecretPolicy } from '../../shared/settings-security';
 import { addActivityLog } from './logs';
 import { setKeyInfoCache } from '../state';
@@ -81,16 +82,31 @@ export function sanitizeSettingsPatch(partial: Partial<ExtensionSettings>): Part
     delete out.apiProvider;
   }
   for (const k of ['apiKey', 'apiModel', 'customBaseUrl', 'githubToken', 'githubRepo', 'ragEndpointUrl', 'ragApiKey', 'ragCfAccessClientId', 'ragCfAccessClientSecret'] as const) {
-    if (typeof out[k] === 'string') out[k] = (out[k] as string).trim().slice(0, 500);
+    if (typeof out[k] === 'string') out[k] = (out[k] as string).trim().slice(0, k === 'apiKey' ? 1024 : 500);
   }
   return out;
 }
 
-export async function saveSettings(
-  rawPartial: Partial<ExtensionSettings>,
-  options: { secretsConfirmedForNewOrigin?: boolean; clearedSecrets?: string[] } = {}
-): Promise<ExtensionSettings> {
+type SaveOptions = {
+  secretsConfirmedForNewOrigin?: boolean;
+  clearedSecrets?: string[];
+  expectedConnections?: string;
+};
+
+// All settings writes go through the service worker. Serialize the read/modify/write step so a
+// delayed account download cannot revert a key or model just edited by another extension page.
+let settingsWrites = Promise.resolve();
+export function saveSettings(rawPartial: Partial<ExtensionSettings>, options: SaveOptions = {}) {
+  const write = settingsWrites.then(() => writeSettings(rawPartial, options));
+  settingsWrites = write.then(() => {}, () => {});
+  return write;
+}
+
+async function writeSettings(rawPartial: Partial<ExtensionSettings>, options: SaveOptions): Promise<ExtensionSettings> {
   const current = await loadSettings();
+  if (options.expectedConnections !== undefined && await connectionVersion(current) !== options.expectedConnections) {
+    throw new Error('conflict');
+  }
   // S-3: secrets bound to an endpoint origin never follow it to a new origin silently.
   const policy = applyOriginSecretPolicy(current, sanitizeSettingsPatch(rawPartial), options);
   const partial = policy.patch;

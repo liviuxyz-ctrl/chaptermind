@@ -133,6 +133,16 @@ Follow the blue boxes for the extension, orange for Cloudflare and purple for an
 
 Library entries are stored in the browser by default. The extension requests access to YouTube, supported AI sites, SponsorBlock and GitHub at install time. A configured Worker or custom model can require additional host access.
 
+### Sync with Android
+
+A build configured for the ChapterMind account service can share your existing browser Library and built-in AI connections with Android. For a new connection, check **Sync my Library** when signing in, or open **Settings → ChapterMind account → Enable account sync**. Use the same ChapterMind account on both devices.
+
+- While the side panel is open, it checks for changes when the account connects and every 45 seconds. **Library → Manage sync** opens the current status, **Sync now** and **Pause sync**. A failed provider check leaves Library sync running. When both copies changed, review each conflict before choosing a copy.
+- Library sync includes saved videos, notes, captions, analysis, progress and Trash state. Open **Phone analysis** on a saved video to follow the phone’s translated lines and jump to their timestamps. A missing video title can trigger a YouTube metadata request with the video ID.
+- **Direct AI** shows the selected provider and model. Choose a provider, save its settings, then use **Test connection** to send a short prompt. Provider charges may apply. OpenRouter’s **Free models only** setting stays local.
+- The account service encrypts built-in provider keys and can unlock them on signed-in devices. Changes to a saved key, including removal, sync across those devices. Custom endpoints, custom keys and GitHub credentials stay out of automatic account sync. The optional recovery-code backup is separate.
+- Sign-out leaves Library data and keys on this browser profile. Enabled sync resumes when the same account reconnects. To stop sharing, pause sync before signing out. Use separate browser profiles on shared devices.
+
 <details>
 <summary>Permissions, storage, exports and retention</summary>
 
@@ -142,7 +152,7 @@ Library entries are stored in the browser by default. The extension requests acc
 | --- | --- |
 | `storage` | Settings, credentials, queue, jobs and logs |
 | `sidePanel` | Open the panel alongside a video |
-| `identity` | Connect with OpenRouter |
+| `identity` | Connect with OpenRouter or sign in to a configured ChapterMind account service |
 | `clipboardWrite` | Copy transcripts, prompts and exports |
 | `contextMenus` | Queue a video or capture a screenshot |
 | `activeTab` | Capture the visible tab for the screenshot command |

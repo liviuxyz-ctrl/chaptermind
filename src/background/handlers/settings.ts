@@ -70,6 +70,7 @@ export const settingsHandlers = {
     const clearedSecrets: string[] = [];
     const settings = await saveSettings(patch, {
       secretsConfirmedForNewOrigin: fromExtensionPage && msg.secretsConfirmedForNewOrigin === true,
+      expectedConnections: fromExtensionPage ? msg.expectedConnections : undefined,
       clearedSecrets,
     });
     return { settings: fromExtensionPage ? settings : redactSecrets(settings), clearedSecrets };

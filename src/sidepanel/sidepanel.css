@@ -1258,6 +1258,7 @@ select.input {
 }
 
 .setup-card:not(.hidden) ~ #no-video-card,
+.setup-card:not([data-account='guest']) #welcome-sync,
 .setup-card:not([data-account='guest']) #welcome-sign-in,
 .setup-card[data-account='guest'] #welcome-watch,
 .setup-card[data-account='session'] #setup-dismiss-btn,
@@ -3108,6 +3109,11 @@ select.input {
   background: var(--surface-hover);
 }
 
+.phone-analysis summary { font-weight: 600; cursor: pointer; }
+.phone-analysis .takeaways { margin-top: var(--sp-2); max-height: 45vh; overflow: auto; }
+.phone-analysis .takeaway-link { overflow-wrap: anywhere; }
+.phone-secondary { display: block; color: var(--muted); line-height: 1.5; margin-top: 2px; }
+
 .lib-card.is-trashed .item-title {
   color: var(--muted);
 }
@@ -3184,7 +3190,33 @@ select.input {
   text-align: right;
 }
 
-#connection-backup {
+.sync-choice:not([hidden]) {
+  display: flex;
+  align-items: flex-start;
+  text-align: left;
+  font-size: 13px;
+  line-height: 1.5;
+  gap: var(--sp-2);
+  margin: 0 0 12px;
+}
+.sync-choice input { flex: none; margin: 3px 0 0; accent-color: var(--accent); }
+#account-sync[hidden], #account-sync [hidden], #guest-sync[hidden] { display: none; }
+#account-sync p, #library-progress { line-height: 1.5; margin: 8px 0; }
+#account-sync p:not(.save-status), #library-progress { color: var(--muted); font-size: 12px; }
+#account-sync .direct-provider { border-top: 1px solid var(--border); margin-top: 8px; padding-top: 10px; }
+#account-sync .sync-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+#account-sync .btn { min-height: 32px; white-space: normal; }
+#account-saved:empty { display: none; }
+#account-saved { margin: 8px 0; }
+#account-model, #account-conflicts { overflow-wrap: anywhere; }
+#account-sync .is-error, #library-progress.is-error { color: var(--warn-fg); }
+#account-sync #account-test-result:empty, #library-progress:empty { display: none; }
+#account-conflicts details { margin: 6px 0; }
+#account-conflicts summary { font-weight: 650; cursor: pointer; }
+#account-conflicts .btn { margin: 0 6px 6px 0; }
+#library-sync-settings { flex-shrink: 0; }
+#library-progress { overflow-wrap: anywhere; min-width: 0; }
+#account-sync, #connection-backup {
   background: var(--surface-hover);
   border: 1px solid var(--border-strong);
   border-radius: var(--r-md);
