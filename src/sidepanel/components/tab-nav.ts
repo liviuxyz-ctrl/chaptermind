@@ -32,13 +32,25 @@ function activateTab(target: string, opts: { focus?: boolean } = {}) {
   if (target === 'limits') onLimitsTabShown();
 }
 
-/** U-2: route "Set up AI" to Settings, open the AI engine section and focus it. */
-export function openAiEngineSettings() {
+export function openSettingsSection(id: string) {
   activateTab('settings');
-  const card = document.getElementById('ai-config-card') as HTMLDetailsElement | null;
+  const search = document.getElementById('settings-search') as HTMLInputElement | null;
+  if (search?.value) {
+    search.value = '';
+    search.dispatchEvent(new Event('input'));
+  }
+  const card = document.getElementById(id) as HTMLDetailsElement | null;
   if (!card) return;
   card.open = true;
-  card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  card.scrollIntoView({ block: 'start' });
+  card.querySelector('summary')?.focus({ preventScroll: true });
+  return card;
+}
+
+/** U-2: route "Set up AI" to Settings, open the AI engine section and focus it. */
+export function openAiEngineSettings() {
+  const card = openSettingsSection('ai-config-card');
+  if (!card) return;
   const focusTarget =
     card.querySelector<HTMLElement>('.provider-card.active') ??
     card.querySelector<HTMLElement>('.provider-card') ??
@@ -48,11 +60,8 @@ export function openAiEngineSettings() {
 
 /** U-10 action "open search-index settings": Settings, Search index. */
 export function openSearchIndexSettings() {
-  activateTab('settings');
-  const card = document.getElementById('rag-settings-card') as HTMLDetailsElement | null;
+  const card = openSettingsSection('rag-settings-card');
   if (!card) return;
-  card.open = true;
-  card.scrollIntoView({ behavior: 'smooth', block: 'start' });
   const focusTarget =
     card.querySelector<HTMLElement>('#set-rag-url') ?? card.querySelector<HTMLElement>('summary');
   focusTarget?.focus({ preventScroll: true });

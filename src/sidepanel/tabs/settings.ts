@@ -49,7 +49,7 @@ import { sendMessage } from '../messaging';
 import { downloadTextFile } from '../dom-utils';
 import { showBanner, showErrorBanner } from '../components/banner';
 import { confirmAction, confirmDialog } from '../components/confirm-dialog';
-import { openAiEngineSettings } from '../components/tab-nav';
+import { openAiEngineSettings, openSettingsSection } from '../components/tab-nav';
 import {
   ensureCustomHostPermission,
   refreshPermissionBanner,
@@ -905,7 +905,10 @@ function setInlineMsg(id: string, msg: string | null) {
 }
 
 export function bindSettingsEvents() {
-  bindAccount();
+  bindAccount(() => openSettingsSection('account-card'));
+  document.querySelectorAll<HTMLButtonElement>('[data-preferences]').forEach((link) => {
+    link.addEventListener('click', () => openSettingsSection(link.dataset.preferences!));
+  });
   bindSettingsUx();
   // Settings Interest Profile add controls
   const addSetIgnore = () => {

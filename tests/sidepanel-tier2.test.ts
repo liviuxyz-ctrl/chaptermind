@@ -17,13 +17,13 @@ const html = readFileSync(new URL('../src/sidepanel/sidepanel.html', import.meta
 describe('setupCardState (U-1)', () => {
   const base = { engineConfigured: false, videoDetected: false, libraryCount: 0, dismissed: false };
 
-  it('shows on a fresh install with both steps pending', () => {
+  it('welcomes a new guest', () => {
     expect(setupCardState(base)).toEqual({ visible: true, engineDone: false, videoDone: false });
   });
 
-  it('ticks steps as they complete and hides once both are done', () => {
+  it('hides for a video even without an AI provider', () => {
     expect(setupCardState({ ...base, engineConfigured: true })).toMatchObject({ visible: true, engineDone: true });
-    expect(setupCardState({ ...base, videoDetected: true })).toMatchObject({ visible: true, videoDone: true });
+    expect(setupCardState({ ...base, videoDetected: true })).toMatchObject({ visible: false, videoDone: true });
     expect(setupCardState({ ...base, engineConfigured: true, videoDetected: true }).visible).toBe(false);
   });
 

@@ -91,24 +91,40 @@ export async function signOut() {
   if (saved && !(await post('/logout', saved)).ok) throw new Error('Revocation failed');
 }
 
-export function bindAccount() {
+export function bindAccount(openAccount: () => void = () => {}) {
   const status = document.getElementById('account-status')!;
   const button = document.getElementById('account-action') as HTMLButtonElement;
+  const shortcut = document.getElementById('account-shortcut') as HTMLButtonElement | null;
+  const welcome = document.getElementById('setup-card');
+  const start = document.getElementById('welcome-sign-in') as HTMLButtonElement | null;
+  const notice = document.getElementById('welcome-status');
+  if (shortcut) shortcut.onclick = openAccount;
   if (!clientId) return;
   let revision = 0;
   let busy = false;
   let signedIn = false;
+  function disableActions(disabled: boolean) {
+    button.disabled = disabled;
+    if (shortcut) shortcut.disabled = disabled;
+    if (start) start.disabled = disabled;
+  }
+
   async function refresh() {
     const run = ++revision;
     status.textContent = 'Checking account…';
-    button.disabled = true;
+    disableActions(true);
     const account = await currentAccount().catch(() => null);
     const saved = await token();
     if (run !== revision || busy) return;
     signedIn = Boolean(saved);
     status.textContent = account ? account.email : saved ? 'Offline or unavailable · using guest mode' : 'Guest';
     button.textContent = saved ? 'Sign out' : 'Sign in';
-    button.disabled = false;
+    if (welcome) welcome.dataset.account = saved ? 'session' : 'guest';
+    if (shortcut) shortcut.textContent = saved ? 'Account' : 'Sign in';
+    if (start) start.textContent = 'Sign in to ChapterMind';
+    if (notice && saved) notice.textContent = account ? 'Signed in to ChapterMind' : 'Account unavailable. Using guest mode.';
+    if (notice && !saved && !document.getElementById('account-note')?.textContent) notice.textContent = '';
+    disableActions(false);
     if (account) setTimeout(() => {
       if (run === revision) void refresh();
     }, Math.max(0, account.expires - Date.now()));
@@ -118,8 +134,21 @@ export function bindAccount() {
   });
   window.addEventListener('online', refresh);
   window.addEventListener('offline', refresh);
+  // Only the explicit action in Settings may sign out. Forward sign-in clicks
+  // synchronously so the browser permission prompt retains the user gesture.
+  if (shortcut) shortcut.onclick = () => {
+    openAccount();
+    if (!signedIn) button.click();
+  };
+  if (start) start.onclick = () => {
+    if (!signedIn) button.click();
+  };
   button.onclick = async () => {
-    busy = button.disabled = true;
+    if (busy || button.disabled) return;
+    busy = true;
+    disableActions(true);
+    if (notice) notice.textContent = '';
+    if (start) start.textContent = 'Signing in…';
     const leaving = signedIn;
     const note = document.getElementById('account-note')!;
     note.textContent = '';
@@ -140,6 +169,7 @@ export function bindAccount() {
           : 'Signed out on this device. Remote sign-out could not be confirmed.')
         : 'Could not reach or verify the ChapterMind account service. Check your connection and service access.';
       note.classList.add('is-visible', 'is-error');
+      if (notice && !leaving) notice.textContent = note.textContent;
     } finally {
       busy = false;
       await refresh();

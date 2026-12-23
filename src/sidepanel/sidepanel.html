@@ -27,10 +27,7 @@
             <span class="btn-label">Studio</span>
             <span data-icon="external" data-icon-size="13"></span>
           </button>
-          <button id="engine-chip" class="engine-chip" type="button" title="AI engine. Click to configure.">
-            <span class="engine-dot" aria-hidden="true"></span>
-            <span id="engine-chip-label">AI</span>
-          </button>
+          <button id="account-shortcut" class="btn btn-sm" type="button">Account</button>
           <button id="refresh-btn" class="icon-btn icon-btn-sm" type="button" title="Refresh active video" aria-label="Refresh active video">
             <span data-icon="refresh"></span>
           </button>
@@ -63,46 +60,46 @@
 
       <!-- TAB 1: NOW -->
       <section id="tab-watching" class="panel active" role="tabpanel" aria-labelledby="tabbtn-watching">
-        <!-- U-1: first-run setup checklist -->
-        <section id="setup-card" class="setup-card hidden" aria-labelledby="setup-card-title">
-          <div class="setup-head">
-            <h2 id="setup-card-title" class="setup-title">Set up ChapterMind</h2>
-            <button id="setup-dismiss-btn" type="button" class="icon-btn icon-btn-sm" aria-label="Hide setup steps" title="Hide setup steps">
-              <span data-icon="close"></span>
-            </button>
+        <section id="setup-card" class="setup-card hidden" data-account="local" aria-labelledby="setup-card-title">
+          <svg class="welcome-art" viewBox="0 0 300 154" fill="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="screen" x2="1" y2="1"><stop stop-color="#224345"/><stop offset="1" stop-color="#111725"/></linearGradient>
+              <linearGradient id="hills" x2="1" y2="0"><stop stop-color="#337f71"/><stop offset="1" stop-color="#45478a"/></linearGradient>
+            </defs>
+            <g stroke="currentColor" stroke-linecap="round" stroke-width="2">
+              <path d="M29 70v10m8-18v27m8-36v46m8-41v34m8-46v60m178-48v32m8-43v53m8-42v30m8-22v16m8-13v10" opacity=".5"/>
+              <path d="M47 24h12m-6-6v12m195 83h10m-5-5v10" stroke="#998cf5"/>
+            </g>
+            <rect x="74" y="12" width="152" height="106" rx="14" fill="#192638" stroke="#465b7c" transform="rotate(6 150 65)"/>
+            <rect x="70" y="20" width="160" height="108" rx="14" fill="url(#screen)" stroke="#569287"/>
+            <path d="M71 72l34-26 40 33 37-34 47 34v13H71" fill="url(#hills)" opacity=".7"/>
+            <path d="M71 80l32-16 39 15 56-23 31 16v22H71" fill="#142331"/>
+            <circle cx="150" cy="59" r="24" fill="#65e7bd"/>
+            <path d="M144 48l18 11-18 11Z" fill="#10312d" stroke="#10312d" stroke-linejoin="round" stroke-width="3"/>
+            <path d="M85 107h35m8 0h44m8 0h34" stroke="#a99bfa" stroke-width="5" stroke-linecap="round"/>
+            <path d="M85 107h35m8 0h15" stroke="#51e1b4" stroke-width="5" stroke-linecap="round"/>
+            <circle cx="143" cy="107" r="5" fill="#effdfa"/>
+          </svg>
+          <h2 id="setup-card-title">Welcome to ChapterMind</h2>
+          <p class="welcome-copy">Follow the transcript and skip sponsors as you watch YouTube.</p>
+          <div class="welcome-actions">
+            <button type="button" class="btn btn-primary btn-md" id="welcome-sign-in">Sign in to ChapterMind</button>
+            <a class="btn btn-primary btn-md" id="welcome-watch" href="https://www.youtube.com/" target="_blank" rel="noopener noreferrer">Open YouTube <span data-icon="external" data-icon-size="15"></span></a>
+            <button type="button" class="btn btn-ghost btn-md" id="setup-dismiss-btn">Continue as guest</button>
           </div>
-          <p class="setup-sub">Sponsor skipping and transcripts already work. AI chapters and the Library need an AI engine.</p>
-          <ol class="setup-steps">
-            <li id="setup-step-engine" class="setup-step" data-done="false">
-              <span class="setup-num" aria-hidden="true">1</span>
-              <div class="setup-body">
-                <b>Connect an AI engine</b>
-                <span class="setup-state sr-only">(to do)</span>
-                <div class="setup-step-sub">OpenRouter has free models; no card needed.</div>
-                <div class="setup-actions">
-                  <button id="setup-oauth-btn" type="button" class="btn btn-primary btn-md">Connect OpenRouter (free)</button>
-                  <button id="setup-own-key-btn" type="button" class="btn btn-ghost btn-md">Use my own key</button>
-                </div>
-                <div class="setup-done-note"></div>
+          <p id="welcome-status" role="status"></p>
+          <p class="welcome-privacy">Your library stays in this browser profile unless you set up sync separately.</p>
+          <div class="welcome-links">
+            <button type="button" class="account-link" data-preferences="account-card">Account, data &amp; privacy <span data-icon="chevron-right"></span></button>
+            <details>
+              <summary>AI providers &amp; keys <span data-icon="chevron-right"></span></summary>
+              <p id="setup-disclosure"></p>
+              <div class="setup-actions">
+                <button id="setup-oauth-btn" type="button" class="btn btn-ghost btn-md">Connect OpenRouter</button>
+                <button id="setup-own-key-btn" type="button" class="btn btn-ghost btn-md">Manage providers</button>
               </div>
-            </li>
-            <li id="setup-step-video" class="setup-step" data-done="false">
-              <span class="setup-num" aria-hidden="true">2</span>
-              <div class="setup-body">
-                <b>Open a YouTube video</b>
-                <span class="setup-state sr-only">(to do)</span>
-                <div class="setup-step-sub">The panel follows the active tab and ticks this off when it sees a video.</div>
-              </div>
-            </li>
-            <li class="setup-step setup-step-optional">
-              <span class="setup-num" aria-hidden="true">3</span>
-              <div class="setup-body">
-                <b>Optional: use your Claude, ChatGPT or Gemini subscription instead</b>
-                <div class="setup-step-sub">No key needed. "More" next to Analyze sends a sponsor-free prompt to that site; paste the reply back with the Bridge Pill or "Paste AI reply".</div>
-              </div>
-            </li>
-          </ol>
-          <p id="setup-disclosure" class="setup-disclosure"></p>
+            </details>
+          </div>
         </section>
 
         <div id="open-tabs-bar" class="open-tabs-bar hidden">
@@ -112,7 +109,8 @@
 
         <div id="no-video-card" class="empty-state hidden">
           <p class="empty-title">Open any YouTube video</p>
-          <p class="empty-sub">Sponsor segments, the transcript and chapters load automatically.</p>
+          <p class="empty-sub">ChapterMind follows the active video tab.</p>
+          <a class="btn btn-md btn-primary" href="https://www.youtube.com/" target="_blank" rel="noopener noreferrer">Open YouTube <span data-icon="external" data-icon-size="14"></span></a>
         </div>
 
         <div id="video-workspace" class="workspace hidden">
@@ -565,16 +563,21 @@
           </label>
         </div>
         <p id="settings-search-empty" class="muted-small settings-empty hidden" role="status">No setting matches that search.</p>
-        <details class="settings-section" data-section="account">
+        <details class="settings-section" id="account-card" data-section="account">
           <summary class="section-summary">
             <span data-icon="chevron-right" data-icon-size="14"></span>
             <span class="section-name">ChapterMind account</span>
             <span class="section-status" id="account-status" role="status">Guest</span>
           </summary>
           <div class="section-body">
-            <p class="section-desc">Sign-in is optional. This browser profile keeps the same local library, keys and sync settings across accounts. Use separate Chrome profiles on a shared device.</p>
-            <button type="button" class="btn" id="account-action" disabled>Sign-in not configured</button>
+            <button type="button" class="btn btn-md btn-primary" id="account-action" disabled>Sign-in unavailable in this build</button>
             <p class="save-status" id="account-note" role="status"></p>
+            <p class="section-desc">Signing in does not sync your library. Anyone using this browser profile shares its library, API keys and sync settings, even after sign-out. Use separate profiles on shared devices.</p>
+            <div class="welcome-links">
+              <button type="button" class="account-link" id="engine-chip">AI providers &amp; keys <span id="engine-chip-label"></span></button>
+              <button type="button" class="account-link" data-preferences="library-sync-card">Library &amp; sync <span data-icon="chevron-right"></span></button>
+              <button type="button" class="account-link" data-preferences="privacy-card">Data &amp; privacy <span data-icon="chevron-right"></span></button>
+            </div>
           </div>
         </details>
 
@@ -954,7 +957,7 @@
             <div class="section-actions section-actions-wrap">
               <span id="advanced-save-status" class="save-status" role="status"></span>
               <button id="settings-open-logs-btn" type="button" class="btn btn-ghost btn-md"><span data-icon="logs" data-icon-size="14"></span><span class="btn-label">Activity logs</span></button>
-              <button id="reset-setup-btn" type="button" class="btn btn-ghost btn-md">Show setup steps again</button>
+              <button id="reset-setup-btn" type="button" class="btn btn-ghost btn-md">Show welcome screen again</button>
             </div>
           </div>
         </details>

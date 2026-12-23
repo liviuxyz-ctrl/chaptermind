@@ -26,8 +26,8 @@ it('defaults to guest, allows local development and embeds only public config', 
 it('requests the built host on click and explains permission failure and local-only sign-out', async () => {
   vi.useFakeTimers();
   vi.stubGlobal('__CHAPTERMIND_ACCOUNT__', configured);
-  const elements = Object.fromEntries(['account-status', 'account-action', 'account-note'].map(id =>
-    [id, { classList: { add() {}, remove() {} } }]));
+  const elements = Object.fromEntries(['account-status', 'account-action', 'account-note', 'account-shortcut', 'setup-card', 'welcome-sign-in', 'welcome-status'].map(id =>
+    [id, { dataset: {}, classList: { add() {}, remove() {} } }]));
   vi.stubGlobal('document', { getElementById: id => elements[id] });
   vi.stubGlobal('window', { addEventListener() {} });
   vi.stubGlobal('navigator', { locks: { request: async (_, opts, fn) => fn({}) } });
@@ -52,17 +52,27 @@ it('requests the built host on click and explains permission failure and local-o
     .mockRejectedValueOnce(new Error('offline'));
   vi.stubGlobal('fetch', network);
   const { bindAccount } = await import('../src/sidepanel/account');
-  bindAccount();
+  const openAccount = vi.fn();
+  bindAccount(openAccount);
   await vi.advanceTimersByTimeAsync(0);
   const button = elements['account-action'];
+  button.click = () => button.onclick();
   expect(button.textContent).toBe('Sign in');
-  await button.onclick();
+  expect(elements['account-shortcut'].textContent).toBe('Sign in');
+  elements['welcome-sign-in'].onclick();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(elements['welcome-status'].textContent).toContain('Allow access');
   expect(permissions).toHaveBeenCalledWith({ origins: [origin + '/*'] });
   expect(elements['account-note'].textContent).toContain('Allow access');
   expect(network).not.toHaveBeenCalled();
   await button.onclick();
   expect(elements['account-status'].textContent).toBe('alice@example.org');
   expect(button.textContent).toBe('Sign out');
+  expect(elements['setup-card'].dataset.account).toBe('session');
+  expect(elements['account-shortcut'].textContent).toBe('Account');
+  elements['account-shortcut'].onclick();
+  expect(openAccount).toHaveBeenCalledOnce();
+  expect(button.disabled).toBe(false);
   await button.onclick();
   expect(network.mock.calls.map(([url]) => url)).toEqual(['/exchange', '/session', '/logout'].map(p => origin + p));
   expect(elements['account-note'].textContent).toContain('Signed out on this device');

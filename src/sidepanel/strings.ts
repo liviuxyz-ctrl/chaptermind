@@ -412,7 +412,7 @@ export const S = {
   sumSearch: (on: boolean, host: string) => (on && host ? `On · ${host}` : 'Off'),
   sumPrivacy: (prefix: boolean) => (prefix ? 'Hash prefix on' : 'Hash prefix off'),
   sumAdvanced: (ai: boolean) => (ai ? 'AI sponsor fallback on' : 'AI sponsor fallback off'),
-  setupShownAgain: 'The setup steps are back on the Now tab.',
+  setupShownAgain: 'Welcome screen reset. It appears on Now with an empty library and no active video.',
   show: 'Show',
   hide: 'Hide',
 
