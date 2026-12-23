@@ -182,15 +182,11 @@ export interface SetupCardState {
   videoDone: boolean;
 }
 
-/**
- * The card is for a fresh install: it shows while the Library is empty and the user has
- * not dismissed it, and goes away by itself once both required steps are done (the normal
- * Analyze button then takes over).
- */
+/** Keep onboarding out of the way whenever there is a video to watch. */
 export function setupCardState(i: SetupCardInput): SetupCardState {
   const engineDone = i.engineConfigured;
   const videoDone = i.videoDetected;
-  const visible = !i.dismissed && i.libraryCount === 0 && !(engineDone && videoDone);
+  const visible = !i.dismissed && i.libraryCount === 0 && !videoDone;
   return { visible, engineDone, videoDone };
 }
 

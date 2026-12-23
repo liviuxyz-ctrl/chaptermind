@@ -296,7 +296,9 @@ async function run() {
 
     // Test Settings persistence
     await spPage.click('.tab[data-tab="settings"]');
-    await spPage.locator('details.accordion summary', { hasText: 'AI Subscription Bridge' }).click();
+    if (!(await spPage.locator('#set-sub-provider').isVisible())) {
+      await spPage.click('#ai-config-card > summary');
+    }
     await spPage.selectOption('#set-sub-provider', 'claude');
     await spPage.click('#save-settings-btn');
     await spPage.waitForTimeout(400);
@@ -405,9 +407,10 @@ async function run() {
     assert.ok(kbText?.includes('Nano Banana') || kbText?.includes(st.meta.title), 'KB search must render saved video');
 
     // Expand the KB entry and verify entity chip contrast is light (not dark-on-dark)
-    await spPage.locator('#kb-list .item-card').first().click();
-    await spPage.waitForTimeout(250);
-    const chipColor = await spPage.locator('.entity-chip').first().evaluate((el) => getComputedStyle(el).color);
+    await spPage.locator('#kb-list .lib-card-toggle').first().click();
+    const chip = spPage.locator('#kb-list .chip-sm').filter({ hasText: 'GLM 5.4' }).first();
+    await chip.waitFor({ state: 'visible', timeout: 5000 });
+    const chipColor = await chip.evaluate((el) => getComputedStyle(el).color);
     console.log('10a) KB entity chip computed color:', chipColor);
     assert.notEqual(chipColor, 'rgb(0, 0, 0)', 'Entity chip text must not be black on dark card');
 
@@ -421,7 +424,7 @@ async function run() {
     assert.ok(thirdCardClass?.includes('is-skip'), `Expected Nano Banana Pro 2 card to have is-skip class, got ${thirdCardClass}`);
 
     // Open the Auto-Skip Filter drawer and add a custom ignore topic
-    await spPage.click('#interest-drawer summary');
+    await spPage.click('#skip-topics-edit-btn');
     await spPage.waitForTimeout(200);
     await spPage.fill('#quick-ignore-input', 'useless small models');
     await spPage.click('#quick-ignore-add-btn');
@@ -430,7 +433,7 @@ async function run() {
     assert.ok(chipsText?.includes('useless small models'), 'Quick ignore chips must include new custom topic');
 
     // Click the 2nd AI chapter ("GLM 5.4 Release" at 350s)
-    await spChapterCards.nth(1).click();
+    await spChapterCards.nth(1).locator('.ch-seek').click();
     await ytPage.waitForTimeout(600);
     const timeAfterSpClick = await ytPage.evaluate(
       () => document.querySelector('video')?.currentTime ?? -1
