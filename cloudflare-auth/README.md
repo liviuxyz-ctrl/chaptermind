@@ -1,6 +1,6 @@
 # Local ChapterMind account smoke test
 
-All accounts share one optional D1 binding, `SAVES_DB`. Apply both SQL migrations in order to the same database for saves and preferences. No binding is configured by default. Keep the existing personal RAG database separate. Local libraries, keys and separately configured sync access stay with the browser profile across sign-outs.
+All accounts share one optional D1 binding, `SAVES_DB`. Apply the numbered SQL migrations in order to the same database for saves, preferences and encrypted connection backups. No binding is configured by default. Keep the existing personal RAG database separate. Local libraries, keys and separately configured sync access stay with the browser profile across sign-outs.
 
 ## Account isolation
 
@@ -8,7 +8,19 @@ The Worker constructs a data store for the verified session owner. Each operatio
 
 - `GET /preferences` returns the requesting account's preferences in a `preferences` field, or null until set.
 - `POST /preferences` replaces that row with a complete object such as `{"theme":"dark","targetWpm":185}`. Theme accepts system, light or dark. Reading speed accepts integers from 120 through 280. Extra fields, owner selectors and secret values in place of typed preferences are rejected.
-- The extension does not send preferences or credentials to this storage API. Keep provider keys local. Any future shared connection manager needs owner-scoped metadata and separate secret storage.
+- The extension does not automatically sync settings, keys or library data on sign-in.
+
+## Encrypted connection backup
+
+In **Settings → ChapterMind account → Encrypted connection backup**, sign-in alone never reads or writes a backup. **Manage backup** checks whether this account already has one. Each saved connection starts unchecked. The user must view the randomly generated recovery code, store it separately, select the connections, confirm the destination account and click **Encrypt and back up once**. Closing the section or losing the session discards the form. This choice never enables background sync.
+
+The panel encrypts the selected fields with Web Crypto AES-256-GCM using a fresh 32-byte random key and a 12-byte random IV. The authenticated context includes the account ID and format version. The recovery code encodes the key. It is never sent to the Worker or written to extension settings. Keep it in a password manager. Losing it prevents recovery. A compromised device or someone holding both the code and backup can use the credentials. This feature does not encrypt the original local settings.
+
+The new POST route `/connection-backup` requires the same verified extension session as saves. The Worker accepts status, read, create and delete operations. The single row per owner contains only the owner ID, IV, ciphertext and creation timestamp. Creation never overwrites an existing row. To replace a backup, explicitly delete the old snapshot first. Deletion matches both owner and IV. This removes the live row and does not revoke keys, wipe local copies or purge infrastructure recovery history.
+
+Restore requires the same signed-in account and recovery code. The panel decrypts locally, presents an unchecked selection and requires separate confirmation. Restoring GitHub replaces the repo, branch, folder and token together with auto-push disabled. Search and custom server credentials require matching endpoint URLs. Restoring search credentials disables automatic indexing. Browser permissions and ChapterMind sessions are excluded.
+
+The local test service can hold an encrypted copy on the same machine only. Remote use requires the migration and a compatible deployed Worker. Do not log request bodies, authorization headers or recovery codes. Verify isolation and recovery with test credentials before relying on a deployed instance.
 
 ## Saves contract
 

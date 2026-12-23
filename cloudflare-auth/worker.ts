@@ -1,3 +1,5 @@
+import { isEnvelope, validIv, type Envelope } from '../src/shared/backup-envelope';
+
 interface Env {
   SAVES_DB?: {
     prepare(sql: string): {
@@ -101,6 +103,19 @@ function accountStore(db: NonNullable<Env['SAVES_DB']>, owner: string) {
         RETURNING ${saveFields}`)
         .bind(owner, id, videoId, timestampSeconds, note, spaceId, Date.now()).all();
     },
+    backup(includeData: boolean) {
+      const fields = includeData ? 'iv, ciphertext, created_at AS createdAt' : 'iv, created_at AS createdAt';
+      return db.prepare(`SELECT ${fields} FROM connection_backups WHERE owner_id = ?`).bind(owner).all();
+    },
+    createBackup({ iv, ciphertext }: Envelope) {
+      return db.prepare(`INSERT INTO connection_backups(owner_id, iv, ciphertext, created_at)
+        VALUES (?, ?, ?, ?) ON CONFLICT(owner_id) DO NOTHING RETURNING iv, created_at AS createdAt`)
+        .bind(owner, iv, ciphertext, Date.now()).all();
+    },
+    deleteBackup(iv: string) {
+      return db.prepare('DELETE FROM connection_backups WHERE owner_id = ? AND iv = ? RETURNING iv')
+        .bind(owner, iv).all();
+    },
     preferences() {
       return db.prepare(`SELECT theme, target_wpm AS targetWpm FROM preferences
         WHERE owner_id = ?`).bind(owner).all();
@@ -114,6 +129,28 @@ function accountStore(db: NonNullable<Env['SAVES_DB']>, owner: string) {
 }
 
 type AccountStore = ReturnType<typeof accountStore>;
+
+async function connectionBackup(request: Request, store: AccountStore) {
+  // Requests from the panel use fixed-length JSON. Reject unbounded bodies before parsing.
+  const length = Number(request.headers.get('Content-Length'));
+  if (!Number.isSafeInteger(length) || length < 1 || length > 50000) return reply(413);
+  const input = await request.json().catch(() => null);
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return reply(400);
+  const keys = Object.keys(input).length;
+  if (keys === 1 && (input.action === 'status' || input.action === 'read')) {
+    const { results } = await store.backup(input.action === 'read');
+    return reply(200, { version: 1, backup: results[0] ?? null });
+  }
+  if (keys === 2 && input.action === 'create' && isEnvelope(input.envelope)) {
+    const { results } = await store.createBackup(input.envelope);
+    return results.length ? reply(201, { version: 1, backup: results[0] }) : reply(409);
+  }
+  if (keys === 2 && input.action === 'delete' && validIv(input.iv)) {
+    const { results } = await store.deleteBackup(input.iv);
+    return results.length ? reply(200, { version: 1, backup: null }) : reply(409);
+  }
+  return reply(400);
+}
 
 async function preferences(request: Request, store: AccountStore) {
   if (request.method === 'GET') {
@@ -154,9 +191,10 @@ async function saves(request: Request, store: AccountStore) {
 
 async function handle(request: Request, env: Env) {
   const { pathname: path, search } = new URL(request.url);
-  const privateRoute = path === '/saves' ? saves : path === '/preferences' ? preferences : null;
+  const privateRoute = path === '/saves' ? saves : path === '/preferences' ? preferences
+    : path === '/connection-backup' ? connectionBackup : null;
   if (!privateRoute && !['/exchange', '/session', '/logout'].includes(path)) return reply(404);
-  if (request.method !== 'POST' && !(privateRoute && request.method === 'GET')) return reply(405);
+  if (request.method !== 'POST' && !(privateRoute && privateRoute !== connectionBackup && request.method === 'GET')) return reply(405);
   if (!/^[a-p]{32}$/.test(env.EXTENSION_ID) ||
       request.headers.get('Origin') !== 'chrome-extension://' + env.EXTENSION_ID) return reply(403);
   if (!env.WORKOS_API_KEY || !env.WORKOS_CLIENT_ID || bytes(env.SESSION_KEY).length !== 32) return reply(503);

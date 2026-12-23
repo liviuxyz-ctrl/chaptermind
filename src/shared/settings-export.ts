@@ -23,6 +23,10 @@ export function exportNonSensitiveSettings(settings: ExtensionSettings): NonSens
       result[key] = settings[key as keyof ExtensionSettings];
     }
   }
+  const nodes = settings.aiRouting?.customNodes;
+  if (nodes) {
+    result.aiRouting = { ...settings.aiRouting, customNodes: nodes.map(({ apiKey: _key, ...node }) => node) };
+  }
   return result as NonSensitiveSettings;
 }
 

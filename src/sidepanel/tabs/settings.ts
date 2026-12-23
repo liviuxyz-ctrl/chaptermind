@@ -28,6 +28,7 @@ import {
 } from '../settings-transfer';
 import { errorText } from '../friendly-error';
 import { bindAccount } from '../account';
+import { bindBackup } from '../backup-controls';
 import {
   FREE_TIER_DAILY_LIMIT,
   OPENROUTER_FREE_ROUTER,
@@ -905,7 +906,13 @@ function setInlineMsg(id: string, msg: string | null) {
 }
 
 export function bindSettingsEvents() {
-  bindAccount(() => openSettingsSection('account-card'));
+  bindAccount(() => openSettingsSection('account-card'), bindBackup(async patch => {
+    const { settings: updated } = await sendMessage<{ settings: ExtensionSettings }>({
+      type: 'SETTINGS_SAVE', settings: patch,
+    });
+    setSettings(updated);
+    renderSettingsTab();
+  }));
   document.querySelectorAll<HTMLButtonElement>('[data-preferences]').forEach((link) => {
     link.addEventListener('click', () => openSettingsSection(link.dataset.preferences!));
   });

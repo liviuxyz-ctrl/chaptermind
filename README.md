@@ -160,9 +160,11 @@ Library entries are stored in the browser by default. The extension requests acc
 
 **Storage and retention**
 
+- The optional [encrypted connection backup](cloudflare-auth/README.md#encrypted-connection-backup) requires a configured account service. Choose connections and confirm each backup in Account settings. Sign-in never enables automatic backup. Keep the recovery code separately.
+
 - IndexedDB holds Library entries, including cleaned captions, analysis, notes and progress, plus a separate database for frame images. Trash defaults to 30 days. Removing a local entry need not erase synced copies, photos or Git history.
 - `chrome.storage.local` holds settings, Spaces, keys, tokens, logs and queued work. Session storage holds pending chat tasks and unsaved analyses. To review **Now → Analyze** results before saving, turn off **Settings → Library and sync → Save to Library when I analyze**, then choose **Keep in Library** for results you want. Queued and captured chat analyses save directly.
-- **Treat both settings exports as sensitive.** **Export settings** omits top-level provider, GitHub, Worker and Access credentials but can include custom node API keys. **Export with secrets** includes the other credentials too. Inspect and redact files before sharing.
+- **Treat both settings exports as sensitive.** **Export settings** omits saved provider keys, custom node keys, GitHub tokens, Worker keys and Access credentials. **Export with secrets** includes credentials in plaintext. Inspect and redact files before sharing.
 - The [Worker guide](cloudflare-rag/README.md) distinguishes indexed text in D1 from full Library sync and optional photo storage. Provider and chat histories follow the policies of the services you use.
 
 </details>

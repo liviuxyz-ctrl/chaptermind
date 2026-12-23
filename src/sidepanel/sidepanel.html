@@ -579,6 +579,15 @@
             </div>
             <p class="save-status" id="account-note" role="status"></p>
             <p class="section-desc">Signing in does not sync your library. Anyone using this browser profile shares its library, API keys and sync settings, even after sign-out. Use separate profiles on shared devices.</p>
+            <div id="connection-backup" hidden>
+              <button type="button" class="account-link" id="backup-toggle" aria-expanded="false" aria-controls="backup-body">Encrypted connection backup <span data-icon="chevron-right"></span></button>
+              <div id="backup-body" hidden>
+                <p>Optional, one-time backup. Signing in never uploads your keys.</p>
+                <p>Anyone with the backup and recovery code can use those credentials, including paid services. Keep the code in a password manager. ChapterMind cannot recover it.</p>
+                <div id="backup-controls"></div>
+                <p id="backup-notice" role="status"></p>
+              </div>
+            </div>
             <div class="welcome-links">
               <button type="button" class="account-link" id="engine-chip">AI providers &amp; keys <span id="engine-chip-label"></span></button>
               <button type="button" class="account-link" data-preferences="library-sync-card">Library &amp; sync <span data-icon="chevron-right"></span></button>
