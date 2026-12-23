@@ -3184,6 +3184,33 @@ select.input {
   text-align: right;
 }
 
+#connection-backup {
+  background: var(--surface-hover);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-md);
+  padding: 12px;
+  overflow-wrap: anywhere;
+}
+#backup-toggle { border: none; padding: 0; min-height: 24px; }
+#backup-toggle[aria-expanded="true"] span { transform: rotate(90deg); }
+#connection-backup summary { cursor: pointer; font-weight: 650; }
+#connection-backup p { color: var(--muted); line-height: 1.5; margin: 10px 0; }
+#connection-backup #backup-notice { color: var(--warn-fg); }
+#backup-controls { display: grid; gap: 10px; }
+#backup-controls .btn { white-space: normal; }
+#backup-controls label { display: flex; gap: 9px; align-items: flex-start; }
+#backup-controls input[type='checkbox'] { flex: none; margin-top: 3px; }
+#backup-controls input.input { min-width: 0; width: 100%; }
+#backup-controls code {
+  user-select: all;
+  padding: 8px;
+  background: var(--bg);
+  border-radius: var(--r-sm);
+  color: var(--text);
+  word-break: break-all;
+}
+#backup-notice:empty { display: none; }
+
 .account-identity, #account-profile:not([hidden]) {
   display: flex;
   align-items: center;

@@ -91,7 +91,32 @@ export async function signOut() {
   if (saved && !(await post('/logout', saved)).ok) throw new Error('Revocation failed');
 }
 
-export function bindAccount(openAccount: () => void = () => {}) {
+/** Pin one explicit backup workflow to the same verified account and session. */
+export const localAccountService = origin === 'http://127.0.0.1:8791';
+
+export async function backupSession(owner: string) {
+  const saved = await token();
+  async function check() {
+    if (!saved || saved !== await token() || (await currentAccount())?.id !== owner || saved !== await token()) {
+      throw new Error('Session changed');
+    }
+  }
+  await check();
+  return {
+    check,
+    async request(body: object, active: () => boolean) {
+      await check();
+      if (!active()) throw new Error('Canceled');
+      const response = await post('/connection-backup', saved, body);
+      if (!response.ok || saved !== await token()) throw new Error('Backup unavailable');
+      const data = await response.json();
+      if (data.version !== 1 || !Object.hasOwn(data, 'backup')) throw new Error('Invalid response');
+      return data.backup as { iv: string; createdAt: number; ciphertext?: string } | null;
+    },
+  };
+}
+
+export function bindAccount(openAccount: () => void = () => {}, onAccount?: (account: Account | null) => void) {
   const status = document.getElementById('account-status')!;
   const button = document.getElementById('account-action') as HTMLButtonElement;
   const shortcut = document.getElementById('account-shortcut') as HTMLButtonElement | null;
@@ -131,11 +156,13 @@ export function bindAccount(openAccount: () => void = () => {}) {
     const run = ++revision;
     status.textContent = 'Checking account…';
     disableActions(true);
+    onAccount?.(null);
     const account = await currentAccount().catch(() => null);
     const saved = await token();
     if (run !== revision || busy) return;
     hasSession = Boolean(saved);
     renderProfile(account);
+    onAccount?.(account);
     status.textContent = account ? 'Signed in' : saved ? 'Offline or unavailable · using guest mode' : 'Guest';
     button.textContent = saved ? 'Sign out' : 'Sign in';
     if (welcome) welcome.dataset.account = saved ? 'session' : 'guest';
@@ -164,6 +191,7 @@ export function bindAccount(openAccount: () => void = () => {}) {
   button.onclick = async () => {
     if (busy || button.disabled) return;
     busy = true;
+    onAccount?.(null);
     disableActions(true);
     if (notice) notice.textContent = '';
     if (start) start.textContent = 'Signing in…';

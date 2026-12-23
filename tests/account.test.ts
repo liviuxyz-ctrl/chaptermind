@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import worker from '../cloudflare-auth/worker';
+import { recoveryCode, sealConnections, unlockConnections } from '../src/sidepanel/connection-backup';
 import { callbackCode, currentAccount, signIn, signOut } from '../src/sidepanel/account';
 
 const env = {
@@ -138,7 +139,8 @@ type SavesDb = Parameters<typeof worker.fetch>[1]['SAVES_DB'];
 function accountRequest(path: string, token: string, db?: SavesDb, body?: unknown, source = origin) {
   return worker.fetch(new Request('https://example.org' + path, {
     method: body === undefined ? 'GET' : 'POST',
-    headers: { Origin: source, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+    headers: { Origin: source, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json',
+      ...(body === undefined ? {} : { 'Content-Length': String(new TextEncoder().encode(JSON.stringify(body)).length) }) },
     body: JSON.stringify(body),
   }), { ...env, SAVES_DB: db });
 }
@@ -173,6 +175,7 @@ async function withAccounts(run: (db: SavesDb, alice: string, bob: string) => Pr
   try {
     sqlite.exec(readFileSync(new URL('../cloudflare-auth/migrations/0001_saves.sql', import.meta.url), 'utf8'));
     sqlite.exec(readFileSync(new URL('../cloudflare-auth/migrations/0002_preferences.sql', import.meta.url), 'utf8'));
+    sqlite.exec(readFileSync(new URL('../cloudflare-auth/migrations/0003_connection_backups.sql', import.meta.url), 'utf8'));
     const db: SavesDb = {
       prepare: sql => ({ bind: (...args) => ({
         all: async () => ({ results: sqlite.prepare(sql).all(...args) }),
@@ -228,5 +231,40 @@ it('isolates account preferences and rejects owner selectors, secrets and unknow
     expect(await prefs(alice, updated)).toEqual({ preferences: updated });
     expect(await prefs(alice)).toEqual({ preferences: updated });
     expect(await prefs(bob)).toEqual({ preferences: light });
+  });
+});
+
+it('isolates opt-in backups, refuses overwrites and rejects credentials outside an envelope', async () => {
+  await withAccounts(async (db, alice, bob) => {
+    const call = (token: string, data: unknown) => accountRequest('/connection-backup', token, db, data);
+    const read = { action: 'read' };
+    const code = recoveryCode();
+    const entries = [{ kind: 'github' as const, repo: 'demo/demo', branch: 'main', folder: 'kb', token: 'test-only' }];
+    const envelope = await sealConnections('user_alice', entries, code);
+    const create = { action: 'create', envelope };
+    expect((await call('', read)).status).toBe(401);
+    expect((await call(alice, undefined)).status).toBe(405);
+    for (const invalid of [{ ...create, owner_id: 'user_bob' }, { ...create, apiKey: 'secret' },
+      { ...create, envelope: entries }, { ...create, envelope: { ...envelope, code } },
+      { ...create, envelope: { ...envelope, ciphertext: 'x'.repeat(50000) } }]) {
+      expect([400, 413]).toContain((await call(alice, invalid)).status);
+    }
+    expect((await call(alice, create)).status).toBe(201);
+    expect((await call(alice, create)).status).toBe(409);
+    const meta = await (await call(alice, { action: 'status' })).json();
+    expect(meta).toEqual({ version: 1, backup: { iv: envelope.iv, createdAt: expect.any(Number) } });
+    expect(await (await call(bob, read)).json()).toEqual({ version: 1, backup: null });
+    const del = { action: 'delete', iv: envelope.iv };
+    expect((await call(bob, del)).status).toBe(409);
+    expect((await call(alice, { ...del, iv: 'a'.repeat(16) })).status).toBe(409);
+    const row = await (await call(alice, read)).json() as { backup: { iv: string; ciphertext: string } };
+    expect(JSON.stringify(row)).not.toContain('test-only');
+    expect(JSON.stringify(row)).not.toContain(code);
+    const restored = { version: 1 as const, iv: row.backup.iv, ciphertext: row.backup.ciphertext };
+    expect(await unlockConnections('user_alice', restored, code)).toEqual(entries);
+    await expect(unlockConnections('user_bob', restored, code)).rejects.toThrow();
+    await expect(unlockConnections('user_alice', restored, recoveryCode())).rejects.toThrow();
+    expect((await call(alice, del)).status).toBe(200);
+    expect(await (await call(alice, read)).json()).toEqual({ version: 1, backup: null });
   });
 });

@@ -183,6 +183,12 @@ export function planSettingsImport(
     }
   }
 
+  if (!keepSecrets && Array.isArray(patch.aiRouting?.customNodes)) {
+    patch.aiRouting = { ...patch.aiRouting, customNodes: patch.aiRouting.customNodes.map(({ apiKey, ...node }) => {
+      if (apiKey) droppedSecrets.push('aiRouting.customNodes.apiKey');
+      return node;
+    }) };
+  }
   const needsEndpointConfirmation = endpointChanges.length > 0 && !options.confirmEndpointChanges;
   if (needsEndpointConfirmation) {
     for (const change of endpointChanges) {
@@ -209,5 +215,5 @@ export function buildSettingsExport(
   options: { includeSecrets?: boolean } = {}
 ): SettingsExportPayload {
   const safe = exportNonSensitiveSettings(settings);
-  return options.includeSecrets ? { ...safe, ...exportSensitiveSettings(settings) } : safe;
+  return options.includeSecrets ? { ...safe, ...exportSensitiveSettings(settings), aiRouting: settings.aiRouting } : safe;
 }
