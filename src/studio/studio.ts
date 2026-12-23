@@ -38,8 +38,10 @@ import {
   type VideoStance,
 } from '../shared/spaces';
 import { normalizeWatchStatus, WATCH_STATUSES } from '../shared/watch-status';
+import { createSubscriptions } from './subscriptions';
+import { esc } from './subscription-ui';
 
-type StudioView = 'library' | 'cards' | 'vault' | 'ask' | 'focus' | 'routes';
+type StudioView = 'library' | 'subscriptions' | 'cards' | 'vault' | 'ask' | 'focus' | 'routes';
 
 interface AskMessage {
   role: 'user' | 'ai';
@@ -83,14 +85,31 @@ const nodePingState: Record<string, { checking?: boolean; res?: NodePingResult }
 const nodePermState: Record<string, boolean> = {};
 let toastTimer: number | null = null;
 
-function esc(raw: unknown): string {
-  return String(raw ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
+const subscriptions = createSubscriptions({
+  space: curSpace,
+  entries: () => spaceEntries(),
+  showFeed: () => switchView('subscriptions'),
+  openBrief(id) {
+    selectedVideoId = id;
+    statusFilter = 'all';
+    readerTab = 'brief';
+    layoutMode = 'split';
+    document.querySelectorAll<HTMLButtonElement>('#mode-seg .seg-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.lmode === 'split');
+    });
+    document.getElementById('lib-split')?.classList.add('show-reader');
+    switchView('library');
+  },
+  async updateWatch(videoId, watchStatus) {
+    const result = await sendMsg<{ ok?: boolean; entry?: KnowledgeEntry }>({
+      type: 'KB_SET_WATCH_STATUS', videoId, watchStatus,
+    });
+    if (!result.ok || !result.entry) throw new Error('Watch update failed');
+    const saved = result.entry;
+    entries = entries.map((e) => e.videoId === saved.videoId ? saved : e);
+  },
+  notify: showToast,
+});
 
 function sendMsg<T = Record<string, unknown>>(msg: RuntimeMessage): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -188,6 +207,7 @@ async function resolveLocalThumb(artifactId: string, videoId?: string): Promise<
 }
 
 function syncSpaceChrome() {
+  subscriptions.sync();
   const sp = curSpace();
   const isFull = sp.mode === 'full';
   document.documentElement.style.setProperty('--space-color', sp.color);
@@ -260,6 +280,7 @@ function switchView(view: StudioView) {
   currentView = view;
 
   const headers: Record<StudioView, [string, string]> = {
+    subscriptions: ['Subscriptions', 'Saved videos in this Space · Follows stay on this device'],
     library: [
       'Inbox & Brief',
       sp.mode === 'full'
@@ -285,6 +306,7 @@ function switchView(view: StudioView) {
   if (subEl) subEl.textContent = headers[view][1];
 
   if (view === 'library') renderLibrary();
+  else if (view === 'subscriptions') subscriptions.render();
   else if (view === 'cards') renderCards();
   else if (view === 'vault') void renderVault();
   else if (view === 'ask') renderAsk();
@@ -311,7 +333,7 @@ function renderLibrary() {
   const sp = curSpace();
   const splitEl = document.getElementById('lib-split');
   const readerEl = document.getElementById('reader-pane');
-  if (splitEl) splitEl.className = `lib-split ${layoutMode === 'grid' ? 'grid-full' : ''}`;
+  splitEl?.classList.toggle('grid-full', layoutMode === 'grid');
   if (readerEl) readerEl.style.display = layoutMode === 'grid' ? 'none' : 'flex';
 
   const pool = spaceEntries(sp.id);
@@ -405,6 +427,7 @@ function renderLibrary() {
   listEl.querySelectorAll<HTMLElement>('.vrow[data-vid]').forEach((row) => {
     row.onclick = () => {
       selectedVideoId = row.dataset.vid || null;
+      splitEl?.classList.add('show-reader');
       if (layoutMode === 'grid') {
         layoutMode = 'split';
         document.querySelectorAll<HTMLButtonElement>('#mode-seg .seg-btn').forEach((b) => {
@@ -573,7 +596,11 @@ function renderReader() {
   pane.innerHTML = `
     <div class="reader-top">
       <div class="reader-head-row">
-        <span style="font-size:12px;color:var(--muted)">${esc(entry.channelName)} · <span class="mono">${esc(formatTimestamp(entry.durationSec))}</span></span>
+        <div class="reader-channel">
+          <button type="button" class="btn btn-sm s-mobile" id="reader-back-list">Inbox</button>
+          <span>${esc(entry.channelName)} · <span class="mono">${esc(formatTimestamp(entry.durationSec))}</span></span>
+          <span id="reader-subscription" data-url="${esc(entry.channelUrl)}" data-channel="${esc(entry.channelName)}"></span>
+        </div>
         <div style="display:flex;gap:7px;align-items:center;flex-wrap:wrap">
           <select id="reader-space-select" class="select-sm" style="width:auto" aria-label="Move video to Space">${spaceOpts}</select>
           <button id="reader-export-btn" type="button" class="btn btn-sm">Export</button>
@@ -591,6 +618,10 @@ function renderReader() {
     <div class="reader-body"><div class="reader-inner">${bodyHtml}</div></div>
   `;
 
+  subscriptions.syncReader();
+  pane.querySelector('#reader-back-list')?.addEventListener('click', () => {
+    document.getElementById('lib-split')?.classList.remove('show-reader');
+  });
   pane.querySelector<HTMLButtonElement>('#reader-status-btn')?.addEventListener('click', () => void cycleWatchStatus(entry));
   pane.querySelector<HTMLButtonElement>('#reader-export-btn')?.addEventListener('click', () => openExportModal(entry));
   pane.querySelector<HTMLSelectElement>('#reader-space-select')?.addEventListener('change', async (ev) => {
@@ -1633,6 +1664,7 @@ function openKeysModal() {
         <div class="reader-head-row"><span>Command Palette</span><span class="kbd">Ctrl K</span></div>
         <div class="reader-head-row"><span>Switch Spaces</span><span class="kbd">Alt 1..9</span></div>
         <div class="reader-head-row"><span>Switch Views</span><span class="kbd">1 - 6</span></div>
+        <div class="reader-head-row"><span>Subscriptions</span><span class="kbd">7</span></div>
         <div class="reader-head-row"><span>Want / Watched / TL;DR</span><span class="kbd">W / D / T</span></div>
         <div class="reader-head-row"><span>Shortcuts Map</span><span class="kbd">?</span></div>
       </div>
@@ -1652,6 +1684,7 @@ function renderCmd(query = '') {
 
   type CmdRow = { kind: string; title: string; sub: string; run: () => void };
   const rows: CmdRow[] = [
+    { kind: 'View', title: 'Subscriptions', sub: 'Channels, topics and lists', run: () => switchView('subscriptions') },
     ...pool.map((v) => ({
       kind: 'Video',
       title: v.title,
@@ -1690,7 +1723,7 @@ function renderCmd(query = '') {
   }
 }
 
-async function loadStudioData() {
+async function loadStudioData(refresh = false) {
   const [spRes, kbRes, setRes] = await Promise.all([
     sendMsg<{ ok?: boolean; spaces?: Space[]; activeSpaceId?: string }>({ type: 'SPACES_GET' }).catch(() => ({})),
     sendMsg<{ entries?: KnowledgeEntry[] }>({ type: 'KB_LIST' }).catch(() => ({ entries: [] })),
@@ -1707,14 +1740,43 @@ async function loadStudioData() {
     settings = (setRes as { settings: ExtensionSettings }).settings;
   }
   const initialHash = window.location.hash.replace(/^#/, '') as StudioView;
-  if (['library', 'cards', 'vault', 'ask', 'focus', 'routes'].includes(initialHash)) {
+  if (!refresh && ['library', 'subscriptions', 'cards', 'vault', 'ask', 'focus', 'routes'].includes(initialHash)) {
     currentView = initialHash;
+  } else if (refresh) {
+    subscriptions.sync(true);
   }
   syncSpaceChrome();
   switchView(currentView);
 }
 
+// Playback is tracked by the Library worker in the YouTube tab. Refresh on return
+// without changing the selected Space or replacing the user's open brief.
+async function refreshFeed() {
+  if (document.hidden || currentView !== 'subscriptions' || document.querySelector('dialog[open]')) return;
+  const previous = entries;
+  const id = activeSpaceId;
+  const result = await sendMsg<{ entries?: KnowledgeEntry[] }>({ type: 'KB_LIST' }).catch(() => null);
+  if (!result?.entries || entries !== previous || id !== activeSpaceId || currentView !== 'subscriptions') return;
+  entries = result.entries;
+  syncSpaceChrome();
+  subscriptions.render(true);
+}
+
 function bindEvents() {
+  document.addEventListener('visibilitychange', () => void refreshFeed());
+  const app = document.querySelector<HTMLElement>('.app')!;
+  const toggle = document.getElementById('toggle-nav')!;
+  const nav = (open: boolean) => {
+    app.classList.toggle('s-open-nav', open);
+    toggle.setAttribute('aria-expanded', String(open));
+  };
+  toggle.onclick = () => nav(!app.classList.contains('s-open-nav'));
+  app.addEventListener('click', e => {
+    if (e.target === app || (e.target instanceof Element && e.target.closest('.nav-btn,.space-btn'))) nav(false);
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') nav(false);
+  });
   document.querySelectorAll<HTMLButtonElement>('.nav-btn[data-view]').forEach((btn) => {
     btn.onclick = () => switchView(btn.dataset.view as StudioView);
   });
@@ -1787,7 +1849,7 @@ function bindEvents() {
 
   document.getElementById('export-space-btn')?.addEventListener('click', () => openExportModal(null));
   document.getElementById('open-keys-btn')?.addEventListener('click', openKeysModal);
-  document.getElementById('refresh-studio-btn')?.addEventListener('click', () => void loadStudioData().then(() => showToast('Refreshed Library')));
+  document.getElementById('refresh-studio-btn')?.addEventListener('click', () => void loadStudioData(true).then(() => showToast('Refreshed Library')));
 
   document.getElementById('theme-toggle-btn')?.addEventListener('click', (ev) => {
     const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
@@ -1852,6 +1914,7 @@ function bindEvents() {
       '4': 'ask',
       '5': 'focus',
       '6': 'routes',
+      '7': 'subscriptions',
     };
     if (tabMap[ev.key]) {
       switchView(tabMap[ev.key]!);
