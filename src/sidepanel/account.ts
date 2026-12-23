@@ -204,6 +204,21 @@ export async function sendBookmark(owner: string, videoId: string, seconds: numb
   }
 }
 
+export async function librarySession(owner: string) {
+  if ((await currentAccount())?.id !== owner) throw new Error('Sign in again');
+  const bearer = await token();
+  async function check() {
+    if (!bearer || bearer !== await token()) throw new Error('Account changed');
+  }
+  return async (op: string, values: object = {}) => {
+    await check();
+    const response = await post('/library', bearer, { ...values, owner, op });
+    await check();
+    if (!response.ok) throw new Error('Sync ' + response.status);
+    return response.json();
+  };
+}
+
 export async function accountMoments(owner: string) {
   const saved = await token();
   if (!saved || (await currentAccount())?.id !== owner || await token() !== saved) {
@@ -222,7 +237,8 @@ export async function accountMoments(owner: string) {
         (row.note != null && typeof row.note !== 'string')) throw new Error('Invalid bookmark');
     const seconds: number = row.timestampSeconds;
     return {
-      label: String(row.note || row.videoId),
+      label: String(row.note || 'Saved YouTube video'),
+      videoId: String(row.videoId),
       time: Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0'),
       url: 'https://www.youtube.com/watch?v=' + row.videoId + '&t=' + seconds + 's',
     };

@@ -148,6 +148,7 @@ export interface KnowledgeEntry {
   stance?: import('./spaces').VideoStance;
   /** Optional 1-line user opinion note explaining why they agree or disagree. */
   myTake?: string;
+  phoneAnalysis?: { summary: string; language: string; lines: (TranscriptCue & { translation?: string })[]; chapters: Chapter[] };
   /** Structured knowledge cards (rules, notes, snippets, Mermaid) distilled from this video. */
   knowledgeCards?: import('./spaces').KnowledgeCard[];
 }

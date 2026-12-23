@@ -641,6 +641,21 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
   tldr.className = 'tldr';
   tldr.textContent = entry.tldr || S.noSummary;
   detail.appendChild(tldr);
+  if (entry.phoneAnalysis && Array.isArray(entry.phoneAnalysis.lines)) {
+    const phone = document.createElement('details');
+    const title = document.createElement('summary');
+    title.textContent = 'Phone analysis · ' + (entry.phoneAnalysis.language || 'Original');
+    phone.append(title);
+    const description = document.createElement('p');
+    description.textContent = entry.phoneAnalysis.summary;
+    phone.append(description);
+    for (const cue of entry.phoneAnalysis.lines) {
+      const line = document.createElement('p');
+      line.textContent = formatTimestamp(cue.startSec) + ' · ' + cue.text + (cue.translation ? ' — ' + cue.translation : '');
+      phone.append(line);
+    }
+    detail.append(phone);
+  }
 
   const filteredEntities =
     kbEntityFilter !== 'all' ? entry.entities.filter((e) => e.type === kbEntityFilter) : entry.entities;

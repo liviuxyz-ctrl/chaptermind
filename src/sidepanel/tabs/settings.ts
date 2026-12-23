@@ -29,6 +29,8 @@ import {
 } from '../settings-transfer';
 import { errorText } from '../friendly-error';
 import { bindAccount, accountMoments, sendBookmark, type Account } from '../account';
+import { getEntry as syncedVideo } from '../../shared/kb-storage';
+import { bindSync, refreshAccountLibrary } from '../account-sync';
 import { bindBackup } from '../backup-controls';
 import {
   FREE_TIER_DAILY_LIMIT,
@@ -63,7 +65,7 @@ import {
   renderTopicChips,
   renderInterestFilterBar,
 } from './now';
-import { runCloudPush, runCloudPull, openConfiguredGithubRepo, openLogsPanel, startBulkJob } from './library';
+import { loadKb, runCloudPush, runCloudPull, openConfiguredGithubRepo, openLogsPanel, startBulkJob } from './library';
 import { jobLabel } from '../components/bulk-jobs';
 
 interface OpenRouterStatus {
@@ -934,7 +936,7 @@ function bindMoments() {
           const { entries } = await sendMessage<{ entries: KnowledgeEntry[] }>({ type: 'KB_LIST' });
           if (current !== revision || !form.open) return;
           const items = entries.filter(row => !row.trashedAt && /^[\w-]{11}$/.test(row.videoId));
-          videos.replaceChildren(...items.map(row => new Option(row.title || row.videoId, row.videoId)));
+          videos.replaceChildren(...items.map(row => new Option(row.title && row.title !== row.videoId ? row.title : 'Saved YouTube video', row.videoId)));
           const select = () => {
             const row = items[videos.selectedIndex];
             time.value = String(Math.max(0, Math.floor(row?.watchedSec || 0)));
@@ -971,7 +973,9 @@ function bindMoments() {
       button.disabled = true;
       list.textContent = 'Loading saves…';
       try {
+        await refreshAccountLibrary();
         const rows = await accountMoments(account.id);
+        await loadKb();
         if (revision !== current) return;
         list.replaceChildren();
         if (!rows.length) list.textContent = 'No moments saved to this account yet.';
@@ -981,7 +985,10 @@ function bindMoments() {
           link.className = 'account-link';
           link.target = '_blank';
           link.rel = 'noopener noreferrer';
-          link.textContent = row.time + ' · ' + row.label;
+          const video = await syncedVideo(row.videoId);
+          if (current !== revision) return;
+          const name = video?.title && video.title !== row.videoId ? video.title : 'Saved YouTube video';
+          link.textContent = row.time + ' · ' + name + (row.label === 'Saved YouTube video' ? '' : ' · ' + row.label);
           list.append(link);
         }
       } catch {
@@ -998,14 +1005,22 @@ function bindMoments() {
 
 export function bindSettingsEvents() {
   const moments = bindMoments();
-  const backup = bindBackup(async patch => {
+  document.getElementById('refresh-btn')?.addEventListener('click', () => {
+    const saves = document.querySelector<HTMLButtonElement>('#load-moments');
+    if (!document.getElementById('account-moments')?.hidden && saves) saves.click();
+    else void loadKb();
+  });
+  const applyAccountPatch = async (patch: Partial<ExtensionSettings>) => {
     const { settings: updated } = await sendMessage<{ settings: ExtensionSettings }>({
       type: 'SETTINGS_SAVE', settings: patch,
     });
     setSettings(updated);
     renderSettingsTab();
-  });
+  };
+  const backup = bindBackup(applyAccountPatch);
+  const sync = bindSync(applyAccountPatch, loadKb);
   bindAccount(() => openSettingsSection('account-card'), account => {
+    sync(account);
     moments(account);
     backup(account);
   });

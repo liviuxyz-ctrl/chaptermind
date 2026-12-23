@@ -182,7 +182,17 @@ async function build() {
     }),
   ]);
 
-  fs.copyFileSync(path.join(rootDir, 'manifest.json'), path.join(distDir, 'manifest.json'));
+  const sourceManifest = fs.readFileSync(path.join(rootDir, 'manifest.json'), 'utf8');
+  if (process.env.CHAPTERMIND_PIN_ACCOUNT_HOST === '1') {
+    // Explicit private builds can request the configured API host at install time.
+    // Headless Chromium cannot show a runtime optional-permission prompt.
+    if (!account.clientId || !account.origin.startsWith('https://')) throw Error('A private HTTPS account build is required');
+    const pinned = JSON.parse(sourceManifest);
+    pinned.host_permissions.push(new URL(account.origin).origin + '/*');
+    fs.writeFileSync(path.join(distDir, 'manifest.json'), JSON.stringify(pinned, null, 2));
+  } else {
+    fs.writeFileSync(path.join(distDir, 'manifest.json'), sourceManifest);
+  }
   fs.copyFileSync(
     path.join(rootDir, 'src/sidepanel/sidepanel.html'),
     path.join(distDir, 'sidepanel.html')
