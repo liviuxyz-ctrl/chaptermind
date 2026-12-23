@@ -83,6 +83,77 @@ it('forgets a rejected renewal, preserves a grant on Access redirects and never 
   expect(old).toEqual({});
 });
 
+it('offers the pinned Access link when Chrome hides a redirect and clears it on a server error', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('__CHAPTERMIND_ACCOUNT__', { ...configured, access: true });
+  const elements = Object.fromEntries(['account-status', 'account-action', 'account-note', 'account-access']
+    .map(id => [id, { dataset: {}, classList: { add() {}, remove() {} } }]));
+  vi.stubGlobal('document', { getElementById: id => elements[id] });
+  vi.stubGlobal('window', { addEventListener() {} });
+  vi.stubGlobal('navigator', { onLine: true, locks: { request: async (_, opts, fn) => fn({}) } });
+  const launch = vi.fn();
+  vi.stubGlobal('chrome', {
+    permissions: { request: async () => true },
+    storage: { onChanged: { addListener() {} }, session: { get: async () => ({}) } },
+    identity: { launchWebAuthFlow: launch },
+  });
+  const net = vi.fn().mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }));
+  vi.stubGlobal('fetch', net);
+  const { bindAccount } = await import('../src/sidepanel/account');
+  const open = vi.fn();
+  bindAccount(open);
+  await vi.advanceTimersByTimeAsync(0);
+  const link = elements['account-access'];
+  expect(link.hidden).toBe(true);
+  await elements['account-action'].onclick();
+  expect(open).toHaveBeenCalledOnce();
+  expect(net).toHaveBeenCalledWith(origin + '/health', expect.objectContaining({
+    credentials: 'include', redirect: 'manual', cache: 'no-store',
+  }));
+  expect(link.href).toBe(origin + '/health');
+  expect(link.hidden).toBe(false);
+  expect(elements['account-note'].textContent).toContain('Cloudflare Access');
+  await elements['account-action'].onclick();
+  expect(link.hidden).toBe(true);
+  expect(elements['account-note'].textContent).toContain('unavailable');
+  expect(launch).not.toHaveBeenCalled();
+});
+
+it('reads account moments only for the current session, preserving zero and rejecting stale results', async () => {
+  vi.stubGlobal('__CHAPTERMIND_ACCOUNT__', configured);
+  const key = 'chaptermind.account.v1:' + origin + ':' + client.CHAPTERMIND_WORKOS_CLIENT_ID;
+  const store = { [key]: 'fixture' };
+  vi.stubGlobal('chrome', { storage: { session: { get: async () => store } } });
+  const rows = [0, 35].map(timestampSeconds => ({ videoId: 'lsEJcimkcTo', timestampSeconds }));
+  const net = vi.fn(async (url, opts) => {
+    expect(opts.headers.Authorization).toBe('Bearer fixture');
+    if (url.endsWith('/session')) {
+      return Response.json({ id: 'alice', email: 'alice@example.org', expires: Date.now() + 60000 });
+    }
+    expect(url).toBe(origin + '/saves/list');
+    expect(opts.method).toBe('POST');
+    expect(opts.body).toBeUndefined();
+    return Response.json({ saves: rows });
+  });
+  vi.stubGlobal('fetch', net);
+  const { accountMoments } = await import('../src/sidepanel/account');
+  await expect(accountMoments('bob')).rejects.toThrow('Session changed');
+  expect(net).toHaveBeenCalledOnce();
+  const items = await accountMoments('alice');
+  expect(items.map(x => x.time)).toEqual(['0:00', '0:35']);
+  expect(items[1].url).toBe('https://www.youtube.com/watch?v=lsEJcimkcTo&t=35s');
+  rows[0].videoId = 'unsafe&redirect';
+  await expect(accountMoments('alice')).rejects.toThrow('Invalid bookmark');
+  rows[0].videoId = 'lsEJcimkcTo';
+  net.mockResolvedValueOnce(Response.json({ id: 'alice', email: 'alice@example.org', expires: Date.now()+60000 }))
+    .mockImplementationOnce(async () => {
+      store[key] = 'new session';
+      return Response.json({ saves: rows });
+    });
+  await expect(accountMoments('alice')).rejects.toThrow('Invalid library or session');
+});
+
 it('defaults to guest, allows local development and embeds only public config', () => {
   expect(accountBuildConfig({}).clientId).toBe('');
   expect(accountBuildConfig(client).origin).toBe('http://127.0.0.1:8791');

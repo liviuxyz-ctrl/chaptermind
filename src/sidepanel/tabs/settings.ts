@@ -27,7 +27,7 @@ import {
   settingsSavedMessage,
 } from '../settings-transfer';
 import { errorText } from '../friendly-error';
-import { bindAccount } from '../account';
+import { bindAccount, accountMoments, type Account } from '../account';
 import { bindBackup } from '../backup-controls';
 import {
   FREE_TIER_DAILY_LIMIT,
@@ -905,14 +905,60 @@ function setInlineMsg(id: string, msg: string | null) {
   el.classList.toggle('hidden', !msg);
 }
 
+function bindMoments() {
+  const panel = document.getElementById('account-moments');
+  const button = document.querySelector<HTMLButtonElement>('#load-moments');
+  const list = document.getElementById('moment-list');
+  let revision = 0;
+  return (account: Account | null) => {
+    if (!panel || !button || !list) return;
+    const current = ++revision;
+    panel.hidden = !account;
+    list.replaceChildren();
+    button.disabled = false;
+    button.textContent = 'Show saves';
+    button.onclick = !account ? null : async () => {
+      button.disabled = true;
+      list.textContent = 'Loading saves…';
+      try {
+        const rows = await accountMoments(account.id);
+        if (revision !== current) return;
+        list.replaceChildren();
+        if (!rows.length) list.textContent = 'No moments saved to this account yet.';
+        for (const row of rows) {
+          const link = document.createElement('a');
+          link.href = row.url;
+          link.className = 'account-link';
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          link.textContent = row.time + ' · ' + row.label;
+          list.append(link);
+        }
+      } catch {
+        if (current === revision) list.textContent = 'Could not load saves. Check your connection and account.';
+      } finally {
+        if (current === revision) {
+          button.disabled = false;
+          button.textContent = 'Refresh';
+        }
+      }
+    };
+  };
+}
+
 export function bindSettingsEvents() {
-  bindAccount(() => openSettingsSection('account-card'), bindBackup(async patch => {
+  const moments = bindMoments();
+  const backup = bindBackup(async patch => {
     const { settings: updated } = await sendMessage<{ settings: ExtensionSettings }>({
       type: 'SETTINGS_SAVE', settings: patch,
     });
     setSettings(updated);
     renderSettingsTab();
-  }));
+  });
+  bindAccount(() => openSettingsSection('account-card'), account => {
+    moments(account);
+    backup(account);
+  });
   document.querySelectorAll<HTMLButtonElement>('[data-preferences]').forEach((link) => {
     link.addEventListener('click', () => openSettingsSection(link.dataset.preferences!));
   });
