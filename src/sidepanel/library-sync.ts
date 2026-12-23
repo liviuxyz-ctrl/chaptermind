@@ -1,5 +1,6 @@
 import type { KnowledgeEntry } from '../shared/types';
 import { fingerprint } from '../shared/account-providers';
+import { validSavedHeatmap } from '../shared/saved-heatmap';
 import type { LibraryState, LibraryStamp } from '../shared/account-trash';
 export type { LibraryState } from '../shared/account-trash';
 import { getAllEntries, putSyncedEntry } from '../shared/kb-storage';
@@ -40,6 +41,7 @@ function validVideo(entry: KnowledgeEntry, id: string) {
     (entry.myTake == null || typeof entry.myTake === 'string') &&
     (entry.knowledgeCards == null || Array.isArray(entry.knowledgeCards)) &&
     (entry.frameArtifacts == null || Array.isArray(entry.frameArtifacts)) &&
+    (entry.heatmapPeaks === undefined || validSavedHeatmap(entry.heatmapPeaks, entry.durationSec)) &&
     Array.isArray(entry.tags) && entry.tags.every(t => typeof t === 'string') &&
     Array.isArray(entry.keyTakeaways) && entry.keyTakeaways.every(k => k && typeof k.text === 'string' && timestamp(k.timestampSec)) &&
     Array.isArray(entry.aiSponsors) && Array.isArray(entry.entities) &&

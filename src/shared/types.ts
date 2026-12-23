@@ -143,6 +143,8 @@ export interface KnowledgeEntry {
   entities: KnowledgeEntity[];
   tags: string[];
   cleanedTranscript: TranscriptCue[];
+  /** A bounded numeric snapshot of YouTube replay peaks available when analysis was saved. */
+  heatmapPeaks?: HeatmapPeak[];
   /** Preview (v0.4 Phase 5): text read from snapped video frames. Only the text is stored. */
   frameArtifacts?: import('./frame-artifact').FrameArtifact[];
   /** Compartmentalized Space id (e.g. 'dev', 'finance', 'mindset'). Legacy entries default cleanly. */

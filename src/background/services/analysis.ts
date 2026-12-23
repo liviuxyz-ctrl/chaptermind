@@ -14,6 +14,7 @@ import { stripSponsorSegmentsFromTranscript } from '../../shared/sponsorblock';
 import { formatTranscriptForPrompt } from '../../shared/transcript';
 import { buildVideoAnalysisPrompt, parseAiAnalysisResponse } from '../../shared/prompts';
 import { formatHeatmapForPrompt } from '../../shared/heatmap';
+import { savedHeatmap } from '../../shared/saved-heatmap';
 import { getEntry, normalizeCategoryPath } from '../../shared/kb-storage';
 import { getActiveSpaceId, loadSpaces, type Space } from '../../shared/spaces';
 import { addActivityLog } from './logs';
@@ -95,6 +96,8 @@ export interface AnalyzeInput {
 
 export interface AnalysisReplyInput {
   meta: VideoMetadata;
+  /** Sourced from the current video, never from the generated answer. */
+  heatmapPeaks?: HeatmapPeak[];
   /** The transcript the prompt was built from (after any sponsor strip). */
   cleanedCues: TranscriptCue[];
   sponsorBlockCount: number;
@@ -153,6 +156,8 @@ export function buildValidatedEntry(settings: ExtensionSettings, input: Analysis
     input.spaces,
     input.activeSpaceId
   );
+  const peaks = savedHeatmap(input.heatmapPeaks, entry.durationSec);
+  if (peaks) entry.heatmapPeaks = peaks;
   if (!settings.aiFallbackSponsorDetection) {
     entry.aiSponsors = [];
   }
@@ -169,6 +174,12 @@ export function retainViewerData(entry: KnowledgeEntry, existing: KnowledgeEntry
   entry.channelName ||= existing.channelName;
   entry.channelUrl ||= existing.channelUrl;
   if (!entry.durationSec) entry.durationSec = existing.durationSec;
+  // A queue or reanalysis may have no live page. Retain the previous measurement
+  // only for the same cut, allowing one second for duration rounding.
+  if (!entry.heatmapPeaks && Math.abs(entry.durationSec - existing.durationSec) <= 1) {
+    const saved = savedHeatmap(existing.heatmapPeaks, entry.durationSec);
+    if (saved) entry.heatmapPeaks = saved;
+  }
   entry.savedAt = existing.savedAt ?? entry.savedAt;
   entry.updatedAt = Math.max(entry.updatedAt, (existing.updatedAt ?? 0) + 1);
   if (existing.phoneAnalysis) entry.phoneAnalysis = existing.phoneAnalysis;
@@ -321,6 +332,7 @@ async function requestAnalysisReply(
   // runAi validates OpenRouter replies; buildValidatedEntry validates every provider the same way.
   return {
     meta: input.meta,
+    heatmapPeaks: input.heatmapPeaks,
     cleanedCues: stripped.cleanedCues,
     sponsorBlockCount: sbCount,
     sponsorTimeStrippedSec: stripped.removedDurationSec,
