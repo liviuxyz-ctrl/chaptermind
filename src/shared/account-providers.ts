@@ -73,17 +73,18 @@ export function remoteProviders(data: ProviderRecord): ProviderRecord {
   };
 }
 
-/** During repair only fill empty, unedited slots. Never change the current provider, enable its
- * legacy apiKey field, or overwrite a key the viewer already changed or removed. */
-export async function restorableKeys(settings: ExtensionSettings, remote: ProviderRecord, previous?: ProviderStamp) {
+/** Only expose the proposed model during repair. Account keys stay out of settings, exports
+ * and task routing until the user confirms a still-current revision. */
+export function proposeRepair(settings: ExtensionSettings, remote: ProviderRecord): Selection | null {
   const local = localProviders(settings);
-  const added: Keys = {};
-  if (previous && previous.revision > remote.revision) return added;
-  if (previous && !previous.versions && await fingerprint(local.keys) !== previous.hash) return added;
-  for (const p of builtins) {
-    if (!local.keys[p] && remote.keys[p] && !previous?.versions?.[p]) added[p] = remote.keys[p];
-  }
-  return added;
+  if (!local.repair && !remote.repair) return null;
+  const provider = settings.apiProvider;
+  if (provider === 'custom') return null;
+  if (local.selection || remote.selection) return local.selection ?? remote.selection;
+  const model = provider === 'openrouter' && settings.openrouterAutoFree ? 'openrouter/free' : settings.apiModel;
+  if (remote.keys[provider] && isModel(provider, model)) return { provider, model };
+  // Both devices can have the same legacy slashless ID. Offer a safe option, never apply it here.
+  return remote.keys.openrouter || local.keys.openrouter ? { provider: 'openrouter', model: 'openrouter/free' } : null;
 }
 
 export async function keyVersions(keys: Keys) {
@@ -99,7 +100,8 @@ export function sameProviders(a: ProviderSnapshot, b: ProviderSnapshot) {
 // Resolve keys and the selected model independently. Neither side gets silently replaced
 // when both edited the same data since their last successful sync.
 export async function reconcileProviders(
-  settings: ExtensionSettings, remote: ProviderRecord, previous?: ProviderStamp, keep?: 'local' | 'remote'
+  settings: ExtensionSettings, remote: ProviderRecord, previous?: ProviderStamp, keep?: 'local' | 'remote',
+  confirmedModel?: Selection | null
 ) {
   const local = localProviders(settings);
   const remoteChanged = previous?.revision !== remote.revision;
@@ -150,6 +152,7 @@ export async function reconcileProviders(
   }
   // An active custom server is never switched by background sync, and is never exported.
   if (!local.selection && !selection) selection = remote.selection;
+  if (confirmedModel) selection = confirmedModel;
   if (selection && !keys[selection.provider]) selection = null;
   const patch: Partial<ExtensionSettings> = {};
   for (const p of builtins) if (keys[p] !== local.keys[p]) {

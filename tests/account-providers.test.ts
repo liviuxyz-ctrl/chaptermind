@@ -6,6 +6,7 @@ import {
 import { DEFAULT_SETTINGS, type ExtensionSettings } from '../src/shared/types';
 import { loadSettings, saveSettings, SETTINGS_STORAGE_KEY } from '../src/background/services/settings-store';
 import { syncProviders } from '../src/sidepanel/account-sync';
+import { resolveTaskSettings } from '../src/shared/ai-routing';
 
 vi.mock('../src/sidepanel/messaging', () => ({
   sendMessage: async () => ({ settings: await loadSettings() }),
@@ -163,13 +164,18 @@ describe('account AI connections', () => {
     await sync();
     expect(account.keys.openai).toBe('late');
   });
-  it('restores valid keys from a legacy vault without uploading a changed key or switching models', async () => {
+
+  it('keeps new keys in the vault until confirmation without disrupting existing keys', async () => {
     const legacy = { provider: 'openrouter', model: 'gpt-4.1-mini' } as const;
     const { account, state, sync } = vault({ keys: { openrouter: 'router', gemini: 'different' }, selection: legacy, revision: 3 });
     const first = await sync();
     expect(first.repair).toBe(true);
     expect((await loadSettings()).apiProvider).toBe('openai');
-    expect((await loadSettings()).providerKeys).toMatchObject({ openrouter: 'router', gemini: 'different', openai: 'first' });
+    const current = await loadSettings();
+    expect(current.providerKeys).toEqual(initial.providerKeys);
+    expect(current.apiKey).toBe('first');
+    expect((await resolveTaskSettings(current, 'chapters')).settings.apiKey).toBe('first');
+    expect(JSON.stringify(first)).not.toContain('different');
     expect(account.keys.openai).toBeUndefined();
     expect(account.selection).toEqual(legacy);
     expect(state.ai).toBeUndefined();
@@ -182,23 +188,102 @@ describe('account AI connections', () => {
     await sync({ ...changed, repair: true });
     expect(account.selection).toEqual(selected);
     expect(account.keys).toEqual({ openrouter: 'router', gemini: 'different', openai: 'first' });
+    expect((await loadSettings()).providerKeys).toEqual({ ...account.keys, custom: 'private' });
+    expect(await sync()).toEqual({ count: 3 });
     expect(account.revision).toBe(5);
   });
 
-  it('keeps restored router credentials inactive until the chosen model is confirmed', async () => {
+  it('cannot use a pending restore via task overrides or fallback until the model is confirmed', async () => {
     const { account, sync } = vault({ keys: { openrouter: 'router' },
       selection: { provider: 'openrouter', model: 'gpt-4.1-mini' }, revision: 1 });
-    await saveSettings({ apiProvider: 'openrouter', apiModel: 'openrouter/free', apiKey: '' });
+    await saveSettings({ apiProvider: 'openrouter', apiModel: 'openrouter/free', apiKey: '', aiRouting: { routes: {
+      chapters: { provider: 'openrouter', model: 'org/model:free' }, deepScan: { nodeId: 'offline' },
+    } } });
     const result = await sync();
     expect(result.repair).toBe(true);
-    expect((await loadSettings()).apiKey).toBe('');
-    expect((await loadSettings()).providerKeys.openrouter).toBe('router');
-    await sync();
+    const pending = await loadSettings();
+    expect(pending.apiKey).toBe('');
+    expect(pending.providerKeys.openrouter).toBeFalsy();
+    const routed = await resolveTaskSettings(pending, 'chapters');
+    expect(routed.settings.apiModel).toBe('org/model:free');
+    expect(routed.settings.apiKey).toBe('');
+    const fallback = await resolveTaskSettings(pending, 'deepScan');
+    expect(fallback.fellBack).toBe(true);
+    expect(fallback.settings.apiKey).toBe('');
+    expect(await sync()).toEqual(result);
     expect(account.revision).toBe(1);
     if (!result.repair) throw new Error('expected repair');
     await sync({ ...result, repair: true });
     expect(account.selection).toEqual({ provider: 'openrouter', model: 'openrouter/free' });
+    const saved = await loadSettings();
+    expect(saved.apiKey).toBe('router');
+    expect((await resolveTaskSettings(saved, 'chapters')).settings.apiKey).toBe('router');
+    expect(await sync()).toEqual({ count: 2 });
+    expect(account.keys).toEqual({ openai: 'first', openrouter: 'router' });
+    expect(account.revision).toBe(2);
+  });
+
+  it('offers a model when both saved preferences are invalid and waits for explicit confirmation', async () => {
+    const { account, sync } = vault({ keys: { openrouter: 'router' },
+      selection: { provider: 'openrouter', model: 'gpt-4.1-mini' }, revision: 1 });
+    await saveSettings({ apiProvider: 'openrouter', apiModel: 'gpt-4.1-mini', openrouterAutoFree: false, apiKey: 'router' });
+    const review = await sync();
+    if (!review.repair) throw new Error('expected repair');
+    expect(review.selected).toEqual({ provider: 'openrouter', model: 'openrouter/free' });
+    expect((await loadSettings()).apiModel).toBe('gpt-4.1-mini');
+    expect(account.revision).toBe(1);
+    await sync({ ...review, repair: true });
+    expect((await loadSettings()).openrouterAutoFree).toBe(true);
+    expect(account.selection).toEqual(review.selected);
+    expect(account.keys).toEqual({ openai: 'first', openrouter: 'router' });
+  });
+
+  it('never replaces an active route during repair or bypasses a same-provider conflict', async () => {
+    const { account, sync } = vault({ keys: { openrouter: 'incoming', gemini: 'another' },
+      selection: { provider: 'openrouter', model: 'old-model' }, revision: 1 });
+    await saveSettings({ providerKeys: { openrouter: 'already-set' }, aiRouting: { routes: {
+      chapters: { provider: 'openrouter', model: 'org/model:free' },
+    } } });
+    const review = await sync();
+    if (!review.repair) throw new Error('expected repair');
+    const conflict = await sync({ ...review, repair: true });
+    if (!conflict.confirmedRepair) throw new Error('expected key conflict');
+    const current = await loadSettings();
+    expect((await resolveTaskSettings(current, 'chapters')).settings.apiKey).toBe('already-set');
+    expect(current.providerKeys.gemini).toBeUndefined();
+    expect(account.revision).toBe(1);
+    await sync({ ...conflict, repair: true, keep: 'local' });
+    expect(account.keys).toEqual({ openrouter: 'already-set', gemini: 'another', openai: 'first' });
+    expect(account.selection).toEqual(selected);
+    expect(await sync()).toEqual({ count: 3 });
+    expect(account.revision).toBe(2);
+  });
+
+  it('leaves custom settings untouched while the account model needs review', async () => {
+    const { account, sync } = vault({ keys: { openrouter: 'router' },
+      selection: { provider: 'openrouter', model: 'old-model' }, revision: 1 });
+    await saveSettings({ apiProvider: 'custom', apiKey: 'private' });
+    const before = await loadSettings();
+    const review = await sync();
+    expect(review).toMatchObject({ repair: true, selected: null });
+    expect(await loadSettings()).toEqual(before);
+    expect(account.revision).toBe(1);
+  });
+
+  it('only activates a previously pending key after Android confirms a valid model', async () => {
+    const { account, sync } = vault({ keys: { openrouter: 'router' },
+      selection: { provider: 'openrouter', model: 'old-model' }, revision: 1 });
+    await saveSettings({ apiProvider: 'openrouter', apiModel: 'openrouter/free', apiKey: '' });
+    expect((await sync()).repair).toBe(true);
+    expect((await loadSettings()).providerKeys.openrouter).toBeFalsy();
+    account.selection = { provider: 'openrouter', model: 'org/name:free' };
+    account.revision++;
+    await sync();
+    expect((await loadSettings()).apiModel).toBe('org/name:free');
     expect((await loadSettings()).apiKey).toBe('router');
+    expect(account.keys).toEqual({ openai: 'first', openrouter: 'router' });
+    await sync();
+    expect(account.revision).toBe(3);
   });
 
   it('allows explicit repair from a valid account selection when the browser has a slashless router ID', async () => {

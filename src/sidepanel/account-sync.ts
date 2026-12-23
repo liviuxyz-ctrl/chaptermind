@@ -1,6 +1,6 @@
 import type { ExtensionSettings } from '../shared/types';
 import {
-  connectionVersion, fingerprint, keyVersions, localProviders, reconcileProviders, remoteProviders, restorableKeys, sameProviders,
+  connectionVersion, fingerprint, keyVersions, localProviders, proposeRepair, reconcileProviders, remoteProviders, sameProviders,
   type ProviderApply, type ProviderStamp,
 } from '../shared/account-providers';
 import { librarySession, type Account } from './account';
@@ -25,22 +25,15 @@ export async function syncProviders(call: Call, state: State, check: () => void,
   const confirmed = decision?.version === version && decision.revision === revision ? decision : undefined;
   const keep = confirmed?.keep;
   const local = localProviders(settings);
-  if ((local.repair || remote.repair) && !(confirmed?.repair && (local.selection || remote.selection))) {
-    // The Worker expects the whole vault with each write. Do not send an invalid ID, clear the
-    // old selection, or choose a default model. Restore usable keys without activating them.
-    const providerKeys = await restorableKeys(settings, remote, state.ai);
-    if (Object.keys(providerKeys).length) {
-      await call.check();
-      check();
-      await apply({ providerKeys }, version);
-    }
-    const current = await readSettings();
-    const selected = localProviders(current).selection ?? (current.apiProvider !== 'custom' ? remote.selection : null);
-    return { repair: true as const, selected, version: await connectionVersion(current), revision };
+  const proposal = proposeRepair(settings, remote);
+  if ((local.repair || remote.repair) && !(confirmed?.repair && proposal)) {
+    // providerKeys also powers background jobs and per-task overrides. Keeping apiKey blank
+    // alone does not quarantine credentials. Fetch them again when the user confirms.
+    return { repair: true as const, selected: proposal, version, revision };
   }
   let plan: Awaited<ReturnType<typeof reconcileProviders>>;
   try {
-    plan = await reconcileProviders(settings, remote, state.ai, keep);
+    plan = await reconcileProviders(settings, remote, state.ai, keep, proposal);
   } catch (issue) {
     if (issue instanceof Error && issue.message === 'conflict') {
       const current = localProviders(settings);
@@ -171,9 +164,10 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
           check();
           if (ai.repair) {
             problem = true;
-            messages.push('Choose a valid AI model in Account to resume uploads');
+            messages.push('Confirm a valid model in Account to resume AI key sync');
             const notice = document.createElement('p');
-            notice.textContent = 'An older OpenRouter model is invalid. Available keys are saved here. Choose a provider and model below, then confirm. No AI request is sent.';
+            notice.textContent = 'An older OpenRouter model is invalid. New keys stay in your account until you confirm a model. Confirmation sends no AI prompt.' +
+              (ai.selected ? '' : ' Use Choose provider below, save a valid model and sync again.');
             reviewList.append(notice);
             if (ai.selected) {
               const { version, revision, selected } = ai;

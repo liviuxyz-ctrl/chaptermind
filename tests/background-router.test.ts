@@ -250,6 +250,89 @@ describe('explicit browser Trash with account sync', () => {
   });
 });
 
+describe('Library edits racing account sync', () => {
+  const manual = { id: 'one', title: 'Saved card', body: 'Keep', kind: 't1' } as const;
+  const reply = { model: 'm', rateLimit: null, text: JSON.stringify({ cards: [
+    { ...manual, id: 'new', title: 'New idea' },
+    { ...manual, title: 'Same id' },
+    { ...manual, id: 'duplicate', title: 'saved CARD' },
+  ] }) };
+  const extract = () => send({ type: 'KB_EXTRACT_CARDS', videoId: 'v1' });
+
+  beforeEach(() => {
+    useTestAi({ ragEnabled: false, autoTrackWatchProgress: true });
+    h.db.set('v1', makeEntry({ knowledgeCards: [manual] }));
+  });
+
+  it('merges extracted cards into the latest phone edits and deduplicates concurrent manual cards', async () => {
+    const phone = {
+      myTake: 'Phone note', watchedSec: 90, watchedPercent: 30, tags: ['phone'],
+      keyTakeaways: [{ source: 'bookmark' as const, text: 'Watch', timestampSec: 42 }],
+      phoneAnalysis: { language: 'ro', summary: 'Phone', chapters: [], lines: [] },
+    };
+    h.db.set('v1', makeEntry());
+    h.aiReply.mockImplementationOnce(async () => {
+      h.db.set('v1', makeEntry({ ...phone, knowledgeCards: [manual] }));
+      return reply;
+    });
+    expect(await extract()).toMatchObject({ ok: true, added: 1 });
+    expect(h.db.get('v1')).toMatchObject({
+      ...phone, knowledgeCards: [manual, { id: 'new', title: 'New idea' }],
+    });
+  });
+
+  it.each(['removed', 'trashed', 'moved'])('never writes cards to a video %s during inference', async mode => {
+    h.aiReply.mockImplementationOnce(async () => {
+      if (mode === 'removed') h.db.delete('v1');
+      else h.db.set('v1', makeEntry(mode === 'trashed' ? { trashedAt: 123 } : { spaceId: 'other' }));
+      return reply;
+    });
+    expect((await extract()).ok).toBe(false);
+    expect(h.beforeWrite).not.toHaveBeenCalled();
+  });
+
+  it('avoids a provider request for an already trashed video', async () => {
+    h.db.set('v1', makeEntry({ trashedAt: 123 }));
+    expect((await extract()).ok).toBe(false);
+    expect(h.aiReply).not.toHaveBeenCalled();
+  });
+
+  it('keeps a deep scan in its own store without clobbering a concurrent Library edit', async () => {
+    const latest = makeEntry({ myTake: 'Just arrived from phone' });
+    h.beforeWrite.mockImplementationOnce(() => h.db.set('v1', latest));
+    expect((await send({ type: 'DEEP_SCAN_SAVE', videoId: 'v1', segments: [] })).ok).toBe(true);
+    expect((await send({ type: 'DEEP_SCAN_GET', videoId: 'v1' })).saved).toBe(true);
+    expect(h.db.get('v1')).toEqual(latest);
+  });
+
+  it.each([
+    { type: 'KB_EXTRACT_CARDS' },
+    { type: 'KB_SET_CATEGORY', category: 'Research' },
+    { type: 'KB_SET_WATCH_STATUS', watchStatus: 'watched' },
+    { type: 'KB_UPDATE_WATCH_PROGRESS', currentTimeSec: 90, durationSec: 300 },
+    { type: 'KB_SET_STANCE', stance: 'adopt', myTake: 'Browser' },
+    { type: 'KB_SET_SPACE', spaceId: 'ideas' },
+    { type: 'KB_SAVE_CARD', card: { ...manual, body: 'Edit' } },
+    { type: 'KB_DELETE_CARD', cardId: manual.id },
+    { type: 'KB_SET_TAGS', tags: ['tag'] },
+    { type: 'KB_BULK_SET_CATEGORY', videoIds: ['v1'], category: 'Research' },
+    { type: 'KB_DELETE_TAG_GLOBAL', tag: 'alpha' },
+    { type: 'FRAME_ARTIFACT_DELETE', artifactId: 'frame' },
+    { type: 'FRAME_ARTIFACT_TO_MERMAID', artifactId: 'frame' },
+  ])('refuses a stale $type write if sync commits after the last read', async msg => {
+    if (msg.type.startsWith('FRAME_ARTIFACT')) {
+      h.db.set('v1', makeEntry({ frameArtifacts: [
+        { id: 'frame', timeSec: 42, text: 'OCR', summary: 'Slide', kind: 'other', createdAt: 5 },
+      ] }));
+      h.aiReply.mockResolvedValue({ ...reply, text: 'graph LR\n A --> B' });
+    } else h.aiReply.mockResolvedValue(reply);
+    const latest = makeEntry({ myTake: 'Just arrived from phone', knowledgeCards: [manual] });
+    h.beforeWrite.mockImplementationOnce(() => h.db.set('v1', latest));
+    expect(await send({ ...msg, videoId: 'v1' })).toMatchObject({ ok: false, error: 'conflict' });
+    expect(h.db.get('v1')).toEqual(latest);
+  });
+});
+
 describe('Library writes keep the RAG index in step (R-1, R-7, G-13)', () => {
   it('KB_DELETE (permanent delete) removes the video from the RAG index', async () => {
     h.db.set('v1', makeEntry({ trashedAt: 5 }));
