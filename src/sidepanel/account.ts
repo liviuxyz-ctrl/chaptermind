@@ -39,7 +39,7 @@ export function callbackCode(result: string, redirect: string, state: string) {
 async function post(path: string, token?: string, body?: object) {
   const response = await accountFetch(path, {
     method: 'POST', credentials: access ? 'include' : 'omit', redirect: access ? 'manual' : 'error', signal: AbortSignal.timeout(15000),
-    headers: token ? { Authorization: 'Bearer ' + token } : {
+    headers: token ? { Authorization: 'Bearer ' + token, ...(body ? { 'Content-Type': 'application/json' } : {}) } : {
       'Content-Type': 'application/json', 'X-ChapterMind-Renewal': '1',
     },
     body: JSON.stringify(body),
@@ -185,6 +185,24 @@ export async function signOut() {
 }
 
 export const localAccountService = origin === 'http://127.0.0.1:8791';
+
+export async function sendBookmark(owner: string, videoId: string, seconds: number) {
+  if (!/^[\w-]{11}$/.test(videoId) || !Number.isSafeInteger(seconds) || seconds < 0 || seconds > 2147483647) {
+    throw new Error('Invalid bookmark');
+  }
+  const saved = await token();
+  if (!saved || (await currentAccount())?.id !== owner || saved !== await token()) {
+    throw new Error('Session changed');
+  }
+  // Match Android's operation ID so retries and round trips keep one bookmark.
+  const id = 'bookmark-' + videoId + '-' + seconds;
+  const response = await post('/saves', saved, { id, videoId, timestampSeconds: seconds });
+  if (!response.ok || await token() !== saved) throw new Error('Save unavailable');
+  const { save } = await response.json();
+  if (save?.id !== id || save.videoId !== videoId || save.timestampSeconds !== seconds) {
+    throw new Error('Unexpected save');
+  }
+}
 
 export async function accountMoments(owner: string) {
   const saved = await token();
