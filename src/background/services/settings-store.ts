@@ -2,6 +2,8 @@
 
 import { DEFAULT_SETTINGS, redactSecrets, type ExtensionSettings } from '../../shared/types';
 import { connectionVersion } from '../../shared/account-providers';
+import { currentOwner } from '../../shared/account-trash';
+import { topicsVersion } from '../../shared/account-watch';
 import { applyOriginSecretPolicy } from '../../shared/settings-security';
 import { addActivityLog } from './logs';
 import { setKeyInfoCache } from '../state';
@@ -91,6 +93,7 @@ type SaveOptions = {
   secretsConfirmedForNewOrigin?: boolean;
   clearedSecrets?: string[];
   expectedConnections?: string;
+  expectedTopics?: { owner: string; version: string };
 };
 
 // All settings writes go through the service worker. Serialize the read/modify/write step so a
@@ -104,6 +107,9 @@ export function saveSettings(rawPartial: Partial<ExtensionSettings>, options: Sa
 
 async function writeSettings(rawPartial: Partial<ExtensionSettings>, options: SaveOptions): Promise<ExtensionSettings> {
   const current = await loadSettings();
+  if (options.expectedTopics && (!options.expectedTopics.owner ||
+      await topicsVersion(current) !== options.expectedTopics.version ||
+      await currentOwner() !== options.expectedTopics.owner)) throw new Error('conflict');
   if (options.expectedConnections !== undefined && await connectionVersion(current) !== options.expectedConnections) {
     throw new Error('conflict');
   }

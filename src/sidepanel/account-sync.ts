@@ -7,12 +7,23 @@ import { librarySession, type Account } from './account';
 import { syncVideos, type Decision } from './library-sync';
 import { syncLock, syncOwnerKey, syncStateKey, type LibraryState } from '../shared/account-trash';
 import { sendMessage } from './messaging';
+import { localTopics, type Topics, type WatchDecision, type WatchState } from '../shared/account-watch';
+import type { ProtectedSpan } from '../shared/protected-spans';
+import { readPins, syncWatch, type WatchClient } from './watch-sync';
 
 type Call = Awaited<ReturnType<typeof librarySession>>;
-type State = LibraryState & { enabled: boolean; ai?: ProviderStamp };
+type State = LibraryState & { enabled: boolean; ai?: ProviderStamp; watch?: WatchState };
 type ProviderDecision = { version: string; revision: number; keep?: 'local' | 'remote'; repair?: boolean };
-type Options = { enabled?: boolean; video?: Decision; providers?: ProviderDecision };
+type Options = { enabled?: boolean; video?: Decision; providers?: ProviderDecision; watch?: WatchDecision; includeWatch?: boolean };
 const readSettings = async () => (await sendMessage<{ settings: ExtensionSettings }>({ type: 'SETTINGS_GET' })).settings;
+const watchClient: WatchClient = {
+  readPins,
+  topics: async () => localTopics(await readSettings()),
+  saveTopics: async (owner, previous, topics) =>
+    (await sendMessage<{ topics: Topics }>({ type: 'SETTINGS_APPLY_TOPICS', owner, previous, topics })).topics,
+  savePins: async (owner, previous, videoId, spans) =>
+    (await sendMessage<{ spans: ProtectedSpan[] }>({ type: 'PROTECTED_SPANS_REPLACE', owner, previous, videoId, spans })).spans,
+};
 
 export async function syncProviders(call: Call, state: State, check: () => void,
     apply: ProviderApply, decision?: ProviderDecision) {
@@ -142,6 +153,7 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
         check();
         if (options.enabled !== undefined) {
           state.enabled = options.enabled;
+          if (state.enabled) state.watch ??= { pins: {} };
           await chrome.storage.local.set({ [key]: state, ...(state.enabled ? { [ownerKey]: account.id } : {}) });
         } else if (saved[ownerKey] && saved[ownerKey] !== account.id) {
           // A different account used this profile. Require a fresh choice before sharing its local data.
@@ -155,6 +167,12 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
         retry.hidden = !state.enabled;
         reviewList.replaceChildren();
         if (!state.enabled) { report('Sync is off. Enable Library & AI sync in Account.'); return; }
+        // A profile that opted in before topic and pin sync needs a fresh choice.
+        if (options.includeWatch) {
+          state.watch ??= { pins: {} };
+          await persist();
+        }
+        if (!state.watch) action(reviewList, 'Include my topics and chapter pins', () => void run({ includeWatch: true }));
         report('Syncing Library and AI connections…');
         const call = await librarySession(account.id);
         const messages: string[] = [];
@@ -208,6 +226,25 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
           }
         }
         problem ||= Boolean(videos.skipped || videos.conflicts.length);
+        if (state.watch) {
+          try {
+            const watch = await syncWatch(call, account.id, state.watch, check, watchClient, options.watch);
+            await persist();
+            check();
+            for (const conflict of watch.conflicts) {
+              review(reviewList, conflict.label, keep => void run({ watch: { ...conflict, keep } }),
+                (conflict.summary ?? '') + ' Select the copy you want to use on both devices. This replaces the other copy.');
+            }
+            if (watch.conflicts.length) messages.push('Review topics or pins in Account');
+            if (watch.pending) messages.push(watch.pending + ' topic or pin updates pending');
+            if (!watch.conflicts.length && !watch.pending) messages.push('Topics & pins');
+            problem ||= Boolean(watch.pending || watch.conflicts.length);
+          } catch {
+            check();
+            problem = true;
+            messages.push('Topics and pins pending');
+          }
+        }
         report((problem ? 'Partial sync' : 'Synced') + ' · ' + messages.join(' · ') + ' · ' +
           new Date().toLocaleTimeString(), problem);
       }).then(() => {}, () => report('Sync incomplete. Check your connection. Retrying automatically.', true))

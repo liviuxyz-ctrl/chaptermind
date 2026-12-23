@@ -68,10 +68,11 @@ it('reports a partial state and keeps the Library moving while AI is unavailable
   bind(account, true);
   await refreshAccountLibrary();
   expect(events.operations.mock.calls.map(([op]) => op)).toEqual([
-    'providers', 'index', 'moments', 'providers', 'index', 'moments',
+    'providers', 'index', 'moments', 'watchIndex', 'providers', 'index', 'moments', 'watchIndex',
   ]);
   expect(elements['library-progress']!.textContent).toContain('Partial sync');
   expect(elements['account-progress']!.textContent).toContain('AI sync pending');
+  expect(elements['account-progress']!.textContent).toContain('Topics and pins pending');
   expect(elements['account-retry']!.hidden).toBe(false);
   bind(null);
   await vi.advanceTimersByTimeAsync(90000);

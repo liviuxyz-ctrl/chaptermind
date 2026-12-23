@@ -4,7 +4,9 @@
  * and that the per-origin sender policy is enforced (S-9, S-10).
  */
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { KnowledgeEntry } from '../src/shared/types';
+import { DEFAULT_SETTINGS, type KnowledgeEntry } from '../src/shared/types';
+import { localTopics, pinsVersion, removalKey, topicsVersion, type PinIntent } from '../src/shared/account-watch';
+import { PROTECTED_SPANS_STORAGE_KEY } from '../src/shared/protected-spans';
 import { bindLibrarySession, syncStateKey, syncOwnerKey, type LibraryState } from '../src/shared/account-trash';
 
 const RUNTIME_ID = 'cmtestextensionid';
@@ -179,6 +181,75 @@ beforeEach(() => {
   h.aiReply.mockImplementation(async () => ({ text: '{}', model: 'test-model', rateLimit: null }));
   h.tabsCreate.mockClear();
   enableRag();
+});
+
+describe('account topics and pinned sections', () => {
+  const owner = 'owner';
+  const videoId = 'aaaaaaaaaaa';
+  const span = { id: 'one', title: 'Topic', startSec: 1.125, endSec: 32 };
+  const key = 'chaptermind.account.v1:local';
+  const stateKey = syncStateKey(owner);
+  const settings = { ...localTopics(DEFAULT_SETTINGS), topicsCare: ['NLP'] };
+  const topicOp = async () => ({ type: 'SETTINGS_APPLY_TOPICS', owner, previous: await topicsVersion(DEFAULT_SETTINGS), topics: settings });
+  const pinOp = async () => ({ type: 'PROTECTED_SPANS_REPLACE', owner, previous: await pinsVersion([]), videoId, spans: [span] });
+
+  beforeEach(async () => {
+    h.local[syncOwnerKey] = owner;
+    h.session[key] = 'session-A';
+    h.local[stateKey] = { enabled: true, watch: { pins: { [videoId]: { revision: 3, hash: await pinsVersion([span]) } } } };
+    await bindLibrarySession(owner, Date.now() + 60000, key, 'session-A');
+  });
+
+  it('only accepts downloads from an extension page with the current account and active grant', async () => {
+    const ops = [await topicOp(), await pinOp()];
+    for (const op of ops) {
+      for (const sender of [youtubeTab, chatgptTab]) expect((await send(op, sender)).error).toBeTruthy();
+      expect((await send({ ...op, owner: 'other' })).error).toBeTruthy();
+    }
+    h.session[key] = 'other';
+    for (const op of ops) expect((await send(op)).error).toBeTruthy();
+    expect(h.local[PROTECTED_SPANS_STORAGE_KEY]).toBeUndefined();
+  });
+
+  it('orders a late download behind a pin click or settings edit without reverting either', async () => {
+    const pin = await pinOp();
+    const local = { ...span, title: 'Edited locally' };
+    const [set, replacing] = await Promise.all([
+      send({ type: 'PROTECTED_SPAN_SET', videoId, protected: true, span: local }, youtubeTab),
+      send(pin),
+    ]);
+    expect(set.spans).toEqual([local]);
+    expect(replacing.error).toBeTruthy();
+    expect((await send({ type: 'PROTECTED_SPANS_GET', videoId })).spans).toEqual([local]);
+    const changes = await topicOp();
+    await send({ type: 'SETTINGS_SAVE', settings: { topicsCare: ['Handwritten'] } });
+    expect((await send(changes)).error).toBeTruthy();
+    expect(h.local.chaptermind_settings).toMatchObject({ topicsCare: ['Handwritten'] });
+  });
+
+  it('preserves local controls and marks only a deliberate unpin of the final range', async () => {
+    h.local.chaptermind_settings = { autoSkipIgnoredChapters: false, targetWpm: 120 };
+    const topics = await topicOp();
+    expect(await send({ ...topics, topics: { ...settings, autoSkipIgnoredChapters: true, targetWpm: 220 } }))
+      .toEqual({ topics: settings });
+    expect(h.local.chaptermind_settings).toMatchObject({ ...settings, autoSkipIgnoredChapters: false, targetWpm: 120 });
+    expect((await send(await pinOp())).spans).toEqual([span]);
+    expect(h.local[removalKey]).toEqual({});
+    await send({ type: 'PROTECTED_SPAN_SET', videoId, span, protected: false });
+    expect((h.local[removalKey] as Record<string, PinIntent>)[videoId]?.revision).toBe(3);
+    await send({ type: 'PROTECTED_SPAN_SET', videoId, span, protected: true });
+    expect(h.local[removalKey]).toEqual({});
+    await send({ ...await pinOp(), previous: await pinsVersion([span]), spans: [] });
+    expect(h.local[removalKey]).toEqual({});
+  });
+
+  it('leaves 200 other videos untouched on a download at capacity', async () => {
+    const full = Object.fromEntries(Array.from({ length: 200 }, (_, i) =>
+      [String(i).padStart(11, '0'), { updatedAt: i, spans: [span] }]));
+    h.local[PROTECTED_SPANS_STORAGE_KEY] = full;
+    expect((await send(await pinOp())).error).toBeTruthy();
+    expect(h.local[PROTECTED_SPANS_STORAGE_KEY]).toEqual(full);
+  });
 });
 
 describe('explicit browser Trash with account sync', () => {

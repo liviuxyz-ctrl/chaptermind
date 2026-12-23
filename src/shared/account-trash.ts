@@ -27,7 +27,7 @@ export async function bindLibrarySession(owner: string, expires: number, account
   await chrome.storage.session.set({ [sessionKey]: binding });
 }
 
-async function currentOwner(): Promise<string | undefined> {
+export async function currentOwner(): Promise<string | undefined> {
   const binding: Binding | undefined = (await chrome.storage.session?.get(sessionKey))?.[sessionKey];
   if (!binding?.owner || binding.expires <= Date.now() || !binding.accountKey.startsWith('chaptermind.account.v1:')) return;
   const token = (await chrome.storage.session.get(binding.accountKey))[binding.accountKey];

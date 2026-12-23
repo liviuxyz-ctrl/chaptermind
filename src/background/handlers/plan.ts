@@ -15,7 +15,7 @@ import {
 } from '../../shared/protected-spans';
 import { addActivityLog } from '../services/logs';
 import { loadSettings } from '../services/settings-store';
-import { loadProtectedStore, updateProtectedSpan } from '../services/protected-spans-store';
+import { loadProtectedStore, replaceProtectedSpans, updateProtectedSpan } from '../services/protected-spans-store';
 import { runAi } from '../services/ai';
 import { runCancellable, throwIfCancelled } from '../services/jobs';
 import { getSeenTranscriptFingerprints } from '../state';
@@ -103,6 +103,12 @@ export const planHandlers = {
   PROTECTED_SPANS_GET: async (msg) => {
     if (typeof msg.videoId !== 'string' || !msg.videoId) return { spans: [] };
     return { spans: getVideoProtectedSpans(await loadProtectedStore(), msg.videoId) };
+  },
+
+  PROTECTED_SPANS_REPLACE: async (msg, { fromExtensionPage }) => {
+    if (!fromExtensionPage) throw new Error('Extension page only');
+    const spans = await replaceProtectedSpans(msg.owner, msg.videoId, msg.previous, msg.spans);
+    return { spans };
   },
 
   PROTECTED_SPAN_SET: async (msg) => {

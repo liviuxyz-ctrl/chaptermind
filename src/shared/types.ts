@@ -449,6 +449,12 @@ export interface KbSearchResult {
 export type RuntimeMessage =
   | { type: 'SETTINGS_GET' }
   | {
+      type: 'SETTINGS_APPLY_TOPICS';
+      owner: string;
+      previous: string;
+      topics: import('./account-watch').Topics;
+    }
+  | {
       type: 'SETTINGS_SAVE';
       settings: Partial<ExtensionSettings>;
       /** Apply an account import only if the built-in provider settings are still current. */
@@ -546,6 +552,13 @@ export type RuntimeMessage =
   | { type: 'LIMITS_GET' }
   | { type: 'JOB_UPDATED'; job: import('./job-store').JobView }
   | { type: 'PROTECTED_SPANS_GET'; videoId: string }
+  | {
+      type: 'PROTECTED_SPANS_REPLACE';
+      owner: string;
+      videoId: string;
+      previous: string;
+      spans: import('./protected-spans').ProtectedSpan[];
+    }
   | {
       type: 'PROTECTED_SPAN_SET';
       videoId: string;

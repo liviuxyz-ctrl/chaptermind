@@ -4,6 +4,7 @@ import { redactSecrets, type ExtensionSettings } from '../../shared/types';
 import { nodeOriginPatternForUrl, pingCustomNode } from '../../shared/ai-routing';
 import { buildSettingsExport, planSettingsImport } from '../../shared/settings-security';
 import { loadSettings, saveSettings } from '../services/settings-store';
+import { localTopics } from '../../shared/account-watch';
 import type { PartialHandlerRegistry } from '../router';
 
 export const settingsHandlers = {
@@ -45,6 +46,14 @@ export const settingsHandlers = {
   SETTINGS_GET: async (_msg, { fromExtensionPage }) => {
     const settings = await loadSettings();
     return { settings: fromExtensionPage ? settings : redactSecrets(settings) };
+  },
+
+  SETTINGS_APPLY_TOPICS: async (msg, { fromExtensionPage }) => {
+    if (!fromExtensionPage) throw new Error('Extension page only');
+    const settings = await saveSettings(localTopics(msg.topics), {
+      expectedTopics: { owner: msg.owner, version: msg.previous },
+    });
+    return { topics: localTopics(settings) };
   },
 
   SETTINGS_SAVE: async (msg, { fromExtensionPage }) => {
