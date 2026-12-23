@@ -83,6 +83,43 @@ it('forgets a rejected renewal, preserves a grant on Access redirects and never 
   expect(old).toEqual({});
 });
 
+it('offers the pinned Access link when Chrome hides a redirect and clears it on a server error', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('__CHAPTERMIND_ACCOUNT__', { ...configured, access: true });
+  const elements = Object.fromEntries(['account-status', 'account-action', 'account-note', 'account-access']
+    .map(id => [id, { dataset: {}, classList: { add() {}, remove() {} } }]));
+  vi.stubGlobal('document', { getElementById: id => elements[id] });
+  vi.stubGlobal('window', { addEventListener() {} });
+  vi.stubGlobal('navigator', { onLine: true, locks: { request: async (_, opts, fn) => fn({}) } });
+  const launch = vi.fn();
+  vi.stubGlobal('chrome', {
+    permissions: { request: async () => true },
+    storage: { onChanged: { addListener() {} }, session: { get: async () => ({}) } },
+    identity: { launchWebAuthFlow: launch },
+  });
+  const net = vi.fn().mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }));
+  vi.stubGlobal('fetch', net);
+  const { bindAccount } = await import('../src/sidepanel/account');
+  const open = vi.fn();
+  bindAccount(open);
+  await vi.advanceTimersByTimeAsync(0);
+  const link = elements['account-access'];
+  expect(link.hidden).toBe(true);
+  await elements['account-action'].onclick();
+  expect(open).toHaveBeenCalledOnce();
+  expect(net).toHaveBeenCalledWith(origin + '/health', expect.objectContaining({
+    credentials: 'include', redirect: 'manual', cache: 'no-store',
+  }));
+  expect(link.href).toBe(origin + '/health');
+  expect(link.hidden).toBe(false);
+  expect(elements['account-note'].textContent).toContain('Cloudflare Access');
+  await elements['account-action'].onclick();
+  expect(link.hidden).toBe(true);
+  expect(elements['account-note'].textContent).toContain('unavailable');
+  expect(launch).not.toHaveBeenCalled();
+});
+
 it('defaults to guest, allows local development and embeds only public config', () => {
   expect(accountBuildConfig({}).clientId).toBe('');
   expect(accountBuildConfig(client).origin).toBe('http://127.0.0.1:8791');

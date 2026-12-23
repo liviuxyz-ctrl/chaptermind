@@ -7,7 +7,20 @@ const key = 'chaptermind.account.v1:' + origin + ':' + clientId;
 const renewalKey = key + ':renewal';
 class AccountNotice extends Error {}
 class AccessRequired extends AccountNotice {
-  constructor() { super('Open Cloudflare Access for this account service, then return here and retry.'); }
+  constructor(message = 'Complete Cloudflare Access in this browser profile, then return and try again.') {
+    super(message);
+  }
+}
+
+// Chrome can reject a protected request before exposing the redirect.
+async function accountFetch(path: string, init: RequestInit) {
+  try {
+    return await fetch(origin + path, init);
+  } catch (error) {
+    if (!access) throw error;
+    if (navigator.onLine === false) throw new AccountNotice('You’re offline. Reconnect and try again.');
+    throw new AccessRequired('Could not reach the account service. Check Cloudflare Access in this browser profile, then retry.');
+  }
 }
 export type Account = { id: string; email: string; expires: number };
 
@@ -24,7 +37,7 @@ export function callbackCode(result: string, redirect: string, state: string) {
 }
 
 async function post(path: string, token?: string, body?: object) {
-  const response = await fetch(origin + path, {
+  const response = await accountFetch(path, {
     method: 'POST', credentials: access ? 'include' : 'omit', redirect: access ? 'manual' : 'error', signal: AbortSignal.timeout(15000),
     headers: token ? { Authorization: 'Bearer ' + token } : {
       'Content-Type': 'application/json', 'X-ChapterMind-Renewal': '1',
@@ -89,9 +102,11 @@ export async function signIn(publicId: string) {
 
 async function authorize(publicId: string) {
   if (access) {
-    const probe = await fetch(origin + '/health', {
+    const probe = await accountFetch('/health', {
       credentials: 'include', redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(10000),
     });
+    if (probe.status >= 500) throw new AccountNotice('The account service is unavailable. Try again later.');
+    if (probe.status === 429) throw new AccountNotice('Too many requests. Wait a minute and try again.');
     if (!probe.ok || !probe.headers.get('content-type')?.includes('application/json')) throw new AccessRequired();
   }
   const redirect = chrome.identity.getRedirectURL('chaptermind');
@@ -108,12 +123,17 @@ async function authorize(publicId: string) {
     interactive: true, url: 'https://api.workos.com/user_management/authorize?' + params,
   }).catch(() => undefined);
   if (!result) throw new AccountNotice('Sign-in was canceled or Chrome could not open it. Try again when ready.');
-  const code = callbackCode(result, redirect, state);
+  let code: string;
+  try {
+    code = callbackCode(result, redirect, state);
+  } catch {
+    throw new AccountNotice('Chrome could not verify the sign-in callback. Start a new sign-in from this profile.');
+  }
   const response = await post('/exchange', undefined, { code, verifier });
   if (response.status === 401) throw new AccountNotice('Sign-in was not accepted. Try again with an authorized account.');
   if (response.status === 403) throw new AccountNotice('Access denied. Check the registered extension ID and service access.');
   if (response.status === 429) throw new AccountNotice('Too many sign-in attempts. Wait a moment and try again.');
-  if (!response.ok) throw new Error('Exchange failed');
+  if (!response.ok) throw new AccountNotice('The account service could not complete sign-in. Try again later.');
   await saveSession(response);
 }
 
@@ -284,6 +304,7 @@ export function bindAccount(openAccount: () => void = () => {}, onAccount?: (acc
     if (start) start.textContent = 'Signing in…';
     const leaving = hasSession;
     const note = document.getElementById('account-note')!;
+    if (accessLink) delete accessLink.dataset.required;
     note.textContent = '';
     note.classList.remove('is-visible', 'is-error');
     button.textContent = leaving ? 'Signing out…' : 'Signing in…';
@@ -296,11 +317,11 @@ export function bindAccount(openAccount: () => void = () => {}, onAccount?: (acc
         else if (!await token()) await authorize(clientId);
       });
     } catch (error) {
-      if (error instanceof AccessRequired && accessLink) {
+      if (!leaving && error instanceof AccessRequired && accessLink) {
         accessLink.dataset.required = 'true';
         openAccount();
       }
-      note.textContent = error instanceof AccountNotice ? error.message
+      note.textContent = !leaving && error instanceof AccountNotice ? error.message
         : leaving ? ((await token().catch(() => true)) || (await renewal().catch(() => true))
           ? 'Could not sign out on this device. Try again.'
           : 'Signed out on this device. Remote sign-out could not be confirmed.')
