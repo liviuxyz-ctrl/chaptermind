@@ -27,7 +27,7 @@
             <span class="btn-label">Studio</span>
             <span data-icon="external" data-icon-size="13"></span>
           </button>
-          <button id="refresh-btn" class="icon-btn icon-btn-sm" type="button" title="Refresh active video" aria-label="Refresh active video">
+          <button id="refresh-btn" class="icon-btn icon-btn-sm" type="button" title="Refresh video and Library" aria-label="Refresh video and Library">
             <span data-icon="refresh"></span>
           </button>
           <button id="account-shortcut" class="btn btn-sm" type="button">Account</button>
@@ -469,7 +469,7 @@
             <summary>Send a Library video to my phone</summary>
             <label>Video <select id="bookmark-video"></select></label>
             <label>Start at second <input type="number" min="0" max="2147483647" step="1" value="0" id="bookmark-time"></label>
-            <p>Only the video ID and time go to your account. On Android, open Library and tap Refresh Library.</p>
+            <p>Add a bookmark at this time. It appears in Library on your connected devices.</p>
             <button type="button" class="btn btn-primary btn-sm" id="send-moment" disabled>Send to account</button>
             <span id="send-result" role="status"></span>
           </details>
@@ -594,11 +594,18 @@
             </div>
             <a id="account-access" hidden target="_blank" rel="noopener noreferrer">Open Cloudflare Access <span data-icon="external" data-icon-size="14"></span></a>
             <p class="save-status" id="account-note" role="status"></p>
-            <p class="section-desc">Sign-in can last up to 7 days. It does not sync your library. Anyone using this browser profile can access its library, API keys and sync settings after sign-out. Use a separate profile on shared devices.</p>
+            <p class="section-desc">Sign-in can last up to 7 days. Enable account sync below to share this profile’s Library and built-in AI keys. Anyone using this browser profile can access its library, API keys and sync settings after sign-out. Use a separate profile on shared devices.</p>
             <div id="connection-backup" hidden>
+              <section id="account-sync" hidden>
+                <h3 class="section-title">Library &amp; AI sync</h3>
+                <p class="section-desc">Share videos, notes, transcripts, AI model and built-in provider keys with your signed-in devices. The service encrypts keys and can unlock them. Other connections stay here.</p>
+                <button type="button" class="btn btn-primary btn-md" id="account-enable">Enable account sync</button>
+                <button type="button" class="btn btn-secondary btn-sm" hidden id="account-retry">Sync now</button>
+                <p class="save-status" role="status" id="account-progress"></p>
+              </section>
               <button type="button" class="account-link" id="backup-toggle" aria-expanded="false" aria-controls="backup-body">Encrypted connection backup <span data-icon="chevron-right"></span></button>
               <div id="backup-body" hidden>
-                <p>Optional, one-time backup. Signing in never uploads your keys.</p>
+                <p>Optional separate backup protected by your own recovery code.</p>
                 <p>Anyone with the backup and recovery code can use those credentials, including paid services. Keep the code in a password manager. ChapterMind cannot recover it.</p>
                 <div id="backup-controls"></div>
                 <p id="backup-notice" role="status"></p>
