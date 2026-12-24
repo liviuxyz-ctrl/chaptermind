@@ -47,6 +47,7 @@ import { refreshAccountClips, refreshAccountLibrary } from '../account-sync';
 import { reviewedClipVersion } from '../../shared/account-clips';
 import { downloadTextFile, preserveFocus, sanitizeFilename } from '../dom-utils';
 import { stickyScrollMargin } from '../ui-logic';
+import { mountSavedLines, previewRange, savedRange } from '../components/saved-lines';
 import { S } from '../strings';
 import { icon } from '../icons';
 import { type BannerAction, showBanner, showErrorBanner, friendlyActionHandler } from '../components/banner';
@@ -681,7 +682,8 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
     const phone = document.createElement('details');
     phone.className = 'phone-analysis';
     const title = document.createElement('summary');
-    title.textContent = 'Phone analysis · ' + (analysis.language || 'Original');
+    const range = savedRange(analysis.lines, entry.durationSec);
+    title.textContent = 'Phone analysis · ' + (analysis.language || 'Original') + (range ? ' · ' + range : '');
     phone.append(title);
     // Construct the cue list only when opened. Full transcripts can span thousands of lines.
     phone.addEventListener('toggle', () => {
@@ -696,10 +698,13 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
       for (const chapter of analysis.chapters ?? []) {
         list.append(timedLink(entry.videoId, chapter.startTime, chapter.title, chapter.summary));
       }
-      for (const cue of analysis.lines) {
-        list.append(timedLink(entry.videoId, cue.startSec, cue.text, cue.translation));
+      if (list.childElementCount) {
+        list.classList.add('saved-chapters');
+        list.setAttribute('role', 'group');
+        list.setAttribute('aria-label', 'Saved chapters');
+        phone.append(list);
       }
-      phone.append(list);
+      mountSavedLines(phone, entry, timedLink);
     });
     detail.append(phone);
   }
@@ -1056,6 +1061,13 @@ function renderEntryCard(
     S.savedAgo(Date.now() - (entry.updatedAt || entry.savedAt || Date.now()))
   )}`;
   textCol.append(title, meta);
+  const scope = previewRange(entry);
+  if (scope) {
+    const excerpt = document.createElement('span');
+    excerpt.className = 'saved-caption-range';
+    excerpt.textContent = 'Excerpt · ' + scope;
+    textCol.append(excerpt);
+  }
   toggle.appendChild(textCol);
 
   const menu = createMenu({

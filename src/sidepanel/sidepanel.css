@@ -3109,7 +3109,26 @@ select.input {
   background: var(--surface-hover);
 }
 
-.phone-analysis summary { font-weight: 600; cursor: pointer; }
+.saved-caption-range {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.phone-analysis { min-width: 0; }
+.phone-analysis summary { font-weight: 600; cursor: pointer; overflow-wrap: anywhere; }
+.phone-analysis > input[type="search"] { margin-top: var(--sp-3); width: 100%; }
+.saved-caption-pages {
+  margin-top: var(--sp-2);
+  display: flex;
+  gap: var(--sp-2);
+  justify-content: space-between;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.saved-caption-pages button[hidden] { display: none; }
+.phone-analysis .saved-lines:empty { display: none; }
 .phone-analysis .takeaways { margin-top: var(--sp-2); max-height: 45vh; overflow: auto; }
 .phone-analysis .takeaway-link { overflow-wrap: anywhere; }
 .phone-secondary { display: block; color: var(--muted); line-height: 1.5; margin-top: 2px; }
