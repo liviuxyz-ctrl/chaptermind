@@ -10,7 +10,7 @@ vi.mock('../src/sidepanel/messaging', () => ({ sendMessage: async () => ({ setti
 vi.mock('../src/shared/kb-storage', () => ({ getAllEntries: async () => [] }));
 
 const account = { id: 'alice', email: 'alice@example.org', expires: Date.now() + 60000 };
-const elements = Object.fromEntries(['account-sync', 'account-enable', 'account-retry', 'account-progress',
+const elements = Object.fromEntries(['account-sync', 'account-enable', 'account-retry', 'account-progress', 'account-ai-toggle',
   'library-progress', 'account-library-toggle', 'library-account-action', 'account-conflicts', 'account-collections', 'account-collections-info'].map(id => [id, {
     textContent: '', hidden: false, disabled: false, onclick: () => {}, classList: { toggle() {} }, replaceChildren() {},
   }]));
@@ -79,6 +79,42 @@ it('opens the account Library automatically without enabling providers or sharin
   await refreshAccountLibrary();
   expect(events.sessions).toHaveBeenCalledWith(account.id);
   expect(events.operations.mock.calls.every(([op]) => ['index', 'moments'].includes(op))).toBe(true);
+});
+
+it('allows just the signed-in Library and AI without activating local profile sharing', async () => {
+  bind(account);
+  await refreshAccountLibrary();
+  expect(elements['account-ai-toggle']!.textContent).toBe('Sync AI connections');
+  events.operations.mockClear();
+  elements['account-ai-toggle']!.onclick();
+  await refreshAccountLibrary();
+  expect([...new Set(events.operations.mock.calls.map(([op]) => op))]).toEqual(['providers','index','moments']);
+  // A transient vault failure must not lose the enrollment intent or enable other sync.
+  expect(saved[syncStateKey(account.id)]).toMatchObject({ enabled: false, shareAI: true, enrollingAI: true });
+  expect(elements['account-ai-toggle']!.textContent).toBe('Pause AI sync');
+  events.operations.mockClear();
+  elements['account-ai-toggle']!.onclick();
+  await refreshAccountLibrary();
+  expect(new Set(events.operations.mock.calls.map(([op]) => op))).toEqual(new Set(['index','moments']));
+  expect(saved[syncStateKey(account.id)]).toMatchObject({ enabled: false, shareAI: false, enrollingAI: false });
+});
+
+it('does not resume provider sharing on a Library-only resume or with another owner', async () => {
+  bind(account);
+  await refreshAccountLibrary();
+  elements['account-ai-toggle']!.onclick();
+  await refreshAccountLibrary();
+  elements['account-library-toggle']!.onclick();
+  await refreshAccountLibrary();
+  expect(elements['account-ai-toggle']!.hidden).toBe(true);
+  events.operations.mockClear();
+  elements['account-library-toggle']!.onclick();
+  await refreshAccountLibrary();
+  expect(events.operations.mock.calls.some(([op]) => op === 'providers')).toBe(false);
+  bind({ ...account, id: 'bob' });
+  await refreshAccountLibrary();
+  expect(elements['account-ai-toggle']!.hidden).toBe(true);
+  expect(events.operations.mock.calls.some(([op]) => op === 'providers')).toBe(false);
 });
 
 it('honors an older pause and does not restart providers on Library-only resume', async () => {

@@ -90,6 +90,45 @@ describe('account AI connections', () => {
     expect(account.revision).toBe(2);
   });
 
+  it('restores a cleared device on an explicit reconnect without deleting the encrypted account copy', async () => {
+    const { state, sync, account } = vault();
+    await sync();
+    const saved = structuredClone(account);
+    await saveSettings({ apiKey: '', providerKeys: { openai: '' } });
+    expect((await loadSettings()).apiKey).toBe('');
+    state.enrollingAI = true;
+    expect(await sync()).toEqual({ count: 1 });
+    expect(await loadSettings()).toMatchObject({ apiKey: 'first', providerKeys: { openai: 'first', custom: 'private' } });
+    expect(account).toEqual(saved);
+    expect(state.enrollingAI).toBeUndefined();
+  });
+
+  it('restores missing slots on reconnect while keeping unrelated local and account choices', async () => {
+    const { state, sync, account } = vault();
+    await sync();
+    state.enrollingAI = true;
+    await saveSettings({ apiKey: '', providerKeys: { openai: '', gemini: 'another' } });
+    account.keys.anthropic = 'remote';
+    account.revision++;
+    await sync();
+    expect(account.keys).toEqual({ openai: 'first', anthropic: 'remote', gemini: 'another' });
+    expect((await loadSettings()).providerKeys).toMatchObject({ openai: 'first', anthropic: 'remote', gemini: 'another' });
+  });
+
+  it('does not silently accept an older account revision on reconnect', async () => {
+    const { state, sync, account } = vault();
+    await sync();
+    state.enrollingAI = true;
+    account.revision = 0;
+    account.keys = {};
+    account.selection = null;
+    const review = await sync();
+    expect(review.version).toBeTruthy();
+    expect(state.enrollingAI).toBe(true);
+    expect((await loadSettings()).apiKey).toBe('first');
+    expect(account.keys).toEqual({});
+  });
+
   it('merges independent provider edits and removes a deleted active key from both settings fields', async () => {
     const { account, sync } = vault();
     await sync();

@@ -101,13 +101,18 @@ export function sameProviders(a: ProviderSnapshot, b: ProviderSnapshot) {
 // when both edited the same data since their last successful sync.
 export async function reconcileProviders(
   settings: ExtensionSettings, remote: ProviderRecord, previous?: ProviderStamp, keep?: 'local' | 'remote',
-  confirmedModel?: Selection | null
+  confirmedModel?: Selection | null, enrolling = false
 ) {
   const local = localProviders(settings);
   const remoteChanged = previous?.revision !== remote.revision;
   let keys: Keys = { ...local.keys };
   let selection = local.selection;
   const rollback = previous && remote.revision < previous.revision;
+  // A fresh device or a cleared profile that opts back in can have a previous
+  // revision but no local keys. Missing slots while disconnected are not deletions.
+  if (enrolling && !rollback) {
+    for (const p of builtins) if (!keys[p] && remote.keys[p]) keys[p] = remote.keys[p];
+  }
   if (rollback) {
     if (!keep) throw new Error('conflict');
     if (keep === 'remote') {

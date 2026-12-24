@@ -16,10 +16,13 @@ import { formatTimestampLabel } from '../shared/youtube-url';
 import { syncClips, type ClipConflict, type ClipDecision } from './clip-sync';
 
 type Call = Awaited<ReturnType<typeof librarySession>>;
-type State = LibraryState & { enabled: boolean; ai?: ProviderStamp; watch?: WatchState; clips?: ClipState };
+type State = LibraryState & {
+  enabled: boolean; shareAI?: boolean; enrollingAI?: boolean;
+  ai?: ProviderStamp; watch?: WatchState; clips?: ClipState;
+};
 type ProviderDecision = { version: string; revision: number; keep?: 'local' | 'remote'; repair?: boolean };
 type Options = { enabled?: boolean; library?: boolean; video?: Decision; providers?: ProviderDecision; watch?: WatchDecision;
-  includeWatch?: boolean; includeClips?: boolean; clip?: ClipDecision };
+  includeWatch?: boolean; includeClips?: boolean; clip?: ClipDecision; shareAI?: boolean };
 const readSettings = async () => (await sendMessage<{ settings: ExtensionSettings }>({ type: 'SETTINGS_GET' })).settings;
 const watchClient: WatchClient = {
   readPins,
@@ -49,7 +52,7 @@ export async function syncProviders(call: Call, state: State, check: () => void,
   }
   let plan: Awaited<ReturnType<typeof reconcileProviders>>;
   try {
-    plan = await reconcileProviders(settings, remote, state.ai, keep, proposal);
+    plan = await reconcileProviders(settings, remote, state.ai, keep, proposal, state.enrollingAI);
   } catch (issue) {
     if (issue instanceof Error && issue.message === 'conflict') {
       const current = localProviders(settings);
@@ -86,6 +89,7 @@ export async function syncProviders(call: Call, state: State, check: () => void,
     : localProviders(settings);
   state.ai = { revision, selected: JSON.stringify(snapshot.selection),
     hash: await fingerprint(next.keys), versions: await keyVersions(next.keys) };
+  delete state.enrollingAI;
   return { count: Object.keys(next.keys).length };
 }
 
@@ -161,6 +165,7 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
   const collectionInfo = document.getElementById('account-collections-info');
   const status = document.getElementById('account-progress');
   const libraryToggle = document.querySelector<HTMLButtonElement>('#account-library-toggle');
+  const aiToggle = document.querySelector<HTMLButtonElement>('#account-ai-toggle');
   const libraryAction = document.querySelector<HTMLButtonElement>('#library-account-action');
   const library = document.getElementById('library-progress');
   const reviewList = document.getElementById('account-conflicts');
@@ -173,7 +178,7 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
     editedClips = undefined;
     if (collections) { collections.hidden = true; collections.onclick = null; }
     if (collectionInfo) collectionInfo.hidden = true;
-    for (const ctl of [libraryToggle, libraryAction]) if (ctl) { ctl.hidden = true; ctl.onclick = null; }
+    for (const ctl of [libraryToggle, libraryAction, aiToggle]) if (ctl) { ctl.hidden = true; ctl.onclick = null; }
     if (!panel || !toggle || !retry || !status || !reviewList) return;
     panel.hidden = !account;
     reviewList.replaceChildren();
@@ -201,6 +206,7 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
       toggle.disabled = retry.disabled = true;
       if (collections) collections.disabled = true;
       if (libraryToggle) libraryToggle.disabled = true;
+      if (aiToggle) aiToggle.disabled = true;
       if (libraryAction) libraryAction.disabled = true;
       pending = navigator.locks.request(syncLock, async () => {
         const saved = await chrome.storage.local.get([key, ownerKey]);
@@ -212,7 +218,10 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
         check();
         const mode = accountLibraryMode(state, account.id, saved[ownerKey]);
         const switched = mode === 'different';
+        const wasSharingAI = !switched && mode !== 'paused' && (state.shareAI ?? state.enabled) === true;
         if (options.enabled !== undefined) {
+          state.enrollingAI = options.enabled && (!wasSharingAI || !!state.enrollingAI);
+          state.shareAI = options.enabled;
           state.enabled = options.enabled;
           state.accountLibrary = state.enabled ? 'active' : 'paused';
           if (state.enabled) {
@@ -231,11 +240,14 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
           await persist({ [ownerKey]: account.id });
         } else if (switched) {
           // A different account used this profile. Never attach it or its data automatically.
-          state.enabled = false;
+          state.enabled = state.shareAI = state.enrollingAI = false;
         } else if (options.library !== undefined) {
-          state.enabled = false;
+          state.enabled = state.shareAI = state.enrollingAI = false;
           state.accountLibrary = options.library ? 'active' : 'paused';
           await persist({ [ownerKey]: account.id });
+        } else if (options.shareAI !== undefined && mode !== 'paused' && saved[ownerKey] === account.id) {
+          state.shareAI = state.enrollingAI = options.shareAI;
+          await persist();
         } else if (mode === 'account' && (state.accountLibrary !== 'active' || !saved[ownerKey])) {
           // No confirmed account stamp exists for an orphaned legacy profile. Retain the
           // user's local records but never publish stale edits, tags or Trash by inference.
@@ -251,7 +263,13 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
         const active = options.enabled === true || (!switched && state.accountLibrary !== 'paused'
           && (state.enabled || state.accountLibrary === 'active'));
         const profile = active && state.enabled === true;
-        toggle.textContent = profile ? 'Pause sync' : 'Include local data and AI keys';
+        const sharingAI = active && (state.shareAI ?? profile) === true;
+        toggle.textContent = profile ? 'Pause sync' : sharingAI ? 'Also include local Library' : 'Include local data and AI keys';
+        if (aiToggle) {
+          aiToggle.hidden = !active;
+          aiToggle.textContent = sharingAI ? 'Pause AI sync' : 'Sync AI connections';
+          aiToggle.onclick = () => void run({ shareAI: !sharingAI });
+        }
         toggle.onclick = () => void run({ enabled: !profile });
         retry.hidden = !active;
         if (libraryToggle) {
@@ -294,11 +312,11 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
           await persist();
         }
         if (profile && !state.watch) action(reviewList, 'Include my topics and chapter pins', () => void run({ includeWatch: true }));
-        report(profile ? 'Syncing Library and AI connections…' : 'Loading your account Library…');
+        report(sharingAI ? 'Syncing Library and AI connections…' : 'Loading your account Library…');
         const call = await librarySession(account.id);
         const messages: string[] = [];
         let problem = false;
-        if (profile) try {
+        if (sharingAI) try {
           const ai = await syncProviders(call, state, check, apply, options.providers);
           check();
           if (ai.repair) {
@@ -384,7 +402,8 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
             messages.push('Clip collections pending');
           }
         }
-        if (!profile) messages.push('Account Library only');
+        if (!profile) messages.push(sharingAI ? 'Local-only videos stay here' : 'Account Library only');
+        else if (!sharingAI) messages.push('AI sync paused');
         report((problem ? 'Partial sync' : 'Synced') + ' · ' + messages.join(' · ') + ' · ' +
           new Date().toLocaleTimeString(), problem);
       }).then(() => {}, () => report('Sync incomplete. Check your connection. Retrying automatically.', true))
@@ -394,6 +413,7 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
           toggle.disabled = retry.disabled = false;
           if (collections) collections.disabled = false;
           if (libraryToggle) libraryToggle.disabled = false;
+          if (aiToggle) aiToggle.disabled = false;
           if (libraryAction) libraryAction.disabled = false;
           if (queued) {
             const next = queued;
