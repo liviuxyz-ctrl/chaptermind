@@ -256,11 +256,13 @@ export const S = {
   cardMeta: (channel: string, chapters: number, saved: string) =>
     [channel, countLabel(chapters, 'chapter'), saved].filter(Boolean).join(' · '),
   savedAgo: (ms: number) => {
+    if (!Number.isFinite(ms) || ms < 0) return '';
     const d = Math.floor(ms / 86_400_000);
     if (d >= 1) return `saved ${d}d ago`;
     const h = Math.floor(ms / 3_600_000);
     if (h >= 1) return `saved ${h}h ago`;
-    return 'saved just now';
+    const m = Math.floor(ms / 60_000);
+    return m >= 1 ? `saved ${m}m ago` : 'saved just now';
   },
   daysLeft: (n: number) => `${n}d left`,
   restore: 'Restore',
