@@ -1,6 +1,7 @@
 import type { ExtensionSettings, KnowledgeEntry } from './types';
 import type { OutboxOp, RagOutbox, RagOutboxStatus } from './rag-outbox';
 import { endpointOrigin } from './settings-security';
+import { externalEntry, retainSponsorBlockRanges, validSponsorBlockRanges } from './saved-sponsor-ranges';
 
 /**
  * One place where Library writes keep the RAG search index in step (review R-1, R-7, G-13).
@@ -148,7 +149,7 @@ export function createKbRagSync<S extends RagSettings>(deps: KbRagSyncDeps<S>) {
       }
       try {
         if (effectiveOp === 'index' && entry) {
-          const res = await deps.indexEntry(settings, entry);
+          const res = await deps.indexEntry(settings, externalEntry(entry));
           if (rev) await deps.outbox.ack(videoId, rev);
           if (res.skipped) return 'unchanged';
           deps.log('success', `RAG indexed ${res.chunkCount} chunks`, videoId);
@@ -225,12 +226,21 @@ export function createKbRagSync<S extends RagSettings>(deps: KbRagSyncDeps<S>) {
    * anything is sent, then the outbox is drained. A worker suspended half-way loses nothing.
    */
   async function saveEntries(entries: KnowledgeEntry[], settings?: S): Promise<{ saved: number; queued: number }> {
+    // Validate the entire import before its first local write. An old JSON file has no timings.
+    for (const entry of entries) {
+      if (entry?.sponsorBlockRanges !== undefined && (typeof entry.videoId !== 'string' ||
+          !/^[\w-]{11}$/.test(entry.videoId) || !validSponsorBlockRanges(entry.sponsorBlockRanges, entry.durationSec)))
+        throw new Error('Invalid saved SponsorBlock times. Check the Library file.');
+    }
     const s = settings ?? (await deps.loadSettings());
     let saved = 0;
     let queued = 0;
     for (const entry of entries) {
       if (!entry?.videoId) continue;
-      await deps.putEntry(entry);
+      // Re-read just this video. A local edit since the import or pull began must not
+      // be replaced with a stale marker snapshot read before the external operation.
+      const prior = await deps.getEntry(entry.videoId);
+      await deps.putEntry(retainSponsorBlockRanges(entry, prior ?? undefined), prior);
       saved += 1;
       if (await persist(s, entry.videoId, entry.trashedAt ? 'delete' : 'index')) queued += 1;
     }

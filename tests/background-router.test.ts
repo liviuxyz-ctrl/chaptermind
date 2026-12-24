@@ -492,6 +492,43 @@ describe('Library writes keep the RAG index in step (R-1, R-7, G-13)', () => {
     await vi.waitFor(() => expect(indexedIds()).toEqual(['c1']));
   });
 
+  it('KB_IMPORT_BULK rejects invalid community metadata before writing any video', async () => {
+    const marker = { category:'intro' as const, startTime:4.25, endTime:10.875, actionType:'skip' };
+    const invalid = { ...makeEntry({ videoId:'bbbbbbbbbbb' }), sponsorBlockRanges:[marker] };
+    const valid = makeEntry({ videoId:'aaaaaaaaaaa' });
+    expect((await send({ type:'KB_IMPORT_BULK', entries:[valid,invalid] })).ok).toBe(false);
+    expect(h.beforeWrite).not.toHaveBeenCalled();
+    expect(h.db.size).toBe(0);
+    expect(indexedIds()).toEqual([]);
+  });
+
+  it('KB_IMPORT_BULK preserves same-cut timings including old JSON but keeps them out of the index and AI', async () => {
+    const videoId = 'aaaaaaaaaaa';
+    const ranges = [{ category:'selfpromo' as const, startTime:4.25, endTime:10.875 }];
+    const source = makeEntry({ videoId, sponsorBlockRanges:ranges });
+    const legacy = makeEntry({ videoId, myTake:'Imported' });
+    expect((await send({ type:'KB_IMPORT_BULK', entries:[source,legacy] })).ok).toBe(true);
+    expect(h.db.get(videoId)).toEqual({ ...legacy, sponsorBlockRanges:ranges });
+    await vi.waitFor(() => expect(indexedIds()).toContain(videoId));
+    for (const call of h.indexEntryToRag.mock.calls)
+      expect((call[2] as KnowledgeEntry).sponsorBlockRanges).toBeUndefined();
+    expect(h.aiReply).not.toHaveBeenCalled();
+    expect(legacy.sponsorBlockRanges).toBeUndefined();
+    expect((await send({ type:'KB_IMPORT_BULK', entries:[{ ...legacy, durationSec:290 }] })).ok).toBe(true);
+    expect((h.db.get(videoId) as KnowledgeEntry).sponsorBlockRanges).toBeUndefined();
+  });
+
+  it('KB_IMPORT_BULK never clobbers a concurrent edit while preserving local timings', async () => {
+    const videoId = 'aaaaaaaaaaa';
+    const source = makeEntry({ videoId, sponsorBlockRanges:[{ category:'intro', startTime:4.25, endTime:10.875 }] });
+    const latest = { ...source, myTake:'Edited elsewhere' };
+    h.db.set(videoId, source);
+    h.beforeWrite.mockImplementationOnce(() => h.db.set(videoId, latest));
+    expect((await send({ type:'KB_IMPORT_BULK', entries:[makeEntry({ videoId })] })).ok).toBe(false);
+    expect(h.db.get(videoId)).toEqual(latest);
+    expect(indexedIds()).toEqual([]);
+  });
+
   it('KB_IMPORT_BULK indexes active entries and does not index trashed ones', async () => {
     await send({
       type: 'KB_IMPORT_BULK',

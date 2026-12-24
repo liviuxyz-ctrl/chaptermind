@@ -1,6 +1,7 @@
 import type { KnowledgeEntry } from '../shared/types';
 import { fingerprint } from '../shared/account-providers';
 import { validSavedHeatmap } from '../shared/saved-heatmap';
+import { externalEntry, retainSponsorBlockRanges, validSponsorBlockRanges } from '../shared/saved-sponsor-ranges';
 import type { LibraryState, LibraryStamp } from '../shared/account-trash';
 export type { LibraryState } from '../shared/account-trash';
 import { getAllEntries, putSyncedEntry } from '../shared/kb-storage';
@@ -42,6 +43,7 @@ function validVideo(entry: KnowledgeEntry, id: string) {
     (entry.knowledgeCards == null || Array.isArray(entry.knowledgeCards)) &&
     (entry.frameArtifacts == null || Array.isArray(entry.frameArtifacts)) &&
     (entry.heatmapPeaks === undefined || validSavedHeatmap(entry.heatmapPeaks, entry.durationSec)) &&
+    (entry.sponsorBlockRanges === undefined || validSponsorBlockRanges(entry.sponsorBlockRanges, entry.durationSec)) &&
     Array.isArray(entry.tags) && entry.tags.every(t => typeof t === 'string') &&
     Array.isArray(entry.keyTakeaways) && entry.keyTakeaways.every(k => k && typeof k.text === 'string' && timestamp(k.timestampSec)) &&
     Array.isArray(entry.aiSponsors) && Array.isArray(entry.entities) &&
@@ -94,13 +96,15 @@ async function withTitle(entry: KnowledgeEntry, original?: KnowledgeEntry): Prom
   return { ...entry, title: 'Saved YouTube video' };
 }
 
-async function readIndex(call: Call, check: () => void) {
+async function readIndex(call: Call, check: () => void, requestRanges: boolean) {
   const remote = new Map<string, number>();
   const moments = new Map<string, Moment[]>();
+  let ranges = requestRanges;
   let after = '';
   for (;;) {
     check();
-    const { items } = await call('index', { after });
+    const { items, sponsorBlockRanges } = await call('index', requestRanges ? { after, sponsorBlockRanges: 1 } : { after });
+    if (sponsorBlockRanges !== 1) ranges = false;
     if (!Array.isArray(items) || items.length > 200) throw new Error('invalid index');
     for (const row of items) {
       if (!validId(row?.video) || row.video <= after || !validRevision(row.revision)) throw new Error('invalid index');
@@ -123,7 +127,7 @@ async function readIndex(call: Call, check: () => void) {
     }
     if (items.length < 100) break;
   }
-  return { remote, moments };
+  return { remote, moments, ranges };
 }
 
 // If both devices created the same bookmark independently, a row synthesized from that bookmark
@@ -156,7 +160,9 @@ export async function syncVideos(call: Call, state: LibraryState, check: () => v
     persist: () => Promise<void>, refresh: () => Promise<void>, decision?: Decision,
     scope: 'account' | 'profile' = 'profile') {
   const local = new Map((await getAllEntries()).map(e => [e.videoId, e]));
-  const { remote, moments } = await readIndex(call, check);
+  const activeLibrary = state.accountLibrary === 'active' ||
+    (state.accountLibrary !== 'paused' && 'enabled' in state && state.enabled === true);
+  const { remote, moments, ranges } = await readIndex(call, check, activeLibrary);
   // Only an explicit profile opt-in may enumerate local-only rows for upload. A browser can
   // contain guest saves or an older import unrelated to the current account.
   const created = Object.keys(state.newAccountVideos ?? {});
@@ -198,10 +204,14 @@ export async function syncVideos(call: Call, state: LibraryState, check: () => v
       if (original?.trashedAt && !revision) continue;
       if (original && !validVideo(original, video)) { skipped++; continue; }
       const before = original ? await fingerprint(original) : '';
+      // Older Workers know the whole entry except this field. Do not treat the local-only
+      // snapshot as an edit to the rest of the video when a remote note or bookmark changes.
+      const deferred = original?.sponsorBlockRanges && known?.revision && !known.unlinked &&
+        known.hash !== before && known.hash === await fingerprint(externalEntry(original));
       let entry = original;
       let prior = known?.hash;
       try {
-        const unboundTrash = original?.trashedAt && !known?.trash && known?.hash !== before;
+        const unboundTrash = original?.trashedAt && !known?.trash && known?.hash !== before && !deferred;
         if (revision && (revision !== known?.revision || !entry || unboundTrash)) {
           check();
           const incoming = await call('read', { video });
@@ -224,7 +234,8 @@ export async function syncVideos(call: Call, state: LibraryState, check: () => v
             if (!keepAccount) {
               const trashed: KnowledgeEntry = incoming.entry;
               if (purge && !trashed.trashedAt) {
-                const marked = { ...trashed, trashedAt: purge.at, updatedAt: Math.max(trashed.updatedAt + 1, purge.at) };
+                const marked = { ...(ranges ? trashed : externalEntry(trashed)), trashedAt: purge.at,
+                  updatedAt: Math.max(trashed.updatedAt + 1, purge.at) };
                 check();
                 const result = await call('write', { video, revision, entry: marked });
                 if (result.revision !== revision + 1) throw new Error('invalid revision');
@@ -247,27 +258,31 @@ export async function syncVideos(call: Call, state: LibraryState, check: () => v
             if (decision.keep === 'remote') entry = incoming.entry;
           } else if (original && !original.trashedAt && onlyBookmarks(incoming.entry, saves) && !onlyBookmarks(original, saves)) {
             entry = original;
-          } else if (original && known?.hash !== before && prior !== before && !onlyBookmarks(original, saves)) {
+          } else if (original && !deferred && known?.hash !== before && prior !== before && !onlyBookmarks(original, saves)) {
             const decided = decision?.video === video && decision.hash === before && decision.revision === revision;
             if (!decided) {
               conflicts.push({ video, title: original.title, revision, hash: before });
               continue;
             }
             if (decided && decision.keep === 'remote') entry = incoming.entry;
-          } else entry = incoming.entry;
+          } else entry = retainSponsorBlockRanges(incoming.entry, known?.revision && !known.unlinked ? original : undefined);
         }
         // A bookmark alone never restores a trashed video. Leave it pending until a restore.
         if (!entry?.trashedAt) for (const row of fresh) entry = mergeMoment(entry, row);
         if (!entry) continue;
         if (!entry.trashedAt) entry = await withTitle(entry, original);
-        const hash = await fingerprint(entry);
+        const localHash = await fingerprint(entry);
+        // Record the exact wire hash. The snapshot stays local until a later index confirms
+        // support. A second refresh against the same older Worker produces no repeat write.
+        const wire = !ranges && entry.sponsorBlockRanges ? externalEntry(entry) : entry;
+        const hash = wire === entry || (revision && localHash === prior) ? localHash : await fingerprint(wire);
         check();
         if (!revision || hash !== prior) {
-          const result = await call('write', { video, revision, entry });
+          const result = await call('write', { video, revision, entry: wire });
           if (result.revision !== revision + 1) throw new Error('invalid revision');
           revision = result.revision;
         }
-        if (hash !== before) {
+        if (localHash !== before) {
           await call.check();
           check();
           await putSyncedEntry(entry, original, check);

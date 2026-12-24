@@ -3,6 +3,7 @@ import { fetchTextWithTimeout } from './fetch-timeout';
 import { formatTimestamp } from './chapters';
 import { fenceUntrusted, UNTRUSTED_DATA_NOTICE } from './prompts';
 import { buildEntryChunks, computeEntryContentHash } from './chunker';
+import { externalEntry } from './saved-sponsor-ranges';
 import type { KnowledgeEntry } from './types';
 import type { WorkerLimitsReply } from './limits';
 
@@ -355,7 +356,7 @@ async function cloudSyncItems(entries: KnowledgeEntry[]): Promise<CloudSyncPushI
     entries.map(async (entry) => ({
       videoId: entry.videoId,
       contentHash: await computeEntryContentHash(entry),
-      entry,
+      entry: externalEntry(entry),
       chunks: entry.trashedAt ? [] : buildEntryChunks(entry),
     }))
   );

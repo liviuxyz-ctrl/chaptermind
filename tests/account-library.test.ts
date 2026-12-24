@@ -37,13 +37,15 @@ function replica(moments: Moment[] = []) {
   const writes: string[] = [];
   const reads: string[] = [];
   const fail = new Map<string, number>();
+  const capability: { value?: unknown } = {};
   const state: LibraryState = { items: {} };
   const refresh = vi.fn(async () => {});
   const persist = vi.fn(async () => {});
   const check = vi.fn(async () => {});
   const call = Object.assign(async (op: string, values: object = {}) => {
-    const row = values as { after: string; video: string; entry: KnowledgeEntry; revision: number };
-    if (op === 'index') return { items: [...remote.keys()].sort().filter(id => id > row.after).slice(0, 200)
+    const row = values as { after: string; video: string; entry: KnowledgeEntry; revision: number; sponsorBlockRanges?: number };
+    if (op === 'index') return { sponsorBlockRanges: row.sponsorBlockRanges === 1 ? capability.value : undefined,
+      items: [...remote.keys()].sort().filter(id => id > row.after).slice(0, 200)
       .map(id => ({ video: id, revision: remote.get(id)!.revision, channelName: 'Channel', title: 'Title' })) };
     if (op === 'moments') return { items: moments.filter(m => m.id > row.after).slice(0, 100) };
     if (op === 'read') {
@@ -60,7 +62,7 @@ function replica(moments: Moment[] = []) {
   }, { check });
   const sync = (decision?: Decision, scope: 'account' | 'profile' = 'profile') =>
     syncVideos(call, state, () => {}, persist, refresh, decision, scope);
-  return { sync, remote, writes, reads, fail, state, refresh, persist, check };
+  return { sync, remote, writes, reads, fail, state, refresh, persist, check, capability };
 }
 
 beforeEach(() => {
@@ -70,6 +72,90 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('account Library', () => {
+  it('sends exact timings only after this signed-in account receives a numeric capability', async () => {
+    const { remote, sync, writes, state, capability } = replica();
+    const saved = { ...entry(), sponsorBlockRanges: [{ category:'intro' as const, startTime:1.75, endTime:5.25 }] };
+    store.set(video, saved);
+    state.accountLibrary = 'active';
+    state.newAccountVideos = { [video]: await fingerprint(saved) };
+    await sync(undefined, 'account');
+    expect(writes).toEqual([video]);
+    expect(remote.get(video)?.entry.sponsorBlockRanges).toBeUndefined();
+    expect(store.get(video)).toEqual(saved);
+    capability.value = true; // unknown protocol
+    await sync(undefined, 'account');
+    expect(writes).toEqual([video]);
+    capability.value = 1;
+    await sync(undefined, 'account');
+    expect(writes).toEqual([video, video]);
+    expect(remote.get(video)?.entry).toEqual(saved);
+    await sync(undefined, 'account');
+    expect(writes).toEqual([video, video]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps unsent timings across edits and a same-account pull while a legacy service is in use', async () => {
+    const { remote, sync, writes, state, capability } = replica();
+    const saved = { ...entry(), sponsorBlockRanges: [{ category:'selfpromo' as const, startTime:3.75, endTime:5.75 }] };
+    state.accountLibrary = 'active';
+    store.set(video, saved);
+    await sync();
+    const previous = remote.get(video)!.entry;
+    remote.set(video, { revision:2, entry:{ ...previous, myTake:'On phone' } });
+    expect((await sync()).conflicts).toEqual([]);
+    expect(store.get(video)).toEqual({ ...saved, myTake:'On phone' });
+    expect(writes).toEqual([video]);
+    store.set(video, { ...store.get(video)!, category:'Tools' });
+    await sync();
+    expect(remote.get(video)?.entry.category).toBe('Tools');
+    expect(remote.get(video)?.entry.sponsorBlockRanges).toBeUndefined();
+    expect(store.get(video)?.sponsorBlockRanges).toEqual(saved.sponsorBlockRanges);
+    capability.value = 1;
+    await sync();
+    expect(remote.get(video)?.entry).toEqual(store.get(video));
+    remote.set(video, { revision:5, entry:{ ...previous, durationSec:251 } });
+    await sync();
+    expect(store.get(video)?.sponsorBlockRanges).toBeUndefined();
+    expect(writes).toEqual([video,video,video]);
+  });
+
+  it('does not disclose timing from a paused profile, an unlinked guest video or the Trash path without support', async () => {
+    const { remote, sync, state, capability } = replica();
+    const saved = { ...entry(), sponsorBlockRanges: [{ category:'sponsor' as const, startTime:2, endTime:12 }] };
+    capability.value = 1;
+    state.accountLibrary = 'paused';
+    store.set(video, saved);
+    await sync();
+    expect(remote.get(video)?.entry.sponsorBlockRanges).toBeUndefined();
+    store.set(other, { ...saved, videoId:other });
+    state.accountLibrary = 'active';
+    await sync(undefined, 'account');
+    expect(remote.has(other)).toBe(false);
+    expect(remote.get(video)?.entry.sponsorBlockRanges).toEqual(saved.sponsorBlockRanges);
+    const revision = remote.get(video)!.revision;
+    state.items[video]!.trash = { at:3000, revision };
+    store.delete(video);
+    capability.value = undefined;
+    await sync(undefined, 'account');
+    expect(remote.get(video)?.entry.trashedAt).toBe(3000);
+    expect(remote.get(video)?.entry.sponsorBlockRanges).toBeUndefined();
+  });
+
+  it('declines malformed account markers both ways and still syncs unaffected records', async () => {
+    const { remote, sync, writes, state, capability } = replica();
+    state.accountLibrary = 'active';
+    capability.value = 1;
+    const malformed = { category:'intro' as const, startTime:8, endTime:14, actionType:'skip' };
+    remote.set(video, { revision:1, entry:{ ...entry(), sponsorBlockRanges:[malformed] } });
+    store.set(other, entry(other));
+    expect((await sync()).skipped).toBe(1);
+    expect(store.has(video)).toBe(false);
+    expect(writes).toEqual([other]);
+    store.set(other, { ...entry(other), sponsorBlockRanges:[malformed] });
+    expect((await sync()).skipped).toBe(2);
+    expect(writes).toEqual([other]);
+  });
+
   it('only uploads the exact signed-in save while a new profile is using account-only mode', async () => {
     const { remote, sync, writes, state } = replica();
     const saved = entry(), unconfirmed = entry(other);

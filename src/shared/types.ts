@@ -30,6 +30,9 @@ export interface SponsorSegment {
   disabled?: boolean;
 }
 
+/** Saved for review only. No playback action, provider text or service identifier. */
+export type SponsorBlockRange = Pick<SponsorSegment, 'category' | 'startTime' | 'endTime'>;
+
 export type ChapterSource = 'youtube' | 'sponsorblock' | 'ai';
 export type ChapterRelevance = 'must_watch' | 'normal' | 'skip';
 
@@ -139,6 +142,7 @@ export interface KnowledgeEntry {
   aiSponsors: SponsorSegment[];
   sponsorBlockCount: number;
   sponsorTimeStrippedSec: number;
+  sponsorBlockRanges?: SponsorBlockRange[];
   keyTakeaways: KnowledgeTakeaway[];
   entities: KnowledgeEntity[];
   tags: string[];

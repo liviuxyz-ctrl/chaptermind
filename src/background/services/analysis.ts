@@ -5,6 +5,7 @@ import type {
   ExtensionSettings,
   HeatmapPeak,
   KnowledgeEntry,
+  SponsorBlockRange,
   SponsorSegment,
   TranscriptCue,
   VideoMetadata,
@@ -15,6 +16,8 @@ import { formatTranscriptForPrompt } from '../../shared/transcript';
 import { buildVideoAnalysisPrompt, parseAiAnalysisResponse } from '../../shared/prompts';
 import { formatHeatmapForPrompt } from '../../shared/heatmap';
 import { savedHeatmap } from '../../shared/saved-heatmap';
+import { projectSponsorBlockRanges, retainSponsorBlockRanges, validSponsorBlockRanges } from '../../shared/saved-sponsor-ranges';
+import { getSponsorCache } from '../state';
 import { getEntry, normalizeCategoryPath } from '../../shared/kb-storage';
 import { getActiveSpaceId, loadSpaces, type Space } from '../../shared/spaces';
 import { addActivityLog } from './logs';
@@ -96,6 +99,8 @@ export interface AnalyzeInput {
 
 export interface AnalysisReplyInput {
   meta: VideoMetadata;
+  /** Existing SponsorBlock evidence from this video, separate from the model's reply. */
+  sponsorBlockRanges?: SponsorBlockRange[];
   /** Sourced from the current video, never from the generated answer. */
   heatmapPeaks?: HeatmapPeak[];
   /** The transcript the prompt was built from (after any sponsor strip). */
@@ -158,6 +163,8 @@ export function buildValidatedEntry(settings: ExtensionSettings, input: Analysis
   );
   const peaks = savedHeatmap(input.heatmapPeaks, entry.durationSec);
   if (peaks) entry.heatmapPeaks = peaks;
+  if (validSponsorBlockRanges(input.sponsorBlockRanges, entry.durationSec))
+    entry.sponsorBlockRanges = input.sponsorBlockRanges;
   if (!settings.aiFallbackSponsorDetection) {
     entry.aiSponsors = [];
   }
@@ -180,6 +187,8 @@ export function retainViewerData(entry: KnowledgeEntry, existing: KnowledgeEntry
     const saved = savedHeatmap(existing.heatmapPeaks, entry.durationSec);
     if (saved) entry.heatmapPeaks = saved;
   }
+  const ranges = retainSponsorBlockRanges(entry, existing).sponsorBlockRanges;
+  if (ranges) entry.sponsorBlockRanges = ranges;
   entry.savedAt = existing.savedAt ?? entry.savedAt;
   entry.updatedAt = Math.max(entry.updatedAt, (existing.updatedAt ?? 0) + 1);
   if (existing.phoneAnalysis) entry.phoneAnalysis = existing.phoneAnalysis;
@@ -256,12 +265,12 @@ export async function persistAnalyzedEntry(
 export async function analyzeAndSave(
   settings: ExtensionSettings,
   input: AnalyzeInput,
-  opts: { logScope: LogScope; startedAt?: number; signal?: AbortSignal }
+  opts: { logScope: LogScope; startedAt?: number; signal?: AbortSignal; queueSponsorVideo?: string }
 ): Promise<KnowledgeEntry> {
   const startedAt = opts.startedAt ?? Date.now();
   const before = await getEntry(input.meta.videoId);
   if (before?.trashedAt) throw new Error('Restore this video from Trash before re-analyzing it.');
-  const reply = await requestAnalysisReply(settings, input, opts.signal);
+  const reply = await requestAnalysisReply(settings, input, opts.signal, opts.queueSponsorVideo);
   return saveValidatedAnalysis(settings, reply, {
     logScope: opts.logScope, startedAt, signal: opts.signal, startedWithEntry: !!before,
   });
@@ -279,13 +288,34 @@ export async function buildAnalyzedEntry(
   return buildValidatedEntry(settings, await requestAnalysisReply(settings, input, signal));
 }
 
+/** The queue fetched its rows under this exact id. For a tab use only matches in the worker's
+ * existing, unexpired FETCH_SPONSORBLOCK cache. Never fetch to fill in missing timings. */
+export function analysisSponsorRanges(
+  input: Pick<AnalyzeInput, 'meta' | 'sponsorSegments'>, queueSponsorVideo?: string
+): SponsorBlockRange[] | undefined {
+  const { videoId, durationSec } = input.meta;
+  if (typeof videoId !== 'string' || !/^[\w-]{11}$/.test(videoId)) return;
+  if (queueSponsorVideo !== undefined) {
+    if (queueSponsorVideo !== videoId) return;
+    return projectSponsorBlockRanges(input.sponsorSegments, input.sponsorSegments, durationSec);
+  }
+  const cached = getSponsorCache().get(videoId);
+  if (!cached) return;
+  const age = Date.now() - cached.fetchedAt;
+  if (!(age >= 0 && age < 10 * 60 * 1000)) return;
+  return projectSponsorBlockRanges(input.sponsorSegments, cached.segments, durationSec);
+}
+
 /** Sponsor strip (per settings) -> prompt -> AI call with the strict 'analysis' schema. */
 async function requestAnalysisReply(
   settings: ExtensionSettings,
   input: AnalyzeInput,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  queueSponsorVideo?: string
 ): Promise<AnalysisReplyInput> {
   const videoId = input.meta.videoId;
+  const sponsorBlockRanges = settings.sponsorBlockEnabled === true
+    ? analysisSponsorRanges(input, queueSponsorVideo) : undefined;
   const stripped = settings.stripSponsorsFromAi
     ? stripSponsorSegmentsFromTranscript(input.transcript, input.sponsorSegments)
     : { cleanedCues: input.transcript, removedCueCount: 0, removedDurationSec: 0 };
@@ -333,6 +363,7 @@ async function requestAnalysisReply(
   return {
     meta: input.meta,
     heatmapPeaks: input.heatmapPeaks,
+    sponsorBlockRanges,
     cleanedCues: stripped.cleanedCues,
     sponsorBlockCount: sbCount,
     sponsorTimeStrippedSec: stripped.removedDurationSec,

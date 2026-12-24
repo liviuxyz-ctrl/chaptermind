@@ -1,5 +1,6 @@
 import type { CategoryStyle, ExtensionSettings, KnowledgeEntry } from './types';
 import { exportEntryToMarkdown } from './kb-storage';
+import { externalEntry } from './saved-sponsor-ranges';
 import { computeEntryContentHash } from './chunker';
 import { FETCH_TIMEOUTS, fetchWithTimeout } from './fetch-timeout';
 import { parseGithubRateLimit, type GithubCoreRateLimit } from './limits';
@@ -370,7 +371,7 @@ export async function pushKnowledgeBaseToGithub(
       repo,
       branch,
       jsonPath,
-      JSON.stringify(entry, null, 2),
+      JSON.stringify(externalEntry(entry), null, 2),
       `ChapterMind sync JSON: ${entry.title.slice(0, 60)}`,
       token,
       fetchFn
@@ -573,7 +574,7 @@ export async function fetchKnowledgeBaseFromGithub(
 
     const local = localById.get(remoteEntry.videoId);
     if (!local || (remoteEntry.updatedAt ?? 0) > (local.updatedAt ?? 0)) {
-      entriesToSave.push(remoteEntry);
+      entriesToSave.push(externalEntry(remoteEntry));
     }
   }
 
