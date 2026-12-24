@@ -1,237 +1,453 @@
-import { getAllEntries, getEntry, putEntry } from '../shared/kb-storage';
-import type { ExtensionSettings, KnowledgeEntry } from '../shared/types';
+import type { ExtensionSettings } from '../shared/types';
+import {
+  connectionVersion, fingerprint, keyVersions, localProviders, proposeRepair, reconcileProviders, remoteProviders, sameProviders,
+  type ProviderApply, type ProviderStamp,
+} from '../shared/account-providers';
 import { librarySession, type Account } from './account';
-import { connections } from './connection-backup';
+import { syncVideos, type Decision } from './library-sync';
+import { accountLibraryMode, syncLock, syncOwnerKey, syncStateKey, type LibraryState } from '../shared/account-trash';
 import { sendMessage } from './messaging';
+import { localTopics, type Topics, type WatchDecision, type WatchState } from '../shared/account-watch';
+import type { ProtectedSpan } from '../shared/protected-spans';
+import { readPins, syncWatch, type WatchClient } from './watch-sync';
+import { localCollections, type ClipState } from '../shared/account-clips';
+import { CLIP_COLLECTIONS_STORAGE_KEY } from '../shared/clip-collections';
+import { formatTimestampLabel } from '../shared/youtube-url';
+import { syncClips, type ClipConflict, type ClipDecision } from './clip-sync';
 
 type Call = Awaited<ReturnType<typeof librarySession>>;
-type Moment = { id: string; videoId: string; seconds: number; note?: string; createdAt: number; spaceId?: string };
-type Stamp = { revision: number; hash: string; selected?: string };
-type Selection = { provider: typeof supported[number]; model: string };
-type State = { enabled: boolean; items: Record<string, Stamp>; ai?: Stamp };
-type Keys = Record<string, string>;
-const supported = ['openai', 'openrouter', 'anthropic', 'gemini', 'deepseek'] as const;
+type State = LibraryState & {
+  enabled: boolean; shareAI?: boolean; enrollingAI?: boolean;
+  ai?: ProviderStamp; watch?: WatchState; clips?: ClipState;
+};
+type ProviderDecision = { version: string; revision: number; keep?: 'local' | 'remote'; repair?: boolean };
+type Options = { enabled?: boolean; library?: boolean; video?: Decision; providers?: ProviderDecision; watch?: WatchDecision;
+  includeWatch?: boolean; includeClips?: boolean; includeLocalClips?: boolean; clip?: ClipDecision; shareAI?: boolean };
+const readSettings = async () => (await sendMessage<{ settings: ExtensionSettings }>({ type: 'SETTINGS_GET' })).settings;
+const watchClient: WatchClient = {
+  readPins,
+  topics: async () => localTopics(await readSettings()),
+  saveTopics: async (owner, previous, topics) =>
+    (await sendMessage<{ topics: Topics }>({ type: 'SETTINGS_APPLY_TOPICS', owner, previous, topics })).topics,
+  savePins: async (owner, previous, videoId, spans) =>
+    (await sendMessage<{ spans: ProtectedSpan[] }>({ type: 'PROTECTED_SPANS_REPLACE', owner, previous, videoId, spans })).spans,
+};
 
-async function fingerprint(value: object) {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(value)));
-  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
-}
-
-function providerKeys(s: ExtensionSettings): Keys {
-  const keys: Keys = {};
-  for (const c of connections(s)) {
-    if (c.kind === 'provider' && c.provider !== 'custom' && !c.url) keys[c.provider] = c.key;
-  }
-  return keys;
-}
-
-async function providers(call: Call, state: State, check: () => void,
-    apply: (patch: Partial<ExtensionSettings>) => Promise<void>) {
-  const read = async () => (await sendMessage<{ settings: ExtensionSettings }>({ type: 'SETTINGS_GET' })).settings;
-  const settings = await read();
-  const local = providerKeys(settings);
-  const hash = await fingerprint(local);
-  const localSelection: Selection | null = settings.apiProvider !== 'custom' && local[settings.apiProvider] &&
-      /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/.test(settings.apiModel) && !/^(sk-|AIza|cm1-)/.test(settings.apiModel)
-    ? { provider: settings.apiProvider, model: settings.apiModel } : null;
-  let selection = localSelection;
-  const remote: { keys: Keys; revision: number; selection?: Selection | null } = await call('providers');
+export async function syncProviders(call: Call, state: State, check: () => void,
+    apply: ProviderApply, decision?: ProviderDecision) {
+  const settings = await readSettings();
+  const version = await connectionVersion(settings);
   check();
-  const previous = state.ai;
+  const remote = remoteProviders(await call('providers'));
+  check();
   let revision = remote.revision;
-  let keys = local;
-  if (previous?.revision !== revision) {
-    if (previous && previous.hash !== hash) throw new Error('conflict');
-    if (previous?.selected && previous.selected !== JSON.stringify(localSelection)) throw new Error('conflict');
-    if (remote.selection && supported.includes(remote.selection.provider) && remote.keys[remote.selection.provider])
-      selection = remote.selection;
-    keys = remote.keys;
-    if (!previous) {
-      for (const [name, value] of Object.entries(local)) {
-        if (keys[name] && keys[name] !== value) throw new Error('conflict');
-      }
-      keys = { ...keys, ...local };
-    }
+  const confirmed = decision?.version === version && decision.revision === revision ? decision : undefined;
+  const keep = confirmed?.keep;
+  const local = localProviders(settings);
+  const proposal = proposeRepair(settings, remote);
+  if ((local.repair || remote.repair) && !(confirmed?.repair && proposal)) {
+    // providerKeys also powers background jobs and per-task overrides. Keeping apiKey blank
+    // alone does not quarantine credentials. Fetch them again when the user confirms.
+    return { repair: true as const, selected: proposal, version, revision };
   }
-  if (supported.some(p => keys[p] !== remote.keys[p]) ||
-      (selection && JSON.stringify(selection) !== JSON.stringify(remote.selection))) {
-    revision = (await call('setProviders', { keys, revision, selection })).revision;
-  }
-  if (supported.some(p => keys[p] !== local[p]) || JSON.stringify(selection) !== JSON.stringify(localSelection)) {
-    const current = await read();
-    if (hash !== await fingerprint(providerKeys(current))) throw new Error('conflict');
-    check();
-    const patch: Partial<ExtensionSettings> = { providerKeys: {} };
-    for (const p of supported) {
-      if (keys[p] === local[p]) continue;
-      patch.providerKeys![p] = keys[p] || '';
-      if (current.apiProvider === p) patch.apiKey = keys[p] || '';
-    }
-    if (selection && keys[selection.provider] && settings.apiProvider !== 'custom') {
-      patch.apiProvider = selection.provider;
-      patch.apiModel = selection.model;
-      patch.apiKey = keys[selection.provider];
-    }
-    await apply(patch);
-  }
-  state.ai = { revision, selected: JSON.stringify(selection), hash: await fingerprint(providerKeys(await read())) };
-  return Object.keys(keys).length;
-}
-
-export function mergeMoment(entry: KnowledgeEntry | undefined, row: Moment): KnowledgeEntry {
-  const { videoId, createdAt, seconds } = row;
-  const text = row.note || 'Bookmark';
-  const base: KnowledgeEntry = entry ?? {
-    videoId, title: 'Saved YouTube video', url: 'https://www.youtube.com/watch?v=' + videoId,
-    durationSec: 0, channelName: '', channelUrl: '', savedAt: createdAt, updatedAt: createdAt,
-    aiProviderUsed: '', tldr: '', tags: [], chapters: [], entities: [], cleanedTranscript: [],
-    keyTakeaways: [], aiSponsors: [], sponsorBlockCount: 0, sponsorTimeStrippedSec: 0,
-    ...(row.spaceId ? { spaceId: row.spaceId } : {}),
-  };
-  if (base.keyTakeaways.some(k => k.timestampSec === seconds && k.text === text)) return base;
-  return { ...base, updatedAt: Math.max(base.updatedAt, createdAt),
-    keyTakeaways: [...base.keyTakeaways, { text, timestampSec: seconds }] };
-}
-
-async function withTitle(entry: KnowledgeEntry): Promise<KnowledgeEntry> {
-  if (entry.title && entry.title !== entry.videoId && entry.title !== 'Saved YouTube video') return entry;
+  let plan: Awaited<ReturnType<typeof reconcileProviders>>;
   try {
-    const url = new URL('https://www.youtube.com/oembed');
-    url.searchParams.set('url', 'https://www.youtube.com/watch?v=' + entry.videoId);
-    url.searchParams.set('format', 'json');
-    const result = await fetch(url, { credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(4500) });
-    if (result.ok) {
-      const row = await result.json();
-      if (typeof row.title === 'string' && row.title.trim() && typeof row.author_name === 'string')
-        return { ...entry, title: row.title, channelName: row.author_name };
+    plan = await reconcileProviders(settings, remote, state.ai, keep, proposal, state.enrollingAI);
+  } catch (issue) {
+    if (issue instanceof Error && issue.message === 'conflict') {
+      const current = localProviders(settings);
+      const describe = ({ keys, selection }: typeof current) =>
+        (selection ? selection.provider + ' · ' + selection.model : 'No model selected') +
+        ' (' + (Object.keys(keys).join(', ') || 'no saved keys') + ')';
+      return { version, revision, confirmedRepair: confirmed?.repair, details: 'Browser — ' + describe(current) +
+        '. Account — ' + describe(remote) + '. Choose which changes to keep where they differ.' };
     }
-  } catch { /* Retry public metadata next cycle. */ }
-  return { ...entry, title: 'Saved YouTube video' };
-}
-
-async function syncVideos(call: Call, state: State, check: () => void, persist: () => Promise<void>) {
-  const local = new Map((await getAllEntries()).map(e => [e.videoId, e]));
-  const ids = new Set(local.keys());
-  const remote = new Map<string, number>();
-  const moments = new Map<string, Moment[]>();
-  let after = '';
-  for (;;) {
-    const { items } = await call('index', { after });
-    for (const row of items) {
-      remote.set(row.video, row.revision);
-      ids.add(row.video);
-      after = row.video;
-    }
-    if (items.length < 200) break;
+    throw issue;
   }
-  after = '';
-  for (;;) {
-    const { items } = await call('moments', { after });
-    for (const row of items as Moment[]) {
-      ids.add(row.videoId);
-      moments.set(row.videoId, [...moments.get(row.videoId) ?? [], row]);
-      after = row.id;
-    }
-    if (items.length < 100) break;
+  const { next, patch } = plan;
+  if ((local.repair || remote.repair) && !next.selection) {
+    // The chosen key may have been deleted in a competing edit. Clearing the preference would
+    // cause Android to choose a default, so ask for a different selection instead.
+    return { repair: true as const, selected: null, version, revision };
   }
-  let changed = false;
-  let active = 0;
-  for (const video of ids) {
+  if (!sameProviders(next, remote)) {
+    if (await connectionVersion(await readSettings()) !== version) throw new Error('conflict');
     check();
-    const known = state.items[video];
-    const original = local.get(video);
-    let entry = original;
-    let revision = remote.get(video) ?? 0;
-    const before = original ? await fingerprint(original) : '';
-    if (revision && (revision !== known?.revision || !entry)) {
-      const incoming = await call('read', { video });
-      if (original && known?.hash !== before && await fingerprint(incoming.entry) !== before) throw new Error('conflict');
-      revision = incoming.revision;
-      entry = incoming.entry;
-    }
-    if (entry?.trashedAt && !revision) continue;
-    if (!entry && known && !revision) continue;
-    const prior = entry && revision !== known?.revision && revision ? await fingerprint(entry) : known?.hash;
-    for (const row of moments.get(video) ?? []) entry = mergeMoment(entry, row);
-    if (!entry) continue;
-    if (!entry.trashedAt) {
-      active++;
-      entry = await withTitle(entry);
-    }
-    const hash = await fingerprint(entry);
-    check();
-    if (!revision || hash !== prior) revision = (await call('write', { video, revision, entry })).revision;
-    if (hash !== before) {
-      const now = await getEntry(video);
-      if ((now ? await fingerprint(now) : '') !== before) throw new Error('conflict');
-      check();
-      await putEntry(entry);
-      changed = true;
-    }
-    if (known?.hash !== hash || known.revision !== revision) {
-      state.items[video] = { hash, revision };
-      await persist();
-    }
+    const saved = await call('setProviders', { ...next, revision });
+    if (saved.revision !== revision + 1) throw new Error('invalid revision');
+    revision = saved.revision;
   }
-  return { changed, count: active };
+  if (Object.keys(patch).length) {
+    await call.check();
+    check();
+    await apply(patch, version);
+  }
+  // Record exactly what was transferred. A user edit arriving after a write is still dirty.
+  const snapshot = patch.apiProvider
+    ? localProviders({ ...settings, ...patch, providerKeys: { ...settings.providerKeys, ...patch.providerKeys },
+        apiKey: next.keys[patch.apiProvider as keyof typeof next.keys] ?? '' })
+    : localProviders(settings);
+  state.ai = { revision, selected: JSON.stringify(snapshot.selection),
+    hash: await fingerprint(next.keys), versions: await keyVersions(next.keys) };
+  delete state.enrollingAI;
+  return { count: Object.keys(next.keys).length };
 }
 
 let manual: (() => Promise<void>) | undefined;
 export async function refreshAccountLibrary() { await manual?.(); }
+let editedClips: (() => Promise<void>) | undefined;
+export async function refreshAccountClips() { await editedClips?.(); }
 
-export function bindSync(apply: (patch: Partial<ExtensionSettings>) => Promise<void>, refresh: () => Promise<void>) {
+function action(parent: HTMLElement, label: string, handler: () => void) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'btn btn-secondary btn-sm';
+  button.textContent = label;
+  button.onclick = handler;
+  parent.append(button);
+}
+
+function review(parent: HTMLElement, label: string, pick: (keep: 'local' | 'remote') => void, details?: string, purged = false) {
+  const section = document.createElement('details');
+  const summary = document.createElement('summary');
+  summary.textContent = label;
+  const warning = document.createElement('p');
+  warning.textContent = details ?? 'Both copies changed. Choose which copy to keep on both devices. This replaces the other copy.';
+  section.append(summary, warning);
+  action(section, purged ? 'Move account copy to Trash' : 'Keep browser copy', () => pick('local'));
+  action(section, 'Keep account copy', () => pick('remote'));
+  parent.append(section);
+}
+
+function reviewCollection(parent: HTMLElement, conflict: ClipConflict, decide: (choice: ClipDecision) => void) {
+  const { local, remote, id, revision, localHash, remoteHash } = conflict;
+  const section = document.createElement('details');
+  const summary = document.createElement('summary');
+  summary.textContent = 'Clip collection · ' + (local ?? remote)!.name;
+  const warning = document.createElement('p');
+  warning.textContent = 'Compare both copies. Your choice replaces the other copy, including clip order and notes.';
+  section.append(summary, warning);
+  const videos = new Map<string, number>();
+  for (const [source, collection] of [['Browser', local], ['Account', remote]] as const) {
+    const text = document.createElement('p');
+    text.textContent = source + ' · ' + (collection
+      ? collection.name + ' · ' + collection.items.length + (collection.items.length === 1 ? ' clip' : ' clips')
+      : 'No collection');
+    section.append(text);
+    if (!collection?.items.length) continue;
+    const ordered = document.createElement('ol');
+    section.append(ordered);
+    for (const item of collection.items) if (!videos.has(item.videoId)) videos.set(item.videoId, videos.size + 1);
+    section.addEventListener('toggle', () => {
+      if (!section.open || ordered.childElementCount) return;
+      for (const item of collection.items) {
+        const row = document.createElement('li');
+        row.textContent = 'Video ' + videos.get(item.videoId) + ' · ' + formatTimestampLabel(item.startSec)
+          + (item.endSec === undefined ? '' : '–' + formatTimestampLabel(item.endSec))
+          + (item.note ? ' · ' + item.note : '');
+        ordered.append(row);
+      }
+    });
+  }
+  const pick = (keep: ClipDecision['keep']) => decide({ id, revision, localHash, remoteHash, keep });
+  action(section, !local ? 'Delete account collection' : remote ? 'Keep browser copy' : 'Restore account collection',
+    () => pick('local'));
+  action(section, !remote ? 'Delete browser collection' : local ? 'Keep account copy' : 'Restore browser collection',
+    () => pick('remote'));
+  parent.append(section);
+}
+
+export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
   const panel = document.getElementById('account-sync');
   const toggle = document.querySelector<HTMLButtonElement>('#account-enable');
   const retry = document.querySelector<HTMLButtonElement>('#account-retry');
+  const collections = document.querySelector<HTMLButtonElement>('#account-collections');
+  const collectionInfo = document.getElementById('account-collections-info');
   const status = document.getElementById('account-progress');
+  const libraryToggle = document.querySelector<HTMLButtonElement>('#account-library-toggle');
+  const aiToggle = document.querySelector<HTMLButtonElement>('#account-ai-toggle');
+  const libraryAction = document.querySelector<HTMLButtonElement>('#library-account-action');
+  const library = document.getElementById('library-progress');
+  const reviewList = document.getElementById('account-conflicts');
   let generation = 0;
   let timer: ReturnType<typeof setInterval>;
-  return (account: Account | null) => {
+  return (account: Account | null, enable = false) => {
     const version = ++generation;
     clearInterval(timer);
     manual = undefined;
-    if (!panel || !toggle || !retry || !status) return;
+    editedClips = undefined;
+    if (collections) { collections.hidden = true; collections.onclick = null; }
+    if (collectionInfo) collectionInfo.hidden = true;
+    for (const ctl of [libraryToggle, libraryAction, aiToggle]) if (ctl) { ctl.hidden = true; ctl.onclick = null; }
+    if (!panel || !toggle || !retry || !status || !reviewList) return;
     panel.hidden = !account;
-    status.textContent = '';
-    if (!account) return;
-    const key = 'cm.sync.1.' + account.id;
-    const check = () => { if (version !== generation) throw new Error('changed'); };
-    const run = async (flip = false) => {
+    reviewList.replaceChildren();
+    const report = (message: string, error = false) => {
       if (version !== generation) return;
-      toggle.disabled = retry.disabled = true;
-      try {
-        await navigator.locks.request('cm-library-sync', async () => {
-          const state: State = (await chrome.storage.local.get(key))[key] ?? { enabled: false, items: {} };
-          const persist = async () => { check(); await chrome.storage.local.set({ [key]: state }); };
-          check();
-          if (flip) { state.enabled = !state.enabled; await persist(); }
-          toggle.textContent = state.enabled ? 'Pause sync' : 'Enable account sync';
-          retry.hidden = !state.enabled;
-          if (!state.enabled) { status.textContent = 'Sync is off on this profile.'; return; }
-          status.textContent = 'Syncing your account…';
-          const call = await librarySession(account.id);
-          const count = await providers(call, state, check, apply);
-          await persist();
-          const videos = await syncVideos(call, state, check, persist);
-          check();
-          if (videos.changed) await refresh();
-          status.textContent = 'Synced · ' + videos.count + (videos.count === 1 ? ' video · ' : ' videos · ') + count + (count === 1 ? ' AI connection · ' : ' AI connections · ') + new Date().toLocaleTimeString();
-        });
-      } catch (e) {
-        if (version === generation) status.textContent = e instanceof Error && ['conflict', 'Sync 409'].includes(e.message)
-          ? 'Conflicting changes. Both copies kept. Review before retrying.'
-          : 'Sync incomplete. Check your connection. Retrying automatically.';
-      } finally {
-        if (version === generation) toggle.disabled = retry.disabled = false;
+      for (const element of [status, library]) if (element) {
+        element.textContent = message;
+        element.classList.toggle('is-error', error);
       }
     };
-    manual = async () => {
-      await run();
-      if (version === generation && status.textContent?.match(/^(Sync incomplete|Conflicting)/)) throw new Error('Incomplete sync');
+    report('');
+    if (!account) return;
+    const key = syncStateKey(account.id);
+    const ownerKey = syncOwnerKey;
+    const check = () => { if (version !== generation) throw new Error('changed'); };
+    let pending: Promise<void> | null = null;
+    let queued: Options | undefined;
+    const run = async (options: Options = {}): Promise<void> => {
+      if (version !== generation) return;
+      if (pending) {
+        // A save or refresh made during an upload needs one fresh pass over the new local data.
+        queued = { ...queued, ...options };
+        return pending;
+      }
+      toggle.disabled = retry.disabled = true;
+      if (collections) collections.disabled = true;
+      if (libraryToggle) libraryToggle.disabled = true;
+      if (aiToggle) aiToggle.disabled = true;
+      if (libraryAction) libraryAction.disabled = true;
+      pending = navigator.locks.request(syncLock, async () => {
+        const saved = await chrome.storage.local.get([key, ownerKey]);
+        const state: State = saved[key] ?? { enabled: false, items: {} };
+        const persist = async (extra: Record<string, unknown> = {}) => {
+          check();
+          await chrome.storage.local.set({ ...extra, [key]: state });
+        };
+        check();
+        const mode = accountLibraryMode(state, account.id, saved[ownerKey]);
+        const switched = mode === 'different';
+        const wasSharingAI = !switched && mode !== 'paused' && (state.shareAI ?? state.enabled) === true;
+        if (options.enabled !== undefined) {
+          state.enrollingAI = options.enabled && (!wasSharingAI || !!state.enrollingAI);
+          state.shareAI = options.enabled;
+          state.enabled = options.enabled;
+          state.accountLibrary = state.enabled ? 'active' : 'paused';
+          if (state.enabled) {
+            state.watch ??= { pins: {} };
+            // This action explicitly includes the profile's topics and pins. Collections have separate consent.
+            delete state.watch.accountOnly;
+            if (switched && state.clips) state.clips.enabled = false;
+            if (!switched && !state.clips) {
+              // A new opt-in covers future collections. Existing browser lists always need their own choice.
+              const prior = await chrome.storage.local.get(CLIP_COLLECTIONS_STORAGE_KEY);
+              check();
+              try {
+                if (!localCollections(prior[CLIP_COLLECTIONS_STORAGE_KEY]).length)
+                  state.clips = { enabled: true, stamps: [] };
+              } catch { /* Leave unrecognized local data private. */ }
+            }
+          }
+          await persist({ [ownerKey]: account.id });
+        } else if (switched) {
+          // A different account used this profile. Never attach it or its data automatically.
+          state.enabled = state.shareAI = state.enrollingAI = false;
+        } else if (options.library !== undefined) {
+          state.enabled = state.shareAI = state.enrollingAI = false;
+          state.accountLibrary = options.library ? 'active' : 'paused';
+          await persist({ [ownerKey]: account.id });
+        } else if (options.shareAI !== undefined && mode !== 'paused' && saved[ownerKey] === account.id) {
+          state.shareAI = state.enrollingAI = options.shareAI;
+          await persist();
+        } else if (mode === 'account' && (state.accountLibrary !== 'active' || !saved[ownerKey])) {
+          // No confirmed account stamp exists for an orphaned legacy profile. Retain the
+          // user's local records but never publish stale edits, tags or Trash by inference.
+          if (!saved[ownerKey] && state.accountLibrary !== 'active') {
+            for (const stamp of Object.values(state.items)) stamp.unlinked = true;
+          }
+          state.accountLibrary = 'active';
+          await persist({ [ownerKey]: account.id });
+        } else if (mode === 'profile' && !saved[ownerKey]) {
+          await persist({ [ownerKey]: account.id });
+        }
+        check();
+        const active = options.enabled === true || (!switched && state.accountLibrary !== 'paused'
+          && (state.enabled || state.accountLibrary === 'active'));
+        const profile = active && state.enabled === true;
+        const sharingAI = active && (state.shareAI ?? profile) === true;
+        // An account Library receives the account's own pins, topics and clips on first open.
+        // Never reinterpret a pre-existing full-profile pause, enrollment or owner switch.
+        // Outgoing records require a matching edit from this signed-in account, or explicit review.
+        if (active && !profile && mode === 'account' && !state.watch && !state.clips) {
+          state.watch = { pins: {}, accountOnly: true };
+          state.clips = { enabled: true, stamps: [], accountOnly: true };
+          await persist();
+        }
+        const clipAccess = active && (profile || state.clips?.accountOnly === true);
+        toggle.textContent = profile ? 'Pause sync' : sharingAI ? 'Also include local Library' : 'Include local data and AI keys';
+        if (aiToggle) {
+          aiToggle.hidden = !active;
+          aiToggle.textContent = sharingAI ? 'Pause AI sync' : 'Sync AI connections';
+          aiToggle.onclick = () => void run({ shareAI: !sharingAI });
+        }
+        toggle.onclick = () => void run({ enabled: !profile });
+        retry.hidden = !active;
+        if (libraryToggle) {
+          libraryToggle.hidden = profile || switched && !active;
+          libraryToggle.textContent = active ? 'Pause Library' : 'Resume Library';
+          libraryToggle.onclick = () => void run({ library: !active });
+        }
+        if (libraryAction) {
+          libraryAction.hidden = switched && !active;
+          libraryAction.textContent = active ? 'Refresh' : 'Resume Library';
+          libraryAction.onclick = () => void run(active ? {} : { library: true });
+        }
+        reviewList.replaceChildren();
+        editedClips = undefined;
+        if (collections) collections.hidden = !clipAccess;
+        if (collectionInfo) collectionInfo.hidden = !clipAccess;
+        if (!active) {
+          report(switched ? 'A different account used this profile. Use a separate profile to keep your data apart.'
+            : 'Library sync is paused. Resume it to see updates from your other devices.');
+          return;
+        }
+        if (clipAccess && options.includeClips !== undefined) {
+          state.clips ??= { enabled: false, stamps: [] };
+          state.clips.enabled = options.includeClips;
+          await persist();
+          check();
+        }
+        if (profile && state.clips?.accountOnly && options.includeLocalClips) {
+          delete state.clips.accountOnly;
+          await persist();
+        }
+        const share = clipAccess && state.clips?.enabled === true;
+        if (share) editedClips = () => run();
+        if (collectionInfo) collectionInfo.textContent = state.clips?.accountOnly
+          ? share ? 'Account collections sync, including order and notes. Browser-only lists stay here.'
+            : 'Collection sync is paused. Both copies are kept.'
+          : share ? 'Collection names, clip order, timestamps and notes sync with this account. Pausing keeps both copies.'
+            : 'Clip collections stay here. Include them to share existing and future lists, timestamps and clip notes with this account.';
+        if (collections) {
+          collections.textContent = share ? 'Pause collection sync'
+            : state.clips?.accountOnly ? 'Resume collection sync' : 'Include clip collections';
+          collections.onclick = () => void run({ includeClips: !share });
+        }
+        // A profile that opted in before topic and pin sync needs a fresh choice.
+        if (profile && options.includeWatch) {
+          state.watch ??= { pins: {} };
+          await persist();
+        }
+        if (profile && !state.watch) action(reviewList, 'Include my topics and chapter pins', () => void run({ includeWatch: true }));
+        report(sharingAI ? 'Syncing Library and AI connections…' : 'Loading your account Library…');
+        const call = await librarySession(account.id);
+        const messages: string[] = [];
+        let problem = false;
+        if (sharingAI) try {
+          const ai = await syncProviders(call, state, check, apply, options.providers);
+          check();
+          if (ai.repair) {
+            problem = true;
+            messages.push('Confirm a valid model in Account to resume AI key sync');
+            const notice = document.createElement('p');
+            notice.textContent = 'An older OpenRouter model is invalid. New keys stay in your account until you confirm a model. Confirmation sends no AI prompt.' +
+              (ai.selected ? '' : ' Use Choose provider below, save a valid model and sync again.');
+            reviewList.append(notice);
+            if (ai.selected) {
+              const { version, revision, selected } = ai;
+              action(reviewList, 'Use ' + selected.provider + ' · ' + selected.model,
+                () => void run({ providers: { version, revision, repair: true } }));
+            }
+          } else if ('version' in ai && ai.version !== undefined) {
+            problem = true;
+            messages.push('Review AI changes');
+            const { version, revision } = ai;
+            review(reviewList, 'AI keys and model', keep =>
+              void run({ providers: { version, revision, keep, repair: ai.confirmedRepair } }), ai.details);
+          } else {
+            await persist();
+            messages.push(ai.count + (ai.count === 1 ? ' AI connection' : ' AI connections'));
+          }
+        } catch (issue) {
+          check();
+          problem = true;
+          messages.push(issue instanceof Error && issue.message === 'provider-format'
+            ? 'Check the provider key and model ID in AI settings'
+            : issue instanceof Error && issue.message === 'unsaved'
+              ? 'Save pending AI edits to resume key sync'
+              : 'AI sync pending');
+        }
+        // A provider conflict or unavailable vault must never block the Library.
+        const videos = await syncVideos(call, state, check, persist, refresh, options.video, profile ? 'profile' : 'account');
+        check();
+        messages.unshift(videos.count + (videos.count === 1 ? ' video' : ' videos'));
+        if (videos.skipped) messages.push(videos.skipped + ' pending');
+        if (videos.conflicts.length) {
+          messages.push(videos.conflicts.length + ' to review in Account');
+          for (const conflict of videos.conflicts) {
+            review(reviewList, conflict.title && conflict.title !== conflict.video ? conflict.title : 'Saved YouTube video',
+              keep => void run({ video: { ...conflict, keep } }),
+              conflict.purged ? 'The account video changed since you emptied local Trash. Keep the new version or move it to account Trash.' : undefined,
+              conflict.purged);
+          }
+        }
+        problem ||= Boolean(videos.skipped || videos.conflicts.length);
+        if (state.watch && (profile || state.watch.accountOnly)) {
+          try {
+            const watch = await syncWatch(call, account.id, state.watch, check, watchClient, options.watch);
+            await persist();
+            check();
+            for (const conflict of watch.conflicts) {
+              review(reviewList, conflict.label, keep => void run({ watch: { ...conflict, keep } }),
+                (conflict.summary ?? '') + ' Select the copy you want to use on both devices. This replaces the other copy.');
+            }
+            if (watch.conflicts.length) messages.push('Review topics or pins in Account');
+            if (watch.pending) messages.push(watch.pending + ' topic or pin updates pending');
+            if (watch.localOnly) messages.push('Browser-only topics or pins stay here');
+            if (!watch.conflicts.length && !watch.pending && !watch.localOnly) messages.push('Topics & pins');
+            problem ||= Boolean(watch.pending || watch.conflicts.length);
+          } catch {
+            check();
+            problem = true;
+            messages.push('Topics and pins pending');
+          }
+        }
+        if (share && state.clips) {
+          try {
+            const clips = await syncClips(call, account.id, state.clips, check, persist, options.clip);
+            check();
+            for (const conflict of clips.conflicts)
+              reviewCollection(reviewList, conflict, choice => void run({ clip: choice }));
+            if (clips.localOnly && profile) action(reviewList, 'Include browser-only collections and notes',
+              () => void run({ includeLocalClips: true }));
+            if (clips.localOnly) messages.push(clips.localOnly + (clips.localOnly === 1 ? ' browser-only list' : ' browser-only lists'));
+            if (clips.conflicts.length) messages.push('Review collections in Account');
+            if (clips.pending) messages.push(clips.pending + ' collection updates pending');
+            if (clips.capacity) messages.push('50 collection limit reached. Make room and sync again');
+            if (!clips.conflicts.length && !clips.pending && !clips.capacity)
+              messages.push(clips.count + (clips.count === 1 ? ' collection' : ' collections'));
+            problem ||= Boolean(clips.pending || clips.capacity || clips.conflicts.length);
+          } catch {
+            check();
+            problem = true;
+            messages.push('Clip collections pending');
+          }
+        }
+        if (!profile) messages.push(sharingAI ? 'Local-only videos stay here' : 'Account Library only');
+        else if (!sharingAI) messages.push('AI sync paused');
+        report((problem ? 'Partial sync' : 'Synced') + ' · ' + messages.join(' · ') + ' · ' +
+          new Date().toLocaleTimeString(), problem);
+      }).then(() => {}, () => report('Sync incomplete. Check your connection. Retrying automatically.', true))
+        .finally(() => {
+          pending = null;
+          if (version !== generation) return;
+          toggle.disabled = retry.disabled = false;
+          if (collections) collections.disabled = false;
+          if (libraryToggle) libraryToggle.disabled = false;
+          if (aiToggle) aiToggle.disabled = false;
+          if (libraryAction) libraryAction.disabled = false;
+          if (queued) {
+            const next = queued;
+            queued = undefined;
+            return run(next);
+          }
+        });
+      await pending;
     };
-    toggle.onclick = () => void run(true);
+    manual = () => run();
     retry.onclick = () => void run();
-    timer = setInterval(() => { if (!toggle.disabled) void run(); }, 45000);
-    void run();
+    timer = setInterval(() => { if (!pending) void run(); }, 45000);
+    void run(enable ? { enabled: true } : {});
   };
 }

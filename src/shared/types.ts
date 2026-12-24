@@ -30,6 +30,9 @@ export interface SponsorSegment {
   disabled?: boolean;
 }
 
+/** Saved for review only. No playback action, provider text or service identifier. */
+export type SponsorBlockRange = Pick<SponsorSegment, 'category' | 'startTime' | 'endTime'>;
+
 export type ChapterSource = 'youtube' | 'sponsorblock' | 'ai';
 export type ChapterRelevance = 'must_watch' | 'normal' | 'skip';
 
@@ -49,6 +52,7 @@ export interface TranscriptCue {
   startSec: number;
   durationSec: number;
   text: string;
+  translation?: string;
 }
 
 export interface CaptionTrackInfo {
@@ -80,6 +84,8 @@ export interface KnowledgeEntity {
 export interface KnowledgeTakeaway {
   text: string;
   timestampSec: number;
+  /** Only marked analysis output can be replaced automatically on re-analysis. */
+  source?: 'analysis' | 'bookmark';
 }
 
 export interface DetectedSponsor {
@@ -136,10 +142,13 @@ export interface KnowledgeEntry {
   aiSponsors: SponsorSegment[];
   sponsorBlockCount: number;
   sponsorTimeStrippedSec: number;
+  sponsorBlockRanges?: SponsorBlockRange[];
   keyTakeaways: KnowledgeTakeaway[];
   entities: KnowledgeEntity[];
   tags: string[];
   cleanedTranscript: TranscriptCue[];
+  /** A bounded numeric snapshot of YouTube replay peaks available when analysis was saved. */
+  heatmapPeaks?: HeatmapPeak[];
   /** Preview (v0.4 Phase 5): text read from snapped video frames. Only the text is stored. */
   frameArtifacts?: import('./frame-artifact').FrameArtifact[];
   /** Compartmentalized Space id (e.g. 'dev', 'finance', 'mindset'). Legacy entries default cleanly. */
@@ -148,7 +157,7 @@ export interface KnowledgeEntry {
   stance?: import('./spaces').VideoStance;
   /** Optional 1-line user opinion note explaining why they agree or disagree. */
   myTake?: string;
-  phoneAnalysis?: { summary: string; language: string; lines: (TranscriptCue & { translation?: string })[]; chapters: Chapter[] };
+  phoneAnalysis?: { summary: string; language: string; lines: TranscriptCue[]; chapters: Chapter[] };
   /** Structured knowledge cards (rules, notes, snippets, Mermaid) distilled from this video. */
   knowledgeCards?: import('./spaces').KnowledgeCard[];
 }
@@ -446,8 +455,16 @@ export interface KbSearchResult {
 export type RuntimeMessage =
   | { type: 'SETTINGS_GET' }
   | {
+      type: 'SETTINGS_APPLY_TOPICS';
+      owner: string;
+      previous: string;
+      topics: import('./account-watch').Topics;
+    }
+  | {
       type: 'SETTINGS_SAVE';
       settings: Partial<ExtensionSettings>;
+      /** Apply an account import only if the built-in provider settings are still current. */
+      expectedConnections?: string;
       /** S-3: the secrets in this save are for the new endpoint origin even if unchanged. Default false. */
       secretsConfirmedForNewOrigin?: boolean;
     }
@@ -542,6 +559,13 @@ export type RuntimeMessage =
   | { type: 'JOB_UPDATED'; job: import('./job-store').JobView }
   | { type: 'PROTECTED_SPANS_GET'; videoId: string }
   | {
+      type: 'PROTECTED_SPANS_REPLACE';
+      owner: string;
+      videoId: string;
+      previous: string;
+      spans: import('./protected-spans').ProtectedSpan[];
+    }
+  | {
       type: 'PROTECTED_SPAN_SET';
       videoId: string;
       span: import('./protected-spans').ProtectedSpan;
@@ -600,7 +624,7 @@ export type RuntimeMessage =
       /** Optional isolated Space id ('all' or omitted searches all spaces). */
       spaceId?: string;
     }
-  | { type: 'TEST_API_CONNECTION'; settings?: ExtensionSettings }
+  | { type: 'TEST_API_CONNECTION'; settings?: ExtensionSettings; expectedConnections?: string }
   | { type: 'OPENROUTER_MODELS'; forceRefresh?: boolean }
   | { type: 'OPENROUTER_STATUS'; apiKey?: string; forceRefresh?: boolean }
   | { type: 'OPENROUTER_OAUTH_CONNECT' }
@@ -648,7 +672,7 @@ export type RuntimeMessage =
   | { type: 'KB_DELETE_CARD'; videoId: string; cardId: string }
   | { type: 'SPACES_GET' }
   | { type: 'SPACES_SAVE'; spaces: import('./spaces').Space[]; activeSpaceId?: string }
-  | { type: 'KB_SET_TAGS'; videoId: string; tags: string[] }
+  | { type: 'KB_SET_TAGS'; videoId: string; tags: string[]; previousTags?: string[] }
   | { type: 'KB_BULK_SET_CATEGORY'; videoIds: string[]; category: string }
   | { type: 'KB_TRASH'; videoId: string }
   | { type: 'KB_RESTORE'; videoId: string }
@@ -683,12 +707,12 @@ export type RuntimeMessage =
       weekStartsOn?: number;
     }
   | { type: 'CLIP_COLLECTIONS_GET' }
-  | { type: 'CLIP_COLLECTION_SAVE'; /** Omit to create. */ id?: string; name: string }
-  | { type: 'CLIP_COLLECTION_DELETE'; id: string }
-  | { type: 'CLIP_COLLECTION_ITEM_ADD'; collectionId: string; item: import('./clip-collections').ClipItemInput }
-  | { type: 'CLIP_COLLECTION_ITEM_REMOVE'; collectionId: string; itemId: string }
-  | { type: 'CLIP_COLLECTION_REORDER'; collectionId: string; itemId: string; toIndex: number }
-  | { type: 'CLIP_COLLECTION_EXPORT'; id: string }
+  | { type: 'CLIP_COLLECTION_SAVE'; /** Omit to create. */ id?: string; name: string; expected?: string }
+  | { type: 'CLIP_COLLECTION_DELETE'; id: string; expected?: string }
+  | { type: 'CLIP_COLLECTION_ITEM_ADD'; collectionId: string; item: import('./clip-collections').ClipItemInput; expected?: string }
+  | { type: 'CLIP_COLLECTION_ITEM_REMOVE'; collectionId: string; itemId: string; expected?: string }
+  | { type: 'CLIP_COLLECTION_REORDER'; collectionId: string; itemId: string; toIndex: number; expected?: string }
+  | { type: 'CLIP_COLLECTION_EXPORT'; id: string; expected?: string }
   | { type: 'CLIP_COLLECTIONS_UPDATED'; collections: import('./clip-collections').ClipCollection[] }
   /** Panel -> YouTube tab (content script): capture the current frame. Never handled by the service worker. */
   | { type: 'CAPTURE_FRAME' }

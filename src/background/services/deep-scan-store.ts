@@ -120,7 +120,7 @@ export function saveDeepScan(videoId: string, rawSegments: SponsorSegment[]): Pr
     // Keep Library entry in sync if this video is already saved there.
     const existing = await getEntry(videoId).catch(() => null);
     if (existing) {
-      await putEntry({ ...existing, aiSponsors: segments, updatedAt: Date.now() }).catch(() => {});
+      await putEntry({ ...existing, aiSponsors: segments, updatedAt: Date.now() }, existing).catch(() => {});
     }
 
     await pushToYouTubeTabs(videoId, segments, true);

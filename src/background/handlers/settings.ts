@@ -4,6 +4,7 @@ import { redactSecrets, type ExtensionSettings } from '../../shared/types';
 import { nodeOriginPatternForUrl, pingCustomNode } from '../../shared/ai-routing';
 import { buildSettingsExport, planSettingsImport } from '../../shared/settings-security';
 import { loadSettings, saveSettings } from '../services/settings-store';
+import { localTopics } from '../../shared/account-watch';
 import type { PartialHandlerRegistry } from '../router';
 
 export const settingsHandlers = {
@@ -47,6 +48,14 @@ export const settingsHandlers = {
     return { settings: fromExtensionPage ? settings : redactSecrets(settings) };
   },
 
+  SETTINGS_APPLY_TOPICS: async (msg, { fromExtensionPage }) => {
+    if (!fromExtensionPage) throw new Error('Extension page only');
+    const settings = await saveSettings(localTopics(msg.topics), {
+      expectedTopics: { owner: msg.owner, version: msg.previous },
+    });
+    return { topics: localTopics(settings) };
+  },
+
   SETTINGS_SAVE: async (msg, { fromExtensionPage }) => {
     let patch = msg.settings;
     if (!fromExtensionPage) {
@@ -70,6 +79,8 @@ export const settingsHandlers = {
     const clearedSecrets: string[] = [];
     const settings = await saveSettings(patch, {
       secretsConfirmedForNewOrigin: fromExtensionPage && msg.secretsConfirmedForNewOrigin === true,
+      expectedConnections: fromExtensionPage ? msg.expectedConnections : undefined,
+      topicEdit: true,
       clearedSecrets,
     });
     return { settings: fromExtensionPage ? settings : redactSecrets(settings), clearedSecrets };

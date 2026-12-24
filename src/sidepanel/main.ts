@@ -58,6 +58,7 @@ import {
   bindLibraryEvents,
 } from './tabs/library';
 import {
+  applyIncomingSettings,
   renderSettingsInterestChips,
   renderEngineChip,
   renderSettingsTab,
@@ -149,7 +150,7 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, sender) => {
       renderWatchingTab();
     }
   } else if (msg.type === 'SETTINGS_UPDATED') {
-    setSettings(msg.settings);
+    applyIncomingSettings(msg.settings);
     renderWatchingTab();
     renderTranscriptTab();
     renderKbTab();

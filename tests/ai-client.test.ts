@@ -18,7 +18,12 @@ function makeOpenAiSettings(model: string): ExtensionSettings {
 }
 
 describe('callAiProvider temperature handling', () => {
-  it('omits temperature for gpt-5 and o-series reasoning models on the first request', async () => {
+  it.each([
+    ['gpt-5-mini', false],
+    ['o3-mini', false],
+    ['gpt-6.1-terra', true],
+    ['gpt-6.1-terra-2026-10-01', true],
+  ] as const)('omits temperature on the first request for %s', async (model, supportsJson) => {
     const bodies: Array<Record<string, unknown>> = [];
     const mockFetch = async (_url: RequestInfo | URL, init?: RequestInit) => {
       bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
@@ -29,14 +34,16 @@ describe('callAiProvider temperature handling', () => {
     };
 
     const reply = await callAiProvider(
-      makeOpenAiSettings('gpt-5-mini'),
+      makeOpenAiSettings(model),
       'Reply OK',
-      false,
+      true,
       mockFetch as typeof fetch
     );
     expect(reply).toBe('OK');
     expect(bodies).toHaveLength(1);
     expect(bodies[0]?.temperature).toBeUndefined();
+    expect(bodies[0]?.model).toBe(model);
+    expect(bodies[0]?.response_format).toEqual(supportsJson ? { type: 'json_object' } : undefined);
   });
 
   it('retries without temperature if an OpenAI-compatible model rejects temperature 0.2 with HTTP 400', async () => {

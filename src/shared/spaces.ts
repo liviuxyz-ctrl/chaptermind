@@ -14,6 +14,8 @@ export type VideoStance = 'adopt' | 'caveat' | 'disagree' | 'exclude';
 
 export interface KnowledgeCard {
   id: string;
+  /** Viewer edits strip this marker, even when the generated ID stays the same. */
+  source?: 'analysis';
   kind: KnowledgeCardKind;
   title: string;
   body: string;

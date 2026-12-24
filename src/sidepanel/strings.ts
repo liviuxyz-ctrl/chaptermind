@@ -5,6 +5,7 @@
  * dynamic parts. tests/sidepanel-strings.test.ts fails if a banned term appears here or in
  * sidepanel.html.
  */
+import type { EntityType } from '../shared/types';
 import type { CutAction } from '../shared/watch-plan';
 import { countLabel } from './ui-logic';
 
@@ -239,7 +240,7 @@ export const S = {
 
   // ---- Library ----------------------------------------------------------------
   trashChip: (n: number) => `Trash (${n})`,
-  trashInfo: (n: number, days: number) => `${countLabel(n, 'item')} in Trash. Deleted for good after ${days} days.`,
+  trashInfo: (n: number, days: number) => `${countLabel(n, 'item')} in Trash. Local copies expire after ${days} days. Synced videos stay in account Trash.`,
   trashEmptyTitle: 'Trash is empty',
   trashEmptyBody: 'Videos you move to Trash wait here for 30 days.',
   libEmptyTitle: 'Nothing saved yet',
@@ -255,31 +256,33 @@ export const S = {
   cardMeta: (channel: string, chapters: number, saved: string) =>
     [channel, countLabel(chapters, 'chapter'), saved].filter(Boolean).join(' · '),
   savedAgo: (ms: number) => {
+    if (!Number.isFinite(ms) || ms < 0) return '';
     const d = Math.floor(ms / 86_400_000);
     if (d >= 1) return `saved ${d}d ago`;
     const h = Math.floor(ms / 3_600_000);
     if (h >= 1) return `saved ${h}h ago`;
-    return 'saved just now';
+    const m = Math.floor(ms / 60_000);
+    return m >= 1 ? `saved ${m}m ago` : 'saved just now';
   },
   daysLeft: (n: number) => `${n}d left`,
   restore: 'Restore',
   restoreLabel: (t: string) => `Restore "${t}" to the Library`,
   deleteForever: 'Delete',
-  deleteLabel: (t: string) => `Delete "${t}" permanently`,
-  deleteConfirmTitle: 'Delete permanently?',
-  deleteConfirmBody: (t: string) => `"${trim(t, 80)}" will be removed from Trash. This cannot be undone.`,
-  deleted: (t: string) => `Deleted "${trim(t)}" permanently.`,
+  deleteLabel: (t: string) => `Delete "${t}" permanently from this browser`,
+  deleteConfirmTitle: 'Delete from this browser?',
+  deleteConfirmBody: (t: string) => `"${trim(t, 80)}" will be permanently deleted here. Any synced copy stays in account Trash.`,
+  deleted: (t: string) => `Deleted "${trim(t)}" from this browser.`,
   restored: (t: string) => `Restored "${trim(t)}" to the Library.`,
   restoreFailed: 'Restore failed',
   moveToTrash: 'Move to Trash',
   moveToTrashLabel: (t: string) => `Move "${t}" to Trash`,
   movedToTrash: (days: number) => `Moved to Trash (kept ${days} days).`,
   exportMd: 'Export Markdown',
-  emptyTrashTitle: 'Empty Trash?',
-  emptyTrashBody: (n: number) => `${countLabel(n, 'item')} will be deleted permanently. This cannot be undone.`,
+  emptyTrashTitle: 'Empty local Trash?',
+  emptyTrashBody: (n: number) => `${countLabel(n, 'item')} will be permanently deleted from this browser. Synced copies stay in account Trash.`,
   emptyTrashConfirm: (n: number) => `Delete ${n}`,
   emptyTrashAlready: 'Trash is already empty.',
-  emptiedTrash: (n: number) => `Deleted ${countLabel(n, 'item')} from Trash permanently.`,
+  emptiedTrash: (n: number) => `Deleted ${countLabel(n, 'item')} from this browser’s Trash.`,
   noSummary: 'No summary.',
   category: 'Category',
   uncategorized: 'Uncategorized',
@@ -287,7 +290,10 @@ export const S = {
   entityTypes: 'Entity type',
   tags: 'Tags',
   categories: 'Categories',
-  entityLabels: { all: 'All types', model: 'Models', tool: 'Tools', repo: 'Repos', paper: 'Papers', concept: 'Concepts' } as Record<string, string>,
+  entityLabels: {
+    all: 'All types', model: 'Models', tool: 'Tools', repo: 'Repos', paper: 'Papers',
+    company: 'Companies', concept: 'Concepts',
+  } satisfies Record<'all' | EntityType, string>,
   watchStatusLabel: {
     unwatched: 'Unwatched',
     want: 'Want to watch',
@@ -529,6 +535,8 @@ export const S = {
   /** The neutral "how was this checked" line under a novelty report. */
   noveltyMethod(method: string | undefined, fallbackReason: string | undefined): string {
     if (method === 'search-index') return S.noveltyMethodIndex;
+    if (method === 'provider') return 'Compared by your selected AI provider. Saved bookmarks were excluded.';
+    if (fallbackReason === 'provider-unverified') return 'No verified AI result. Showing a local estimate.';
     return S.noveltyMethodLocal((fallbackReason && S.noveltyFallbackReasons[fallbackReason]) || '');
   },
   knownFrom: (title: string, ts: string, similarityPct?: number) =>

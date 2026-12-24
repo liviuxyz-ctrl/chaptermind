@@ -43,8 +43,11 @@ import {
   setActivityLogs,
 } from '../store';
 import { sendMessage, openOrSeekVideo } from '../messaging';
+import { refreshAccountClips, refreshAccountLibrary } from '../account-sync';
+import { reviewedClipVersion } from '../../shared/account-clips';
 import { downloadTextFile, preserveFocus, sanitizeFilename } from '../dom-utils';
 import { stickyScrollMargin } from '../ui-logic';
+import { mountSavedLines, previewRange, savedRange } from '../components/saved-lines';
 import { S } from '../strings';
 import { icon } from '../icons';
 import { type BannerAction, showBanner, showErrorBanner, friendlyActionHandler } from '../components/banner';
@@ -63,7 +66,9 @@ import {
   mountClipCollections,
   type ClipCollectionsHandle,
 } from '../components/clip-collections';
-import type { ClipCollection, ClipItemInput } from '../../shared/clip-collections';
+import {
+  CLIP_COLLECTIONS_STORAGE_KEY, sanitizeClipCollections, type ClipCollection, type ClipItemInput,
+} from '../../shared/clip-collections';
 import type { JobKind, JobView } from '../../shared/job-store';
 import type { RuntimeMessage } from '../../shared/types';
 import {
@@ -81,7 +86,8 @@ import { renderSettingsTab, aiProviderLabels } from './settings';
 
 const expandedKbIds = new Set<string>();
 let kbSearch = '';
-let kbEntityFilter = 'all';
+type LibraryEntityFilter = keyof typeof S.entityLabels;
+let kbEntityFilter: LibraryEntityFilter = 'all';
 let kbCategoryFilter = 'all';
 let kbTagFilter = 'all';
 let kbWatchFilter: 'all' | WatchStatus = 'all';
@@ -104,7 +110,7 @@ const VISIBLE_CATEGORY_CHIPS = 3;
 const DEFAULT_CATEGORIES = ['Work', 'AI & Tech', 'AI & Tech / Coding Agents', 'Learning', 'Personal'];
 const CATEGORY_ICON_CHOICES = ['📁', '🤖', '⚡', '💼', '📚', '🌿', '🔥', '🧪'];
 const CATEGORY_COLOR_CHOICES = ['#10b981', '#38bdf8', '#a78bfa', '#f59e0b', '#f43f5e', '#ec4899'];
-const ENTITY_TYPES = ['all', 'model', 'tool', 'repo', 'paper', 'concept'];
+const ENTITY_TYPES = Object.keys(S.entityLabels) as LibraryEntityFilter[];
 
 function libraryCategories(): string[] {
   return settings.kbCategories?.length ? settings.kbCategories : DEFAULT_CATEGORIES;
@@ -273,7 +279,7 @@ function renderFilterRow(activeEntries: KnowledgeEntry[], trashedCount: number) 
         return;
       }
       if (kbEntityFilter !== 'all') {
-        const label = S.entityLabels[kbEntityFilter] ?? kbEntityFilter;
+        const label = S.entityLabels[kbEntityFilter];
         const t = removableChip({
           label,
           removeLabel: S.clearFilter(label),
@@ -353,7 +359,7 @@ function filterMenuEntries(): MenuEntry[] {
   entries.push({ group: S.entityTypes });
   for (const type of ENTITY_TYPES) {
     entries.push({
-      label: S.entityLabels[type] ?? type,
+      label: S.entityLabels[type],
       kind: 'radio',
       checked: kbEntityFilter === type,
       onSelect: () => {
@@ -409,6 +415,7 @@ async function removeTagEverywhere(tag: string, count: number) {
   }
   try {
     const res = await sendMessage<{ updatedCount: number }>({ type: 'KB_DELETE_TAG_GLOBAL', tag });
+    if (res.updatedCount) refreshAfterLibraryChange();
     if (kbTagFilter === tag) kbTagFilter = 'all';
     await loadKb();
     showBanner(S.removedTag(tag, res.updatedCount), 'info');
@@ -550,6 +557,13 @@ function renderBulkBar(categories: string[]) {
   }
 }
 
+// Coalesce quick edits and Trash → Undo. A closed panel picks up persisted changes on reopen.
+let libraryChangeTimer: ReturnType<typeof setTimeout>;
+function refreshAfterLibraryChange() {
+  clearTimeout(libraryChangeTimer);
+  libraryChangeTimer = setTimeout(() => void refreshAccountLibrary(), 750);
+}
+
 /** Banner action that restores a just-trashed entry via the existing KB_RESTORE message (U-3). */
 function undoTrashAction(entry: KnowledgeEntry): BannerAction {
   return {
@@ -557,6 +571,7 @@ function undoTrashAction(entry: KnowledgeEntry): BannerAction {
     onClick: async () => {
       try {
         await sendMessage({ type: 'KB_RESTORE', videoId: entry.videoId });
+        refreshAfterLibraryChange();
         await loadKb();
         showBanner(S.restored(entry.title), 'success');
       } catch (err) {
@@ -569,6 +584,7 @@ function undoTrashAction(entry: KnowledgeEntry): BannerAction {
 async function moveToTrash(entry: KnowledgeEntry) {
   const retentionDays = settings.trashRetentionDays || 30;
   await sendMessage({ type: 'KB_TRASH', videoId: entry.videoId });
+  refreshAfterLibraryChange();
   await loadKb();
   showBanner(S.movedToTrash(retentionDays), 'info', undoTrashAction(entry));
   document.getElementById('kb-search-input')?.focus();
@@ -600,11 +616,7 @@ function renderTrashCard(entry: KnowledgeEntry, retentionDays: number): HTMLElem
     icon: 'restore',
     variant: 'secondary',
     focusKey: `trash:${entry.videoId}:restore`,
-    onClick: async () => {
-      await sendMessage({ type: 'KB_RESTORE', videoId: entry.videoId });
-      await loadKb();
-      showBanner(S.restored(entry.title), 'success');
-    },
+    onClick: undoTrashAction(entry).onClick,
   });
   restoreBtn.setAttribute('aria-label', S.restoreLabel(entry.title));
   const delBtn = button({
@@ -612,7 +624,7 @@ function renderTrashCard(entry: KnowledgeEntry, retentionDays: number): HTMLElem
     icon: 'trash',
     variant: 'danger',
     focusKey: `trash:${entry.videoId}:delete`,
-    title: 'Delete permanently now',
+    title: 'Permanently delete this browser copy',
     onClick: async () => {
       // U-3: permanent delete needs an explicit confirmation.
       const ok = await confirmAction({
@@ -621,15 +633,40 @@ function renderTrashCard(entry: KnowledgeEntry, retentionDays: number): HTMLElem
         confirmLabel: S.deleteForever,
       });
       if (!ok) return;
-      await sendMessage({ type: 'KB_DELETE', videoId: entry.videoId });
+      try {
+        await sendMessage({ type: 'KB_DELETE', videoId: entry.videoId });
+        refreshAfterLibraryChange();
+        showBanner(S.deleted(entry.title), 'info');
+      } catch (error) {
+        showErrorBanner(error, 'Could not delete the browser copy. Review Trash and try again.');
+      }
       await loadKb();
-      showBanner(S.deleted(entry.title), 'info');
     },
   });
   delBtn.setAttribute('aria-label', S.deleteLabel(entry.title));
   actions.append(restoreBtn, delBtn);
   card.append(head, actions);
   return card;
+}
+
+function timedLink(video: string, seconds: number, text: string, secondary?: string) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'takeaway-link';
+  button.addEventListener('click', () => void openOrSeekVideo(video, seconds));
+  const badge = document.createElement('span');
+  badge.className = 'ts-badge';
+  badge.textContent = formatTimestamp(seconds);
+  const label = document.createElement('span');
+  label.textContent = text;
+  if (secondary) {
+    const translation = document.createElement('span');
+    translation.className = 'phone-secondary';
+    translation.textContent = secondary;
+    label.append(translation);
+  }
+  button.append(badge, label);
+  return button;
 }
 
 function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLElement {
@@ -641,19 +678,43 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
   tldr.className = 'tldr';
   tldr.textContent = entry.tldr || S.noSummary;
   detail.appendChild(tldr);
-  if (entry.phoneAnalysis && Array.isArray(entry.phoneAnalysis.lines)) {
+  const analysis = entry.phoneAnalysis;
+  if (analysis && Array.isArray(analysis.lines)) {
     const phone = document.createElement('details');
+    phone.className = 'phone-analysis';
     const title = document.createElement('summary');
-    title.textContent = 'Phone analysis · ' + (entry.phoneAnalysis.language || 'Original');
-    phone.append(title);
-    const description = document.createElement('p');
-    description.textContent = entry.phoneAnalysis.summary;
-    phone.append(description);
-    for (const cue of entry.phoneAnalysis.lines) {
-      const line = document.createElement('p');
-      line.textContent = formatTimestamp(cue.startSec) + ' · ' + cue.text + (cue.translation ? ' — ' + cue.translation : '');
-      phone.append(line);
+    const range = savedRange(analysis.lines, entry.durationSec);
+    const translated = analysis.lines.some(line => typeof line?.translation === 'string' && line.translation.trim());
+    const heading = analysis.lines.length ? 'Saved transcript' : 'Saved analysis';
+    title.textContent = heading + (translated ? ' · Original & ' + (analysis.language || 'translation') : '');
+    if (range) {
+      const coverage = document.createElement('span');
+      coverage.className = 'saved-caption-coverage';
+      coverage.textContent = 'Saved cues ' + range;
+      title.append(coverage);
     }
+    phone.append(title);
+    // Construct the cue list only when opened. Full transcripts can span thousands of lines.
+    phone.addEventListener('toggle', () => {
+      if (!phone.open || phone.childElementCount > 1) return;
+      if (analysis.summary && analysis.summary !== entry.tldr) {
+        const description = document.createElement('p');
+        description.textContent = analysis.summary;
+        phone.append(description);
+      }
+      const list = document.createElement('div');
+      list.className = 'takeaways';
+      for (const chapter of analysis.chapters ?? []) {
+        list.append(timedLink(entry.videoId, chapter.startTime, chapter.title, chapter.summary));
+      }
+      if (list.childElementCount) {
+        list.classList.add('saved-chapters');
+        list.setAttribute('role', 'group');
+        list.setAttribute('aria-label', 'Saved chapters');
+        phone.append(list);
+      }
+      mountSavedLines(phone, entry, timedLink);
+    });
     detail.append(phone);
   }
 
@@ -675,6 +736,15 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
   }
 
   // Tags: click filters the Library, x removes the tag from this video, input adds one.
+  const saveTags = async (tags: string[]) => {
+    try {
+      await sendMessage({ type: 'KB_SET_TAGS', videoId: entry.videoId, previousTags: entry.tags, tags });
+      refreshAfterLibraryChange();
+    } catch (error) {
+      showErrorBanner(error, 'Could not change tags. Check the latest video and try again.');
+    }
+    await loadKb();
+  };
   const tagWrap = document.createElement('div');
   tagWrap.className = 'token-row';
   entry.tags.forEach((tag, i) => {
@@ -687,10 +757,7 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
         kbTagFilter = tag;
         renderKbTab();
       },
-      onRemove: async () => {
-        await sendMessage({ type: 'KB_SET_TAGS', videoId: entry.videoId, tags: entry.tags.filter((x) => x !== tag) });
-        await loadKb();
-      },
+      onRemove: () => saveTags(entry.tags.filter(x => x !== tag)),
     });
     const rm = t.querySelector<HTMLElement>('.token-remove');
     if (rm) rm.dataset.focusKey = `card:${entry.videoId}:tag:${i}`;
@@ -710,10 +777,16 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
     if (e.key !== 'Enter') return;
     e.preventDefault();
     const clean = normalizeTag(addTagInput.value);
-    addTagInput.value = '';
-    if (!clean || entry.tags.includes(clean)) return;
-    await sendMessage({ type: 'KB_SET_TAGS', videoId: entry.videoId, tags: [...entry.tags, clean] });
-    await loadKb();
+    if (!clean) return;
+    if (entry.tags.some(tag => normalizeTag(tag) === clean)) {
+      showBanner('This tag is already on the video.', 'info');
+      return;
+    }
+    if (entry.tags.length >= 20) {
+      showBanner('Remove a tag before adding another.', 'error');
+      return;
+    }
+    await saveTags([...entry.tags, clean]);
   });
   tagWrap.append(addLabel, addTagInput);
   detail.appendChild(tagWrap);
@@ -724,16 +797,7 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
     entry.keyTakeaways.forEach((tk, i) => {
       const wrap = document.createElement('div');
       wrap.className = 'takeaway-row';
-      const row = document.createElement('button');
-      row.type = 'button';
-      row.className = 'takeaway-link';
-      row.addEventListener('click', () => void openOrSeekVideo(entry.videoId, tk.timestampSec));
-      const tkTs = document.createElement('span');
-      tkTs.className = 'ts-badge';
-      tkTs.textContent = formatTimestamp(tk.timestampSec);
-      const tkText = document.createElement('span');
-      tkText.textContent = tk.text;
-      row.append(tkTs, tkText);
+      const row = timedLink(entry.videoId, tk.timestampSec, tk.text);
       // F5: "Add to collection" menu (existing collections, then "New collection…").
       const clip = clipInputFromTakeaway(entry.videoId, tk);
       const collect = createMenu({
@@ -791,6 +855,7 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
     const nextId = spaceSel.value;
     entry.spaceId = nextId;
     await sendMessage({ type: 'KB_SET_SPACE', videoId: entry.videoId, spaceId: nextId });
+    refreshAfterLibraryChange();
     await loadKb();
   });
   spaceRow.append(spaceLabel, spaceSel);
@@ -829,6 +894,7 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
           setKbEntries(kbEntries.map((e) => (e.videoId === entry.videoId ? res.entry! : e)));
           renderKbTab();
         }
+        refreshAfterLibraryChange();
         showBanner(nextStance ? `Opinion: ${STANCE_META[nextStance].label}` : 'Opinion cleared', 'info');
       } catch (err) {
         showErrorBanner(err, 'Could not save opinion');
@@ -862,6 +928,7 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
   catSel.value = entry.category || '';
   catSel.addEventListener('change', async () => {
     await sendMessage({ type: 'KB_SET_CATEGORY', videoId: entry.videoId, category: catSel.value });
+    refreshAfterLibraryChange();
     await loadKb();
   });
   catRow.append(catLabel, catSel);
@@ -892,6 +959,7 @@ async function setEntryWatchStatus(entry: KnowledgeEntry, watchStatus: WatchStat
       setKbEntries(kbEntries.map((e) => (e.videoId === entry.videoId ? res.entry! : e)));
       renderKbTab();
     }
+    refreshAfterLibraryChange();
     showBanner(S.watchStatusUpdated(S.watchStatusLabel[watchStatus] ?? watchStatus), 'info');
   } catch (err) {
     entry.watchStatus = prevStatus;
@@ -1018,6 +1086,13 @@ function renderEntryCard(
     S.savedAgo(Date.now() - (entry.updatedAt || entry.savedAt || Date.now()))
   )}`;
   textCol.append(title, meta);
+  const scope = previewRange(entry);
+  if (scope) {
+    const excerpt = document.createElement('span');
+    excerpt.className = 'saved-caption-range';
+    excerpt.textContent = 'Excerpt · ' + scope;
+    textCol.append(excerpt);
+  }
   toggle.appendChild(textCol);
 
   const menu = createMenu({
@@ -1689,6 +1764,7 @@ async function addClipToCollection(c: ClipCollection, clip: ClipItemInput): Prom
     const res = await sendMessage<{ collections?: ClipCollection[] }>({
       type: 'CLIP_COLLECTION_ITEM_ADD',
       collectionId: c.id,
+      expected: await reviewedClipVersion(c),
       item: clip,
     });
     if (Array.isArray(res.collections)) {
@@ -1780,14 +1856,22 @@ function bindLibraryFeaturePanels() {
   escCloses('digest-panel', closeDigestPanel);
   escCloses('collections-panel', closeCollectionsPanel);
 
-  // The worker broadcasts every collection write; keep the card menus and the open view current.
+  // Account merges write local storage directly. Refresh all open views without starting another sync.
+  chrome.storage?.onChanged?.addListener((changes, area) => {
+    const change = changes[CLIP_COLLECTIONS_STORAGE_KEY];
+    if (area !== 'local' || !change) return;
+    const next = sanitizeClipCollections(change.newValue).collections;
+    setClipCollections(next);
+    collectionsHandle?.update(next);
+  });
+  let clipTimer: ReturnType<typeof setTimeout>;
+  // Only edits committed by the local worker need a sync. Batch quick reorder taps.
   // Persisted bulk jobs report every change as JOB_UPDATED.
   chrome.runtime?.onMessage?.addListener((msg: unknown) => {
     const m = msg as { type?: unknown; collections?: unknown; job?: unknown } | null;
     if (m?.type === 'CLIP_COLLECTIONS_UPDATED' && Array.isArray(m.collections)) {
-      const next = m.collections as ClipCollection[];
-      setClipCollections(next);
-      collectionsHandle?.update(next);
+      clearTimeout(clipTimer);
+      clipTimer = setTimeout(() => void refreshAccountClips(), 750);
     } else if (m?.type === 'JOB_UPDATED' && m.job && typeof m.job === 'object') {
       if (upsertJob(m.job as JobView)) renderBulkJobs();
     }
@@ -2209,9 +2293,14 @@ export function bindLibraryEvents() {
       confirmLabel: S.emptyTrashConfirm(count),
     });
     if (!ok) return;
-    const res = await sendMessage<{ ok: boolean; deletedCount: number }>({ type: 'KB_EMPTY_TRASH' });
+    try {
+      const res = await sendMessage<{ ok: boolean; deletedCount: number }>({ type: 'KB_EMPTY_TRASH' });
+      refreshAfterLibraryChange();
+      showBanner(S.emptiedTrash(res.deletedCount), 'info');
+    } catch (error) {
+      showErrorBanner(error, 'Could not empty every local copy. Review Trash and try again.');
+    }
     await loadKb();
-    showBanner(S.emptiedTrash(res.deletedCount), 'info');
   });
 
   document.getElementById('import-json-input')?.addEventListener('change', async (e) => {
@@ -2260,6 +2349,7 @@ export function bindLibraryEvents() {
     const cat = sel?.value ?? '';
     const ids = Array.from(selectedKbIds);
     const res = await sendMessage<{ updatedCount: number }>({ type: 'KB_BULK_SET_CATEGORY', videoIds: ids, category: cat });
+    if (res.updatedCount) refreshAfterLibraryChange();
     selectedKbIds.clear();
     kbBulkMode = false;
     await loadKb();

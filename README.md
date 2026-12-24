@@ -133,6 +133,20 @@ Follow the blue boxes for the extension, orange for Cloudflare and purple for an
 
 Library entries are stored in the browser by default. The extension requests access to YouTube, supported AI sites, SponsorBlock and GitHub at install time. A configured Worker or custom model can require additional host access.
 
+### Sync with Android
+
+Sign in with the same ChapterMind account on both devices. A configured browser opens the account Library automatically. Edits to those videos sync both ways. An intentional pause stays paused. If another account used the profile, choose a separate profile to keep the Libraries apart.
+
+The optional checkbox at sign-in or **Settings → ChapterMind account → Include local data and AI keys** also shares this profile’s local videos, topics, chapter pins, future collections, built-in AI keys and selected model. Existing collections require their own choice.
+
+- While the side panel is open, it checks for changes when the account connects and every 45 seconds. **Library → Refresh** checks immediately. **Library → Sync settings** opens the current status, pause and resume controls. A failed provider check leaves Library sync running. When both copies changed, review each conflict before choosing a copy.
+- Library sync includes saved videos, notes, captions, analysis, progress and Trash state. Open **Phone analysis** on a saved video to follow the phone’s translated lines and jump to their timestamps. A missing video title can trigger a YouTube metadata request with the video ID.
+- **Move to Trash** marks a previously synced video as trashed on the account when sync is enabled. **Delete** and **Empty Trash** permanently remove only the browser copies. A pending move to account Trash survives that removal. If the account copy has changed, review it first. New bookmarks leave a video in Trash until you restore it.
+- Reanalyzing a saved video keeps phone analysis, translated cues, notes, bookmarks, viewer cards and playback progress. An intervening edit or deletion wins over an older analysis result.
+- **Direct AI** shows the selected provider and model. Choose a provider, save its settings, then use **Test connection** to send a short prompt. Provider charges may apply. OpenRouter’s **Free models only** setting stays local. If an older OpenRouter selection has an invalid model ID, new keys stay in the account vault and uploads pause until you confirm a valid selection. Existing local keys remain available. Repairing the selection sends no AI prompt.
+- The account service encrypts built-in provider keys and can unlock them on signed-in devices. Changes to a saved key, including removal, sync across those devices. Custom endpoints, custom keys and GitHub credentials stay out of automatic account sync. The optional recovery-code backup is separate.
+- Sign-out leaves Library data and keys on this browser profile. Enabled sync resumes when the same account reconnects. To stop sharing, pause sync before signing out. Use separate browser profiles on shared devices.
+
 <details>
 <summary>Permissions, storage, exports and retention</summary>
 
@@ -142,7 +156,7 @@ Library entries are stored in the browser by default. The extension requests acc
 | --- | --- |
 | `storage` | Settings, credentials, queue, jobs and logs |
 | `sidePanel` | Open the panel alongside a video |
-| `identity` | Connect with OpenRouter |
+| `identity` | Connect with OpenRouter or sign in to a configured ChapterMind account service |
 | `clipboardWrite` | Copy transcripts, prompts and exports |
 | `contextMenus` | Queue a video or capture a screenshot |
 | `activeTab` | Capture the visible tab for the screenshot command |

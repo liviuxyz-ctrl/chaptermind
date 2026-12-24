@@ -1,6 +1,10 @@
 /** Settings persistence: load with defaults/migration, sanitise patches, save and broadcast. */
 
 import { DEFAULT_SETTINGS, redactSecrets, type ExtensionSettings } from '../../shared/types';
+import { connectionVersion } from '../../shared/account-providers';
+import { currentOwner } from '../../shared/account-trash';
+import { topicsVersion } from '../../shared/account-watch';
+import { markSignedEdit } from '../../shared/account-edits';
 import { applyOriginSecretPolicy } from '../../shared/settings-security';
 import { addActivityLog } from './logs';
 import { setKeyInfoCache } from '../state';
@@ -81,16 +85,36 @@ export function sanitizeSettingsPatch(partial: Partial<ExtensionSettings>): Part
     delete out.apiProvider;
   }
   for (const k of ['apiKey', 'apiModel', 'customBaseUrl', 'githubToken', 'githubRepo', 'ragEndpointUrl', 'ragApiKey', 'ragCfAccessClientId', 'ragCfAccessClientSecret'] as const) {
-    if (typeof out[k] === 'string') out[k] = (out[k] as string).trim().slice(0, 500);
+    if (typeof out[k] === 'string') out[k] = (out[k] as string).trim().slice(0, k === 'apiKey' ? 1024 : 500);
   }
   return out;
 }
 
-export async function saveSettings(
-  rawPartial: Partial<ExtensionSettings>,
-  options: { secretsConfirmedForNewOrigin?: boolean; clearedSecrets?: string[] } = {}
-): Promise<ExtensionSettings> {
+type SaveOptions = {
+  secretsConfirmedForNewOrigin?: boolean;
+  clearedSecrets?: string[];
+  expectedConnections?: string;
+  expectedTopics?: { owner: string; version: string };
+  topicEdit?: boolean;
+};
+
+// All settings writes go through the service worker. Serialize the read/modify/write step so a
+// delayed account download cannot revert a key or model just edited by another extension page.
+let settingsWrites = Promise.resolve();
+export function saveSettings(rawPartial: Partial<ExtensionSettings>, options: SaveOptions = {}) {
+  const write = settingsWrites.then(() => writeSettings(rawPartial, options));
+  settingsWrites = write.then(() => {}, () => {});
+  return write;
+}
+
+async function writeSettings(rawPartial: Partial<ExtensionSettings>, options: SaveOptions): Promise<ExtensionSettings> {
   const current = await loadSettings();
+  if (options.expectedTopics && (!options.expectedTopics.owner ||
+      await topicsVersion(current) !== options.expectedTopics.version ||
+      await currentOwner() !== options.expectedTopics.owner)) throw new Error('conflict');
+  if (options.expectedConnections !== undefined && await connectionVersion(current) !== options.expectedConnections) {
+    throw new Error('conflict');
+  }
   // S-3: secrets bound to an endpoint origin never follow it to a new origin silently.
   const policy = applyOriginSecretPolicy(current, sanitizeSettingsPatch(rawPartial), options);
   const partial = policy.patch;
@@ -123,7 +147,18 @@ export async function saveSettings(
   if (partial.apiKey !== undefined || partial.apiProvider !== undefined) {
     setKeyInfoCache(null);
   }
-  await chrome.storage.local.set({ [SETTINGS_STORAGE_KEY]: next });
+  const changes: Record<string, unknown> = { [SETTINGS_STORAGE_KEY]: next };
+  if (['topicsCare', 'topicsIgnore', 'topicsAllow', 'hideIgnoredChapters'].some(k => Object.hasOwn(partial, k))) {
+    // Imports and automatic updates aren't edits by the current account.
+    try {
+      const before = await topicsVersion(current), after = await topicsVersion(next);
+      if (before !== after) Object.assign(changes, await markSignedEdit({
+        area: 'topics', id: 'topics', before, after: options.topicEdit ? after : '',
+        empty: before === await topicsVersion(DEFAULT_SETTINGS),
+      }));
+    } catch { /* Invalid legacy settings stay local. */ }
+  }
+  await chrome.storage.local.set(changes);
   if (current.frameArtifactsEnabled !== next.frameArtifactsEnabled) {
     // The Snap frame right-click item exists only while the preview is on.
     syncSnapFrameMenu(next.frameArtifactsEnabled === true);

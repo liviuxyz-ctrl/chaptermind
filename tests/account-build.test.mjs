@@ -170,7 +170,8 @@ it('requests the built host on click and explains permission failure and local-o
   vi.useFakeTimers();
   vi.stubGlobal('__CHAPTERMIND_ACCOUNT__', configured);
   const elements = Object.fromEntries(['account-status', 'account-action', 'account-note', 'account-shortcut',
-    'account-profile', 'profile-initial', 'profile-email', 'setup-card', 'welcome-sign-in', 'welcome-status'].map(id =>
+    'account-profile', 'profile-initial', 'profile-email', 'setup-card', 'welcome-sign-in', 'welcome-status',
+    'guest-sync', 'welcome-enable-sync', 'account-enable-sync'].map(id =>
     [id, { dataset: {}, classList: { add() {}, remove() {} } }]));
   vi.stubGlobal('document', { getElementById: id => elements[id] });
   vi.stubGlobal('window', { addEventListener() {} });
@@ -197,19 +198,32 @@ it('requests the built host on click and explains permission failure and local-o
   vi.stubGlobal('fetch', network);
   const { bindAccount } = await import('../src/sidepanel/account');
   const openAccount = vi.fn();
-  bindAccount(openAccount);
+  const onAccount = vi.fn();
+  bindAccount(openAccount, onAccount);
   await vi.advanceTimersByTimeAsync(0);
   const button = elements['account-action'];
   button.click = () => button.onclick();
   expect(button.textContent).toBe('Sign in');
   expect(elements['account-shortcut'].textContent).toBe('Sign in');
+  expect(onAccount).toHaveBeenLastCalledWith(null, false);
+  elements['welcome-enable-sync'].checked = true;
+  elements['welcome-enable-sync'].onchange();
+  expect(elements['account-enable-sync'].checked).toBe(true);
   elements['welcome-sign-in'].onclick();
   await vi.advanceTimersByTimeAsync(0);
   expect(elements['welcome-status'].textContent).toContain('Allow access');
   expect(permissions).toHaveBeenCalledWith({ origins: [origin + '/*'] });
   expect(elements['account-note'].textContent).toContain('Allow access');
   expect(network).not.toHaveBeenCalled();
+  expect(elements['account-enable-sync'].checked).toBe(false);
+  expect(onAccount).toHaveBeenLastCalledWith(null, false);
+  elements['account-enable-sync'].checked = true;
+  elements['account-enable-sync'].onchange();
+  expect(elements['welcome-enable-sync'].checked).toBe(true);
   await button.onclick();
+  expect(onAccount).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'alice' }), true);
+  expect(elements['guest-sync'].hidden).toBe(true);
+  expect(elements['account-enable-sync'].checked).toBe(false);
   expect(elements['account-status'].textContent).toBe('Signed in');
   expect(elements['account-profile'].hidden).toBe(false);
   expect(elements['profile-email'].textContent).toBe('alice@example.org');
@@ -227,6 +241,8 @@ it('requests the built host on click and explains permission failure and local-o
   expect(elements['account-note'].textContent).toContain('Signed out on this device');
   expect(elements['account-status'].textContent).toBe('Guest');
   expect(elements['account-profile'].hidden).toBe(true);
+  expect(onAccount).toHaveBeenLastCalledWith(null, false);
+  expect(elements['guest-sync'].hidden).toBe(false);
   expect(elements['profile-email'].textContent).toBe('');
   expect(elements['account-shortcut'].textContent).toBe('Sign in');
   expect(elements['account-shortcut'].ariaLabel).not.toContain('alice');
@@ -255,4 +271,24 @@ it('only sends an explicit video ID and time, pinning the account and retaining 
   for (let n=0; n<2; n++) await sendBookmark('alice','aqz-KE-bpKQ',0);
   const expected = { id: 'bookmark-aqz-KE-bpKQ-0', videoId: 'aqz-KE-bpKQ', timestampSeconds: 0 };
   expect(sent).toEqual([expected, expected]);
+});
+
+it('pins a Library response to its original account even if the session changed during JSON parsing', async () => {
+  vi.stubGlobal('__CHAPTERMIND_ACCOUNT__', configured);
+  const key = 'chaptermind.account.v1:' + origin + ':' + client.CHAPTERMIND_WORKOS_CLIENT_ID;
+  const store = { [key]: 'first-session' };
+  vi.stubGlobal('chrome', { storage: { session: {
+    get: async () => store, set: async items => Object.assign(store, items),
+  } } });
+  vi.stubGlobal('fetch', async (url, opts) => {
+    if (url.endsWith('/session')) return Response.json({ id: 'alice', email: 'alice@example.org', expires: Date.now() + 60000 });
+    expect(opts.headers.Authorization).toBe('Bearer first-session');
+    expect(JSON.parse(opts.body)).toEqual({ op: 'index', owner: 'alice' });
+    return { ok: true, json: async () => { store[key] = 'next-session'; return { items: [] }; } };
+  });
+  const { librarySession } = await import('../src/sidepanel/account');
+  await expect(librarySession('someone-else')).rejects.toThrow('Session changed');
+  const read = await librarySession('alice');
+  await expect(read('index')).rejects.toThrow('Account changed');
+  await expect(read.check()).rejects.toThrow('Account changed');
 });
