@@ -86,7 +86,8 @@ import { renderSettingsTab, aiProviderLabels } from './settings';
 
 const expandedKbIds = new Set<string>();
 let kbSearch = '';
-let kbEntityFilter = 'all';
+type LibraryEntityFilter = keyof typeof S.entityLabels;
+let kbEntityFilter: LibraryEntityFilter = 'all';
 let kbCategoryFilter = 'all';
 let kbTagFilter = 'all';
 let kbWatchFilter: 'all' | WatchStatus = 'all';
@@ -109,7 +110,7 @@ const VISIBLE_CATEGORY_CHIPS = 3;
 const DEFAULT_CATEGORIES = ['Work', 'AI & Tech', 'AI & Tech / Coding Agents', 'Learning', 'Personal'];
 const CATEGORY_ICON_CHOICES = ['📁', '🤖', '⚡', '💼', '📚', '🌿', '🔥', '🧪'];
 const CATEGORY_COLOR_CHOICES = ['#10b981', '#38bdf8', '#a78bfa', '#f59e0b', '#f43f5e', '#ec4899'];
-const ENTITY_TYPES = ['all', 'model', 'tool', 'repo', 'paper', 'concept'];
+const ENTITY_TYPES = Object.keys(S.entityLabels) as LibraryEntityFilter[];
 
 function libraryCategories(): string[] {
   return settings.kbCategories?.length ? settings.kbCategories : DEFAULT_CATEGORIES;
@@ -278,7 +279,7 @@ function renderFilterRow(activeEntries: KnowledgeEntry[], trashedCount: number) 
         return;
       }
       if (kbEntityFilter !== 'all') {
-        const label = S.entityLabels[kbEntityFilter] ?? kbEntityFilter;
+        const label = S.entityLabels[kbEntityFilter];
         const t = removableChip({
           label,
           removeLabel: S.clearFilter(label),
@@ -358,7 +359,7 @@ function filterMenuEntries(): MenuEntry[] {
   entries.push({ group: S.entityTypes });
   for (const type of ENTITY_TYPES) {
     entries.push({
-      label: S.entityLabels[type] ?? type,
+      label: S.entityLabels[type],
       kind: 'radio',
       checked: kbEntityFilter === type,
       onSelect: () => {

@@ -5,6 +5,7 @@
  * dynamic parts. tests/sidepanel-strings.test.ts fails if a banned term appears here or in
  * sidepanel.html.
  */
+import type { EntityType } from '../shared/types';
 import type { CutAction } from '../shared/watch-plan';
 import { countLabel } from './ui-logic';
 
@@ -287,7 +288,10 @@ export const S = {
   entityTypes: 'Entity type',
   tags: 'Tags',
   categories: 'Categories',
-  entityLabels: { all: 'All types', model: 'Models', tool: 'Tools', repo: 'Repos', paper: 'Papers', concept: 'Concepts' } as Record<string, string>,
+  entityLabels: {
+    all: 'All types', model: 'Models', tool: 'Tools', repo: 'Repos', paper: 'Papers',
+    company: 'Companies', concept: 'Concepts',
+  } satisfies Record<'all' | EntityType, string>,
   watchStatusLabel: {
     unwatched: 'Unwatched',
     want: 'Want to watch',
