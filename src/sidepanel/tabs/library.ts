@@ -684,7 +684,15 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
     phone.className = 'phone-analysis';
     const title = document.createElement('summary');
     const range = savedRange(analysis.lines, entry.durationSec);
-    title.textContent = 'Phone analysis · ' + (analysis.language || 'Original') + (range ? ' · ' + range : '');
+    const translated = analysis.lines.some(line => typeof line?.translation === 'string' && line.translation.trim());
+    const heading = analysis.lines.length ? 'Saved transcript' : 'Saved analysis';
+    title.textContent = heading + (translated ? ' · Original & ' + (analysis.language || 'translation') : '');
+    if (range) {
+      const coverage = document.createElement('span');
+      coverage.className = 'saved-caption-coverage';
+      coverage.textContent = 'Saved cues ' + range;
+      title.append(coverage);
+    }
     phone.append(title);
     // Construct the cue list only when opened. Full transcripts can span thousands of lines.
     phone.addEventListener('toggle', () => {

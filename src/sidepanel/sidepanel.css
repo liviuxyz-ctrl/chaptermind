@@ -3116,9 +3116,99 @@ select.input {
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
-.phone-analysis { min-width: 0; }
-.phone-analysis summary { font-weight: 600; cursor: pointer; overflow-wrap: anywhere; }
-.phone-analysis > input[type="search"] { margin-top: var(--sp-3); width: 100%; }
+/* Keep the active reader clear of the Library filters and the main tabs. */
+#tab-kb:has(.phone-analysis[open]) > .lib-top {
+  position: relative;
+  top: auto;
+}
+html:has(#tab-kb.active .phone-analysis[open]) {
+  scroll-padding-block-start: 52px;
+  scroll-padding-block-end: 8px;
+}
+.phone-analysis {
+  min-width: 0;
+  padding: var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--bg);
+}
+.phone-analysis summary {
+  font-size: var(--fs-md);
+  font-weight: 600;
+  line-height: 1.5;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.phone-analysis summary::marker { color: var(--accent-text); }
+.saved-caption-coverage, .saved-caption-match {
+  display: block;
+  font-weight: 500;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+  margin-top: 2px;
+}
+.saved-caption-match { color: var(--accent-text); }
+.phone-analysis > input[type="search"] {
+  margin-top: var(--sp-2);
+  width: 100%;
+  min-width: 0;
+  min-height: 38px;
+  font-size: var(--fs-md);
+}
+.saved-caption-tracks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  border-radius: var(--r-md);
+  background: var(--surface-hover);
+  padding: 3px;
+  margin-top: var(--sp-3);
+}
+.saved-caption-tracks button {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 36px;
+  border-radius: var(--r-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  padding: var(--sp-1);
+  overflow-wrap: anywhere;
+}
+.saved-caption-tracks button:hover { color: var(--text); }
+.saved-caption-tracks button[aria-pressed="true"] {
+  color: var(--accent-text);
+  border-color: var(--accent);
+  background: var(--bg);
+}
+.saved-caption-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  align-items: center;
+  border-top: 1px solid var(--border);
+  padding-top: var(--sp-2);
+  margin-top: var(--sp-2);
+}
+.saved-caption-files span { flex: 1 1 120px; min-width: 0; overflow-wrap: anywhere; }
+.saved-caption-files button, .saved-caption-pages button { min-height: 36px; }
+.phone-analysis :is(button, summary):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.phone-analysis .saved-lines .takeaway-link {
+  min-height: 44px;
+  padding-block: var(--sp-2);
+  line-height: 1.55;
+  font-size: var(--fs-md);
+}
+.phone-analysis .saved-lines .phone-secondary {
+  color: var(--accent-text);
+  margin-top: var(--sp-1);
+}
 .saved-caption-pages {
   margin-top: var(--sp-2);
   display: flex;
