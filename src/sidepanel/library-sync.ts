@@ -153,10 +153,14 @@ function pendingMoments(known: LibraryStamp | undefined, saves: Moment[]) {
 }
 
 export async function syncVideos(call: Call, state: LibraryState, check: () => void,
-    persist: () => Promise<void>, refresh: () => Promise<void>, decision?: Decision) {
+    persist: () => Promise<void>, refresh: () => Promise<void>, decision?: Decision,
+    scope: 'account' | 'profile' = 'profile') {
   const local = new Map((await getAllEntries()).map(e => [e.videoId, e]));
   const { remote, moments } = await readIndex(call, check);
-  const ids = new Set([...local.keys(), ...remote.keys(), ...moments.keys()]);
+  // Only an explicit profile opt-in may enumerate local-only rows for upload. A browser can
+  // contain guest saves or an older import unrelated to the current account.
+  const created = Object.keys(state.newAccountVideos ?? {});
+  const ids = new Set([...(scope === 'profile' ? local.keys() : created), ...remote.keys(), ...moments.keys()]);
   const conflicts: Conflict[] = [];
   let changed = false;
   let active = 0;
@@ -165,10 +169,19 @@ export async function syncVideos(call: Call, state: LibraryState, check: () => v
     for (const video of ids) {
       check();
       if (!validId(video)) { skipped++; continue; }
-      const known = state.items[video];
+      const link = state.items[video];
+      const known = scope === 'account' && link?.unlinked ? undefined : link;
       const original = local.get(video);
       let revision = remote.get(video) ?? 0;
       const saves = moments.get(video) ?? [];
+      // An account bookmark alone is not consent to attach an unlinked local video to it.
+      if (scope === 'account' && !known?.revision && !revision && original) {
+        const createdHash = state.newAccountVideos?.[video];
+        if (!createdHash || createdHash !== await fingerprint(original)) {
+          skipped++;
+          continue;
+        }
+      }
       const { fresh, position } = pendingMoments(known, saves);
       const purge = !original && known?.trash;
       const previousPosition = { momentsThrough: known?.momentsThrough, momentIds: known?.momentIds };
@@ -223,7 +236,16 @@ export async function syncVideos(call: Call, state: LibraryState, check: () => v
               continue;
             }
           }
-          if (original && !original.trashedAt && onlyBookmarks(incoming.entry, saves) && !onlyBookmarks(original, saves)) {
+          if (scope === 'account' && original && !known?.revision && prior !== before) {
+            // Different copies with the same ID require an explicit choice, even if one is
+            // only a bookmark. Bind the decision to both revisions and the observed local file.
+            const decided = decision?.video === video && decision.hash === before && decision.revision === revision;
+            if (!decided) {
+              conflicts.push({ video, title: incoming.entry.title, revision, hash: before });
+              continue;
+            }
+            if (decision.keep === 'remote') entry = incoming.entry;
+          } else if (original && !original.trashedAt && onlyBookmarks(incoming.entry, saves) && !onlyBookmarks(original, saves)) {
             entry = original;
           } else if (original && known?.hash !== before && prior !== before && !onlyBookmarks(original, saves)) {
             const decided = decision?.video === video && decision.hash === before && decision.revision === revision;
@@ -253,9 +275,11 @@ export async function syncVideos(call: Call, state: LibraryState, check: () => v
         }
         const cursor = entry.trashedAt ? previousPosition : position;
         if (known?.hash !== hash || known.revision !== revision || known.trash || known.purgedTrash ||
+            known.unlinked || state.newAccountVideos?.[video] ||
             known.momentsThrough !== cursor.momentsThrough ||
             JSON.stringify(known.momentIds) !== JSON.stringify(cursor.momentIds)) {
           state.items[video] = { hash, revision, ...cursor };
+          if (state.newAccountVideos) delete state.newAccountVideos[video];
           await persist();
         }
         if (!entry.trashedAt) active++;

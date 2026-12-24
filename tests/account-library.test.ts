@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { KnowledgeEntry } from '../src/shared/types';
 import { searchKnowledgeBase } from '../src/shared/kb-storage';
+import { fingerprint } from '../src/shared/account-providers';
 import { mergeMoment, syncVideos, type Decision, type LibraryState } from '../src/sidepanel/library-sync';
 
 const store = vi.hoisted(() => new Map<string, KnowledgeEntry>());
@@ -57,7 +58,8 @@ function replica(moments: Moment[] = []) {
     remote.set(row.video, { revision, entry: structuredClone(row.entry) });
     return { revision };
   }, { check });
-  const sync = (decision?: Decision) => syncVideos(call, state, () => {}, persist, refresh, decision);
+  const sync = (decision?: Decision, scope: 'account' | 'profile' = 'profile') =>
+    syncVideos(call, state, () => {}, persist, refresh, decision, scope);
   return { sync, remote, writes, reads, fail, state, refresh, persist, check };
 }
 
@@ -68,6 +70,72 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('account Library', () => {
+  it('only uploads the exact signed-in save while a new profile is using account-only mode', async () => {
+    const { remote, sync, writes, state } = replica();
+    const saved = entry(), unconfirmed = entry(other);
+    store.set(video, saved);
+    store.set(other, { ...unconfirmed, myTake: 'Changed since sign-out' });
+    state.newAccountVideos = { [video]: await fingerprint(saved), [other]: await fingerprint(unconfirmed) };
+    expect(await sync(undefined, 'account')).toMatchObject({ count: 1, skipped: 1 });
+    expect(writes).toEqual([video]);
+    expect(remote.get(video)?.entry).toEqual(saved);
+    expect(Object.keys(state.newAccountVideos)).toEqual([other]);
+    await sync(undefined, 'account');
+    expect(writes).toEqual([video]);
+  });
+
+  it('does not trust an unlinked legacy stamp as authorization to upload a guest edit', async () => {
+    const { remote, sync, writes, state } = replica();
+    const saved = entry();
+    state.items[video] = { revision: 1, hash: await fingerprint(saved), unlinked: true };
+    remote.set(video, { revision: 1, entry: saved });
+    store.set(video, { ...saved, myTake: 'Local note' });
+    expect((await sync(undefined, 'account')).conflicts).toHaveLength(1);
+    expect(writes).toEqual([]);
+    expect(store.get(video)?.myTake).toBe('Local note');
+  });
+
+  it('hydrates account videos and sends their edits without uploading an unrelated guest entry', async () => {
+    const { remote, sync, writes } = replica();
+    const guest = { ...entry(other), myTake: 'Only in this profile' };
+    store.set(other, guest);
+    remote.set(video, { revision: 3, entry: { ...entry(), phoneAnalysis: phone } });
+    expect(await sync(undefined, 'account')).toMatchObject({ count: 1, skipped: 0 });
+    expect(store.get(video)?.phoneAnalysis).toEqual(phone);
+    expect(writes).toEqual([]);
+    store.set(video, { ...store.get(video)!, category: 'Account edit', updatedAt: 3000 });
+    await sync(undefined, 'account');
+    expect(writes).toEqual([video]);
+    expect(remote.get(video)?.entry.category).toBe('Account edit');
+    expect(remote.has(other)).toBe(false);
+    expect(store.get(other)).toEqual(guest);
+    await sync(undefined, 'account');
+    expect(writes).toEqual([video]);
+  });
+
+  it('keeps an unlinked local record private when the account only has a bookmark for that ID', async () => {
+    const { sync, writes } = replica([moment]);
+    const local = { ...entry(), myTake: 'Offline note' };
+    store.set(video, local);
+    expect(await sync(undefined, 'account')).toMatchObject({ count: 0, skipped: 1 });
+    expect(store.get(video)).toEqual(local);
+    expect(writes).toEqual([]);
+  });
+
+  it('requires a decision for a matching ID with different content and rechecks intervening edits', async () => {
+    const { sync, remote, writes } = replica([moment]);
+    remote.set(video, { revision: 1, entry: mergeMoment(undefined, moment) });
+    const local = { ...entry(), myTake: 'Only on this device' };
+    store.set(video, local);
+    const first = await sync(undefined, 'account');
+    expect(first.conflicts).toHaveLength(1);
+    store.set(video, { ...local, myTake: 'Later edit' });
+    const second = await sync({ ...first.conflicts[0]!, keep: 'local' }, 'account');
+    expect(second.conflicts).toHaveLength(1);
+    expect(writes).toEqual([]);
+    expect(store.get(video)?.myTake).toBe('Later edit');
+  });
+
   it('hydrates a bookmark-only video, keeps second zero and does not upload the same save twice', async () => {
     const { sync, remote, writes, reads, refresh } = replica([moment]);
     expect(await sync()).toMatchObject({ count: 1, skipped: 0 });

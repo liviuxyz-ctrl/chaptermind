@@ -12,10 +12,27 @@ export type LibraryStamp = {
   momentsThrough?: number;
   momentIds?: string[];
   purgedTrash?: boolean;
+  unlinked?: boolean;
   // A local purge can remove the entire video before the next account refresh.
   trash?: { at: number; revision: number };
 };
-export type LibraryState = { items: Record<string, LibraryStamp> };
+export type LibraryState = {
+  items: Record<string, LibraryStamp>;
+  // Account records share a revision independently of consent to send this profile's other data.
+  accountLibrary?: 'active' | 'paused';
+  newAccountVideos?: Record<string, string>;
+};
+
+export function accountLibraryMode(
+  state: LibraryState & { enabled: boolean }, owner: string, previous: unknown
+): 'account' | 'profile' | 'paused' | 'different' {
+  if (previous && previous !== owner) return 'different';
+  if (state.accountLibrary === 'paused') return 'paused';
+  if (state.enabled === true) return 'profile';
+  // Older builds stored the active owner on opt-in and left it in place when Pause was clicked.
+  if (state.accountLibrary !== 'active' && owner === previous) return 'paused';
+  return 'account';
+}
 
 type Binding = { owner: string; expires: number; accountKey: string; version: string };
 
@@ -35,6 +52,22 @@ export async function currentOwner(): Promise<string | undefined> {
   if ((await chrome.storage.local.get(syncOwnerKey))[syncOwnerKey] === binding.owner) return binding.owner;
 }
 
+// Bind newly created videos to this signed-in account. Do not infer consent from dates or
+// a missing revision after an import, sign-out or browser restart. A changed row must be reviewed.
+export async function recordAccountVideo(owner: string, entry: KnowledgeEntry) {
+  if (!owner || !/^[\w-]{11}$/.test(entry.videoId)) return;
+  await navigator.locks.request(syncLock, async () => {
+    const key = syncStateKey(owner);
+    const state: (LibraryState & { enabled: boolean }) | undefined = (await chrome.storage.local.get(key))[key];
+    if (!state || state.enabled || state.accountLibrary !== 'active' || state.items[entry.videoId]?.revision) return;
+    const hash = await fingerprint(entry);
+    if (owner !== await currentOwner()) return;
+    state.newAccountVideos ??= {};
+    state.newAccountVideos[entry.videoId] = hash;
+    await chrome.storage.local.set({ [key]: state });
+  });
+}
+
 /** Record only an explicit Trash action for an already-synced revision. Never infer one from
  * a missing IndexedDB row. Restore cancels a pending action. Keep the same lock as the panel
  * so that its progress writes cannot replace a newly recorded intent. */
@@ -46,7 +79,8 @@ export async function changeLibraryTrash(entry: KnowledgeEntry, save: () => Prom
     if (owner !== await currentOwner()) throw new Error('Account changed. Try again.');
     const state: (LibraryState & { enabled: boolean }) | undefined = (await chrome.storage.local.get(key))[key];
     const stamp = state?.items?.[entry.videoId];
-    if (!state?.enabled || !stamp?.revision) return save();
+    if (!state || (!state.enabled && (state.accountLibrary !== 'active' || stamp?.unlinked)) || !stamp?.revision)
+      return save();
     const previous = stamp.trash;
     if (entry.trashedAt) stamp.trash = { at: entry.trashedAt, revision: stamp.revision };
     else delete stamp.trash;

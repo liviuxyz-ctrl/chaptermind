@@ -3314,7 +3314,11 @@ html:has(#tab-kb.active .phone-analysis[open]) {
 #account-sync p:not(.save-status), #library-progress { color: var(--muted); font-size: 12px; }
 #account-sync .direct-provider { border-top: 1px solid var(--border); margin-top: 8px; padding-top: 10px; }
 #account-sync .sync-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
-#account-sync .btn { min-height: 32px; white-space: normal; }
+#account-sync .btn, #account-moments .btn, #account-moments .account-link { min-height: 40px; white-space: normal; }
+#account-moments .lib-panel-head { flex-wrap: wrap; }
+#account-moments [hidden], #account-card:has(#guest-sync[hidden]) #account-signin-info { display: none; }
+#account-progress { overflow-wrap: anywhere; }
+#account-sync .sync-actions:has(> button:only-child[hidden]) { display: none; }
 #account-saved:empty { display: none; }
 #account-saved { margin: 8px 0; }
 #account-model, #account-conflicts { overflow-wrap: anywhere; }

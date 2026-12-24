@@ -442,6 +442,24 @@ describe('Library writes keep the RAG index in step (R-1, R-7, G-13)', () => {
     await vi.waitFor(() => expect(indexedIds()).toEqual(['a']));
   });
 
+  it('links only a newly created signed-in highlight and never a bulk import to the account', async () => {
+    const owner = 'owner';
+    const key = 'chaptermind.account.v1:local';
+    const stateKey = syncStateKey(owner);
+    h.local[syncOwnerKey] = owner;
+    h.session[key] = 'session-A';
+    h.local[stateKey] = { accountLibrary: 'active', enabled: false, items: {} };
+    await bindLibrarySession(owner, Date.now() + 60000, key, 'session-A');
+    const meta = { videoId: 'abcdefghijk', url: 'https://www.youtube.com/watch?v=abcdefghijk',
+      title: 'Clip', channelName: 'Channel', channelUrl: '', durationSec: 100, description: '' };
+    await send({ type: 'SAVE_CLIP_HIGHLIGHT', meta, timestampSec: 12, text: 'quote' });
+    await send({ type: 'KB_IMPORT_BULK', entries: [makeEntry({ videoId: 'bbbbbbbbbbb' })] });
+    delete h.session[key];
+    await send({ type: 'SAVE_CLIP_HIGHLIGHT', meta: { ...meta, videoId: 'ccccccccccc' }, timestampSec: 15, text: 'signed out' });
+    expect(Object.keys((h.local[stateKey] as LibraryState).newAccountVideos ?? {})).toEqual([meta.videoId]);
+    await vi.waitFor(() => expect(indexedIds()).toContain('ccccccccccc'));
+  });
+
   it('SAVE_CLIP_HIGHLIGHT indexes the new or updated entry', async () => {
     const meta = {
       videoId: 'c1',

@@ -135,9 +135,11 @@ Library entries are stored in the browser by default. The extension requests acc
 
 ### Sync with Android
 
-A build configured for the ChapterMind account service can share your existing browser Library and built-in AI connections with Android. For a new connection, check **Sync my Library** when signing in, or open **Settings → ChapterMind account → Enable account sync**. Use the same ChapterMind account on both devices.
+Sign in with the same ChapterMind account on both devices. A configured browser opens the account Library automatically. Edits to those videos sync both ways. An intentional pause stays paused. If another account used the profile, choose a separate profile to keep the Libraries apart.
 
-- While the side panel is open, it checks for changes when the account connects and every 45 seconds. **Library → Manage sync** opens the current status, **Sync now** and **Pause sync**. A failed provider check leaves Library sync running. When both copies changed, review each conflict before choosing a copy.
+The optional checkbox at sign-in or **Settings → ChapterMind account → Include local data and AI keys** also shares this profile’s local videos, topics, chapter pins, future collections, built-in AI keys and selected model. Existing collections require their own choice.
+
+- While the side panel is open, it checks for changes when the account connects and every 45 seconds. **Library → Refresh** checks immediately. **Library → Sync settings** opens the current status, pause and resume controls. A failed provider check leaves Library sync running. When both copies changed, review each conflict before choosing a copy.
 - Library sync includes saved videos, notes, captions, analysis, progress and Trash state. Open **Phone analysis** on a saved video to follow the phone’s translated lines and jump to their timestamps. A missing video title can trigger a YouTube metadata request with the video ID.
 - **Move to Trash** marks a previously synced video as trashed on the account when sync is enabled. **Delete** and **Empty Trash** permanently remove only the browser copies. A pending move to account Trash survives that removal. If the account copy has changed, review it first. New bookmarks leave a video in Trash until you restore it.
 - Reanalyzing a saved video keeps phone analysis, translated cues, notes, bookmarks, viewer cards and playback progress. An intervening edit or deletion wins over an older analysis result.

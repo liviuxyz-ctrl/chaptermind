@@ -5,7 +5,7 @@ import {
 } from '../shared/account-providers';
 import { librarySession, type Account } from './account';
 import { syncVideos, type Decision } from './library-sync';
-import { syncLock, syncOwnerKey, syncStateKey, type LibraryState } from '../shared/account-trash';
+import { accountLibraryMode, syncLock, syncOwnerKey, syncStateKey, type LibraryState } from '../shared/account-trash';
 import { sendMessage } from './messaging';
 import { localTopics, type Topics, type WatchDecision, type WatchState } from '../shared/account-watch';
 import type { ProtectedSpan } from '../shared/protected-spans';
@@ -18,7 +18,7 @@ import { syncClips, type ClipConflict, type ClipDecision } from './clip-sync';
 type Call = Awaited<ReturnType<typeof librarySession>>;
 type State = LibraryState & { enabled: boolean; ai?: ProviderStamp; watch?: WatchState; clips?: ClipState };
 type ProviderDecision = { version: string; revision: number; keep?: 'local' | 'remote'; repair?: boolean };
-type Options = { enabled?: boolean; video?: Decision; providers?: ProviderDecision; watch?: WatchDecision;
+type Options = { enabled?: boolean; library?: boolean; video?: Decision; providers?: ProviderDecision; watch?: WatchDecision;
   includeWatch?: boolean; includeClips?: boolean; clip?: ClipDecision };
 const readSettings = async () => (await sendMessage<{ settings: ExtensionSettings }>({ type: 'SETTINGS_GET' })).settings;
 const watchClient: WatchClient = {
@@ -160,6 +160,8 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
   const collections = document.querySelector<HTMLButtonElement>('#account-collections');
   const collectionInfo = document.getElementById('account-collections-info');
   const status = document.getElementById('account-progress');
+  const libraryToggle = document.querySelector<HTMLButtonElement>('#account-library-toggle');
+  const libraryAction = document.querySelector<HTMLButtonElement>('#library-account-action');
   const library = document.getElementById('library-progress');
   const reviewList = document.getElementById('account-conflicts');
   let generation = 0;
@@ -171,6 +173,7 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
     editedClips = undefined;
     if (collections) { collections.hidden = true; collections.onclick = null; }
     if (collectionInfo) collectionInfo.hidden = true;
+    for (const ctl of [libraryToggle, libraryAction]) if (ctl) { ctl.hidden = true; ctl.onclick = null; }
     if (!panel || !toggle || !retry || !status || !reviewList) return;
     panel.hidden = !account;
     reviewList.replaceChildren();
@@ -197,6 +200,8 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
       }
       toggle.disabled = retry.disabled = true;
       if (collections) collections.disabled = true;
+      if (libraryToggle) libraryToggle.disabled = true;
+      if (libraryAction) libraryAction.disabled = true;
       pending = navigator.locks.request(syncLock, async () => {
         const saved = await chrome.storage.local.get([key, ownerKey]);
         const state: State = saved[key] ?? { enabled: false, items: {} };
@@ -205,11 +210,13 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
           await chrome.storage.local.set({ ...extra, [key]: state });
         };
         check();
+        const mode = accountLibraryMode(state, account.id, saved[ownerKey]);
+        const switched = mode === 'different';
         if (options.enabled !== undefined) {
           state.enabled = options.enabled;
+          state.accountLibrary = state.enabled ? 'active' : 'paused';
           if (state.enabled) {
             state.watch ??= { pins: {} };
-            const switched = saved[ownerKey] && saved[ownerKey] !== account.id;
             if (switched && state.clips) state.clips.enabled = false;
             if (!switched && !state.clips) {
               // A new opt-in covers future collections. Existing browser lists always need their own choice.
@@ -221,29 +228,58 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
               } catch { /* Leave unrecognized local data private. */ }
             }
           }
-          await chrome.storage.local.set({ [key]: state, ...(state.enabled ? { [ownerKey]: account.id } : {}) });
-        } else if (saved[ownerKey] && saved[ownerKey] !== account.id) {
-          // A different account used this profile. Require a fresh choice before sharing its local data.
+          await persist({ [ownerKey]: account.id });
+        } else if (switched) {
+          // A different account used this profile. Never attach it or its data automatically.
           state.enabled = false;
-        } else if (state.enabled && !saved[ownerKey]) {
-          await chrome.storage.local.set({ [ownerKey]: account.id });
+        } else if (options.library !== undefined) {
+          state.enabled = false;
+          state.accountLibrary = options.library ? 'active' : 'paused';
+          await persist({ [ownerKey]: account.id });
+        } else if (mode === 'account' && (state.accountLibrary !== 'active' || !saved[ownerKey])) {
+          // No confirmed account stamp exists for an orphaned legacy profile. Retain the
+          // user's local records but never publish stale edits, tags or Trash by inference.
+          if (!saved[ownerKey] && state.accountLibrary !== 'active') {
+            for (const stamp of Object.values(state.items)) stamp.unlinked = true;
+          }
+          state.accountLibrary = 'active';
+          await persist({ [ownerKey]: account.id });
+        } else if (mode === 'profile' && !saved[ownerKey]) {
+          await persist({ [ownerKey]: account.id });
         }
         check();
-        toggle.textContent = state.enabled ? 'Pause sync' : 'Enable account sync';
-        toggle.onclick = () => void run({ enabled: !state.enabled });
-        retry.hidden = !state.enabled;
+        const active = options.enabled === true || (!switched && state.accountLibrary !== 'paused'
+          && (state.enabled || state.accountLibrary === 'active'));
+        const profile = active && state.enabled === true;
+        toggle.textContent = profile ? 'Pause sync' : 'Include local data and AI keys';
+        toggle.onclick = () => void run({ enabled: !profile });
+        retry.hidden = !active;
+        if (libraryToggle) {
+          libraryToggle.hidden = profile || switched && !active;
+          libraryToggle.textContent = active ? 'Pause Library' : 'Resume Library';
+          libraryToggle.onclick = () => void run({ library: !active });
+        }
+        if (libraryAction) {
+          libraryAction.hidden = switched && !active;
+          libraryAction.textContent = active ? 'Refresh' : 'Resume Library';
+          libraryAction.onclick = () => void run(active ? {} : { library: true });
+        }
         reviewList.replaceChildren();
         editedClips = undefined;
-        if (collections) collections.hidden = !state.enabled;
-        if (collectionInfo) collectionInfo.hidden = !state.enabled;
-        if (!state.enabled) { report('Sync is off. Enable Library & AI sync in Account.'); return; }
-        if (options.includeClips !== undefined) {
+        if (collections) collections.hidden = !profile;
+        if (collectionInfo) collectionInfo.hidden = !profile;
+        if (!active) {
+          report(switched ? 'A different account used this profile. Use a separate profile to keep your data apart.'
+            : 'Library sync is paused. Resume it to see updates from your other devices.');
+          return;
+        }
+        if (profile && options.includeClips !== undefined) {
           state.clips ??= { enabled: false, stamps: [] };
           state.clips.enabled = options.includeClips;
           await persist();
           check();
         }
-        const share = state.clips?.enabled === true;
+        const share = profile && state.clips?.enabled === true;
         if (share) editedClips = () => run();
         if (collectionInfo) collectionInfo.textContent = share
           ? 'Collection names, clip order, timestamps and notes sync with this account. Pausing keeps both copies.'
@@ -253,16 +289,16 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
           collections.onclick = () => void run({ includeClips: !share });
         }
         // A profile that opted in before topic and pin sync needs a fresh choice.
-        if (options.includeWatch) {
+        if (profile && options.includeWatch) {
           state.watch ??= { pins: {} };
           await persist();
         }
-        if (!state.watch) action(reviewList, 'Include my topics and chapter pins', () => void run({ includeWatch: true }));
-        report('Syncing Library and AI connections…');
+        if (profile && !state.watch) action(reviewList, 'Include my topics and chapter pins', () => void run({ includeWatch: true }));
+        report(profile ? 'Syncing Library and AI connections…' : 'Loading your account Library…');
         const call = await librarySession(account.id);
         const messages: string[] = [];
         let problem = false;
-        try {
+        if (profile) try {
           const ai = await syncProviders(call, state, check, apply, options.providers);
           check();
           if (ai.repair) {
@@ -297,7 +333,7 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
               : 'AI sync pending');
         }
         // A provider conflict or unavailable vault must never block the Library.
-        const videos = await syncVideos(call, state, check, persist, refresh, options.video);
+        const videos = await syncVideos(call, state, check, persist, refresh, options.video, profile ? 'profile' : 'account');
         check();
         messages.unshift(videos.count + (videos.count === 1 ? ' video' : ' videos'));
         if (videos.skipped) messages.push(videos.skipped + ' pending');
@@ -311,7 +347,7 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
           }
         }
         problem ||= Boolean(videos.skipped || videos.conflicts.length);
-        if (state.watch) {
+        if (profile && state.watch) {
           try {
             const watch = await syncWatch(call, account.id, state.watch, check, watchClient, options.watch);
             await persist();
@@ -330,7 +366,7 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
             messages.push('Topics and pins pending');
           }
         }
-        if (state.clips?.enabled === true) {
+        if (profile && state.clips?.enabled === true) {
           try {
             const clips = await syncClips(call, account.id, state.clips, check, persist, options.clip);
             check();
@@ -348,6 +384,7 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
             messages.push('Clip collections pending');
           }
         }
+        if (!profile) messages.push('Account Library only');
         report((problem ? 'Partial sync' : 'Synced') + ' · ' + messages.join(' · ') + ' · ' +
           new Date().toLocaleTimeString(), problem);
       }).then(() => {}, () => report('Sync incomplete. Check your connection. Retrying automatically.', true))
@@ -356,6 +393,8 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
           if (version !== generation) return;
           toggle.disabled = retry.disabled = false;
           if (collections) collections.disabled = false;
+          if (libraryToggle) libraryToggle.disabled = false;
+          if (libraryAction) libraryAction.disabled = false;
           if (queued) {
             const next = queued;
             queued = undefined;

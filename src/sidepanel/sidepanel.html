@@ -81,10 +81,10 @@
             <circle cx="143" cy="107" r="5" fill="#effdfa"/>
           </svg>
           <h2 id="setup-card-title">Welcome to ChapterMind</h2>
-          <p class="welcome-copy">Follow the transcript and skip sponsors as you watch YouTube.</p>
+          <p class="welcome-copy">Sign in to see the same saved videos, captions and notes on your phone and in Brave.</p>
           <label class="sync-choice" id="welcome-sync">
             <input id="welcome-enable-sync" type="checkbox" />
-            <span>Sync my Library, new clip collections and notes, topics, chapter pins, built-in AI keys and model after sign-in. Existing collections need a separate choice. The service can unlock these keys. Previously enabled sync resumes automatically.</span>
+            <span>Also share this profile’s local videos, new collections and notes, topics, pins, built-in AI keys and model. The service can unlock these keys. Existing collections need a separate choice.</span>
           </label>
           <div class="welcome-actions">
             <button type="button" class="btn btn-primary btn-md" id="welcome-sign-in">Sign in to ChapterMind</button>
@@ -92,7 +92,7 @@
             <button type="button" class="btn btn-ghost btn-md" id="setup-dismiss-btn">Continue as guest</button>
           </div>
           <p id="welcome-status" role="status"></p>
-          <p class="welcome-privacy">Use a separate profile on shared devices. Sync is optional.</p>
+          <p class="welcome-privacy">Synced videos and keys stay here after sign-out. Use a separate profile on a shared device.</p>
           <div class="welcome-links">
             <button type="button" class="account-link" data-preferences="account-card">Account, data &amp; privacy <span data-icon="chevron-right"></span></button>
             <details>
@@ -465,12 +465,13 @@
 
         <section id="account-moments" class="lib-panel" hidden aria-label="Account saves">
           <div class="lib-panel-head">
-            <h3 class="section-title">Account saves</h3>
-            <button type="button" class="btn btn-secondary btn-sm" id="load-moments">Show saves</button>
+            <h3 class="section-title">Account Library</h3>
+            <button type="button" class="btn btn-secondary btn-sm" id="library-account-action" hidden>Refresh</button>
           </div>
+          <p id="library-progress" role="status"></p>
           <div class="lib-panel-head">
-            <p id="library-progress" role="status"></p>
-            <button type="button" class="account-link" id="library-sync-settings">Manage sync</button>
+            <button type="button" class="account-link" id="load-moments">Show bookmarks</button>
+            <button type="button" class="account-link" id="library-sync-settings">Sync settings</button>
           </div>
           <div id="moment-list" aria-live="polite"></div>
           <details id="send-bookmark">
@@ -593,9 +594,10 @@
             <span class="section-status" id="account-status" role="status">Guest</span>
           </summary>
           <div class="section-body">
+            <p class="section-desc" id="account-signin-info">Sign in to see your account Library. Edits to those videos sync between your phone and this browser.</p>
             <label id="guest-sync" class="sync-choice" hidden>
               <input id="account-enable-sync" type="checkbox" />
-              <span>Sync this profile’s Library, new clip collections and notes, topics, chapter pins, built-in AI keys and model after sign-in. Existing collections need a separate choice. The service encrypts keys and can unlock them on signed-in devices.</span>
+              <span>Also share local videos, new collections and notes, topics, pins, built-in AI keys and model. Your account service can unlock the keys. Existing collections need a separate choice.</span>
             </label>
             <div class="account-identity">
               <div id="account-profile" hidden>
@@ -609,12 +611,15 @@
             <p class="section-desc">Sign-in lasts up to 7 days. Your Library and keys stay here after sign-out. Enabled sync resumes for the same account. Use separate profiles on shared devices.</p>
             <section id="account-sync" hidden>
               <h3 class="section-title">Library &amp; AI sync</h3>
-              <p>Share videos, notes, transcripts, new clip collections with timestamps and notes, topics, chapter pins and built-in AI keys while this panel is open. Existing collections need a separate choice. The service encrypts keys and can unlock them. Other connections and automatic skip controls stay here.</p>
-              <div class="sync-actions">
-                <button type="button" class="btn btn-primary btn-md" id="account-enable">Enable account sync</button>
-                <button type="button" class="btn btn-secondary btn-sm" hidden id="account-retry">Sync now</button>
-              </div>
               <p class="save-status is-visible" role="status" id="account-progress"></p>
+              <div class="sync-actions">
+                <button type="button" class="btn btn-secondary btn-sm" hidden id="account-retry">Sync now</button>
+                <button type="button" class="btn btn-secondary btn-sm" hidden id="account-library-toggle">Pause Library</button>
+              </div>
+              <p id="account-sharing-info">Your account Library updates while the panel is open. You can also share this profile’s local videos, new collections and notes, topics, chapter pins, built-in AI keys and model. The service encrypts keys and can unlock them. Existing collections need a separate choice.</p>
+              <div class="sync-actions">
+                <button type="button" class="btn btn-primary btn-md" id="account-enable" aria-describedby="account-sharing-info">Include local data and AI keys</button>
+              </div>
               <p hidden id="account-collections-info"></p>
               <button type="button" class="btn btn-secondary btn-sm" hidden id="account-collections">Include clip collections</button>
               <div id="account-conflicts"></div>

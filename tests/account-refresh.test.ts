@@ -11,7 +11,7 @@ vi.mock('../src/shared/kb-storage', () => ({ getAllEntries: async () => [] }));
 
 const account = { id: 'alice', email: 'alice@example.org', expires: Date.now() + 60000 };
 const elements = Object.fromEntries(['account-sync', 'account-enable', 'account-retry', 'account-progress',
-  'library-progress', 'account-conflicts', 'account-collections', 'account-collections-info'].map(id => [id, {
+  'library-progress', 'account-library-toggle', 'library-account-action', 'account-conflicts', 'account-collections', 'account-collections-info'].map(id => [id, {
     textContent: '', hidden: false, disabled: false, onclick: () => {}, classList: { toggle() {} }, replaceChildren() {},
   }]));
 let saved: Record<string, unknown>;
@@ -56,11 +56,44 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('stays local until enabled, resumes only for the same owner, and honors Pause', async () => {
+it('opens the account Library automatically without enabling providers or sharing profile data', async () => {
+  bind(account);
+  await refreshAccountLibrary();
+  expect(events.sessions).toHaveBeenCalledWith(account.id);
+  expect(events.operations.mock.calls.map(([op]) => op)).toEqual(['index', 'moments', 'index', 'moments']);
+  expect(elements['account-enable']!.textContent).toBe('Include local data and AI keys');
+  expect(elements['account-progress']!.textContent).toContain('Account Library only');
+  expect(elements['library-account-action']!.textContent).toBe('Refresh');
+  expect(elements['account-library-toggle']!.textContent).toBe('Pause Library');
+  expect(saved[syncStateKey(account.id)]).toMatchObject({ enabled: false, accountLibrary: 'active' });
+  elements['account-library-toggle']!.onclick();
+  await refreshAccountLibrary();
+  events.sessions.mockClear();
+  bind(null);
+  bind(account);
+  await refreshAccountLibrary();
+  await vi.advanceTimersByTimeAsync(90000);
+  expect(events.sessions).not.toHaveBeenCalled();
+  expect(elements['library-account-action']!.textContent).toBe('Resume Library');
+  elements['library-account-action']!.onclick();
+  await refreshAccountLibrary();
+  expect(events.sessions).toHaveBeenCalledWith(account.id);
+  expect(events.operations.mock.calls.every(([op]) => ['index', 'moments'].includes(op))).toBe(true);
+});
+
+it('honors an older pause and does not restart providers on Library-only resume', async () => {
+  saved['cm.sync.active-owner'] = account.id;
+  saved[syncStateKey(account.id)] = { enabled: false, items: {}, watch: { pins: {} }, clips: { enabled: true, stamps: [] } };
   bind(account);
   await refreshAccountLibrary();
   expect(events.sessions).not.toHaveBeenCalled();
-  expect(elements['account-enable']!.textContent).toBe('Enable account sync');
+  elements['library-account-action']!.onclick();
+  await refreshAccountLibrary();
+  expect(events.operations.mock.calls.map(([op]) => op)).toEqual(['index', 'moments', 'index', 'moments']);
+  expect(elements['account-collections']!.hidden).toBe(true);
+});
+
+it('resumes opt-in profile sync only for the same owner and honors Pause', async () => {
   bind(account, true);
   await refreshAccountLibrary();
   expect(events.sessions).toHaveBeenCalledWith(account.id);
