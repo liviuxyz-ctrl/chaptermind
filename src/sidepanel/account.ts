@@ -24,7 +24,7 @@ async function accountFetch(path: string, init: RequestInit) {
     throw new AccessRequired('Could not reach the account service. Check Cloudflare Access in this browser profile, then retry.');
   }
 }
-export type Account = { id: string; email: string; expires: number };
+export type Account = { id: string; email: string; expires: number; libraryBackup?: boolean };
 
 const random = () => Array.from(crypto.getRandomValues(new Uint8Array(32)),
   b => b.toString(16).padStart(2, '0')).join('');
@@ -40,7 +40,8 @@ export function callbackCode(result: string, redirect: string, state: string) {
 
 async function post(path: string, token?: string, body?: object) {
   const response = await accountFetch(path, {
-    method: 'POST', credentials: access ? 'include' : 'omit', redirect: access ? 'manual' : 'error', signal: AbortSignal.timeout(15000),
+    method: 'POST', credentials: access ? 'include' : 'omit', redirect: access ? 'manual' : 'error',
+    signal: AbortSignal.timeout(path === '/repository' ? 95000 : 15000),
     headers: token ? { Authorization: 'Bearer ' + token, ...(body ? { 'Content-Type': 'application/json' } : {}) } : {
       'Content-Type': 'application/json', 'X-ChapterMind-Renewal': '1',
     },
@@ -232,6 +233,19 @@ export async function librarySession(owner: string) {
     return data;
   };
   return Object.assign(request, { check });
+}
+
+/** Only a trusted, owner-scoped service may offer this backup. No GitHub token or local data leaves the panel. */
+export async function accountRepository(owner: string, op: 'review' | 'push' | 'restore', review?: string) {
+  const { bearer, account } = await ownerSession(owner);
+  if (account.libraryBackup !== true ||
+      (op === 'review' ? review !== undefined : typeof review !== 'string' || !/^[a-f0-9]{64}$/.test(review))) {
+    throw new Error('Check backup access');
+  }
+  const response = await post('/repository', bearer, { owner, op, review });
+  const data = response.ok ? await response.json() as unknown : undefined;
+  if (bearer !== await token()) throw new Error('Account changed');
+  return { status: response.status, data };
 }
 
 export async function accountMoments(owner: string) {

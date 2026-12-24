@@ -33,6 +33,7 @@ import { bindAccount, accountMoments, sendBookmark, type Account } from '../acco
 import { getEntry as syncedVideo } from '../../shared/kb-storage';
 import { bindSync, refreshAccountLibrary } from '../account-sync';
 import { bindBackup } from '../backup-controls';
+import { bindRepository } from '../repository-controls';
 import {
   FREE_TIER_DAILY_LIMIT,
   OPENROUTER_FREE_ROUTER,
@@ -1134,12 +1135,14 @@ export function bindSettingsEvents() {
     else renderEngineChip();
   };
   const backup = bindBackup(applyAccountPatch);
+  const repository = bindRepository(refreshAccountLibrary);
   const sync = bindSync(applyAccountPatch, loadKb);
   bindAccount(() => openSettingsSection('account-card'), (account, enable) => {
     sync(account, enable);
     direct(account);
     moments(account);
     backup(account);
+    repository(account);
   });
   document.querySelectorAll<HTMLButtonElement>('[data-preferences]').forEach((link) => {
     link.addEventListener('click', () => openSettingsSection(link.dataset.preferences!));

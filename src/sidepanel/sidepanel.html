@@ -635,6 +635,15 @@
                 </div>
                 <p id="account-test-result" role="status"></p>
               </div>
+              <section id="account-repository" class="direct-provider" hidden aria-labelledby="repository-heading">
+                <h3 id="repository-heading" class="section-title">Private GitHub backup</h3>
+                <p id="repository-about">Back up account videos, notes, transcripts and bookmarks. GitHub keeps earlier versions, even after you move an item to Trash. Photos and AI keys stay out.</p>
+                <p role="status" id="repository-notice"></p>
+                <div class="sync-actions">
+                  <button type="button" class="btn btn-secondary btn-md" id="repository-check" aria-describedby="repository-about">Check backup</button>
+                  <button type="button" class="btn btn-primary btn-md" id="repository-apply" aria-describedby="repository-notice" hidden>Back up now</button>
+                </div>
+              </section>
             </section>
             <div id="connection-backup" hidden>
               <button type="button" class="account-link" id="backup-toggle" aria-expanded="false" aria-controls="backup-body">Encrypted connection backup <span data-icon="chevron-right"></span></button>
