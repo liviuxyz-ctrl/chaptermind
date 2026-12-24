@@ -1,4 +1,5 @@
 import type { librarySession } from './account';
+import { signedEdits } from '../shared/account-edits';
 import {
   clipHash, clipIndex, clipRead, clipReceipt, clipSnapshot, clipStamps, removalsKey, withClipWrite,
   type ClipRemoval, type ClipState, type ClipStamp,
@@ -56,6 +57,7 @@ function sameRemoval(a?: ClipRemoval, b?: ClipRemoval) {
 export async function syncClips(call: Call, owner: string, state: ClipState, check: () => void,
     persist: (extra: Record<string, unknown>) => Promise<void>, decision?: ClipDecision) {
   const bases = new Map(clipStamps(state).map(item => [item.id, item]));
+  const approved = state.accountOnly ? await signedEdits('clips', owner) : undefined;
   const snapshot = await clipSnapshot(owner);
   const local = new Map(snapshot.collections.map(item => [item.id, item]));
   const removed = new Map(snapshot.removed.map(item => [item.id, item]));
@@ -64,7 +66,7 @@ export async function syncClips(call: Call, owner: string, state: ClipState, che
   check();
   const changes: Change[] = [];
   const conflicts: ClipConflict[] = [];
-  let count = 0, pending = 0, capacity = 0, remoteCount = index.size;
+  let count = 0, pending = 0, capacity = 0, localOnly = 0, remoteCount = index.size;
   let unavailable = false;
   const request = async (op: string, values: object) => {
     try { return await call(op, values); }
@@ -84,6 +86,11 @@ export async function syncClips(call: Call, owner: string, state: ClipState, che
     const intent = removed.get(id);
     const base = bases.get(id);
     const indexed = index.get(id);
+    // Do not send an unlinked list identifier, even to look up a tombstone.
+    if (approved && !indexed && !base && (!browser || !await approved(id, await clipHash(browser)))) {
+      if (browser) localOnly++;
+      continue;
+    }
     const localHash = await clipHash(browser);
     if (base && indexed === base.revision && localHash === base.hash && !intent) {
       count++;
@@ -101,7 +108,11 @@ export async function syncClips(call: Call, owner: string, state: ClipState, che
       if (base && revision === base.revision && base.hash !== remoteHash) throw new Error('Invalid collection revision');
       const view: ClipConflict = { id, localHash, remoteHash, revision, local: browser, remote };
       const mode = plan(view, base, intent, decision);
-      if (mode === 'review') {
+      const reviewed = decision?.keep === 'local' && matches(view, decision);
+      const automatic = !approved || reviewed || (browser
+        ? await approved(id, localHash)
+        : !!base && intent?.confirmed && intent.hash === base.hash);
+      if (mode === 'review' || (mode === 'send' && !automatic)) {
         conflicts.push(view);
         continue;
       }
@@ -111,6 +122,10 @@ export async function syncClips(call: Call, owner: string, state: ClipState, che
         const current = await clipSnapshot(owner);
         if (!sameRemoval(intent, current.removed.find(item => item.id === id)) ||
             await clipHash(current.collections.find(item => item.id === id) ?? null) !== localHash) {
+          pending++;
+          continue;
+        }
+        if (approved && !reviewed && browser && !await (await signedEdits('clips', owner))(id, localHash)) {
           pending++;
           continue;
         }
@@ -175,5 +190,5 @@ export async function syncClips(call: Call, owner: string, state: ClipState, che
     }
   });
   check();
-  return { count, conflicts, pending, capacity };
+  return { count, conflicts, pending, capacity, ...(state.accountOnly ? { localOnly } : {}) };
 }

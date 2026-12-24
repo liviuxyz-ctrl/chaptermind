@@ -10,6 +10,7 @@ import {
   type ProtectedSpanStore,
 } from '../../shared/protected-spans';
 import { fingerprint } from '../../shared/account-providers';
+import { markSignedEdit } from '../../shared/account-edits';
 import { currentOwner, syncStateKey } from '../../shared/account-trash';
 import { checkedPins, isVideo, pinsVersion, removalKey, type PinIntent, type WatchState } from '../../shared/account-watch';
 
@@ -23,14 +24,22 @@ export async function loadProtectedStore(): Promise<ProtectedSpanStore> {
 
 type Removals = Record<string, PinIntent>;
 
-async function persist(store: ProtectedSpanStore, videoId: string, intent?: PinIntent): Promise<ProtectedSpan[]> {
+async function persist(store: ProtectedSpanStore, videoId: string, intent?: PinIntent,
+    previous?: ProtectedSpan[]): Promise<ProtectedSpan[]> {
   const removals: Removals = { ...(await chrome.storage.local.get(removalKey))[removalKey] };
   delete removals[videoId];
   if (intent) removals[videoId] = intent;
   // Dropping an old intent can only require a review, never authorize a removal.
   for (const id of Object.keys(removals).slice(0, -MAX_PROTECTED_VIDEOS)) delete removals[id];
-  await chrome.storage.local.set({ [PROTECTED_SPANS_STORAGE_KEY]: store, [removalKey]: removals });
   const spans = getVideoProtectedSpans(store, videoId);
+  const fields: Record<string, unknown> = { [PROTECTED_SPANS_STORAGE_KEY]: store, [removalKey]: removals };
+  try {
+    Object.assign(fields, await markSignedEdit({
+      area: 'pins', id: videoId, before: previous ? await pinsVersion(previous) : 'download',
+      after: previous ? await pinsVersion(spans) : '', empty: previous?.length === 0,
+    }));
+  } catch { /* Unrecognized older pins remain local. */ }
+  await chrome.storage.local.set(fields);
   const update = { type: 'PROTECTED_SPANS_UPDATED' as const, videoId, spans };
   chrome.runtime.sendMessage(update).catch(() => {});
   const tabs = await chrome.tabs.query({ url: 'https://www.youtube.com/*' });
@@ -54,7 +63,8 @@ export function updateProtectedSpan(videoId: string, span: ProtectedSpan, on: bo
     const before = await loadProtectedStore();
     const store = setSpanProtected(before, videoId, span, on);
     const last = !on && getVideoProtectedSpans(before, videoId).length && !getVideoProtectedSpans(store, videoId).length;
-    return persist(store, videoId, last ? await removed(videoId) : undefined);
+    return persist(store, videoId, last ? await removed(videoId) : undefined,
+      getVideoProtectedSpans(before, videoId));
   });
   protectedSpansWrite = run.catch(() => {});
   return run;

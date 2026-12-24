@@ -80,6 +80,7 @@ export const settingsHandlers = {
     const settings = await saveSettings(patch, {
       secretsConfirmedForNewOrigin: fromExtensionPage && msg.secretsConfirmedForNewOrigin === true,
       expectedConnections: fromExtensionPage ? msg.expectedConnections : undefined,
+      topicEdit: true,
       clearedSecrets,
     });
     return { settings: fromExtensionPage ? settings : redactSecrets(settings), clearedSecrets };

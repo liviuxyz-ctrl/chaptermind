@@ -22,7 +22,7 @@ type State = LibraryState & {
 };
 type ProviderDecision = { version: string; revision: number; keep?: 'local' | 'remote'; repair?: boolean };
 type Options = { enabled?: boolean; library?: boolean; video?: Decision; providers?: ProviderDecision; watch?: WatchDecision;
-  includeWatch?: boolean; includeClips?: boolean; clip?: ClipDecision; shareAI?: boolean };
+  includeWatch?: boolean; includeClips?: boolean; includeLocalClips?: boolean; clip?: ClipDecision; shareAI?: boolean };
 const readSettings = async () => (await sendMessage<{ settings: ExtensionSettings }>({ type: 'SETTINGS_GET' })).settings;
 const watchClient: WatchClient = {
   readPins,
@@ -226,6 +226,8 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
           state.accountLibrary = state.enabled ? 'active' : 'paused';
           if (state.enabled) {
             state.watch ??= { pins: {} };
+            // This action explicitly includes the profile's topics and pins. Collections have separate consent.
+            delete state.watch.accountOnly;
             if (switched && state.clips) state.clips.enabled = false;
             if (!switched && !state.clips) {
               // A new opt-in covers future collections. Existing browser lists always need their own choice.
@@ -264,6 +266,15 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
           && (state.enabled || state.accountLibrary === 'active'));
         const profile = active && state.enabled === true;
         const sharingAI = active && (state.shareAI ?? profile) === true;
+        // An account Library receives the account's own pins, topics and clips on first open.
+        // Never reinterpret a pre-existing full-profile pause, enrollment or owner switch.
+        // Outgoing records require a matching edit from this signed-in account, or explicit review.
+        if (active && !profile && mode === 'account' && !state.watch && !state.clips) {
+          state.watch = { pins: {}, accountOnly: true };
+          state.clips = { enabled: true, stamps: [], accountOnly: true };
+          await persist();
+        }
+        const clipAccess = active && (profile || state.clips?.accountOnly === true);
         toggle.textContent = profile ? 'Pause sync' : sharingAI ? 'Also include local Library' : 'Include local data and AI keys';
         if (aiToggle) {
           aiToggle.hidden = !active;
@@ -284,26 +295,33 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
         }
         reviewList.replaceChildren();
         editedClips = undefined;
-        if (collections) collections.hidden = !profile;
-        if (collectionInfo) collectionInfo.hidden = !profile;
+        if (collections) collections.hidden = !clipAccess;
+        if (collectionInfo) collectionInfo.hidden = !clipAccess;
         if (!active) {
           report(switched ? 'A different account used this profile. Use a separate profile to keep your data apart.'
             : 'Library sync is paused. Resume it to see updates from your other devices.');
           return;
         }
-        if (profile && options.includeClips !== undefined) {
+        if (clipAccess && options.includeClips !== undefined) {
           state.clips ??= { enabled: false, stamps: [] };
           state.clips.enabled = options.includeClips;
           await persist();
           check();
         }
-        const share = profile && state.clips?.enabled === true;
+        if (profile && state.clips?.accountOnly && options.includeLocalClips) {
+          delete state.clips.accountOnly;
+          await persist();
+        }
+        const share = clipAccess && state.clips?.enabled === true;
         if (share) editedClips = () => run();
-        if (collectionInfo) collectionInfo.textContent = share
-          ? 'Collection names, clip order, timestamps and notes sync with this account. Pausing keeps both copies.'
-          : 'Clip collections stay here. Include them to share existing and future lists, timestamps and clip notes with this account.';
+        if (collectionInfo) collectionInfo.textContent = state.clips?.accountOnly
+          ? share ? 'Account collections sync, including order and notes. Browser-only lists stay here.'
+            : 'Collection sync is paused. Both copies are kept.'
+          : share ? 'Collection names, clip order, timestamps and notes sync with this account. Pausing keeps both copies.'
+            : 'Clip collections stay here. Include them to share existing and future lists, timestamps and clip notes with this account.';
         if (collections) {
-          collections.textContent = share ? 'Pause collection sync' : 'Include clip collections';
+          collections.textContent = share ? 'Pause collection sync'
+            : state.clips?.accountOnly ? 'Resume collection sync' : 'Include clip collections';
           collections.onclick = () => void run({ includeClips: !share });
         }
         // A profile that opted in before topic and pin sync needs a fresh choice.
@@ -365,7 +383,7 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
           }
         }
         problem ||= Boolean(videos.skipped || videos.conflicts.length);
-        if (profile && state.watch) {
+        if (state.watch && (profile || state.watch.accountOnly)) {
           try {
             const watch = await syncWatch(call, account.id, state.watch, check, watchClient, options.watch);
             await persist();
@@ -376,7 +394,8 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
             }
             if (watch.conflicts.length) messages.push('Review topics or pins in Account');
             if (watch.pending) messages.push(watch.pending + ' topic or pin updates pending');
-            if (!watch.conflicts.length && !watch.pending) messages.push('Topics & pins');
+            if (watch.localOnly) messages.push('Browser-only topics or pins stay here');
+            if (!watch.conflicts.length && !watch.pending && !watch.localOnly) messages.push('Topics & pins');
             problem ||= Boolean(watch.pending || watch.conflicts.length);
           } catch {
             check();
@@ -384,12 +403,15 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
             messages.push('Topics and pins pending');
           }
         }
-        if (profile && state.clips?.enabled === true) {
+        if (share && state.clips) {
           try {
             const clips = await syncClips(call, account.id, state.clips, check, persist, options.clip);
             check();
             for (const conflict of clips.conflicts)
               reviewCollection(reviewList, conflict, choice => void run({ clip: choice }));
+            if (clips.localOnly && profile) action(reviewList, 'Include browser-only collections and notes',
+              () => void run({ includeLocalClips: true }));
+            if (clips.localOnly) messages.push(clips.localOnly + (clips.localOnly === 1 ? ' browser-only list' : ' browser-only lists'));
             if (clips.conflicts.length) messages.push('Review collections in Account');
             if (clips.pending) messages.push(clips.pending + ' collection updates pending');
             if (clips.capacity) messages.push('50 collection limit reached. Make room and sync again');

@@ -1,4 +1,5 @@
 import { fingerprint } from './account-providers';
+import { markSignedEdit } from './account-edits';
 import { currentOwner, syncOwnerKey, syncStateKey } from './account-trash';
 import { checkedRevision } from './account-watch';
 import {
@@ -7,7 +8,7 @@ import {
 } from './clip-collections';
 
 export type ClipStamp = { id: string; revision: number; hash: string };
-export type ClipState = { enabled: boolean; stamps: ClipStamp[] };
+export type ClipState = { enabled: boolean; stamps: ClipStamp[]; accountOnly?: boolean };
 export type ClipRemoval = { id: string; hash: string; confirmed: boolean };
 export type ClipSnapshot = { collections: ClipCollection[]; removed: ClipRemoval[] };
 export const removalsKey = (owner: string) => 'cm.sync.clips.removed.' + owner;
@@ -145,11 +146,16 @@ export function reviewedClipVersion(collection: ClipCollection, nameOnly = false
     [item.id, item.videoId, item.startSec, item.endSec, item.clipId, item.note])]);
 }
 
+function sharing(state?: { enabled?: boolean; accountLibrary?: string; clips?: ClipState }) {
+  return state?.accountLibrary !== 'paused' && state?.clips?.enabled === true &&
+    (state.enabled === true || state.accountLibrary === 'active' && state.clips.accountOnly === true);
+}
+
 export async function clipSnapshot(owner: string): Promise<ClipSnapshot> {
   const key = removalsKey(owner);
   const local = await chrome.storage.local.get([storageKey, key, syncStateKey(owner)]);
   const state = local[syncStateKey(owner)];
-  if (state?.enabled !== true || state.clips?.enabled !== true || owner !== await currentOwner()) fail();
+  if (!sharing(state) || owner !== await currentOwner()) fail();
   return { collections: localCollections(local[storageKey]), removed: removals(local[key]) };
 }
 
@@ -157,12 +163,27 @@ export async function clipSnapshot(owner: string): Promise<ClipSnapshot> {
  * Without a current session, deletion waits for review. A missing row alone never authorizes a remote delete. */
 export async function saveClipEdit(before: ClipCollectionsState, next: ClipCollectionsState) {
   const changes: Record<string, unknown> = { [storageKey]: next };
+  // Reducers preserve untouched list identities. A service-worker edit affects one list.
+  const edited = next.collections.filter(item => !before.collections.includes(item));
   const deleted = before.collections.find(list => !next.collections.some(other => other.id === list.id));
+  const changed = deleted ?? (edited.length === 1 ? edited[0] : undefined);
+  if (changed) {
+    const old = before.collections.find(item => item.id === changed.id);
+    // Invalid legacy payloads can remain on the device. Never attest to a repaired copy.
+    const previous = await clipHash(old ?? null).catch(() => undefined);
+    const after = await clipHash(deleted ? null : changed).catch(() => undefined);
+    if (previous !== undefined && after !== undefined) {
+      Object.assign(changes, await markSignedEdit({
+        area: 'clips', id: changed.id, before: previous, after, empty: !old,
+        videos: changed.items.map(item => item.videoId),
+      }));
+    }
+  }
   if (deleted) {
     const owner: unknown = (await chrome.storage.local.get(syncOwnerKey))[syncOwnerKey];
     if (typeof owner === 'string' && owner) {
       const state = (await chrome.storage.local.get(syncStateKey(owner)))[syncStateKey(owner)];
-      if (state?.enabled === true && state.clips?.enabled === true) {
+      if (sharing(state)) {
         const key = removalsKey(owner);
         const old = removals((await chrome.storage.local.get(key))[key]).filter(item => item.id !== deleted.id);
         const hash = await Promise.resolve().then(() => clipHash(deleted)).catch(() => undefined);

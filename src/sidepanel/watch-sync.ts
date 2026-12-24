@@ -1,6 +1,7 @@
 import type { librarySession } from './account';
 import { DEFAULT_SETTINGS } from '../shared/types';
 import { fingerprint } from '../shared/account-providers';
+import { signedEdits } from '../shared/account-edits';
 import { PROTECTED_SPANS_STORAGE_KEY, type ProtectedSpan, type ProtectedSpanStore } from '../shared/protected-spans';
 import {
   checkedPins, checkedRevision, isVideo, localTopics, pinsVersion, planWatch, removalKey, topicsVersion, watchIndex,
@@ -65,6 +66,8 @@ export async function syncWatch(call: Call, owner: string, state: WatchState, ch
   const conflicts: WatchConflict[] = [];
   let pending = 0;
   let changed = 0;
+  let localOnly = 0;
+  const approvedPins = state.accountOnly ? await signedEdits('pins', owner) : undefined;
 
   async function reconcile({ conflict, stamp, pristine, removed, write, apply }: SyncInput) {
     check();
@@ -75,6 +78,16 @@ export async function syncWatch(call: Call, owner: string, state: WatchState, ch
       return stamp;
     }
     if (mode === 'upload') {
+      const reviewed = decision?.keep === 'local' && conflict.scope === decision.scope && version === decision.version
+        && remoteHash === decision.remoteHash && revision === decision.revision;
+      if (state.accountOnly && !reviewed && !removed) {
+        const approved = await signedEdits(conflict.scope === 'topics' ? 'topics' : 'pins', owner);
+        if (!await approved(conflict.scope, version)) {
+          if (stamp || revision) conflicts.push(conflict);
+          else localOnly++;
+          return stamp;
+        }
+      }
       const result = await write() as { revision?: number };
       check();
       if (checkedRevision(result?.revision) !== revision + 1) fail();
@@ -132,6 +145,11 @@ export async function syncWatch(call: Call, owner: string, state: WatchState, ch
       const version = await pinsVersion(local);
       const known = index.pins.get(video);
       if (stamp?.hash === version && (known === stamp.revision || (!local.length && !known))) continue;
+      if (approvedPins && !stamp && !known && !await approvedPins(video, version)) {
+        // A local-only video must not be disclosed by an account lookup either.
+        if (local.length) localOnly++;
+        continue;
+      }
       if (attempts >= batch) { pending++; continue; }
       state.cursor = video;
       attempts++;
@@ -158,5 +176,5 @@ export async function syncWatch(call: Call, owner: string, state: WatchState, ch
       if (issue instanceof Error && /^Sync (401|403|429|5\d\d)$/.test(issue.message)) break;
     }
   }
-  return { conflicts, pending, changed };
+  return { conflicts, pending, changed, ...(state.accountOnly ? { localOnly } : {}) };
 }

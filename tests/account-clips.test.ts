@@ -146,6 +146,74 @@ describe('account clip reconciliation', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
+  function accountOnly() {
+    state.accountOnly = true;
+    local[stateKey] = {
+      enabled: false, accountLibrary: 'active', clips: state,
+      items: { saved000001: { revision: 1 }, saved000002: { revision: 1 } },
+    };
+    return () => syncClips(call, owner, state, check, async changes => {
+      Object.assign(local, changes);
+      Object.assign(local[stateKey] as object, { clips: structuredClone(state) });
+    });
+  }
+
+  it('receives and edits a shared collection without attaching existing local collections', async () => {
+    const refresh = accountOnly();
+    const privateList = example('personal');
+    store(privateList);
+    set('c', 1, example());
+    expect(await refresh()).toMatchObject({ count: 1, localOnly: 1, pending: 0 });
+    expect(rows()).toEqual([privateList, example()]);
+    const before = local[storageKey] as ClipCollectionsState;
+    const edited = { ...example(), items: [...example().items].reverse() };
+    await saveClipEdit(before, { version: 1, collections: [before.collections[0]!, edited] });
+    expect(await refresh()).toMatchObject({ count: 1, localOnly: 1, pending: 0, conflicts: [] });
+    expect(database.get('c')).toEqual({ revision: 2, collection: edited });
+    expect(JSON.stringify(sent)).not.toContain('personal');
+    await erase('c');
+    await refresh();
+    expect(database.get('c')).toEqual({ revision: 3, collection: null });
+    expect(rows()).toEqual([privateList]);
+  });
+
+  it('shares a new list across multiple edits before refresh but never an unlinked video', async () => {
+    const refresh = accountOnly();
+    const save = async (item: ClipCollection) => saveClipEdit(local[storageKey] as ClipCollectionsState,
+      { version: 1, collections: [item] });
+    await save({ ...example(), items: [] });
+    await save(example());
+    await save(example('c', 'Renamed'));
+    expect(await refresh()).toMatchObject({ count: 1, localOnly: 0, pending: 0 });
+    expect(database.get('c')!.collection!.name).toBe('Renamed');
+    await save({ ...example(), items: [{ id: 'guest', videoId: 'private0001', startSec: 1 }] });
+    expect((await refresh()).conflicts).toHaveLength(1);
+    expect(JSON.stringify(sent)).not.toContain('private0001');
+    expect(database.get('c')!.revision).toBe(1);
+  });
+
+  it('does not silently upload guest changes even after a later signed-in edit', async () => {
+    const refresh = accountOnly();
+    set('c', 1, example());
+    await refresh();
+    session[accountKey] = 'changed';
+    await saveClipEdit(local[storageKey] as ClipCollectionsState, { version: 1, collections: [example('c','Guest')] });
+    session[accountKey] = 'synthetic-only';
+    await saveClipEdit(local[storageKey] as ClipCollectionsState, { version: 1, collections: [example('c','Reviewed later')] });
+    expect((await refresh()).conflicts).toHaveLength(1);
+    expect(calls()).not.toContain('clipWrite');
+    expect(database.get('c')).toEqual({ revision: 1, collection: example() });
+  });
+
+  it('does not share existing local clips if a label changes or a signed-in video is added', async () => {
+    const refresh = accountOnly();
+    store({ ...example(), items: [] });
+    await saveClipEdit(local[storageKey] as ClipCollectionsState, { version: 1, collections: [example()] });
+    expect(await refresh()).toMatchObject({ count: 0, localOnly: 1, pending: 0 });
+    expect(calls()).toEqual(['clipIndex']);
+    expect(rows()).toEqual([example()]);
+  });
+
   it('uploads exact clips, sends just an index for unchanged revisions, then receives mobile edits', async () => {
     store(example());
     expect(await run()).toMatchObject({ count: 1, pending: 0, conflicts: [] });

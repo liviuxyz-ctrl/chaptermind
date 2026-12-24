@@ -4,7 +4,7 @@ import { MAX_PROTECTED_VIDEOS, MAX_SPANS_PER_VIDEO, type ProtectedSpan } from '.
 
 export type Topics = Pick<ExtensionSettings, 'topicsCare' | 'topicsIgnore' | 'topicsAllow' | 'hideIgnoredChapters'>;
 export type Stamp = { hash: string; revision: number };
-export type WatchState = { topics?: Stamp; pins: Record<string, Stamp>; cursor?: string };
+export type WatchState = { topics?: Stamp; pins: Record<string, Stamp>; cursor?: string; accountOnly?: boolean };
 export type WatchConflict = { scope: string; version: string; remoteHash: string; revision: number; label: string; summary?: string };
 export type WatchDecision = WatchConflict & { keep: 'local' | 'remote' };
 export type PinIntent = { account: string; revision: number };

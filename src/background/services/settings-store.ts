@@ -4,6 +4,7 @@ import { DEFAULT_SETTINGS, redactSecrets, type ExtensionSettings } from '../../s
 import { connectionVersion } from '../../shared/account-providers';
 import { currentOwner } from '../../shared/account-trash';
 import { topicsVersion } from '../../shared/account-watch';
+import { markSignedEdit } from '../../shared/account-edits';
 import { applyOriginSecretPolicy } from '../../shared/settings-security';
 import { addActivityLog } from './logs';
 import { setKeyInfoCache } from '../state';
@@ -94,6 +95,7 @@ type SaveOptions = {
   clearedSecrets?: string[];
   expectedConnections?: string;
   expectedTopics?: { owner: string; version: string };
+  topicEdit?: boolean;
 };
 
 // All settings writes go through the service worker. Serialize the read/modify/write step so a
@@ -145,7 +147,18 @@ async function writeSettings(rawPartial: Partial<ExtensionSettings>, options: Sa
   if (partial.apiKey !== undefined || partial.apiProvider !== undefined) {
     setKeyInfoCache(null);
   }
-  await chrome.storage.local.set({ [SETTINGS_STORAGE_KEY]: next });
+  const changes: Record<string, unknown> = { [SETTINGS_STORAGE_KEY]: next };
+  if (['topicsCare', 'topicsIgnore', 'topicsAllow', 'hideIgnoredChapters'].some(k => Object.hasOwn(partial, k))) {
+    // Imports and automatic updates aren't edits by the current account.
+    try {
+      const before = await topicsVersion(current), after = await topicsVersion(next);
+      if (before !== after) Object.assign(changes, await markSignedEdit({
+        area: 'topics', id: 'topics', before, after: options.topicEdit ? after : '',
+        empty: before === await topicsVersion(DEFAULT_SETTINGS),
+      }));
+    } catch { /* Invalid legacy settings stay local. */ }
+  }
+  await chrome.storage.local.set(changes);
   if (current.frameArtifactsEnabled !== next.frameArtifactsEnabled) {
     // The Snap frame right-click item exists only while the preview is on.
     syncSnapFrameMenu(next.frameArtifactsEnabled === true);
