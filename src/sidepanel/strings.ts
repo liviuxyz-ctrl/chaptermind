@@ -535,6 +535,8 @@ export const S = {
   /** The neutral "how was this checked" line under a novelty report. */
   noveltyMethod(method: string | undefined, fallbackReason: string | undefined): string {
     if (method === 'search-index') return S.noveltyMethodIndex;
+    if (method === 'provider') return 'Compared by your selected AI provider. Saved bookmarks were excluded.';
+    if (fallbackReason === 'provider-unverified') return 'No verified AI result. Showing a local estimate.';
     return S.noveltyMethodLocal((fallbackReason && S.noveltyFallbackReasons[fallbackReason]) || '');
   },
   knownFrom: (title: string, ts: string, similarityPct?: number) =>
