@@ -84,7 +84,7 @@
           <p class="welcome-copy">Follow the transcript and skip sponsors as you watch YouTube.</p>
           <label class="sync-choice" id="welcome-sync">
             <input id="welcome-enable-sync" type="checkbox" />
-            <span>Sync my Library, topics, chapter pins, built-in AI keys and model after sign-in. The account service can unlock these keys. Previously enabled sync resumes automatically.</span>
+            <span>Sync my Library, new clip collections and notes, topics, chapter pins, built-in AI keys and model after sign-in. Existing collections need a separate choice. The service can unlock these keys. Previously enabled sync resumes automatically.</span>
           </label>
           <div class="welcome-actions">
             <button type="button" class="btn btn-primary btn-md" id="welcome-sign-in">Sign in to ChapterMind</button>
@@ -595,7 +595,7 @@
           <div class="section-body">
             <label id="guest-sync" class="sync-choice" hidden>
               <input id="account-enable-sync" type="checkbox" />
-              <span>Sync this profile’s Library, topics, chapter pins, built-in AI keys and model after sign-in. The service encrypts keys and can unlock them on signed-in devices.</span>
+              <span>Sync this profile’s Library, new clip collections and notes, topics, chapter pins, built-in AI keys and model after sign-in. Existing collections need a separate choice. The service encrypts keys and can unlock them on signed-in devices.</span>
             </label>
             <div class="account-identity">
               <div id="account-profile" hidden>
@@ -609,12 +609,14 @@
             <p class="section-desc">Sign-in lasts up to 7 days. Your Library and keys stay here after sign-out. Enabled sync resumes for the same account. Use separate profiles on shared devices.</p>
             <section id="account-sync" hidden>
               <h3 class="section-title">Library &amp; AI sync</h3>
-              <p>Share videos, notes, transcripts, topics, chapter pins and built-in AI keys while this panel is open. The service encrypts keys and can unlock them. Other connections and automatic skip controls stay here.</p>
+              <p>Share videos, notes, transcripts, new clip collections with timestamps and notes, topics, chapter pins and built-in AI keys while this panel is open. Existing collections need a separate choice. The service encrypts keys and can unlock them. Other connections and automatic skip controls stay here.</p>
               <div class="sync-actions">
                 <button type="button" class="btn btn-primary btn-md" id="account-enable">Enable account sync</button>
                 <button type="button" class="btn btn-secondary btn-sm" hidden id="account-retry">Sync now</button>
               </div>
               <p class="save-status is-visible" role="status" id="account-progress"></p>
+              <p hidden id="account-collections-info"></p>
+              <button type="button" class="btn btn-secondary btn-sm" hidden id="account-collections">Include clip collections</button>
               <div id="account-conflicts"></div>
               <div class="direct-provider">
                 <h3 class="section-title">Direct AI</h3>

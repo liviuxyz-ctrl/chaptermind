@@ -43,7 +43,8 @@ import {
   setActivityLogs,
 } from '../store';
 import { sendMessage, openOrSeekVideo } from '../messaging';
-import { refreshAccountLibrary } from '../account-sync';
+import { refreshAccountClips, refreshAccountLibrary } from '../account-sync';
+import { reviewedClipVersion } from '../../shared/account-clips';
 import { downloadTextFile, preserveFocus, sanitizeFilename } from '../dom-utils';
 import { stickyScrollMargin } from '../ui-logic';
 import { S } from '../strings';
@@ -64,7 +65,9 @@ import {
   mountClipCollections,
   type ClipCollectionsHandle,
 } from '../components/clip-collections';
-import type { ClipCollection, ClipItemInput } from '../../shared/clip-collections';
+import {
+  CLIP_COLLECTIONS_STORAGE_KEY, sanitizeClipCollections, type ClipCollection, type ClipItemInput,
+} from '../../shared/clip-collections';
 import type { JobKind, JobView } from '../../shared/job-store';
 import type { RuntimeMessage } from '../../shared/types';
 import {
@@ -1724,6 +1727,7 @@ async function addClipToCollection(c: ClipCollection, clip: ClipItemInput): Prom
     const res = await sendMessage<{ collections?: ClipCollection[] }>({
       type: 'CLIP_COLLECTION_ITEM_ADD',
       collectionId: c.id,
+      expected: await reviewedClipVersion(c),
       item: clip,
     });
     if (Array.isArray(res.collections)) {
@@ -1815,14 +1819,22 @@ function bindLibraryFeaturePanels() {
   escCloses('digest-panel', closeDigestPanel);
   escCloses('collections-panel', closeCollectionsPanel);
 
-  // The worker broadcasts every collection write; keep the card menus and the open view current.
+  // Account merges write local storage directly. Refresh all open views without starting another sync.
+  chrome.storage?.onChanged?.addListener((changes, area) => {
+    const change = changes[CLIP_COLLECTIONS_STORAGE_KEY];
+    if (area !== 'local' || !change) return;
+    const next = sanitizeClipCollections(change.newValue).collections;
+    setClipCollections(next);
+    collectionsHandle?.update(next);
+  });
+  let clipTimer: ReturnType<typeof setTimeout>;
+  // Only edits committed by the local worker need a sync. Batch quick reorder taps.
   // Persisted bulk jobs report every change as JOB_UPDATED.
   chrome.runtime?.onMessage?.addListener((msg: unknown) => {
     const m = msg as { type?: unknown; collections?: unknown; job?: unknown } | null;
     if (m?.type === 'CLIP_COLLECTIONS_UPDATED' && Array.isArray(m.collections)) {
-      const next = m.collections as ClipCollection[];
-      setClipCollections(next);
-      collectionsHandle?.update(next);
+      clearTimeout(clipTimer);
+      clipTimer = setTimeout(() => void refreshAccountClips(), 750);
     } else if (m?.type === 'JOB_UPDATED' && m.job && typeof m.job === 'object') {
       if (upsertJob(m.job as JobView)) renderBulkJobs();
     }

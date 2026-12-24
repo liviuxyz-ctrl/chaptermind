@@ -10,11 +10,16 @@ import { sendMessage } from './messaging';
 import { localTopics, type Topics, type WatchDecision, type WatchState } from '../shared/account-watch';
 import type { ProtectedSpan } from '../shared/protected-spans';
 import { readPins, syncWatch, type WatchClient } from './watch-sync';
+import { localCollections, type ClipState } from '../shared/account-clips';
+import { CLIP_COLLECTIONS_STORAGE_KEY } from '../shared/clip-collections';
+import { formatTimestampLabel } from '../shared/youtube-url';
+import { syncClips, type ClipConflict, type ClipDecision } from './clip-sync';
 
 type Call = Awaited<ReturnType<typeof librarySession>>;
-type State = LibraryState & { enabled: boolean; ai?: ProviderStamp; watch?: WatchState };
+type State = LibraryState & { enabled: boolean; ai?: ProviderStamp; watch?: WatchState; clips?: ClipState };
 type ProviderDecision = { version: string; revision: number; keep?: 'local' | 'remote'; repair?: boolean };
-type Options = { enabled?: boolean; video?: Decision; providers?: ProviderDecision; watch?: WatchDecision; includeWatch?: boolean };
+type Options = { enabled?: boolean; video?: Decision; providers?: ProviderDecision; watch?: WatchDecision;
+  includeWatch?: boolean; includeClips?: boolean; clip?: ClipDecision };
 const readSettings = async () => (await sendMessage<{ settings: ExtensionSettings }>({ type: 'SETTINGS_GET' })).settings;
 const watchClient: WatchClient = {
   readPins,
@@ -86,6 +91,8 @@ export async function syncProviders(call: Call, state: State, check: () => void,
 
 let manual: (() => Promise<void>) | undefined;
 export async function refreshAccountLibrary() { await manual?.(); }
+let editedClips: (() => Promise<void>) | undefined;
+export async function refreshAccountClips() { await editedClips?.(); }
 
 function action(parent: HTMLElement, label: string, handler: () => void) {
   const button = document.createElement('button');
@@ -108,10 +115,50 @@ function review(parent: HTMLElement, label: string, pick: (keep: 'local' | 'remo
   parent.append(section);
 }
 
+function reviewCollection(parent: HTMLElement, conflict: ClipConflict, decide: (choice: ClipDecision) => void) {
+  const { local, remote, id, revision, localHash, remoteHash } = conflict;
+  const section = document.createElement('details');
+  const summary = document.createElement('summary');
+  summary.textContent = 'Clip collection · ' + (local ?? remote)!.name;
+  const warning = document.createElement('p');
+  warning.textContent = 'Compare both copies. Your choice replaces the other copy, including clip order and notes.';
+  section.append(summary, warning);
+  const videos = new Map<string, number>();
+  for (const [source, collection] of [['Browser', local], ['Account', remote]] as const) {
+    const text = document.createElement('p');
+    text.textContent = source + ' · ' + (collection
+      ? collection.name + ' · ' + collection.items.length + (collection.items.length === 1 ? ' clip' : ' clips')
+      : 'No collection');
+    section.append(text);
+    if (!collection?.items.length) continue;
+    const ordered = document.createElement('ol');
+    section.append(ordered);
+    for (const item of collection.items) if (!videos.has(item.videoId)) videos.set(item.videoId, videos.size + 1);
+    section.addEventListener('toggle', () => {
+      if (!section.open || ordered.childElementCount) return;
+      for (const item of collection.items) {
+        const row = document.createElement('li');
+        row.textContent = 'Video ' + videos.get(item.videoId) + ' · ' + formatTimestampLabel(item.startSec)
+          + (item.endSec === undefined ? '' : '–' + formatTimestampLabel(item.endSec))
+          + (item.note ? ' · ' + item.note : '');
+        ordered.append(row);
+      }
+    });
+  }
+  const pick = (keep: ClipDecision['keep']) => decide({ id, revision, localHash, remoteHash, keep });
+  action(section, !local ? 'Delete account collection' : remote ? 'Keep browser copy' : 'Restore account collection',
+    () => pick('local'));
+  action(section, !remote ? 'Delete browser collection' : local ? 'Keep account copy' : 'Restore browser collection',
+    () => pick('remote'));
+  parent.append(section);
+}
+
 export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
   const panel = document.getElementById('account-sync');
   const toggle = document.querySelector<HTMLButtonElement>('#account-enable');
   const retry = document.querySelector<HTMLButtonElement>('#account-retry');
+  const collections = document.querySelector<HTMLButtonElement>('#account-collections');
+  const collectionInfo = document.getElementById('account-collections-info');
   const status = document.getElementById('account-progress');
   const library = document.getElementById('library-progress');
   const reviewList = document.getElementById('account-conflicts');
@@ -121,6 +168,9 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
     const version = ++generation;
     clearInterval(timer);
     manual = undefined;
+    editedClips = undefined;
+    if (collections) { collections.hidden = true; collections.onclick = null; }
+    if (collectionInfo) collectionInfo.hidden = true;
     if (!panel || !toggle || !retry || !status || !reviewList) return;
     panel.hidden = !account;
     reviewList.replaceChildren();
@@ -146,14 +196,31 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
         return pending;
       }
       toggle.disabled = retry.disabled = true;
+      if (collections) collections.disabled = true;
       pending = navigator.locks.request(syncLock, async () => {
         const saved = await chrome.storage.local.get([key, ownerKey]);
         const state: State = saved[key] ?? { enabled: false, items: {} };
-        const persist = async () => { check(); await chrome.storage.local.set({ [key]: state }); };
+        const persist = async (extra: Record<string, unknown> = {}) => {
+          check();
+          await chrome.storage.local.set({ ...extra, [key]: state });
+        };
         check();
         if (options.enabled !== undefined) {
           state.enabled = options.enabled;
-          if (state.enabled) state.watch ??= { pins: {} };
+          if (state.enabled) {
+            state.watch ??= { pins: {} };
+            const switched = saved[ownerKey] && saved[ownerKey] !== account.id;
+            if (switched && state.clips) state.clips.enabled = false;
+            if (!switched && !state.clips) {
+              // A new opt-in covers future collections. Existing browser lists always need their own choice.
+              const prior = await chrome.storage.local.get(CLIP_COLLECTIONS_STORAGE_KEY);
+              check();
+              try {
+                if (!localCollections(prior[CLIP_COLLECTIONS_STORAGE_KEY]).length)
+                  state.clips = { enabled: true, stamps: [] };
+              } catch { /* Leave unrecognized local data private. */ }
+            }
+          }
           await chrome.storage.local.set({ [key]: state, ...(state.enabled ? { [ownerKey]: account.id } : {}) });
         } else if (saved[ownerKey] && saved[ownerKey] !== account.id) {
           // A different account used this profile. Require a fresh choice before sharing its local data.
@@ -166,7 +233,25 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
         toggle.onclick = () => void run({ enabled: !state.enabled });
         retry.hidden = !state.enabled;
         reviewList.replaceChildren();
+        editedClips = undefined;
+        if (collections) collections.hidden = !state.enabled;
+        if (collectionInfo) collectionInfo.hidden = !state.enabled;
         if (!state.enabled) { report('Sync is off. Enable Library & AI sync in Account.'); return; }
+        if (options.includeClips !== undefined) {
+          state.clips ??= { enabled: false, stamps: [] };
+          state.clips.enabled = options.includeClips;
+          await persist();
+          check();
+        }
+        const share = state.clips?.enabled === true;
+        if (share) editedClips = () => run();
+        if (collectionInfo) collectionInfo.textContent = share
+          ? 'Collection names, clip order, timestamps and notes sync with this account. Pausing keeps both copies.'
+          : 'Clip collections stay here. Include them to share existing and future lists, timestamps and clip notes with this account.';
+        if (collections) {
+          collections.textContent = share ? 'Pause collection sync' : 'Include clip collections';
+          collections.onclick = () => void run({ includeClips: !share });
+        }
         // A profile that opted in before topic and pin sync needs a fresh choice.
         if (options.includeWatch) {
           state.watch ??= { pins: {} };
@@ -245,6 +330,24 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
             messages.push('Topics and pins pending');
           }
         }
+        if (state.clips?.enabled === true) {
+          try {
+            const clips = await syncClips(call, account.id, state.clips, check, persist, options.clip);
+            check();
+            for (const conflict of clips.conflicts)
+              reviewCollection(reviewList, conflict, choice => void run({ clip: choice }));
+            if (clips.conflicts.length) messages.push('Review collections in Account');
+            if (clips.pending) messages.push(clips.pending + ' collection updates pending');
+            if (clips.capacity) messages.push('50 collection limit reached. Make room and sync again');
+            if (!clips.conflicts.length && !clips.pending && !clips.capacity)
+              messages.push(clips.count + (clips.count === 1 ? ' collection' : ' collections'));
+            problem ||= Boolean(clips.pending || clips.capacity || clips.conflicts.length);
+          } catch {
+            check();
+            problem = true;
+            messages.push('Clip collections pending');
+          }
+        }
         report((problem ? 'Partial sync' : 'Synced') + ' · ' + messages.join(' · ') + ' · ' +
           new Date().toLocaleTimeString(), problem);
       }).then(() => {}, () => report('Sync incomplete. Check your connection. Retrying automatically.', true))
@@ -252,6 +355,7 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
           pending = null;
           if (version !== generation) return;
           toggle.disabled = retry.disabled = false;
+          if (collections) collections.disabled = false;
           if (queued) {
             const next = queued;
             queued = undefined;

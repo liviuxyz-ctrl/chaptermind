@@ -6,6 +6,7 @@
  * github-sync.ts exposes no single-file write.
  */
 import { getAllEntries } from '../../shared/kb-storage';
+import { reviewedClipVersion, saveClipEdit, withClipWrite } from '../../shared/account-clips';
 import {
   buildDigest,
   digestFilename,
@@ -33,6 +34,7 @@ import { loadSettings } from '../services/settings-store';
 import type { HandlerContext, PartialHandlerRegistry } from '../router';
 
 const EXTENSION_ONLY = { ok: false as const, error: 'Only ChapterMind pages can use Library features.' };
+const STALE_CLIP = { ok: false as const, error: 'This collection changed. Close the editor and review the latest copy.' };
 /** Longest explicit digest window (a little over a year). */
 const MAX_DIGEST_WINDOW_MS = 400 * 86_400_000;
 
@@ -50,18 +52,23 @@ let collectionsWrite: Promise<unknown> = Promise.resolve();
 type MutationResult = { ok: true; state: ClipCollectionsState } | { ok: false; error: string };
 
 /** Load → reduce → store → broadcast, one at a time. */
-function mutateCollections(reduce: (state: ClipCollectionsState, now: number) => ReduceResult): Promise<MutationResult> {
-  const run = collectionsWrite.then(async (): Promise<MutationResult> => {
+function mutateCollections(id: string, expected: string | undefined,
+    reduce: (state: ClipCollectionsState, now: number) => ReduceResult): Promise<MutationResult> {
+  const run = collectionsWrite.then(() => withClipWrite(async (): Promise<MutationResult> => {
     const current = await loadClipCollections();
+    if (expected !== undefined) {
+      const reviewed = current.collections.find(c => c.id === id);
+      if (!reviewed || await reviewedClipVersion(reviewed) !== expected) return STALE_CLIP;
+    }
     const result = reduce(current, Date.now());
     if (!result.ok) return result;
     if (result.state === current) return result;
-    await chrome.storage.local.set({ [CLIP_COLLECTIONS_STORAGE_KEY]: result.state });
+    await saveClipEdit(current, result.state);
     chrome.runtime
       .sendMessage({ type: 'CLIP_COLLECTIONS_UPDATED', collections: result.state.collections })
       ?.catch?.(() => {});
     return result;
-  });
+  }));
   collectionsWrite = run.catch(() => {});
   return run;
 }
@@ -121,7 +128,7 @@ export const featuresLibraryHandlers = {
     if (msg.id !== undefined && typeof msg.id !== 'string') return { ok: false as const, error: 'Invalid collection ID.' };
     const id = msg.id ?? newId();
     const creating = msg.id === undefined;
-    const result = await mutateCollections((s, now) =>
+    const result = await mutateCollections(id, msg.expected, (s, now) =>
       creating ? createCollection(s, { id, name: msg.name, now }) : renameCollection(s, { id, name: msg.name, now })
     );
     return respond(result, id);
@@ -129,13 +136,14 @@ export const featuresLibraryHandlers = {
 
   CLIP_COLLECTION_DELETE: async (msg, ctx) => {
     if (!guard(ctx)) return EXTENSION_ONLY;
-    return respond(await mutateCollections((s) => deleteCollection(s, { id: String(msg.id) })));
+    const id = String(msg.id);
+    return respond(await mutateCollections(id, msg.expected, (s) => deleteCollection(s, { id })));
   },
 
   CLIP_COLLECTION_ITEM_ADD: async (msg, ctx) => {
     if (!guard(ctx)) return EXTENSION_ONLY;
     const collectionId = String(msg.collectionId);
-    const result = await mutateCollections((s, now) =>
+    const result = await mutateCollections(collectionId, msg.expected, (s, now) =>
       addItem(s, { collectionId, itemId: newId(), item: msg.item, now })
     );
     return respond(result, collectionId);
@@ -144,7 +152,7 @@ export const featuresLibraryHandlers = {
   CLIP_COLLECTION_ITEM_REMOVE: async (msg, ctx) => {
     if (!guard(ctx)) return EXTENSION_ONLY;
     const collectionId = String(msg.collectionId);
-    const result = await mutateCollections((s, now) =>
+    const result = await mutateCollections(collectionId, msg.expected, (s, now) =>
       removeItem(s, { collectionId, itemId: String(msg.itemId), now })
     );
     return respond(result, collectionId);
@@ -153,7 +161,7 @@ export const featuresLibraryHandlers = {
   CLIP_COLLECTION_REORDER: async (msg, ctx) => {
     if (!guard(ctx)) return EXTENSION_ONLY;
     const collectionId = String(msg.collectionId);
-    const result = await mutateCollections((s, now) =>
+    const result = await mutateCollections(collectionId, msg.expected, (s, now) =>
       reorderItem(s, { collectionId, itemId: String(msg.itemId), toIndex: msg.toIndex, now })
     );
     return respond(result, collectionId);
@@ -164,6 +172,7 @@ export const featuresLibraryHandlers = {
     const state = await loadClipCollections();
     const collection = state.collections.find((c) => c.id === msg.id);
     if (!collection) return { ok: false as const, error: 'Collection not found.' };
+    if (msg.expected !== undefined && await reviewedClipVersion(collection) !== msg.expected) return STALE_CLIP;
     const entries = new Map<string, KnowledgeEntry>();
     for (const e of await getAllEntries()) entries.set(e.videoId, e);
     return {

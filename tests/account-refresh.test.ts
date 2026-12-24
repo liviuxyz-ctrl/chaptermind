@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DEFAULT_SETTINGS } from '../src/shared/types';
-import { bindSync, refreshAccountLibrary } from '../src/sidepanel/account-sync';
+import { bindSync, refreshAccountClips, refreshAccountLibrary } from '../src/sidepanel/account-sync';
+import { bindLibrarySession, syncStateKey } from '../src/shared/account-trash';
+import { CLIP_COLLECTIONS_STORAGE_KEY } from '../src/shared/clip-collections';
 
 const events = vi.hoisted(() => ({ sessions: vi.fn(), operations: vi.fn() }));
 vi.mock('../src/sidepanel/account', () => ({ librarySession: events.sessions }));
@@ -9,7 +11,7 @@ vi.mock('../src/shared/kb-storage', () => ({ getAllEntries: async () => [] }));
 
 const account = { id: 'alice', email: 'alice@example.org', expires: Date.now() + 60000 };
 const elements = Object.fromEntries(['account-sync', 'account-enable', 'account-retry', 'account-progress',
-  'library-progress', 'account-conflicts'].map(id => [id, {
+  'library-progress', 'account-conflicts', 'account-collections', 'account-collections-info'].map(id => [id, {
     textContent: '', hidden: false, disabled: false, onclick: () => {}, classList: { toggle() {} }, replaceChildren() {},
   }]));
 let saved: Record<string, unknown>;
@@ -22,14 +24,29 @@ beforeEach(() => {
     querySelector: (query: string) => elements[query.slice(1)],
   });
   vi.stubGlobal('navigator', { locks: { request: async (_key: string, fn: () => Promise<void>) => fn() } });
-  vi.stubGlobal('chrome', { storage: { local: { get: async () => structuredClone(saved),
-    set: async (change: object) => { Object.assign(saved, structuredClone(change)); } } } });
-  events.operations.mockReset().mockImplementation(async (op: string) => {
+  const sessionKey = 'chaptermind.account.v1:fixture';
+  const session = { [sessionKey]: 'synthetic-only' };
+  const storage = (record: Record<string, unknown>) => ({
+    get: async () => structuredClone(record),
+    set: async (change: object) => { Object.assign(record, structuredClone(change)); },
+  });
+  vi.stubGlobal('chrome', { storage: { local: storage(saved), session: storage(session) } });
+  let clip: { id: string; revision: number; collection: unknown } | undefined;
+  events.operations.mockReset().mockImplementation(async (op: string, input: { id: string; collection?: unknown }) => {
     if (op === 'providers') throw new Error('Sync 503');
     if (op === 'index' || op === 'moments') return { items: [] };
+    if (op === 'clipIndex') return { collections: clip ? [{ id: clip.id, revision: clip.revision }] : [] };
+    if (op === 'clipRead') return clip ?? { id: input.id, collection: null, revision: 0 };
+    if (op === 'clipWrite') {
+      clip = { id: input.id, collection: input.collection, revision: (clip?.revision ?? 0) + 1 };
+      return { revision: clip.revision };
+    }
     throw new Error('unexpected operation');
   });
-  events.sessions.mockReset().mockResolvedValue(Object.assign(events.operations, { check: async () => {} }));
+  events.sessions.mockReset().mockImplementation(async (owner: string) => {
+    await bindLibrarySession(owner, Date.now() + 60000, sessionKey, session[sessionKey]);
+    return Object.assign(events.operations, { check: async () => {} });
+  });
   bind = bindSync(async () => {}, async () => {});
 });
 
@@ -68,11 +85,13 @@ it('reports a partial state and keeps the Library moving while AI is unavailable
   bind(account, true);
   await refreshAccountLibrary();
   expect(events.operations.mock.calls.map(([op]) => op)).toEqual([
-    'providers', 'index', 'moments', 'watchIndex', 'providers', 'index', 'moments', 'watchIndex',
+    'providers', 'index', 'moments', 'watchIndex', 'clipIndex',
+    'providers', 'index', 'moments', 'watchIndex', 'clipIndex',
   ]);
   expect(elements['library-progress']!.textContent).toContain('Partial sync');
   expect(elements['account-progress']!.textContent).toContain('AI sync pending');
   expect(elements['account-progress']!.textContent).toContain('Topics and pins pending');
+  expect(elements['account-progress']!.textContent).toContain('0 collections');
   expect(elements['account-retry']!.hidden).toBe(false);
   bind(null);
   await vi.advanceTimersByTimeAsync(90000);
@@ -86,4 +105,51 @@ it('coalesces repeated manual refreshes during a slow request, then refreshes on
   expect(events.sessions).toHaveBeenCalledTimes(2);
   await vi.advanceTimersByTimeAsync(45000);
   expect(events.sessions).toHaveBeenCalledTimes(3);
+});
+
+it('keeps pre-existing lists local until expressly included and stops refreshing on pause', async () => {
+  saved[CLIP_COLLECTIONS_STORAGE_KEY] = { version: 1, collections: [
+    { id: 'existing', name: 'Existing', createdAt: 1, updatedAt: 2, items: [] },
+  ] };
+  bind(account, true);
+  await refreshAccountLibrary();
+  expect(events.operations.mock.calls.some(([op]) => op === 'clipIndex')).toBe(false);
+  expect(elements['account-collections']!.textContent).toBe('Include clip collections');
+  expect(elements['account-collections-info']!.textContent).toContain('existing and future');
+  events.sessions.mockClear();
+  await refreshAccountClips();
+  expect(events.sessions).not.toHaveBeenCalled();
+  elements['account-collections']!.onclick();
+  await refreshAccountLibrary();
+  expect(events.operations.mock.calls.filter(([op]) => op === 'clipWrite')).toHaveLength(1);
+  expect(elements['account-collections']!.textContent).toBe('Pause collection sync');
+  elements['account-collections']!.onclick();
+  await refreshAccountLibrary();
+  events.operations.mockClear();
+  await refreshAccountClips();
+  expect(events.operations).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(45000);
+  await refreshAccountLibrary();
+  expect(events.operations.mock.calls.some(([op]) => op === 'clipIndex')).toBe(false);
+  expect(events.operations.mock.calls.some(([op]) => op === 'index')).toBe(true);
+});
+
+it('does not silently enable collections on a previously opted-in Library profile', async () => {
+  saved[syncStateKey(account.id)] = { enabled: true, items: {}, watch: { pins: {} } };
+  bind(account);
+  await refreshAccountLibrary();
+  expect(events.operations.mock.calls.some(([op]) => op === 'clipIndex')).toBe(false);
+  expect(elements['account-collections']!.textContent).toBe('Include clip collections');
+});
+
+it('resets prior collection consent when the same profile changes accounts', async () => {
+  bind(account, true);
+  await refreshAccountLibrary();
+  bind(null);
+  events.operations.mockClear();
+  saved[syncStateKey('bob')] = { enabled: true, items: {}, watch: { pins: {} }, clips: { enabled: true, stamps: [] } };
+  bind({ ...account, id: 'bob' }, true);
+  await refreshAccountLibrary();
+  expect(events.operations.mock.calls.some(([op]) => op === 'clipIndex')).toBe(false);
+  expect(elements['account-collections']!.textContent).toBe('Include clip collections');
 });

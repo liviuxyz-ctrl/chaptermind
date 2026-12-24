@@ -703,12 +703,12 @@ export type RuntimeMessage =
       weekStartsOn?: number;
     }
   | { type: 'CLIP_COLLECTIONS_GET' }
-  | { type: 'CLIP_COLLECTION_SAVE'; /** Omit to create. */ id?: string; name: string }
-  | { type: 'CLIP_COLLECTION_DELETE'; id: string }
-  | { type: 'CLIP_COLLECTION_ITEM_ADD'; collectionId: string; item: import('./clip-collections').ClipItemInput }
-  | { type: 'CLIP_COLLECTION_ITEM_REMOVE'; collectionId: string; itemId: string }
-  | { type: 'CLIP_COLLECTION_REORDER'; collectionId: string; itemId: string; toIndex: number }
-  | { type: 'CLIP_COLLECTION_EXPORT'; id: string }
+  | { type: 'CLIP_COLLECTION_SAVE'; /** Omit to create. */ id?: string; name: string; expected?: string }
+  | { type: 'CLIP_COLLECTION_DELETE'; id: string; expected?: string }
+  | { type: 'CLIP_COLLECTION_ITEM_ADD'; collectionId: string; item: import('./clip-collections').ClipItemInput; expected?: string }
+  | { type: 'CLIP_COLLECTION_ITEM_REMOVE'; collectionId: string; itemId: string; expected?: string }
+  | { type: 'CLIP_COLLECTION_REORDER'; collectionId: string; itemId: string; toIndex: number; expected?: string }
+  | { type: 'CLIP_COLLECTION_EXPORT'; id: string; expected?: string }
   | { type: 'CLIP_COLLECTIONS_UPDATED'; collections: import('./clip-collections').ClipCollection[] }
   /** Panel -> YouTube tab (content script): capture the current frame. Never handled by the service worker. */
   | { type: 'CAPTURE_FRAME' }
