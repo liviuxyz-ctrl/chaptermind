@@ -136,8 +136,11 @@ export function clipHash(collection: ClipCollection | null) {
 
 /** Bind a menu action to its rendered copy, including order and notes even if two edits
  * share an updatedAt. Local-only collections may predate the stricter account format. */
-export function reviewedClipVersion(collection: ClipCollection) {
+export function reviewedClipVersion(collection: ClipCollection, nameOnly = false) {
   const { id, name, createdAt, updatedAt, items } = collection;
+  // Rename edits only the name on the latest list. Other pages can still add clips
+  // while the editor is open. A competing rename or a replacement list must fail.
+  if (nameOnly) return fingerprint([id, createdAt, name]);
   return fingerprint([id, name, createdAt, updatedAt, items.map(item =>
     [item.id, item.videoId, item.startSec, item.endSec, item.clipId, item.note])]);
 }

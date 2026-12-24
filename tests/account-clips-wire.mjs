@@ -118,7 +118,8 @@ try {
   const itemId = reviewed.items[0].id;
   for (const command of [
     staleDelete,
-    { type: 'CLIP_COLLECTION_SAVE', id, expected, name: 'Stale rename' },
+    { type: 'CLIP_COLLECTION_SAVE', id, name: 'Stale rename',
+      expected: await browser.reviewedClipVersion({ ...reviewed, name: 'Before' }, true) },
     { type: 'CLIP_COLLECTION_ITEM_ADD', expected, collectionId: id, item: { videoId: 'saved000001', startSec: 92 } },
     { type: 'CLIP_COLLECTION_ITEM_REMOVE', expected, collectionId: id, itemId },
     { type: 'CLIP_COLLECTION_REORDER', expected, collectionId: id, itemId, toIndex: 1 },
@@ -134,7 +135,18 @@ try {
   assert.deepEqual(requests, ['clipIndex']);
   assert.equal(await browser.confirmClipDeletion(phone, async () => false), null);
 
-  await edit('CLIP_COLLECTION_REORDER', { collectionId: id, expected: await browser.reviewedClipVersion(phone),
+  // A rename must preserve an independent item edit. It still cannot overwrite a second rename.
+  const nameVersion = await browser.reviewedClipVersion(reviewed, true);
+  await edit('CLIP_COLLECTION_SAVE', { id, expected: nameVersion, name: 'Revised title' });
+  assert.equal(inBrowser().name, 'Revised title');
+  assert.deepEqual(inBrowser().items, phone.items);
+  const conflict = await browser.featuresLibraryHandlers.CLIP_COLLECTION_SAVE(
+    { type: 'CLIP_COLLECTION_SAVE', id, expected: nameVersion, name: 'Competing rename' }, { fromExtensionPage: true });
+  assert.equal(conflict.ok, false);
+  assert.match(conflict.error, /changed/);
+  assert.equal(inBrowser().name, 'Revised title');
+  assert.deepEqual(inBrowser().items, phone.items);
+  await edit('CLIP_COLLECTION_REORDER', { collectionId: id, expected: await browser.reviewedClipVersion(inBrowser()),
     itemId: phone.items[2].id, toIndex: 0 });
   offline = true;
   await assert.rejects(sync(), /offline/);

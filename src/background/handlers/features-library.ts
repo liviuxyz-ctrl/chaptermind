@@ -53,12 +53,12 @@ type MutationResult = { ok: true; state: ClipCollectionsState } | { ok: false; e
 
 /** Load → reduce → store → broadcast, one at a time. */
 function mutateCollections(id: string, expected: string | undefined,
-    reduce: (state: ClipCollectionsState, now: number) => ReduceResult): Promise<MutationResult> {
+    reduce: (state: ClipCollectionsState, now: number) => ReduceResult, nameOnly = false): Promise<MutationResult> {
   const run = collectionsWrite.then(() => withClipWrite(async (): Promise<MutationResult> => {
     const current = await loadClipCollections();
     if (expected !== undefined) {
       const reviewed = current.collections.find(c => c.id === id);
-      if (!reviewed || await reviewedClipVersion(reviewed) !== expected) return STALE_CLIP;
+      if (!reviewed || await reviewedClipVersion(reviewed, nameOnly) !== expected) return STALE_CLIP;
     }
     const result = reduce(current, Date.now());
     if (!result.ok) return result;
@@ -129,7 +129,8 @@ export const featuresLibraryHandlers = {
     const id = msg.id ?? newId();
     const creating = msg.id === undefined;
     const result = await mutateCollections(id, msg.expected, (s, now) =>
-      creating ? createCollection(s, { id, name: msg.name, now }) : renameCollection(s, { id, name: msg.name, now })
+      creating ? createCollection(s, { id, name: msg.name, now }) : renameCollection(s, { id, name: msg.name, now }),
+      !creating
     );
     return respond(result, id);
   },

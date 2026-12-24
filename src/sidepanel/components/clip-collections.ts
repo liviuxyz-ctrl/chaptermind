@@ -188,7 +188,8 @@ export function mountClipCollections(container: HTMLElement, deps: ClipCollectio
 
   async function call(msg: Msg, reviewed?: ClipCollection): Promise<Reply | null> {
     try {
-      if (reviewed && msg.type !== 'CLIP_COLLECTIONS_GET') msg.expected = await reviewedClipVersion(reviewed);
+      if (reviewed && msg.type !== 'CLIP_COLLECTIONS_GET')
+        msg.expected = await reviewedClipVersion(reviewed, msg.type === 'CLIP_COLLECTION_SAVE');
       const r = (await deps.sendMessage(msg)) as Reply | undefined;
       if (!r || r.ok !== true) {
         status.textContent = r?.error || S.somethingWrong;
