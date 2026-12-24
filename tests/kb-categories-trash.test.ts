@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   collectTagCounts,
+  editedTags,
   exportEntryToMarkdown,
   getActiveEntries,
   getExpiredTrashIds,
@@ -82,6 +83,14 @@ describe('Library Categories and 30-day Recycle Bin', () => {
 
     const md = exportEntryToMarkdown(workEntry);
     expect(md).toContain('category: "Work"');
+  });
+
+  it('preserves imported and generated names when adding or removing unrelated tags', () => {
+    const tags = ['large language models', 'AI & Tech', 'învățare', '学習', 'first, second', 'x'.repeat(60)];
+    expect(editedTags(tags, [...tags, '#New Topic', 'new-topic'])).toEqual([...tags, 'new-topic']);
+    expect(editedTags(tags, tags.slice(1))).toEqual(tags.slice(1));
+    expect(editedTags(tags, ['large-language-models', ...tags])).toEqual(tags);
+    expect(editedTags(tags, [])).toEqual([]);
   });
 
   it('supports hierarchical categories, tag filtering, tag counts, and AI auto-categorization', () => {

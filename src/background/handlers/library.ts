@@ -3,6 +3,7 @@
 import type { KnowledgeEntry } from '../../shared/types';
 import { changeLibraryTrash } from '../../shared/account-trash';
 import {
+  editedTags,
   getActiveEntries,
   getAllEntries,
   getEntry,
@@ -267,9 +268,13 @@ export const libraryHandlers = {
   KB_SET_TAGS: async (msg) => {
     const entry = await getEntry(msg.videoId);
     if (!entry) return { ok: false, error: 'Library entry not found.' };
-    const cleanTags = Array.from(
-      new Set((msg.tags ?? []).map((t) => normalizeTag(String(t))).filter(Boolean))
-    ).slice(0, 20);
+    const previous = entry.tags ?? [];
+    if (entry.trashedAt || (msg.previousTags && JSON.stringify(msg.previousTags) !== JSON.stringify(previous)))
+      return { ok: false, error: 'conflict' };
+    const cleanTags = editedTags(previous, (msg.tags ?? []).map(String));
+    if (cleanTags.length > 20 && cleanTags.some(tag => !previous.includes(tag)))
+      return { ok: false, error: 'Remove a tag before adding another.' };
+    if (JSON.stringify(cleanTags) === JSON.stringify(previous)) return { ok: true, entry };
     const updated: KnowledgeEntry = {
       ...entry,
       tags: cleanTags,

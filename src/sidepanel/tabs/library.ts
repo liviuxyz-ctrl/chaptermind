@@ -415,6 +415,7 @@ async function removeTagEverywhere(tag: string, count: number) {
   }
   try {
     const res = await sendMessage<{ updatedCount: number }>({ type: 'KB_DELETE_TAG_GLOBAL', tag });
+    if (res.updatedCount) refreshAfterLibraryChange();
     if (kbTagFilter === tag) kbTagFilter = 'all';
     await loadKb();
     showBanner(S.removedTag(tag, res.updatedCount), 'info');
@@ -556,12 +557,11 @@ function renderBulkBar(categories: string[]) {
   }
 }
 
-// Batch quick Trash → Undo or Trash → Delete actions. The persisted intent also survives
-// closing the panel before this refresh runs.
-let trashTimer: ReturnType<typeof setTimeout>;
-function refreshAfterTrashChange() {
-  clearTimeout(trashTimer);
-  trashTimer = setTimeout(() => void refreshAccountLibrary(), 750);
+// Coalesce quick edits and Trash → Undo. A closed panel picks up persisted changes on reopen.
+let libraryChangeTimer: ReturnType<typeof setTimeout>;
+function refreshAfterLibraryChange() {
+  clearTimeout(libraryChangeTimer);
+  libraryChangeTimer = setTimeout(() => void refreshAccountLibrary(), 750);
 }
 
 /** Banner action that restores a just-trashed entry via the existing KB_RESTORE message (U-3). */
@@ -571,7 +571,7 @@ function undoTrashAction(entry: KnowledgeEntry): BannerAction {
     onClick: async () => {
       try {
         await sendMessage({ type: 'KB_RESTORE', videoId: entry.videoId });
-        refreshAfterTrashChange();
+        refreshAfterLibraryChange();
         await loadKb();
         showBanner(S.restored(entry.title), 'success');
       } catch (err) {
@@ -584,7 +584,7 @@ function undoTrashAction(entry: KnowledgeEntry): BannerAction {
 async function moveToTrash(entry: KnowledgeEntry) {
   const retentionDays = settings.trashRetentionDays || 30;
   await sendMessage({ type: 'KB_TRASH', videoId: entry.videoId });
-  refreshAfterTrashChange();
+  refreshAfterLibraryChange();
   await loadKb();
   showBanner(S.movedToTrash(retentionDays), 'info', undoTrashAction(entry));
   document.getElementById('kb-search-input')?.focus();
@@ -635,7 +635,7 @@ function renderTrashCard(entry: KnowledgeEntry, retentionDays: number): HTMLElem
       if (!ok) return;
       try {
         await sendMessage({ type: 'KB_DELETE', videoId: entry.videoId });
-        refreshAfterTrashChange();
+        refreshAfterLibraryChange();
         showBanner(S.deleted(entry.title), 'info');
       } catch (error) {
         showErrorBanner(error, 'Could not delete the browser copy. Review Trash and try again.');
@@ -736,6 +736,15 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
   }
 
   // Tags: click filters the Library, x removes the tag from this video, input adds one.
+  const saveTags = async (tags: string[]) => {
+    try {
+      await sendMessage({ type: 'KB_SET_TAGS', videoId: entry.videoId, previousTags: entry.tags, tags });
+      refreshAfterLibraryChange();
+    } catch (error) {
+      showErrorBanner(error, 'Could not change tags. Check the latest video and try again.');
+    }
+    await loadKb();
+  };
   const tagWrap = document.createElement('div');
   tagWrap.className = 'token-row';
   entry.tags.forEach((tag, i) => {
@@ -748,10 +757,7 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
         kbTagFilter = tag;
         renderKbTab();
       },
-      onRemove: async () => {
-        await sendMessage({ type: 'KB_SET_TAGS', videoId: entry.videoId, tags: entry.tags.filter((x) => x !== tag) });
-        await loadKb();
-      },
+      onRemove: () => saveTags(entry.tags.filter(x => x !== tag)),
     });
     const rm = t.querySelector<HTMLElement>('.token-remove');
     if (rm) rm.dataset.focusKey = `card:${entry.videoId}:tag:${i}`;
@@ -771,10 +777,16 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
     if (e.key !== 'Enter') return;
     e.preventDefault();
     const clean = normalizeTag(addTagInput.value);
-    addTagInput.value = '';
-    if (!clean || entry.tags.includes(clean)) return;
-    await sendMessage({ type: 'KB_SET_TAGS', videoId: entry.videoId, tags: [...entry.tags, clean] });
-    await loadKb();
+    if (!clean) return;
+    if (entry.tags.some(tag => normalizeTag(tag) === clean)) {
+      showBanner('This tag is already on the video.', 'info');
+      return;
+    }
+    if (entry.tags.length >= 20) {
+      showBanner('Remove a tag before adding another.', 'error');
+      return;
+    }
+    await saveTags([...entry.tags, clean]);
   });
   tagWrap.append(addLabel, addTagInput);
   detail.appendChild(tagWrap);
@@ -843,6 +855,7 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
     const nextId = spaceSel.value;
     entry.spaceId = nextId;
     await sendMessage({ type: 'KB_SET_SPACE', videoId: entry.videoId, spaceId: nextId });
+    refreshAfterLibraryChange();
     await loadKb();
   });
   spaceRow.append(spaceLabel, spaceSel);
@@ -881,6 +894,7 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
           setKbEntries(kbEntries.map((e) => (e.videoId === entry.videoId ? res.entry! : e)));
           renderKbTab();
         }
+        refreshAfterLibraryChange();
         showBanner(nextStance ? `Opinion: ${STANCE_META[nextStance].label}` : 'Opinion cleared', 'info');
       } catch (err) {
         showErrorBanner(err, 'Could not save opinion');
@@ -914,6 +928,7 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
   catSel.value = entry.category || '';
   catSel.addEventListener('change', async () => {
     await sendMessage({ type: 'KB_SET_CATEGORY', videoId: entry.videoId, category: catSel.value });
+    refreshAfterLibraryChange();
     await loadKb();
   });
   catRow.append(catLabel, catSel);
@@ -944,6 +959,7 @@ async function setEntryWatchStatus(entry: KnowledgeEntry, watchStatus: WatchStat
       setKbEntries(kbEntries.map((e) => (e.videoId === entry.videoId ? res.entry! : e)));
       renderKbTab();
     }
+    refreshAfterLibraryChange();
     showBanner(S.watchStatusUpdated(S.watchStatusLabel[watchStatus] ?? watchStatus), 'info');
   } catch (err) {
     entry.watchStatus = prevStatus;
@@ -2279,7 +2295,7 @@ export function bindLibraryEvents() {
     if (!ok) return;
     try {
       const res = await sendMessage<{ ok: boolean; deletedCount: number }>({ type: 'KB_EMPTY_TRASH' });
-      refreshAfterTrashChange();
+      refreshAfterLibraryChange();
       showBanner(S.emptiedTrash(res.deletedCount), 'info');
     } catch (error) {
       showErrorBanner(error, 'Could not empty every local copy. Review Trash and try again.');
@@ -2333,6 +2349,7 @@ export function bindLibraryEvents() {
     const cat = sel?.value ?? '';
     const ids = Array.from(selectedKbIds);
     const res = await sendMessage<{ updatedCount: number }>({ type: 'KB_BULK_SET_CATEGORY', videoIds: ids, category: cat });
+    if (res.updatedCount) refreshAfterLibraryChange();
     selectedKbIds.clear();
     kbBulkMode = false;
     await loadKb();

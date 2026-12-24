@@ -368,6 +368,24 @@ describe('Library edits racing account sync', () => {
     expect(h.aiReply).not.toHaveBeenCalled();
   });
 
+  it('round-trips an existing multiword tag and rejects a stale second edit from the old card', async () => {
+    const tags = ['first label', 'Chapter Two', 'large language models', 'învățare'];
+    h.db.set('v1', makeEntry({ tags }));
+    const command = { type: 'KB_SET_TAGS', videoId: 'v1', previousTags: tags };
+    expect((await send({ ...command, tags: [...tags, 'New tag'] })).ok).toBe(true);
+    expect(h.db.get('v1')).toMatchObject({ tags: [...tags, 'new-tag'] });
+    expect(await send({ ...command, tags: tags.slice(1) })).toMatchObject({ ok: false, error: 'conflict' });
+    expect(h.db.get('v1')).toMatchObject({ tags: [...tags, 'new-tag'] });
+  });
+
+  it('prevents a full tag list from silently dropping a saved label', async () => {
+    const tags = Array.from({ length: 20 }, (_, i) => 'tag ' + i);
+    const previous = makeEntry({ tags });
+    h.db.set('v1', previous);
+    expect((await send({ type: 'KB_SET_TAGS', videoId: 'v1', tags: ['additional', ...tags] })).ok).toBe(false);
+    expect(h.db.get('v1')).toEqual(previous);
+  });
+
   it('keeps a deep scan in its own store without clobbering a concurrent Library edit', async () => {
     const latest = makeEntry({ myTake: 'Just arrived from phone' });
     h.beforeWrite.mockImplementationOnce(() => h.db.set('v1', latest));

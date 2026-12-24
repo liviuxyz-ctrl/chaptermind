@@ -189,6 +189,29 @@ export function matchesCategoryFilter(entryCategory: string | undefined, filter:
   return entryNorm === filterNorm || entryNorm.startsWith(`${filterNorm} / `);
 }
 
+/**
+ * Retained tags may be phrases, have accents or come from a different client.
+ * Normalize only additions. Never let a new name replace a retained spelling.
+ */
+export function editedTags(previous: readonly string[], requested: readonly string[]): string[] {
+  const prior = new Set(previous);
+  const kept = requested.filter(tag => prior.has(tag));
+  const names = new Set(kept.map(normalizeTag));
+  const tags = new Set<string>();
+  for (const raw of requested) {
+    if (prior.has(raw)) {
+      tags.add(raw);
+    } else {
+      const tag = normalizeTag(raw);
+      if (tag && !names.has(tag)) {
+        tags.add(tag);
+        names.add(tag);
+      }
+    }
+  }
+  return [...tags];
+}
+
 export function normalizeTag(raw: string): string {
   return raw
     .trim()

@@ -668,7 +668,7 @@ export type RuntimeMessage =
   | { type: 'KB_DELETE_CARD'; videoId: string; cardId: string }
   | { type: 'SPACES_GET' }
   | { type: 'SPACES_SAVE'; spaces: import('./spaces').Space[]; activeSpaceId?: string }
-  | { type: 'KB_SET_TAGS'; videoId: string; tags: string[] }
+  | { type: 'KB_SET_TAGS'; videoId: string; tags: string[]; previousTags?: string[] }
   | { type: 'KB_BULK_SET_CATEGORY'; videoIds: string[]; category: string }
   | { type: 'KB_TRASH'; videoId: string }
   | { type: 'KB_RESTORE'; videoId: string }
