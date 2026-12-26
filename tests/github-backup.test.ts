@@ -15,7 +15,7 @@ afterEach(()=>{ vi.unstubAllGlobals(); vi.resetAllMocks(); });
 function start(){
   const flow=vi.fn();
   vi.stubGlobal('chrome',{identity:{getRedirectURL:()=>redirect,launchWebAuthFlow:flow}});
-  send.mockResolvedValueOnce({url,state});
+  send.mockResolvedValueOnce({url,state,includeTopics:true});
   return flow;
 }
 it('accepts only GitHub consent with the expected callback and state',()=>{
@@ -38,10 +38,20 @@ it('does not send a code after cancellation, account change or callback mismatch
     expect(send).toHaveBeenCalledTimes(1);
   }
 });
+it('does not open GitHub when the service cannot confirm topic backup',async()=>{
+  for (const includeTopics of [undefined, false, 1, 'true']) {
+    const flow=start();
+    send.mockReset();
+    send.mockResolvedValueOnce({url, state, includeTopics});
+    await expect(connectGitHub('alice',()=>true)).rejects.toThrow('scope');
+    expect(flow).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledOnce();
+  }
+});
 it('verifies authorization again after first-time GitHub installation',async()=>{
   const flow=start();
   send.mockResolvedValueOnce({install:'https://github.com/apps/chaptermind/installations/new'})
-    .mockResolvedValueOnce({url,state}).mockResolvedValueOnce({status:'pending'});
+    .mockResolvedValueOnce({url,state,includeTopics:true}).mockResolvedValueOnce({status:'pending'});
   flow.mockResolvedValueOnce(response).mockResolvedValueOnce(redirect+'?installation_id=123').mockResolvedValueOnce(response);
   expect(await connectGitHub('alice',()=>true)).toEqual({status:'pending'});
   expect(send).toHaveBeenLastCalledWith('alice',{op:'finish',code:'example',state});
@@ -54,10 +64,10 @@ it('requests a fresh alternate name only when chosen and never silently retries 
   send.mockRejectedValueOnce(new Error('collision'));
   await expect(connectGitHub('alice', () => true)).rejects.toThrow('collision');
   expect(send).toHaveBeenCalledTimes(2);
-  expect(send).toHaveBeenNthCalledWith(1, 'alice', {op:'start'});
-  send.mockResolvedValueOnce({url, state}).mockResolvedValueOnce({status:'pending'});
+  expect(send).toHaveBeenNthCalledWith(1, 'alice', {op:'start', includeTopics:true});
+  send.mockResolvedValueOnce({url, state, includeTopics:true}).mockResolvedValueOnce({status:'pending'});
   await connectGitHub('alice', () => true, true);
-  expect(send).toHaveBeenNthCalledWith(3, 'alice', {op:'start', alternate:true});
+  expect(send).toHaveBeenNthCalledWith(3, 'alice', {op:'start', includeTopics:true, alternate:true});
 });
 
 it('rejects unsolicited install destinations and callback credentials before any further exchange', async () => {
@@ -79,10 +89,13 @@ it('rejects unsolicited install destinations and callback credentials before any
 it('only accepts complete saved receipts and keeps older successes separate from errors', () => {
   const saved = {status:'saved', repository:'sample/chaptermind-library', count:0, savedAt:100};
   expect(parseBackupReceipt(saved)).toMatchObject(saved);
+  expect(parseBackupReceipt({...saved,includeTopics:true}).includeTopics).toBe(true);
+  expect(parseBackupReceipt(saved).includeTopics).toBeUndefined();
+  expect(() => parseBackupReceipt({status:'available',includeTopics:true})).toThrow('Invalid receipt');
   expect(parseBackupReceipt({...saved, status:'error', error:'content'})).toMatchObject({
     status:'error', savedAt:100, count:0, error:'content',
   });
-  for (const patch of [{status:'unknown'}, {repository:'sample/other'}, {repository:'sample/chaptermind-library?test'},
+  for (const patch of [{status:'unknown'}, {includeTopics:1}, {repository:'sample/other'}, {repository:'sample/chaptermind-library?test'},
     {repository:'sample/../chaptermind-library'}, {count:undefined}, {count:-1}, {count:1.5},
     {savedAt:undefined}, {savedAt:0}, {savedAt:Number.MAX_SAFE_INTEGER}, {error:'access'}]) {
     expect(() => parseBackupReceipt({...saved, ...patch})).toThrow('Invalid receipt');
