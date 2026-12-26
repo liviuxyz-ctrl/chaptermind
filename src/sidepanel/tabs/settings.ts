@@ -35,6 +35,7 @@ import { bindSync, refreshAccountLibrary } from '../account-sync';
 import { bindBackup } from '../backup-controls';
 import { bindRepository } from '../repository-controls';
 import { bindGitHubBackup } from '../github-backup';
+import { bindBackupImport } from '../backup-import-panel';
 import { bindManualSetup, showLibrarySync, showManualSettings } from '../library-settings';
 import {
   FREE_TIER_DAILY_LIMIT,
@@ -1143,6 +1144,7 @@ export function bindSettingsEvents() {
   const repository = bindRepository(refreshAccountLibrary);
   bindManualSetup();
   const github = bindGitHubBackup(() => openSettingsSection('account-card'));
+  const importer = bindBackupImport(() => openSettingsSection('account-card'), refreshAccountLibrary);
   const sync = bindSync(applyAccountPatch, loadKb, showLibrarySync);
   bindAccount(() => openSettingsSection('account-card'), account => {
     sync(account);
@@ -1151,6 +1153,7 @@ export function bindSettingsEvents() {
     backup(account);
     repository(account);
     github(account);
+    importer(account);
   });
   document.querySelectorAll<HTMLButtonElement>('[data-preferences]').forEach((link) => {
     link.addEventListener('click', () => openSettingsSection(link.dataset.preferences!));

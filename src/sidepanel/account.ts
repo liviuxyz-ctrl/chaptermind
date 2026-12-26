@@ -257,11 +257,16 @@ export async function accountRepository(owner: string, op: 'review' | 'push' | '
 
 export async function managedBackup(owner: string, operation:
   { op: 'status' | 'retry' | 'disconnect' } | { op: 'start'; alternate?: boolean } |
-  { op: 'finish'; state: string; code: string }) {
+  { op: 'finish'; state: string; code: string } |
+  { op: 'legacy-index'; name: 'chaptermind-kb' } |
+  { op: 'legacy-read'; name: 'chaptermind-kb'; head: string; video: string }) {
   const bearer = await ownerBearer(owner);
   const response = await post('/github-backup', bearer, {owner, ...operation});
   const data = await response.json().catch(() => null);
-  if (bearer !== await token()) throw new Error('Account changed');
+  if (bearer !== await token() || !await belongsToAccount(owner)) throw new Error('Account changed');
+  if ((operation.op === 'legacy-index' || operation.op === 'legacy-read') && !response.ok &&
+      ['unlinked', 'approval', 'changed', 'access', 'unsafe', 'missing', 'size', 'content', 'limited', 'disabled']
+        .includes(data?.error)) throw new Error(data.error);
   if (response.status === 404 || (response.status === 503 && data?.error === 'disabled')) {
     throw new Error('disabled');
   }
