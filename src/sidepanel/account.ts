@@ -256,7 +256,7 @@ export async function accountRepository(owner: string, op: 'review' | 'push' | '
 }
 
 export async function managedBackup(owner: string, operation:
-  { op: 'status' | 'retry' | 'disconnect' } | { op: 'start'; alternate?: boolean } |
+  { op: 'status' | 'retry' | 'disconnect' } | { op: 'start'; alternate?: boolean; includeTopics?: true } |
   { op: 'finish'; state: string; code: string }) {
   const bearer = await ownerBearer(owner);
   const response = await post('/github-backup', bearer, {owner, ...operation});
@@ -267,7 +267,7 @@ export async function managedBackup(owner: string, operation:
   }
   if ([401, 403].includes(response.status)) throw new Error('session');
   if (response.status === 429) throw new Error('limited');
-  if (response.status === 409 && ['account', 'access', 'busy', 'collision', 'expired', 'limited', 'unsafe']
+  if (response.status === 409 && ['account', 'access', 'approval', 'busy', 'collision', 'expired', 'limited', 'unsafe']
     .includes(data?.error)) throw new Error(data.error);
   if (!response.ok || !data || typeof data !== 'object' || Array.isArray(data)) throw new Error('unavailable');
   return data as Record<string, unknown>;

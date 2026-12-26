@@ -31,7 +31,10 @@ export async function connectGitHub(owner: string, current: () => boolean, alter
   };
   for (let attempt = 0; attempt < 2; attempt++) {
     if (!current()) throw new Error('changed');
-    const {url, state} = await managedBackup(owner, {op:'start', ...(alternate ? {alternate:true} : {})});
+    const {url, state, includeTopics} = await managedBackup(owner, {
+      op:'start', includeTopics:true, ...(alternate ? {alternate:true} : {}),
+    });
+    if (includeTopics !== true) throw new Error('scope');
     if (typeof state !== 'string') throw new Error('Invalid authorization');
     const response = await open(checkConsent(url, state, redirect));
     const code = callbackCode(response.href, redirect, state);
@@ -52,24 +55,26 @@ type Receipt = {
   repository?: string;
   count?: number;
   savedAt?: number;
+  includeTopics?: boolean;
   error?: string;
 };
 
 export function parseBackupReceipt(data: Record<string, unknown>): Receipt {
-  const {status, repository, count, savedAt, error} = data;
+  const {status, repository, count, savedAt, error, includeTopics} = data;
   const linked = typeof repository === 'string' &&
     /^[a-zA-Z0-9-]+\/chaptermind-library(?:-[a-f0-9]{10})?$/.test(repository);
   const verified = linked && typeof count === 'number' && Number.isSafeInteger(count) &&
     count >= 0 && count <= 5500 && typeof savedAt === 'number' && Number.isSafeInteger(savedAt) &&
     savedAt > 0 && savedAt <= 8640000000000000;
   if (typeof status !== 'string' || !['available','pending','saved','paused','error'].includes(status) ||
+      (includeTopics !== undefined && (!linked || typeof includeTopics !== 'boolean')) ||
       (repository !== undefined && !linked) || (status === 'available' && linked) ||
       (['saved','paused','error'].includes(status) && !linked) ||
       ((status === 'saved' || savedAt !== undefined || count !== undefined) && !verified) ||
       (status === 'error' ? typeof error !== 'string' || !error : error !== undefined)) {
     throw new Error('Invalid receipt');
   }
-  return {status, repository, count, savedAt, error} as Receipt;
+  return {status, repository, count, savedAt, error, includeTopics} as Receipt;
 }
 
 const problems: Record<string, string> = {
@@ -87,6 +92,7 @@ const problems: Record<string, string> = {
   install: 'Install the GitHub App on your personal account, then retry.',
   limited: 'Too many requests. Wait a little before trying again.',
   session: 'Check your ChapterMind sign-in and try again.',
+  scope: 'This service could not confirm what would be backed up. No GitHub approval was requested.',
   unsafe: 'Check repository privacy, collaborators and ownership before retrying.',
   unavailable: 'Couldn’t verify GitHub backup. Check your connection and try again.',
 };
@@ -106,6 +112,8 @@ export function bindGitHubBackup(signIn: () => void) {
   const link = box.querySelector<HTMLAnchorElement>('#managed-gh-open')!;
   const notice = box.querySelector('#managed-gh-status')!;
   const badge = box.querySelector('#managed-gh-badge')!;
+  const description = box.querySelector('#managed-gh-description')!;
+  const consent = description.textContent;
   const receipt = box.querySelector<HTMLElement>('#managed-gh-receipt')!;
   const count = box.querySelector('#managed-gh-count')!;
   const last = box.querySelector('#managed-gh-last')!;
@@ -115,6 +123,7 @@ export function bindGitHubBackup(signIn: () => void) {
 
   const offer = (operation: Operation, text: string) => {
     next = operation;
+    if (operation === 'connect' || operation === 'alternate') description.textContent = consent;
     label.textContent = text;
     action.hidden = false;
     action.classList.toggle('btn-primary', operation !== 'status');
@@ -124,6 +133,11 @@ export function bindGitHubBackup(signIn: () => void) {
 
   const paint = (data: Receipt) => {
     box.dataset.state = data.status;
+    description.textContent = data.repository
+      ? data.includeTopics
+        ? 'Includes account videos, notes and topic rules. Photos and API keys stay out.'
+        : 'Includes account videos and notes. This connection excludes topic rules, photos and API keys.'
+      : consent;
     badge.textContent = {
       available:'Optional', saved:'Connected', pending:'Pending', paused:'Paused', error:'Check backup',
     }[data.status];
@@ -139,7 +153,7 @@ export function bindGitHubBackup(signIn: () => void) {
       .filter(Boolean).join(' · ');
     switch (data.status) {
       case 'available':
-        notice.textContent = 'Approve on GitHub to create a new private repository and back up changes automatically. GitHub keeps earlier versions.';
+        notice.textContent = 'GitHub keeps earlier versions in a new private repository. Each GitHub login links to one ChapterMind account.';
         offer('connect', 'Connect GitHub');
         break;
       case 'pending':
@@ -170,7 +184,7 @@ export function bindGitHubBackup(signIn: () => void) {
     clearTimeout(timer);
     action.disabled = disconnect.disabled = true;
     cancel.hidden = true;
-    if (connecting) notice.textContent = 'Approve GitHub access for your personal account.';
+    if (connecting) notice.textContent = 'Approve access on GitHub. One GitHub login can back up one ChapterMind account.';
     if (op === 'disconnect') notice.textContent = 'Stopping automatic backup…';
     try {
       const result = connecting ? await connectGitHub(owner, current, op === 'alternate') :
