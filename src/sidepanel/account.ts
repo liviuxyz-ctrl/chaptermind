@@ -1,4 +1,5 @@
 import { belongsToAccount } from '../shared/profile-boundary';
+import { reserveLibraryRequests, type LibraryActivity } from './library-pace';
 import { bindLibrarySession } from '../shared/account-trash';
 
 // Only the build may select where the extension sends a bearer.
@@ -225,14 +226,16 @@ export async function sendBookmark(owner: string, videoId: string, seconds: numb
   }
 }
 
-export async function librarySession(owner: string) {
+export async function librarySession(owner: string, activity?: LibraryActivity) {
   const { bearer, account } = await ownerSession(owner);
   await bindLibrarySession(owner, account.expires, key, bearer);
   async function check() {
     if (!bearer || bearer !== await token() || !await belongsToAccount(owner)) throw new Error('Account changed');
   }
   const request = async (op: string, values: object = {}) => {
+    await reserveLibraryRequests(1, activity);
     await check();
+    activity?.check();
     const response = await post('/library', bearer, { ...values, owner, op });
     if (!response.ok) throw new Error('Sync ' + response.status);
     const data = await response.json();

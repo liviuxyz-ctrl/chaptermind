@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { commitBackup, linkedBackup, reviewBackup } from '../src/sidepanel/backup-import';
-import { importIssue } from '../src/sidepanel/backup-import-panel';
+import { importIssue, importReceipt } from '../src/sidepanel/backup-import-panel';
 import { syncOwnerKey, syncStateKey } from '../src/shared/profile-boundary';
 
 const impl = vi.hoisted(() => ({ session: vi.fn(), backup: vi.fn(), local: vi.fn(), entry: vi.fn() }));
@@ -28,7 +28,7 @@ let local, remote, bookmarks, preferences, call, live;
 const run = (review, ids, addTopics = false, guard = check) =>
   commitBackup(owner, review, new Set(ids), addTopics, guard, progress);
 const scan = input => reviewBackup(owner, input, check, progress);
-const writes = () => call.mock.calls.filter(([op]) => op === 'write' || op === 'setTopics');
+const writes = () => call.mock.calls.filter(([op]) => op === 'write' || op === 'createMissing' || op === 'setTopics');
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -77,6 +77,68 @@ describe('read-only review and missing-only import', () => {
     const next = await scan(source(one, two));
     expect(next.existing).toBe(1);
     expect(next.newEntries.map(e => e.videoId)).toEqual([one]);
+  });
+  it('distinguishes preserved changes and topic-only receipts from new videos', () => {
+    expect(importReceipt({ created: 0, topics: false, conflicts: 1 })).toBe('Nothing added. Kept one newer change.');
+    expect(importReceipt({ created: 0, topics: true, conflicts: 0 })).toBe('Verified topic rules.');
+    expect(importReceipt({ created: 2, topics: true, conflicts: 3 })).toBe('Verified 2 new videos and topic rules. Kept 3 newer changes.');
+  });
+  function atomic(beforeInsert = () => {}) {
+    const normal = call.getMockImplementation();
+    call.mockImplementation(async (op, payload) => {
+      if (op === 'index') {
+        expect(payload.missingOnlyImport).toBe(1);
+        return { ...await normal(op, payload), missingOnlyImport: 1 };
+      }
+      if (op === 'createMissing') {
+        beforeInsert(payload.video);
+        if (bookmarks.some(b => b.videoId === payload.video)) throw new Error('Sync 409');
+        return { ...await normal('write', payload), entry: remote.get(payload.video) };
+      }
+      return normal(op, payload);
+    });
+    return normal;
+  }
+  it('uses the service readback when atomic import is available', async () => {
+    atomic();
+    const plan = await scan(source(one));
+    expect(plan.createMissing).toBe(true);
+    expect(await run(plan, [one])).toEqual({ created: 1, conflicts: 0, topics: false });
+    expect(writes().map(([op]) => op)).toEqual(['createMissing']);
+    expect(call.mock.calls.some(([op]) => op === 'read')).toBe(false);
+    expect(remote.get(one)).toMatchObject({ title: 'Video ' + one });
+  });
+  it('keeps a last-second bookmark without retrying as a regular write', async () => {
+    atomic(videoId => bookmarks.push({ id: 'm1', videoId, createdAt: 1, seconds: 4 }));
+    expect(await run(await scan(source(one)), [one])).toEqual({ created: 0, conflicts: 1, topics: false });
+    expect(writes().map(([op]) => op)).toEqual(['createMissing']);
+    expect(remote.size).toBe(0);
+    expect(bookmarks[0].seconds).toBe(4);
+  });
+  it('requires review again if the atomic import capability disappears', async () => {
+    const normal = atomic();
+    const plan = await scan(source(one));
+    call.mockImplementation(normal);
+    await expect(run(plan, [one])).rejects.toThrow('changed');
+    expect(writes()).toHaveLength(0);
+  });
+  it('does not trust an altered atomic readback', async () => {
+    atomic();
+    const plan = await scan(source(one));
+    const delegate = call.getMockImplementation();
+    call.mockImplementation(async (op, value) => op === 'createMissing'
+      ? { revision: 1, entry: { ...record(one), title: 'Different' } } : delegate(op, value));
+    await expect(run(plan, [one])).rejects.toThrow('verify');
+    expect(writes()).toHaveLength(1);
+  });
+  it('accepts a user stop between two imports without retrying the first item', async () => {
+    const plan = await scan(source(one, two));
+    await expect(run(plan, [one, two], false, () => {
+      if (remote.size) throw new Error('stopped');
+    })).rejects.toThrow('stopped');
+    expect(importIssue(new Error('stopped'))).toBe('Import stopped.');
+    expect([...remote.keys()]).toEqual([one]);
+    expect((await scan(source(one, two))).newEntries.map(e => e.videoId)).toEqual([two]);
   });
   it('never requests an existing video, local Trash, prior purge or bookmark-only entry', async () => {
     remote.set(one, { ...record(one), trashedAt: 12 });

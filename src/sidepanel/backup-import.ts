@@ -7,21 +7,22 @@ import { openBackupZip } from '../shared/legacy-archive';
 import { fullBackupHash, parseBackupIndex, parseBackupVideo, requireImport, type BackupIndex } from '../shared/legacy-import';
 import { librarySession, managedBackup } from './account';
 import { readIndex } from './library-sync';
+import { reserveLibraryRequests, type LibraryActivity } from './library-pace';
 
 type Call = Awaited<ReturnType<typeof librarySession>>;
 export type BackupSource = {
   label: string;
   index: BackupIndex;
   orphaned: number;
-  read: (id: string) => Promise<unknown>;
+  read: (id: string, activity?: LibraryActivity) => Promise<unknown>;
   verify?: () => Promise<void>;
 };
 export type BackupReview = {
   owner: string; source: string; active: number; trash: number; orphaned: number;
   existing: number; invalid: number; newEntries: KnowledgeEntry[]; topics?: Topics;
-  topicsSkipped: boolean; verify: () => Promise<void>;
+  topicsSkipped: boolean; createMissing: boolean; verify: () => Promise<void>;
 };
-export type ImportProgress = (done: number, total: number) => void;
+export type ImportProgress = (done: number, total: number, waitSeconds?: number) => void;
 
 export async function zipBackup(file: Blob): Promise<BackupSource> {
   const zip = await openBackupZip(file);
@@ -41,7 +42,11 @@ export async function linkedBackup(owner: string): Promise<BackupSource> {
   requireImport(typeof orphaned === 'number' && Number.isSafeInteger(orphaned) && orphaned >= 0);
   return {
     label: repository, index: parseBackupIndex(result.index), orphaned,
-    read: async video => (await managedBackup(owner, { op: 'legacy-read', name, head, video })).entry,
+    read: async (video, activity) => {
+      // The linked source performs both a session check and a repository read.
+      await reserveLibraryRequests(2, activity);
+      return (await managedBackup(owner, { op: 'legacy-read', name, head, video })).entry;
+    },
     verify: async () => {
       const current = await inspect();
       requireImport(current.head === head && current.repository === repository, 'changed');
@@ -56,7 +61,7 @@ async function destination(owner: string, call: Call, check: () => void, topics:
   const state = stored[key] as (LibraryState & { enabled?: boolean }) | undefined;
   requireImport(stored[syncOwnerKey] === owner && await belongsToAccount(owner), 'session');
   requireImport(state && state.accountLibrary !== 'paused' && (state.accountLibrary === 'active' || state.enabled), 'paused');
-  const { remote, moments, ranges } = await readIndex(call, check, true);
+  const { remote, moments, ranges, createMissing } = await readIndex(call, check, true, true);
   // Include local Trash, remote tombstones, moment-only saves and prior local purge stamps.
   // Importing an old file must never resurrect a removed record or turn a bookmark into a full video.
   const occupied = new Set([...remote.keys(), ...moments.keys(), ...Object.keys(state.items),
@@ -64,17 +69,18 @@ async function destination(owner: string, call: Call, check: () => void, topics:
   check();
   const allowTopics = topics && watchIndex(await call('watchIndex')).topics.revision === 0;
   check();
-  return { occupied, ranges, allowTopics };
+  return { occupied, ranges, allowTopics, createMissing };
 }
 
 /** No Library writes while inspecting a backup. Keep this review in panel memory only. */
 export async function reviewBackup(owner: string, source: BackupSource, check: () => void, progress: ImportProgress) {
   check();
-  const call = await librarySession(owner);
   const { active, topics } = source.index;
-  const { occupied, allowTopics, ranges } = await destination(owner, call, check, !!topics);
+  const call = await librarySession(owner, { check, waiting: seconds => progress(0, active.length, seconds) });
+  const { occupied, allowTopics, ranges, createMissing } = await destination(owner, call, check, !!topics);
   const review: BackupReview = {
     owner, source: source.label, active: active.length, trash: source.index.trash.size, orphaned: source.orphaned,
+    createMissing,
     existing: 0, invalid: 0, newEntries: [], topics: allowTopics ? topics : undefined, topicsSkipped: !!topics && !allowTopics,
     verify: async () => { await call.check(); await source.verify?.(); await call.check(); },
   };
@@ -86,7 +92,7 @@ export async function reviewBackup(owner: string, source: BackupSource, check: (
     check();
     let entry: KnowledgeEntry;
     try {
-      const raw = await source.read(row.videoId);
+      const raw = await source.read(row.videoId, { check, waiting: seconds => progress(position, candidates.length, seconds) });
       check();
       entry = await parseBackupVideo(raw, row);
       requireImport(ranges || !entry.sponsorBlockRanges, 'content');
@@ -123,8 +129,12 @@ export async function commitBackup(owner: string, review: BackupReview, selected
   check();
   return navigator.locks.request(syncLock, async () => {
     check();
-    const call = await librarySession(owner);
-    const { occupied, allowTopics, ranges } = await destination(owner, call, check, includeTopics && !!review.topics);
+    let done = 0;
+    const call = await librarySession(owner, { check, waiting: seconds => progress(done, chosen.length, seconds) });
+    const { occupied, allowTopics, ranges, createMissing } =
+      await destination(owner, call, check, includeTopics && !!review.topics);
+    // Never silently downgrade a reviewed atomic import if the service changes underneath it.
+    requireImport(!review.createMissing || createMissing, 'changed');
     const result = { created: 0, conflicts: 0, topics: false };
     for (const [position, entry] of chosen.entries()) {
       check();
@@ -135,9 +145,11 @@ export async function commitBackup(owner: string, review: BackupReview, selected
         requireImport(ranges || !entry.sponsorBlockRanges, 'changed');
         check();
         try {
-          const saved = await call('write', { video, revision: 0, entry });
+          // New services also protect a bookmark added between the final index and insertion.
+          // Earlier services enforce revision zero and retain any concurrent bookmarks.
+          const saved = await call(createMissing ? 'createMissing' : 'write', { video, revision: 0, entry });
           requireImport(saved.revision === 1, 'verify');
-          const copy = await call('read', { video });
+          const copy = createMissing ? saved : await call('read', { video });
           requireImport(copy.revision === 1 && await fullBackupHash(copy.entry) === await fullBackupHash(entry), 'verify');
           result.created++;
         } catch (error) {
@@ -146,7 +158,8 @@ export async function commitBackup(owner: string, review: BackupReview, selected
         }
       }
       check();
-      progress(position + 1, chosen.length);
+      done = position + 1;
+      progress(done, chosen.length);
     }
     if (includeTopics && review.topics && allowTopics) {
       check();

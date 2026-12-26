@@ -45,6 +45,11 @@ describe('Library ZIP reader', () => {
     'refuses duplicate or unsafe paths %s', async path => {
       await expect(openBackupZip(archive([['index.json', index], [path, index]]))).rejects.toThrow('archive');
     });
+  it('isolates malformed JSON in a checksum-valid file while treating invalid indexes as fatal', async () => {
+    const source = await zipBackup(archive([['index.json', index], ['videos/' + videoId + '.json', '{bad']]));
+    await expect(source.read(videoId)).rejects.toThrow('content');
+    await expect(zipBackup(archive([['index.json', '{bad']]))).rejects.toThrow('content');
+  });
   it('rejects ambiguous or missing Library roots', async () => {
     await expect(openBackupZip(archive([['a/index.json', index], ['b/index.json', index]]))).rejects.toThrow('index');
     await expect(openBackupZip(archive([['foo/bar/file.json', index]]))).rejects.toThrow('index');

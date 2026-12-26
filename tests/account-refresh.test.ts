@@ -70,7 +70,7 @@ afterEach(() => {
 it('opens the account Library automatically without enabling providers or sharing profile data', async () => {
   bind(account);
   await refreshAccountLibrary();
-  expect(events.sessions).toHaveBeenCalledWith(account.id);
+  expect(events.sessions).toHaveBeenCalledWith(account.id, expect.objectContaining({ check: expect.any(Function) }));
   const refresh = ['index', 'moments', 'watchIndex', 'clipIndex'];
   expect(events.operations.mock.calls.map(([op]) => op)).toEqual([...refresh, ...refresh]);
   expect(elements['account-progress']!.textContent).toContain('Topics & pins');
@@ -94,7 +94,7 @@ it('opens the account Library automatically without enabling providers or sharin
   expect(elements['library-account-action']!.textContent).toBe('Resume Library');
   elements['library-account-action']!.onclick();
   await refreshAccountLibrary();
-  expect(events.sessions).toHaveBeenCalledWith(account.id);
+  expect(events.sessions).toHaveBeenCalledWith(account.id, expect.objectContaining({ check: expect.any(Function) }));
   expect(events.operations.mock.calls.every(([op]) => refresh.includes(op))).toBe(true);
 });
 
@@ -175,7 +175,7 @@ it('honors an older pause and does not restart providers on Library-only resume'
 it('resumes opt-in profile sync only for the same owner and honors Pause', async () => {
   resumeSharedProfile();
   await refreshAccountLibrary();
-  expect(events.sessions).toHaveBeenCalledWith(account.id);
+  expect(events.sessions).toHaveBeenCalledWith(account.id, expect.objectContaining({ check: expect.any(Function) }));
   expect(elements['account-enable']!.textContent).toBe('Pause sync');
   bind(null);
   events.sessions.mockClear();
@@ -184,7 +184,7 @@ it('resumes opt-in profile sync only for the same owner and honors Pause', async
   expect(events.sessions).not.toHaveBeenCalled();
   bind(account);
   await refreshAccountLibrary();
-  expect(events.sessions).toHaveBeenCalledWith(account.id);
+  expect(events.sessions).toHaveBeenCalledWith(account.id, expect.objectContaining({ check: expect.any(Function) }));
   elements['account-enable']!.onclick();
   await refreshAccountLibrary();
   events.sessions.mockClear();

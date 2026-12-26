@@ -91,7 +91,13 @@ async function json(data: ArrayBuffer, member: Member): Promise<unknown> {
     reader.releaseLock();
   }
   requireZip(position === size && ((hash ^ 0xffffffff) >>> 0) === crc);
-  return JSON.parse(utf8.decode(bytes));
+  try {
+    return JSON.parse(utf8.decode(bytes));
+  } catch {
+    // Invalid content in a checksum-valid video is an item problem. A bad index is fatal
+    // because no import plan can be formed. Transport, CRC and size failures stay fatal.
+    throw new Error('content');
+  }
 }
 
 export async function openBackupZip(file: Blob) {

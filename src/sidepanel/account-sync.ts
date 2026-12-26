@@ -358,7 +358,9 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>,
         }
         if (profile && !state.watch) action(reviewList, 'Include my topics and chapter pins', () => void run({ includeWatch: true }));
         report(sharingAI ? 'Syncing Library and AI connections…' : 'Loading your account Library…', 'syncing');
-        const call = await librarySession(account.id);
+        const call = await librarySession(account.id, {
+          check, waiting: seconds => report('Large Library · continuing in ' + seconds + 's…', 'syncing'),
+        });
         const messages: string[] = [];
         let problem = false;
         if (sharingAI) try {

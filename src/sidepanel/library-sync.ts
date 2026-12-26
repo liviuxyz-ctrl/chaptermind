@@ -66,15 +66,19 @@ async function withTitle(entry: KnowledgeEntry, original?: KnowledgeEntry): Prom
   return { ...entry, title: 'Saved YouTube video' };
 }
 
-export async function readIndex(call: Call, check: () => void, requestRanges: boolean) {
+export async function readIndex(call: Call, check: () => void, requestRanges: boolean, importing = false) {
   const remote = new Map<string, number>();
   const moments = new Map<string, Moment[]>();
   let ranges = requestRanges;
+  let createMissing = importing;
   let after = '';
   for (;;) {
     check();
-    const { items, sponsorBlockRanges } = await call('index', requestRanges ? { after, sponsorBlockRanges: 1 } : { after });
+    const { items, sponsorBlockRanges, missingOnlyImport } = await call('index', {
+      after, ...(requestRanges ? { sponsorBlockRanges: 1 } : {}), ...(importing ? { missingOnlyImport: 1 } : {}),
+    });
     if (sponsorBlockRanges !== 1) ranges = false;
+    if (missingOnlyImport !== 1) createMissing = false;
     if (!Array.isArray(items) || items.length > 200) throw new Error('invalid index');
     for (const row of items) {
       if (!validId(row?.video) || row.video <= after || !validRevision(row.revision)) throw new Error('invalid index');
@@ -97,7 +101,7 @@ export async function readIndex(call: Call, check: () => void, requestRanges: bo
     }
     if (items.length < 100) break;
   }
-  return { remote, moments, ranges };
+  return { remote, moments, ranges, createMissing };
 }
 
 // If both devices created the same bookmark independently, a row synthesized from that bookmark

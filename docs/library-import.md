@@ -15,6 +15,10 @@ The reader accepts one version 1 or 2 index and its indexed JSON files under `vi
 2. If the account has no topic rules, you can separately choose to add the old rules. Check each group first. This does not grant automatic skipping.
 3. Choose **Import** and confirm the account. Each video is added only if missing and read back for verification. A concurrent change is kept. If interrupted, choose the source again to review what's still missing.
 
+Large Libraries may need several short pauses. A countdown appears while the panel waits for the account service’s request limit to reset. Keep the panel open to finish, or choose **Stop import**. A request already in progress may complete. Start a fresh review to see the remaining items.
+
+On newer services, the final database insert also protects a bookmark added from another device during the import. On an earlier service, a bookmark created after the last check can coexist with the newly imported video. The bookmark is preserved. If the service changes during review, start a new review.
+
 Imported video JSON can contain transcripts and translations, chapter notes, tags, category names, spaces, stance, cards, text from captured frames and watch progress. Separate Markdown edits, raw photos, credentials and category icon styles stay in the original repository. Unknown or invalid records are skipped. A legacy content hash samples the transcript. When a full backup hash is present, it is checked against the whole original JSON before adapting legacy fields. Neither hash establishes authorship. Choose only your own trusted backups.
 
 **Account sync and GitHub backup are separate.** A ZIP import works without linking GitHub. If automatic backup is already enabled, imported account records are included in its normal updates. Manual GitHub setup remains under **Advanced**.

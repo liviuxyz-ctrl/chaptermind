@@ -1,5 +1,5 @@
 import type { Account } from './account';
-import { commitBackup, linkedBackup, reviewBackup, zipBackup, type BackupReview } from './backup-import';
+import { commitBackup, linkedBackup, reviewBackup, zipBackup, type BackupReview, type ImportResult } from './backup-import';
 import { confirmAction } from './components/confirm-dialog';
 
 const issues: Record<string, string> = {
@@ -16,6 +16,7 @@ const issues: Record<string, string> = {
   changed: 'The source changed. Review it again before importing.',
   limited: 'GitHub is limiting requests. Wait before trying again, or use a ZIP.',
   session: 'Check the account and browser profile, then review the backup again.',
+  stopped: 'Import stopped.',
   paused: 'Resume Library sync in Account before importing a backup.',
   verify: 'A new save could not be verified. Check your Library before retrying.',
 };
@@ -30,6 +31,13 @@ export function importIssue(problem: unknown) {
   return 'Could not finish the review. Check your backup, account and connection, then try again.';
 }
 
+export function importReceipt({ created, topics, conflicts }: ImportResult) {
+  const saved = created ? 'Verified ' + created + (created === 1 ? ' new video' : ' new videos') +
+    (topics ? ' and topic rules' : '') + '.' : topics ? 'Verified topic rules.' : 'Nothing added.';
+  const preserved = conflicts === 1 ? ' Kept one newer change.' : conflicts ? ' Kept ' + conflicts + ' newer changes.' : '';
+  return saved + preserved;
+}
+
 export function bindBackupImport(openAccount: () => void, refresh: () => Promise<void>) {
   const el = (id: string) => document.getElementById('legacy-import-' + id)!;
   const btn = (id: string) => el(id) as HTMLButtonElement;
@@ -40,6 +48,8 @@ export function bindBackupImport(openAccount: () => void, refresh: () => Promise
   const cancel = btn('close'), submit = btn('confirm'), login = btn('login');
   const linked = document.getElementById('legacy-linked-source')!;
   let reviewingLinked = false;
+  let saving = false;
+  let stopped = false;
   let generation = 0;
   let account: Account | null = null;
   let pending: BackupReview | undefined;
@@ -55,6 +65,8 @@ export function bindBackupImport(openAccount: () => void, refresh: () => Promise
     pending = undefined;
     selected.clear();
     reviewingLinked = false;
+    saving = stopped = false;
+    cancel.disabled = false;
     el('help').hidden = false;
     items.replaceChildren();
     file.value = '';
@@ -91,7 +103,7 @@ export function bindBackupImport(openAccount: () => void, refresh: () => Promise
       return;
     }
     area.hidden = false;
-    el('summary').textContent = total ? 'Choose what to add. No existing videos will be replaced.' : 'Only topics are missing.';
+    el('summary').textContent = total ? 'Choose what to add. Existing videos are protected.' : 'Only topics are missing.';
     items.hidden = document.getElementById('legacy-toggle-row')!.hidden = !total;
     const fragment = document.createDocumentFragment();
     for (const entry of review.newEntries) {
@@ -140,9 +152,9 @@ export function bindBackupImport(openAccount: () => void, refresh: () => Promise
     try {
       const input = chosen ? await zipBackup(chosen) : await linkedBackup(owner);
       check();
-      const plan = await reviewBackup(owner, input, check, (done, total) => {
+      const plan = await reviewBackup(owner, input, check, (done, total, wait) => {
         check();
-        show('Checking missing videos · ' + done + ' of ' + total);
+        show('Checking missing videos · ' + done + ' of ' + total + (wait ? ' · continuing in ' + wait + 's' : ''));
       });
       check();
       render(plan);
@@ -158,13 +170,17 @@ export function bindBackupImport(openAccount: () => void, refresh: () => Promise
   toggle.onclick = () => {
     body.hidden = !body.hidden;
     toggle.setAttribute('aria-expanded', String(!body.hidden));
-    if (body.hidden && !cancel.hidden) clear();
+    if (body.hidden && !cancel.hidden && !saving) clear();
   };
   login.onclick = openAccount;
   btn('zip').onclick = () => file.click();
   file.onchange = () => { if (file.files?.[0]) void review(file.files[0]); };
   btn('github').onclick = () => void review();
-  cancel.onclick = () => clear();
+  cancel.onclick = () => {
+    if (!saving) return clear();
+    stopped = cancel.disabled = true;
+    show('Stopping after the current request…');
+  };
   topics.onchange = count;
   all.onchange = () => {
     selected.clear();
@@ -180,7 +196,10 @@ export function bindBackupImport(openAccount: () => void, refresh: () => Promise
     const plan = pending;
     const chosen = new Set(selected);
     const includeTopics = topics.checked;
-    const check = () => { if (generation !== version) throw new Error('changed'); };
+    const check = () => {
+      if (generation !== version) throw new Error('changed');
+      if (stopped) throw new Error('stopped');
+    };
     const label = submit.textContent!;
     submit.disabled = true;
     const yes = await confirmAction({
@@ -190,21 +209,23 @@ export function bindBackupImport(openAccount: () => void, refresh: () => Promise
     });
     if (version !== generation) return;
     if (!yes) { count(); return; }
-    cancel.hidden = area.hidden = true;
+    saving = true;
+    area.hidden = true;
+    cancel.textContent = 'Stop import';
     show('Importing selected items…');
     try {
-      const result = await commitBackup(destination.id, plan, chosen, includeTopics, check, (done, total) => {
+      const result = await commitBackup(destination.id, plan, chosen, includeTopics, check, (done, total, wait) => {
         check();
-        show('Importing · ' + done + ' of ' + total);
+        show('Importing · ' + done + ' of ' + total + (wait ? ' · continuing in ' + wait + 's' : ''));
       });
       check();
       clear();
-      show('Verified ' + result.created + (result.created === 1 ? ' new video' : ' new videos') +
-        (result.topics ? ' and topic rules' : '') + (result.conflicts ? ' · ' + result.conflicts + ' changed and kept' : '') + '.', 'saved');
+      show(importReceipt(result), result.created || result.topics ? 'saved' : '');
     } catch (problem) {
       if (generation !== version) return;
       clear();
-      show(importIssue(problem) + ' Saved items stay in your Library. Review again to continue.', 'error');
+      show(importIssue(problem) + ' Saved items stay in your Library. Review again to continue.',
+        problem instanceof Error && problem.message === 'stopped' ? '' : 'error');
     }
     // Never queue a regular sync inside its own navigator.locks callback.
     void refresh().catch(() => {});
