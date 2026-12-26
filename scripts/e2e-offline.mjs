@@ -356,6 +356,20 @@ async function run() {
   let ytTabId;
 
   try {
+    // Offline SponsorBlock response for this fixture only. Restore fetch before the network isolation check.
+    await sw.evaluate((videoID) => {
+      const original = self.fetch;
+      self.fetch = async (input, init) => {
+        if (String(input).startsWith('https://sponsor.ajay.app/api/skipSegments/')) {
+          self.fetch = original;
+          return Response.json([{ videoID, segments: [{
+            UUID: 'fixture-sponsor', category: 'sponsor', actionType: 'skip', segment: [51, 71],
+            description: 'A sponsor break between the release notes and the walkthrough.',
+          }] }]);
+        }
+        return original.call(self, input, init);
+      };
+    }, VIDEO_ID);
     // ------------------------------------------------------------ YouTube page
     yt = await context.newPage();
     yt.on('pageerror', (e) => pageErrors.yt.push(e.message));
@@ -665,7 +679,152 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
     fs.writeFileSync(path.join(outDir, 'now-control-count.json'), JSON.stringify(counts, null, 2));
   });
 
-  await step('a "crypto" chapter is auto-skipped and Alt+Z on the page undoes it (G-2)', async () => {
+  const callPlayer = (msg) => panel.evaluate(async (message) => {
+    const [tab] = await chrome.tabs.query({ url: 'https://www.youtube.com/*' });
+    return chrome.tabs.sendMessage(tab.id, message);
+  }, msg);
+  const position = (t) => yt.waitForFunction(
+    (time) => Math.abs(document.querySelector('video').currentTime - time) < 0.6, t, { timeout: 5000 }
+  );
+  const settings = () => panel.evaluate(async () => (await chrome.runtime.sendMessage({ type: 'SETTINGS_GET' })).settings);
+
+  await step('Now follows the current chapter, filters the full list and undoes a one-time skip', async () => {
+    const before = await settings();
+    assert.equal(before.autoSkipIgnoredChapters, false);
+    assert.equal(before.categoryRules.sponsor, 'show');
+    assert.equal(before.categoryRules.filler, 'show');
+    await seekFromPanel(123);
+    await panel.waitForSelector('#chapters-list .active .ch-skip-now');
+    await panel.waitForFunction(() => document.querySelector('.ch-row.active .ch-current')?.textContent.includes('2 of 5'), null, { timeout: 5000 });
+    const visible = panel.locator('#chapters-list .ch-row:visible');
+    assert.equal(await visible.count(), 3);
+    assert.equal(await visible.first().locator('.item-title').textContent(), 'Coding agents');
+    await panel.click('#chapters-expand');
+    assert.equal(await visible.count(), 5);
+    await panel.click('#chapters-expand');
+    await panel.click('#chapter-search-toggle');
+    await panel.fill('#chapter-search', 'developer tools');
+    assert.equal(await visible.count(), 1);
+    assert.equal(await visible.first().locator('.item-title').textContent(), 'Developer tools');
+    await panel.click('#chapter-search-toggle');
+    await panel.click('#chapters-view-btn');
+    await panel.click('#chapters-view-menu [data-mode="ai"]');
+    await panel.waitForFunction(() => document.querySelector('#chapter-source-label').textContent === 'AI chapters');
+    await panel.click('#chapters-view-btn');
+    await shot(panel, '04-chapter-sources.png');
+    await panel.click('#chapters-view-menu [data-mode="best"]');
+    await panel.waitForFunction(() => document.querySelector('#chapter-source-label').textContent === 'Best available');
+    await panel.click('#chapter-next');
+    await position(240);
+    await tick();
+    await position(240);
+    await panel.click('#chapter-prev');
+    await position(120);
+    await panel.click('.ch-row.active .ch-skip-now');
+    await position(240);
+    await panel.click('#undo-last-skip-btn');
+    await position(120);
+    assert.deepEqual((await settings()).topicsIgnore, before.topicsIgnore);
+    assert.equal((await settings()).autoSkipIgnoredChapters, false);
+  });
+
+  await step('Sponsor review separates sources, exclusions, Keep, consent, Preview, Undo and Clear', async () => {
+    const segments = [
+      { uuid: 'ai-deep-1-280', category: 'selfpromo', startTime: 280, endTime: 295, description: 'The host promotes a course.' },
+      { uuid: 'ai-deep-2-350', category: 'interaction', startTime: 350, endTime: 366, description: 'A reminder to comment and subscribe.' },
+      { uuid: 'ai-deep-3-579', category: 'outro', startTime: 579, endTime: 600, description: 'Closing credits and links to more videos.' },
+    ].map(seg => ({ ...seg, source: 'ai', actionType: 'skip' }));
+    await callPlayer({ type: 'APPLY_AI_SPONSORS', videoId: VIDEO_ID, segments, saved: false });
+    await panel.waitForFunction(() => document.querySelector('#sb-summary-text')?.textContent === '4');
+    const original = panel.viewportSize();
+    const fit = () => panel.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
+    const top = () => panel.evaluate(() => window.scrollTo(0, 0));
+    const show = selector => panel.waitForSelector(selector, { timeout: 5000 });
+    const aiRows = panel.locator('.seg-row:has(.seg-ai)');
+    const ai = aiRows.first();
+    const savedTheme = await panel.evaluate(() => document.documentElement.dataset.theme);
+    await panel.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+    await panel.setViewportSize({ width: 400, height: 1000 });
+    await panel.waitForSelector('#banner:not(.hidden)', { state: 'hidden', timeout: 9000 });
+    await top();
+    await shot(panel, '04-chapter-window.png');
+    await panel.focus('#now-chapters-tab');
+    await panel.keyboard.press('ArrowRight');
+    await show('#now-skips');
+    assert.equal(await panel.locator('#now-chapters').isVisible(), false);
+    assert.equal(await panel.textContent('#skips-breakdown'), '1 SponsorBlock · 3 AI · 1:12');
+    assert.equal(await aiRows.count(), 3);
+    assert.equal(await panel.locator('.seg-sponsorblock').count(), 1);
+    assert.equal(await ai.locator('.seg-policy').textContent(), 'Suggest');
+    await ai.locator('.seg-include').click();
+    await show('.seg-row.is-disabled .seg-ai');
+    await panel.locator('#scan-review button').click();
+    await show('#scan-review .is-saved');
+    assert.match(await panel.textContent('.deep-scan-persist-text'), /2\/3/);
+    const saved = () => panel.evaluate(videoId => chrome.runtime.sendMessage({ type: 'DEEP_SCAN_GET', videoId }), VIDEO_ID);
+    assert.equal((await saved()).segments[0].disabled, true);
+    assert.equal((await settings()).categoryRules.filler, 'show');
+    await ai.locator('.seg-include').click();
+    await panel.waitForFunction(() => document.querySelector('.deep-scan-persist-text')?.textContent.includes('3/3'));
+    assert.equal(Boolean((await saved()).segments[0].disabled), false);
+    assert.equal(await panel.locator('.seg-row:has(.seg-sponsorblock) .seg-skip').isVisible(), false, 'a previous segment cannot skip backwards');
+    await seekFromPanel(17);
+    await show('.seg-row:has(.seg-sponsorblock) .seg-skip');
+    for (const width of [320, 400, 500]) {
+      await panel.setViewportSize({ width, height: 1350 });
+      await panel.evaluate(t => { document.documentElement.dataset.theme = t; }, width === 500 ? 'light' : 'dark');
+      await top();
+      await panel.waitForTimeout(250); // finish theme transitions before capturing
+      assert.equal(await fit(), true, 'segment review fits ' + width);
+      await shot(panel, '04-review-' + width + '.png');
+    }
+    await panel.evaluate(t => {
+      if (t) document.documentElement.dataset.theme = t;
+      else delete document.documentElement.dataset.theme;
+    }, savedTheme);
+    await panel.setViewportSize(original);
+    await panel.click('#now-settings-btn');
+    await show('#playback-card[open]');
+    assert.equal(await panel.isChecked('#set-ai-skip'), false);
+    await panel.locator('#set-ai-skip').check();
+    await panel.waitForFunction(() => document.querySelector('#quick-autoskip-fluff-toggle').checked);
+    await panel.locator('.now-settings').screenshot({ path: path.join(outDir, '04-now-settings.png') });
+    await panel.click('#settings-skips-btn');
+    await show('#now-skips');
+    await panel.waitForFunction(() => Array.from(document.querySelectorAll('.seg-policy')).some(el => el.textContent === 'Auto-skip'));
+    await ai.locator('.seg-preview').click();
+    await position(280);
+    await tick();
+    await position(280);
+    await ai.locator('.seg-skip').click();
+    await position(295);
+    await panel.click('#undo-last-skip-btn');
+    await position(280);
+    await tick();
+    await position(280);
+    await seekFromPanel(330);
+    await position(330);
+    await seekFromPanel(352);
+    await tick();
+    await position(366);
+    await panel.click('#quick-autoskip-fluff-toggle');
+    await panel.waitForFunction(() => !document.querySelector('#set-ai-skip').checked);
+    await panel.locator('#scan-review button').click();
+    await panel.waitForFunction(() => document.querySelector('#sb-summary-text').textContent === '1');
+    assert.equal((await saved()).saved, false);
+    assert.equal((await callPlayer({ type: 'SEEK_TO', seconds: 1, videoId: 'stale' })).ok, false);
+    await position(366);
+    await panel.click('#now-chapters-tab');
+    await seekFromPanel(10);
+    await position(10);
+    await panel.click('#skip-topics-edit-btn');
+    await panel.check('#quick-autoskip-toggle');
+    await panel.waitForFunction(async () => (await chrome.runtime.sendMessage({ type: 'SETTINGS_GET' })).settings.autoSkipIgnoredChapters);
+    await panel.click('#skip-topics-close-btn');
+    await top();
+  });
+
+  await step('an opted-in "crypto" chapter is auto-skipped and Alt+Z on the page undoes it (G-2)', async () => {
     await yt.bringToFront();
     await seekFromPanel(245);
     await yt.waitForTimeout(500);
@@ -847,6 +1006,8 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
   await step('a chapter row can be pinned and the pin is stored and reaches the page (#21)', async () => {
     await panel.bringToFront();
     await panel.click('.tab[data-tab="watching"]');
+    const showAll = panel.locator('#chapters-expand[aria-expanded="false"]');
+    if (await showAll.isVisible()) await showAll.click();
     const pinSel = '#chapters-list .item-card[data-chapter-id] .ch-pin-btn';
     await panel.waitForSelector(pinSel, { timeout: 5000 });
     const lastPin = panel.locator(pinSel).last();
@@ -919,7 +1080,7 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
 
   await step('a menu opens with the keyboard and Esc closes it and returns focus', async () => {
     await panel.click('.tab[data-tab="watching"]');
-    await panel.waitForSelector('#chapters-list [data-chapter-id]', { timeout: 5000 });
+    await panel.waitForSelector('#chapters-list [data-chapter-id]:not([hidden])', { timeout: 5000 });
     await panel.focus('#now-more-btn');
     await panel.keyboard.press('ArrowDown');
     await panel.waitForSelector('#now-more-menu:not([hidden])', { timeout: 3000 });
@@ -1044,7 +1205,7 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
     assert.notEqual(colors.bg, colors.fg);
     assert.equal(colors.bg, 'rgb(244, 244, 245)', 'light background applied');
     await panel.click('.tab[data-tab="watching"]');
-    await panel.waitForSelector('#chapters-list [data-chapter-id]', { timeout: 5000 });
+    await panel.waitForSelector('#chapters-list [data-chapter-id]:not([hidden])', { timeout: 5000 });
     await panel.waitForTimeout(300);
     await shot(panel, '15-now-light.png');
     await panel.click('.tab[data-tab="settings"]');
@@ -1154,7 +1315,7 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       }, entry);
       await panel.reload({ waitUntil: 'domcontentloaded' });
       await panel.waitForSelector('.ephemeral-bar:not([hidden])', { timeout: 8000 });
-      await panel.waitForSelector('#chapters-list [data-chapter-id]', { timeout: 5000 });
+      await panel.waitForSelector('#chapters-list [data-chapter-id]:not([hidden])', { timeout: 5000 });
     };
 
     await panel.bringToFront();

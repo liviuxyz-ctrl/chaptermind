@@ -7,6 +7,8 @@ import { suggestToastId } from './strip-ui';
 import {
   IS_HEADLESS_TAB,
   currentVideoId,
+  getAllSkipSegments,
+  setPreviewRange,
   getEffectivePaceMode,
   planState,
   protectedSpans,
@@ -157,14 +159,28 @@ export function handleRuntimeMessage(
   }
 
   if (msg.type === 'SEEK_TO') {
+    // A user can change videos while the side panel resolves its target tab.
+    if (!Number.isFinite(msg.seconds) ||
+        (msg.videoId && (msg.videoId !== currentVideoId || msg.videoId !== getWatchVideoId()))) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    const preview = msg.previewSegmentUuid
+      ? getAllSkipSegments().find((s) => s.uuid === msg.previewSegmentUuid && s.startTime === msg.seconds)
+      : null;
+    if (msg.previewSegmentUuid && !preview) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    setPreviewRange(preview ?? null);
     if (typeof msg.skipReason === 'string' && msg.skipReason) {
       // Panel "Jump past" and other skips: record in the shared undo stack.
       performSkip(
         getVideoElement()?.currentTime ?? state.currentTimeSec,
         msg.seconds,
         msg.skipReason.slice(0, 200),
-        msg.skipSegmentUuid ? 'segment' : 'manual',
-        msg.skipSegmentUuid ?? ''
+        msg.skipSegmentUuid ? 'segment' : msg.skipChapterId ? 'chapter' : 'manual',
+        msg.skipSegmentUuid ?? msg.skipChapterId ?? ''
       );
     } else {
       seekTo(msg.seconds);
@@ -208,12 +224,12 @@ export function handleRuntimeMessage(
   }
 
   if (msg.type === 'TOGGLE_SEGMENT_DISABLED') {
-    for (const seg of state.sponsorSegments) {
-      if (seg.uuid === msg.uuid) seg.disabled = msg.disabled;
+    const seg = getAllSkipSegments().find((s) => s.uuid === msg.uuid);
+    if (!seg || (msg.videoId && (msg.videoId !== currentVideoId || msg.videoId !== getWatchVideoId()))) {
+      sendResponse({ ok: false });
+      return false;
     }
-    for (const seg of state.aiSponsors) {
-      if (seg.uuid === msg.uuid) seg.disabled = msg.disabled;
-    }
+    seg.disabled = msg.disabled;
     renderTimelineOverlay();
     renderInPageStrip();
     broadcastStateToPanel(true);

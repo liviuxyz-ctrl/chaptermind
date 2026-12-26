@@ -1,10 +1,10 @@
 import type { Chapter } from '../../shared/types';
 import { extractMostReplayedPeaksFromSvgPath } from '../../shared/heatmap';
-import { clipSkipTargetToProtected, rangeOverlapsProtected } from '../../shared/protected-spans';
+import { clipSkipTargetToProtected } from '../../shared/protected-spans';
 import { CATEGORY_LABELS } from '../../shared/sponsorblock';
 import { getActiveChapter } from '../../shared/chapters';
 import { evaluateChapterRelevance } from '../../shared/interests';
-import { resolveSmartJunkAction } from '../../shared/focus-filter';
+import { segmentPolicy } from '../../shared/segment-policy';
 import { syncCrispVoice } from '../voice-enhancer';
 import { suggestToastId } from '../strip-ui';
 import {
@@ -13,6 +13,7 @@ import {
   getEffectiveChapters,
   getEffectivePaceMode,
   protectedSpans,
+  previewingAt,
   setActiveMutedUuid,
   settings,
   skippedChapterIds,
@@ -37,11 +38,6 @@ let lastBroadcastTime = 0;
 let lastBroadcastSig: string | null = null;
 let lastWatchProgressPingAt = 0;
 let lastWatchProgressVideoId = '';
-
-/** Auto-Fluff toggle (categoryRules.filler = skip) is the explicit opt-in for auto-skipping AI-detected segments. */
-export function aiAutoSkipOptIn(): boolean {
-  return settings.categoryRules?.filler === 'skip';
-}
 
 export function getNextNonSkippedTime(chapters: Chapter[], currentChapter: Chapter): number {
   const sorted = [...chapters].sort((a, b) => a.startTime - b.startTime);
@@ -103,10 +99,11 @@ export function handlePlaybackTick() {
   // #3: advance the Play Peaks highlight reel if active
   tickPeakReel(video);
 
-  // Unmute if we left the muted segment
+  const previewing = previewingAt(video.currentTime);
+  // Only release mutes ChapterMind applied. A viewer's own mute stays unchanged.
   if (activeMutedUuid) {
     const seg = getAllSkipSegments().find((s) => s.uuid === activeMutedUuid);
-    if (!seg || video.currentTime < seg.startTime || video.currentTime >= seg.endTime) {
+    if (previewing || seg?.disabled || !seg || video.currentTime < seg.startTime || video.currentTime >= seg.endTime) {
       video.muted = false;
       setActiveMutedUuid(null);
     }
@@ -117,72 +114,51 @@ export function handlePlaybackTick() {
   const activeSuggestToast = document.getElementById(suggestToastId('segment'));
   if (activeSuggestToast?.dataset.segUuid) {
     const sugSeg = getAllSkipSegments().find((s) => s.uuid === activeSuggestToast.dataset.segUuid);
-    if (!sugSeg || video.currentTime < sugSeg.startTime - 0.5 || video.currentTime >= sugSeg.endTime) {
+    if (previewing || sugSeg?.disabled || !sugSeg || video.currentTime < sugSeg.startTime - 0.5 || video.currentTime >= sugSeg.endTime) {
       activeSuggestToast.remove();
     }
   }
 
-  if (settings.sponsorBlockEnabled) {
+  if (settings.sponsorBlockEnabled && !previewing) {
     const t = video.currentTime;
     for (const seg of getAllSkipSegments()) {
       if (seg.disabled || undoneUuids.has(seg.uuid)) continue;
       if (seg.actionType === 'chapter' || seg.actionType === 'poi') continue;
 
-      let rule = settings.categoryRules[seg.category] ?? 'show';
-      if (rule === 'ignore') continue;
-      if (seg.source === 'heatmap') {
-        // #4: Heatmap-derived sponsor hints are STRICTLY suggestion-only and never touch pinned spans.
-        if (rangeOverlapsProtected(protectedSpans, seg.startTime, seg.endTime)) continue;
-        rule = 'show';
-      } else if (seg.source === 'ai') {
-        // D11 / #21: AI-detected segments (Deep Scan, fluff, repeats) never touch a pinned span,
-        // respect Smart Junk vs Personality rules (jokes default to 'keep'),
-        // and are only auto-skipped when the viewer opted in with the Auto-Fluff toggle.
-        if (rangeOverlapsProtected(protectedSpans, seg.startTime, seg.endTime)) continue;
-        const junkAction = resolveSmartJunkAction(seg, settings.smartJunkRules);
-        if (junkAction === 'keep') continue;
-        if (junkAction === 'suggest') {
-          rule = 'show';
-        } else if (junkAction === 'skip') {
-          rule = aiAutoSkipOptIn() ? 'skip' : 'show';
-        } else if (rule === 'skip' && !aiAutoSkipOptIn()) {
-          rule = 'show';
-        }
-      }
+      if (t < seg.startTime || t >= seg.endTime - 0.35) continue;
+      const rule = segmentPolicy(seg, settings, protectedSpans);
 
-      if (t >= seg.startTime && t < seg.endTime - 0.35) {
-        if (rule === 'show') {
-          if (!suggestedUuids.has(seg.uuid) && seg.endTime - t >= 2) {
-            suggestedUuids.add(seg.uuid);
-            showSkipSuggestionToast(seg);
-          }
-          continue;
+      if (rule === 'show') {
+        if (!suggestedUuids.has(seg.uuid) && seg.endTime - t >= 2) {
+          suggestedUuids.add(seg.uuid);
+          showSkipSuggestionToast(seg);
         }
-        if (rule === 'skip' || (seg.actionType === 'full' && seg.source !== 'ai')) {
+        continue;
+      }
+      if (rule === 'skip') {
+        if (!skippedOrHandledUuids.has(seg.uuid)) {
+          skippedOrHandledUuids.add(seg.uuid);
+          const targetTime =
+            seg.actionType === 'full' && state.meta?.durationSec
+              ? Math.max(seg.endTime, state.meta.durationSec - 0.5)
+              : seg.endTime;
+          performSkip(
+            t,
+            targetTime,
+            `Skipped ${CATEGORY_LABELS[seg.category] || seg.category}`,
+            'segment',
+            seg.uuid
+          );
+          showSkipToast(seg, 'skipped');
+          break;
+        }
+      } else if (rule === 'mute') {
+        if (!video.muted) {
+          video.muted = true;
+          setActiveMutedUuid(seg.uuid);
           if (!skippedOrHandledUuids.has(seg.uuid)) {
             skippedOrHandledUuids.add(seg.uuid);
-            const targetTime =
-              seg.actionType === 'full' && state.meta?.durationSec
-                ? Math.max(seg.endTime, state.meta.durationSec - 0.5)
-                : seg.endTime;
-            performSkip(
-              t,
-              targetTime,
-              `Skipped ${CATEGORY_LABELS[seg.category] || seg.category}`,
-              'segment',
-              seg.uuid
-            );
-            showSkipToast(seg, 'skipped');
-            break;
-          }
-        } else if (rule === 'mute') {
-          if (!video.muted) {
-            video.muted = true;
-            setActiveMutedUuid(seg.uuid);
-            if (!skippedOrHandledUuids.has(seg.uuid)) {
-              skippedOrHandledUuids.add(seg.uuid);
-              showSkipToast(seg, 'muted');
-            }
+            showSkipToast(seg, 'muted');
           }
         }
       }
@@ -190,7 +166,7 @@ export function handlePlaybackTick() {
   }
 
   // Auto-skip chapters matching user's "Don't Care" interest filter
-  if (settings.autoSkipIgnoredChapters) {
+  if (settings.autoSkipIgnoredChapters && !previewing) {
     const chapters = getEffectiveChapters();
     const active = getActiveChapter(chapters, video.currentTime);
     if (

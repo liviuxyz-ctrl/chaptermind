@@ -84,6 +84,9 @@ import { mountAskVideo, type AskVideoHandle } from '../components/ask-video';
 import { mountEphemeralBar, type EphemeralBarHandle } from '../components/ephemeral-bar';
 import { fetchWatchlistScores, renderWatchlistBadge } from '../components/watchlist-badge';
 import { openAiEngineSettings } from '../components/tab-nav';
+import { bindNowSections, resetNowSections, selectNowSection, updateChapterWindow } from '../components/now-sections';
+import { renderSegmentReview, syncFillerControls, bindFillerControls, syncSkipTargets } from '../components/segment-review';
+import { segmentCoverage } from '../../shared/segment-policy';
 import { renderSetupCard } from '../components/setup-card';
 import { button, iconButton, setButtonLabel } from '../components/button';
 import { chip, pill, removableChip, setChipPressed, setPill } from '../components/chip';
@@ -132,7 +135,7 @@ let peakReturnVideoId: string | null = null;
 let peakReturnSec: number | null = null;
 
 let paceCtrl: DisclosureController | null = null;
-let sbCtrl: DisclosureController | null = null;
+const scanningVideos = new Set<string>();
 let skipEditorCtrl: DisclosureController | null = null;
 
 /** F1 "Ask this video" (opened from More) and F4 "Not saved" bar; both mounted once. */
@@ -200,6 +203,10 @@ function applyEntryToStates(entry: KnowledgeEntry | null, videoId: string) {
 function prepareForVideo(videoId: string | null) {
   if (videoId === preparedForVideoId) return;
   preparedForVideoId = videoId;
+  resetNowSections();
+  chapterSearch = '';
+  const search = document.getElementById('chapter-search') as HTMLInputElement | null;
+  if (search) search.value = '';
   askHandle?.reset();
   void ephemeralBar?.refresh(videoId);
   closeFrameBox(false);
@@ -1252,19 +1259,32 @@ function renderNoveltyReport() {
   }
 }
 
-export async function seekVideo(seconds: number, skip?: { reason: string; segmentUuid?: string }) {
+export async function seekVideo(
+  seconds: number,
+  action?: { reason?: string; segmentUuid?: string; chapterId?: string; preview?: string }
+) {
+  const videoId = videoState?.meta?.videoId;
   const tabId = await resolveTargetYouTubeTabId();
   if (!tabId) {
     showBanner(S.noYouTubeTab, 'error');
     return;
   }
   try {
-    await sendTabMessage(tabId, {
+    if (videoId !== videoState?.meta?.videoId) return;
+    const result = await sendTabMessage<{ ok: boolean }>(tabId, {
       type: 'SEEK_TO',
+      videoId,
       seconds,
-      ...(skip ? { skipReason: skip.reason, skipSegmentUuid: skip.segmentUuid } : {}),
+      skipReason: action?.reason,
+      skipSegmentUuid: action?.segmentUuid,
+      skipChapterId: action?.chapterId,
+      previewSegmentUuid: action?.preview,
     });
-    if (videoState) {
+    if (!result?.ok) {
+      showBanner(S.reconnect, 'error');
+      return;
+    }
+    if (videoState && videoState.meta?.videoId === videoId) {
       videoState.currentTimeSec = Math.max(0, seconds);
       updateWatchingPlaybackOnly();
     }
@@ -1297,6 +1317,10 @@ export function getWatchingRenderSignature(): string {
     settings.topicsCare.join(','),
     (settings.topicsAllow ?? []).join(','),
     settings.autoSkipIgnoredChapters ? 1 : 0,
+    settings.sponsorBlockEnabled ? 1 : 0,
+    settings.heatmapSponsorHintsEnabled ? 1 : 0,
+    JSON.stringify(settings.categoryRules),
+    JSON.stringify(settings.smartJunkRules),
     settings.hideIgnoredChapters ? 1 : 0,
     settings.targetWpm ?? 185,
     settings.paceMode ?? 'off',
@@ -1329,14 +1353,8 @@ export function updateWatchingPlaybackOnly() {
   if (playhead) {
     playhead.style.left = `${Math.min(100, (videoState.currentTimeSec / duration) * 100)}%`;
   }
-  const activeCh = getActiveChapter(getMergedChapters(), videoState.currentTimeSec);
-  document.querySelectorAll<HTMLElement>('#chapters-list .item-card[data-chapter-id]').forEach((card) => {
-    const on = Boolean(activeCh && card.dataset.chapterId === activeCh.id);
-    card.classList.toggle('active', on);
-    const seek = card.querySelector('.ch-seek');
-    if (on) seek?.setAttribute('aria-current', 'true');
-    else seek?.removeAttribute('aria-current');
-  });
+  updateChapterWindow(getMergedChapters(), videoState.currentTimeSec, videoState.paused, Boolean(chapterSearch));
+  syncSkipTargets(videoState.currentTimeSec);
   // Ticks arrive up to 4x a second over the playback port; the pace estimates scan the whole
   // transcript, so refresh them at most once a second unless the speed itself changed.
   const rate = normalizePlaybackRate(videoState.playbackRate ?? 1);
@@ -1790,6 +1808,8 @@ function renderChapterRow(ch: Chapter, activeId: string | undefined): HTMLElemen
   card.className = `item-card ch-row${activeId === ch.id ? ' active' : ''}${isSkip ? ' is-skip' : isCare ? ' is-care' : ''}${chPinned ? ' is-pinned' : ''}`;
   card.dataset.chapterId = ch.id;
   card.setAttribute('role', 'listitem');
+  const current = document.createElement('span');
+  current.className = 'ch-current';
 
   const seek = document.createElement('button');
   seek.type = 'button';
@@ -1892,7 +1912,7 @@ function renderChapterRow(ch: Chapter, activeId: string | undefined): HTMLElemen
         label: S.jumpPast,
         icon: 'skip-forward',
         title: S.jumpPastTo(formatTimestamp(ch.endTime)),
-        onSelect: () => void seekVideo(ch.endTime, { reason: `Jumped past "${ch.title}"` }),
+        onSelect: () => void seekVideo(ch.endTime, { reason: `Jumped past "${ch.title}"`, chapterId: ch.id }),
       },
       ...(planSeg && !planSeg.protected
         ? [{ label: `Plan: ${S.planCycleHint}`, icon: 'target' as const, onSelect: () => cyclePlanSegment(planSeg) }]
@@ -1900,12 +1920,28 @@ function renderChapterRow(ch: Chapter, activeId: string | undefined): HTMLElemen
     ],
   });
 
-  actions.append(pinBtn, skipBtn, menu.wrap);
-  card.append(seek, status, actions);
+  const skipNow = button({
+    label: 'Skip chapter',
+    variant: 'primary',
+    icon: 'skip-forward',
+    className: 'ch-skip-now',
+    title: `Skip to ${formatTimestamp(ch.endTime)} once. Undo with Alt+Z.`,
+    focusKey: `ch:${ch.id}:skip-once`,
+    onClick: () => {
+      if (!videoState || getActiveChapter(getMergedChapters(), videoState.currentTimeSec)?.id !== ch.id) return;
+      hideFramePreview();
+      void seekVideo(ch.endTime, { reason: `Skipped "${ch.title}"`, chapterId: ch.id });
+    },
+  });
+  actions.append(pinBtn, skipBtn, menu.wrap, skipNow);
+  card.append(current, seek, status, actions);
   return card;
 }
 
 export function renderWatchingTab() {
+  syncFillerControls();
+  const returns = document.getElementById('now-return-actions');
+  if (returns) returns.hidden = !videoState?.meta;
   const planning = settings.watchPlanEnabled === true;
   document.getElementById('hero-cut-box')?.classList.toggle('hidden', !planning);
   if (!planning) {
@@ -1937,13 +1973,11 @@ export function renderWatchingTab() {
   workspace.classList.remove('hidden');
 
   const meta = videoState.meta;
-  const allSegs: SponsorSegment[] = [...videoState.sponsorSegments, ...videoState.aiSponsors];
-  const nonChapterSegs = allSegs.filter((s) => s.category !== 'chapter');
-  const totalSponsorSec = Math.round(
-    nonChapterSegs
-      .filter((s) => !s.disabled && s.category !== 'poi_highlight')
-      .reduce((acc, s) => acc + Math.max(0, s.endTime - s.startTime), 0)
-  );
+  const hints = settings.heatmapSponsorHintsEnabled === false ? [] : videoState.heatmapSponsorHints ?? [];
+  const nonChapterSegs = [...videoState.sponsorSegments, ...videoState.aiSponsors, ...hints]
+    .filter((seg) => seg.category !== 'chapter' && seg.actionType !== 'chapter')
+    .sort((a, b) => a.startTime - b.startTime);
+  const totalSponsorSec = segmentCoverage(nonChapterSegs, meta.durationSec);
 
   const titleEl = document.getElementById('video-title') as HTMLElement;
   titleEl.textContent = meta.title;
@@ -2112,8 +2146,14 @@ export function renderWatchingTab() {
   renderNowSavedFrames();
 
   // Chapter view menu state
+  const source = document.getElementById('chapter-source-label');
+  const sourceLabel = document.querySelector(`#chapters-view-menu [data-mode="${settings.chapterFilterMode}"] .menu-label`);
+  if (source) source.textContent = sourceLabel?.textContent ?? 'All chapters';
+  const count = document.getElementById('chapters-count');
+  if (count) count.textContent = String(chapters.length);
   document.querySelectorAll<HTMLElement>('#chapters-view-menu [data-mode]').forEach((item) => {
-    setMenuItemChecked(item, item.dataset.mode === settings.chapterFilterMode);
+    const selected = item.dataset.mode === settings.chapterFilterMode;
+    setMenuItemChecked(item, selected);
   });
   setMenuItemChecked(document.getElementById('hide-skipped-menu-item'), Boolean(settings.hideIgnoredChapters));
 
@@ -2141,12 +2181,21 @@ export function renderWatchingTab() {
   if (summaryText) summaryText.textContent = S.chaptersSummary(chapters.length, skipMatches, hiddenSkippedCount);
 
   preserveFocus(chList, () => {
+    delete chList.dataset.window;
     chList.textContent = '';
     chList.setAttribute('role', 'list');
     if (filteredChapters.length === 0) {
       chList.removeAttribute('role');
       if (chapters.length === 0) {
-        chList.appendChild(emptyState({ title: S.noChaptersTitle, body: S.noChaptersBody, compact: true }));
+        const limited = settings.chapterFilterMode !== 'best' && settings.chapterFilterMode !== 'all';
+        chList.appendChild(emptyState(limited ? {
+          title: `No ${source?.textContent ?? 'chapters'} for this video`,
+          compact: true,
+          actions: [button({
+            label: 'Use best available',
+            onClick: () => document.querySelector<HTMLElement>('#chapters-view-menu [data-mode="best"]')?.click(),
+          })],
+        } : { title: S.noChaptersTitle, body: S.noChaptersBody, compact: true }));
       } else if (hiddenSkippedCount > 0) {
         chList.appendChild(
           emptyState({
@@ -2169,211 +2218,8 @@ export function renderWatchingTab() {
     for (const ch of filteredChapters) chList.appendChild(renderChapterRow(ch, activeCh?.id));
   });
 
-  // Sponsor and fluff segments
-  (document.getElementById('sb-summary-text') as HTMLElement).textContent = String(nonChapterSegs.length);
-  const fluffToggle = document.getElementById('quick-autoskip-fluff-toggle') as HTMLInputElement | null;
-  if (fluffToggle) fluffToggle.checked = settings.categoryRules?.filler === 'skip';
-  const segList = document.getElementById('segments-list') as HTMLElement;
-  preserveFocus(segList, () => {
-    segList.textContent = '';
-    const aiSegs = videoState?.aiSponsors ?? [];
-    const vid = videoState?.meta?.videoId;
-    if (aiSegs.length > 0 && vid) {
-      const activeCount = aiSegs.filter((s) => !s.disabled).length;
-      const bar = document.createElement('div');
-      bar.className = `deep-scan-persist-bar${videoState?.deepScanSaved ? ' is-saved' : ''}`;
-      const info = document.createElement('span');
-      info.className = 'deep-scan-persist-text';
-      info.textContent = videoState?.deepScanSaved
-        ? S.deepScanSavedHint(activeCount, aiSegs.length)
-        : S.deepScanUnsavedHint(activeCount, aiSegs.length);
-      const actionsWrap = document.createElement('div');
-      actionsWrap.className = 'btn-row';
-      if (videoState?.deepScanSaved) {
-        actionsWrap.append(
-          button({
-            label: S.deepScanClearBtn,
-            variant: 'ghost',
-            size: 'sm',
-            focusKey: 'deepscan:clear',
-            onClick: async () => {
-              try {
-                await sendMessage({ type: 'DEEP_SCAN_CLEAR', videoId: vid });
-                if (videoState && videoState.meta?.videoId === vid) {
-                  videoState.deepScanSaved = false;
-                  videoState.aiSponsors = videoState.kbEntry?.aiSponsors ?? [];
-                }
-                renderWatchingTab();
-                showBanner(S.deepScanClearedToast, 'info');
-              } catch (err) {
-                showErrorBanner(err, 'Could not clear saved Deep Scan');
-              }
-            },
-          })
-        );
-      } else {
-        actionsWrap.append(
-          button({
-            label: S.deepScanKeepBtn,
-            icon: 'check',
-            variant: 'primary',
-            size: 'sm',
-            focusKey: 'deepscan:keep',
-            onClick: async () => {
-              try {
-                const res = await sendMessage<{ segments?: SponsorSegment[] }>({
-                  type: 'DEEP_SCAN_SAVE',
-                  videoId: vid,
-                  segments: aiSegs,
-                });
-                if (videoState && videoState.meta?.videoId === vid) {
-                  videoState.deepScanSaved = true;
-                  if (Array.isArray(res?.segments)) videoState.aiSponsors = res.segments;
-                }
-                renderWatchingTab();
-                showBanner(S.deepScanSavedToast(activeCount), 'success');
-              } catch (err) {
-                showErrorBanner(err, 'Could not keep Deep Scan');
-              }
-            },
-          })
-        );
-      }
-      bar.append(info, actionsWrap);
-      segList.appendChild(bar);
-    }
-    if (nonChapterSegs.length === 0) {
-      segList.appendChild(emptyState({ title: S.segmentsNone, compact: true }));
-      return;
-    }
-    for (const seg of nonChapterSegs) segList.appendChild(renderSegmentRow(seg));
-  });
-}
-
-function segmentSnippet(seg: SponsorSegment): string {
-  if (!videoState?.transcript?.length) return '';
-  const winStart = Math.max(0, seg.startTime - 1);
-  const winEnd = Math.max(seg.endTime + 1, seg.startTime + 8);
-  const cues = videoState.transcript;
-  const text = cues
-    .filter((c, idx) => {
-      const nextStart = cues[idx + 1]?.startSec;
-      const cueEnd =
-        c.durationSec && c.durationSec > 0
-          ? c.startSec + c.durationSec
-          : nextStart !== undefined
-            ? nextStart
-            : c.startSec + 8;
-      return cueEnd > winStart && c.startSec < winEnd;
-    })
-    .map((c) => c.text.trim())
-    .filter(Boolean)
-    .join(' ')
-    .replace(/\s+/g, ' ');
-  if (!text) return '';
-  return text.length > 160 ? `“${text.slice(0, 157).trim()}…”` : `“${text}”`;
-}
-
-function renderSegmentRow(seg: SponsorSegment): HTMLElement {
-  const card = document.createElement('div');
-  card.className = `item-card seg-row${seg.disabled ? ' is-disabled' : ''}`;
-  const label = CATEGORY_LABELS[seg.category] || seg.category;
-
-  const seek = document.createElement('button');
-  seek.type = 'button';
-  seek.className = 'ch-seek';
-  seek.dataset.focusKey = `seg:${seg.uuid}:seek`;
-  const dot = document.createElement('span');
-  dot.className = 'seg-dot';
-  dot.style.background = CATEGORY_COLORS[seg.category] || '#00d400';
-  dot.setAttribute('aria-hidden', 'true');
-  const ts = document.createElement('span');
-  ts.className = 'ts-badge';
-  ts.textContent = `${formatTimestamp(seg.startTime)}–${formatTimestamp(seg.endTime)}`;
-  const text = document.createElement('span');
-  text.className = 'ch-text';
-  const title = document.createElement('span');
-  title.className = 'item-title';
-  title.textContent = label;
-  text.appendChild(title);
-  const snippet = segmentSnippet(seg);
-  if (seg.description || snippet) {
-    const sub = document.createElement('span');
-    sub.className = 'item-sub';
-    sub.textContent = seg.description && snippet ? `${seg.description} — ${snippet}` : seg.description || snippet;
-    text.appendChild(sub);
-  }
-  seek.append(dot, ts, text);
-  seek.setAttribute('aria-label', `Play from ${formatTimestamp(seg.startTime)}: ${label}`);
-  seek.addEventListener('click', () => {
-    hideFramePreview();
-    void seekVideo(seg.startTime);
-  });
-  bindHoverFramePreview(seek, () => ({
-    spec: videoState?.storyboardSpec,
-    durationSec: videoState?.meta?.durationSec ?? 0,
-    timeSec: seg.startTime + Math.min(3, Math.max(0, Math.floor((seg.endTime - seg.startTime) / 3))),
-    caption: label,
-  }));
-
-  const actions = document.createElement('div');
-  actions.className = 'ch-actions';
-  const jumpPast = iconButton({
-    icon: 'skip-forward',
-    label: S.segJumpPast(formatTimestamp(seg.endTime)),
-    focusKey: `seg:${seg.uuid}:jump`,
-    onClick: () => void seekVideo(seg.endTime, { reason: 'Jumped past segment' }),
-  });
-  // Match playback/tick.ts exactly: Filler/Tangent & other 'show' categories are suggestions ("Skip?"),
-  // AI segments stay suggestions unless Auto-Fluff is on, and heatmap hints are always suggestions.
-  const rawRule = settings.categoryRules?.[seg.category] ?? 'show';
-  const effectiveRule =
-    seg.source === 'heatmap'
-      ? 'show'
-      : seg.source === 'ai' && rawRule === 'skip' && settings.categoryRules?.filler !== 'skip'
-        ? 'show'
-        : rawRule;
-  const segModeLabel = seg.disabled
-    ? S.segEnable
-    : seg.source === 'heatmap'
-      ? S.segPeakSuggest
-      : seg.source === 'ai'
-        ? effectiveRule === 'skip'
-          ? S.segAiSkip
-          : S.segAiSuggest
-        : effectiveRule === 'skip'
-          ? S.segSkip
-          : effectiveRule === 'mute'
-            ? S.segMute
-            : S.segSuggest;
-  const toggleBtn = button({
-    label: segModeLabel,
-    variant: 'ghost',
-    focusKey: `seg:${seg.uuid}:toggle`,
-    title: seg.disabled
-      ? 'Turn this segment back on'
-      : effectiveRule === 'show'
-        ? 'Shows a "Skip?" suggestion (does not auto-skip). Click to turn off for this video.'
-        : 'Auto-skips this segment. Click to turn off for this video.',
-    onClick: () => {
-      if (!activeTabId) return;
-      const nextDisabled = !seg.disabled;
-      seg.disabled = nextDisabled;
-      void sendTabMessage(activeTabId, { type: 'TOGGLE_SEGMENT_DISABLED', uuid: seg.uuid, disabled: nextDisabled });
-      // If this video's Deep Scan is kept, persist the updated on/off choice right away.
-      if (seg.source === 'ai' && videoState?.deepScanSaved && videoState.meta?.videoId) {
-        void sendMessage({
-          type: 'DEEP_SCAN_SAVE',
-          videoId: videoState.meta.videoId,
-          segments: videoState.aiSponsors,
-        }).catch(() => {});
-      }
-      renderWatchingTab();
-    },
-  });
-  actions.append(jumpPast, toggleBtn);
-  card.append(seek, actions);
-  return card;
+  updateChapterWindow(chapters, videoState.currentTimeSec, videoState.paused, Boolean(chapterSearch));
+  renderSegmentReview(nonChapterSegs, totalSponsorSec, seekVideo, renderWatchingTab);
 }
 
 function renderFooter() {
@@ -2390,9 +2236,9 @@ function renderFooter() {
       ? isPlanApplied()
         ? S.planRunning
         : S.planReady
-      : settings.autoSkipIgnoredChapters
-        ? S.autoSkipOn
-        : S.suggestOnly;
+      : settings.sponsorBlockEnabled && settings.categoryRules.filler === 'skip'
+        ? 'AI auto-skip on'
+        : 'AI auto-skip off';
   }
 }
 
@@ -2554,9 +2400,8 @@ export function bindNowEvents() {
     });
   }
 
-  const sbToggle = document.getElementById('sb-drawer-toggle');
-  const sbBody = document.getElementById('sb-drawer-body');
-  if (sbToggle && sbBody) sbCtrl = bindDisclosure(sbToggle, sbBody);
+  bindNowSections(updateWatchingPlaybackOnly);
+  bindFillerControls(saveSetting, renderWatchingTab);
 
   // Skip-topic editor controls
   document.getElementById('quick-autoskip-toggle')?.addEventListener('change', (e) => {
@@ -2645,23 +2490,15 @@ export function bindNowEvents() {
     void seekVideo(Math.max(0, Math.min(dur, target)));
   });
 
-  document.getElementById('prev-ch-btn')?.addEventListener('click', () => {
-    if (!videoState) return;
-    const target = getAdjacentChapter(getMergedChapters(), videoState.currentTimeSec, 'prev');
-    if (target) void seekVideo(target.startTime);
-  });
-  document.getElementById('next-ch-btn')?.addEventListener('click', () => {
-    if (!videoState) return;
-    const target = getAdjacentChapter(getMergedChapters(), videoState.currentTimeSec, 'next');
-    if (target) void seekVideo(target.startTime);
-  });
-
-  document.getElementById('quick-autoskip-fluff-toggle')?.addEventListener('change', async (e) => {
-    const on = (e.currentTarget as HTMLInputElement).checked;
-    await saveSetting({ categoryRules: { ...settings.categoryRules, filler: on ? 'skip' : 'show' } });
-    renderWatchingTab();
-    showBanner(on ? S.fluffOn : S.fluffOff, 'info');
-  });
+  for (const direction of ['prev', 'next'] as const) {
+    const navigate = () => {
+      if (!videoState) return;
+      const target = getAdjacentChapter(getMergedChapters(), videoState.currentTimeSec, direction);
+      if (target) void seekVideo(target.startTime);
+    };
+    document.getElementById(`${direction}-ch-btn`)?.addEventListener('click', navigate);
+    document.getElementById(`chapter-${direction}`)?.addEventListener('click', navigate);
+  }
 
   const deepScanBtn = document.getElementById('deep-skip-scan-btn') as HTMLButtonElement | null;
   const deepScanInline = document.getElementById('deep-scan-inline-btn') as HTMLButtonElement | null;
@@ -2674,6 +2511,9 @@ export function bindNowEvents() {
     const meta = videoState.meta;
     const transcript = videoState.transcript;
     const sponsorSegments = videoState.sponsorSegments;
+    if (scanningVideos.has(meta.videoId)) return;
+    scanningVideos.add(meta.videoId);
+    selectNowSection('skips');
     if (deepScanInline) setButtonLabel(deepScanInline, S.deepScanBusy);
     const jobId = newJobId('deep-scan');
     try {
@@ -2686,12 +2526,15 @@ export function bindNowEvents() {
       videoState.aiSponsors = res.segments ?? [];
       videoState.deepScanSaved = false;
       renderWatchingTab();
-      sbCtrl?.open(false);
+      selectNowSection('skips', true);
       showBanner(res.segments.length > 0 ? S.deepScanFound(res.segments.length) : S.deepScanNone, 'success');
     } catch (err) {
       reportJobFailure(err, S.cancelDeepScan, S.deepScanFailed, { retry: () => btn.click() });
     } finally {
-      if (deepScanInline) setButtonLabel(deepScanInline, 'Deep Scan');
+      scanningVideos.delete(meta.videoId);
+      if (deepScanInline && !scanningVideos.has(videoState?.meta?.videoId ?? '')) {
+        setButtonLabel(deepScanInline, 'Deep Scan');
+      }
     }
   };
   deepScanBtn?.addEventListener('click', () => void runDeepScan(deepScanBtn));
