@@ -157,7 +157,11 @@ function reviewCollection(parent: HTMLElement, conflict: ClipConflict, decide: (
   parent.append(section);
 }
 
-export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
+export type LibrarySyncState = 'guest' | 'checking' | 'switched' | 'paused' | 'syncing' |
+  'synced' | 'account' | 'partial' | 'offline';
+
+export function bindSync(apply: ProviderApply, refresh: () => Promise<void>,
+  onState?: (state: LibrarySyncState) => void) {
   const panel = document.getElementById('account-sync');
   const toggle = document.querySelector<HTMLButtonElement>('#account-enable');
   const retry = document.querySelector<HTMLButtonElement>('#account-retry');
@@ -182,14 +186,16 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
     if (!panel || !toggle || !retry || !status || !reviewList) return;
     panel.hidden = !account;
     reviewList.replaceChildren();
-    const report = (message: string, error = false) => {
+    const report = (message: string, state: LibrarySyncState) => {
       if (version !== generation) return;
+      onState?.(state);
+      const error = state === 'partial' || state === 'offline';
       for (const element of [status, library]) if (element) {
         element.textContent = message;
         element.classList.toggle('is-error', error);
       }
     };
-    report('');
+    report('', account ? 'checking' : 'guest');
     if (!account) return;
     const key = syncStateKey(account.id);
     const ownerKey = syncOwnerKey;
@@ -299,7 +305,7 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
         if (collectionInfo) collectionInfo.hidden = !clipAccess;
         if (!active) {
           report(switched ? 'A different account used this profile. Use a separate profile to keep your data apart.'
-            : 'Library sync is paused. Resume it to see updates from your other devices.');
+            : 'Library sync is paused. Resume it to see updates from your other devices.', switched ? 'switched' : 'paused');
           return;
         }
         if (clipAccess && options.includeClips !== undefined) {
@@ -330,7 +336,7 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
           await persist();
         }
         if (profile && !state.watch) action(reviewList, 'Include my topics and chapter pins', () => void run({ includeWatch: true }));
-        report(sharingAI ? 'Syncing Library and AI connections…' : 'Loading your account Library…');
+        report(sharingAI ? 'Syncing Library and AI connections…' : 'Loading your account Library…', 'syncing');
         const call = await librarySession(account.id);
         const messages: string[] = [];
         let problem = false;
@@ -427,8 +433,8 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>) {
         if (!profile) messages.push(sharingAI ? 'Local-only videos stay here' : 'Account Library only');
         else if (!sharingAI) messages.push('AI sync paused');
         report((problem ? 'Partial sync' : 'Synced') + ' · ' + messages.join(' · ') + ' · ' +
-          new Date().toLocaleTimeString(), problem);
-      }).then(() => {}, () => report('Sync incomplete. Check your connection. Retrying automatically.', true))
+          new Date().toLocaleTimeString(), problem ? 'partial' : profile ? 'synced' : 'account');
+      }).then(() => {}, () => report('Sync incomplete. Check your connection. Retrying automatically.', 'offline'))
         .finally(() => {
           pending = null;
           if (version !== generation) return;

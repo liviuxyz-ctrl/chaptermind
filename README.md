@@ -53,7 +53,7 @@ Use a current version of Chrome. The [manifest](manifest.json) requires Chrome 1
 | Analyze or ask by API | **Settings → AI engine** and a provider key | Video details, captions or your question and selected context go to the provider |
 | Run a local model | **Local / Custom** and a running server | Prompts go to that server or the default engine on fallback |
 | Add semantic search | [Deploy a Worker](cloudflare-rag/README.md) and index the Library | Passages, metadata and questions go to your Worker. Workers AI embeds text |
-| Back up videos | GitHub repository and token | Library JSON, Markdown and optional photos go to GitHub |
+| Back up videos | Optional GitHub App on a compatible account service, or manual repository and token | Library JSON and Markdown go to GitHub. Manual photo sync is separate |
 
 **Check the default engine before choosing a local override.** If the node is missing, disabled or fails its health check, ChapterMind can send the prompt to your default provider without another confirmation. Provider quotas and charges may apply.
 
@@ -177,7 +177,7 @@ The optional checkbox at sign-in or **Settings → ChapterMind account → Inclu
 - The optional [encrypted connection backup](cloudflare-auth/README.md#encrypted-connection-backup) requires a configured account service. Choose connections and confirm each backup in Account settings. Sign-in never enables automatic backup. Keep the recovery code separately.
 
 - IndexedDB holds Library entries, including cleaned captions, analysis, notes and progress, plus a separate database for frame images. Trash defaults to 30 days. Removing a local entry need not erase synced copies, photos or Git history.
-- `chrome.storage.local` holds settings, Spaces, keys, tokens, logs and queued work. Session storage holds pending chat tasks and unsaved analyses. To review **Now → Analyze** results before saving, turn off **Settings → Library and sync → Save to Library when I analyze**, then choose **Keep in Library** for results you want. Queued and captured chat analyses save directly.
+- `chrome.storage.local` holds settings, Spaces, keys, tokens, logs and queued work. Session storage holds pending chat tasks and unsaved analyses. To review **Now → Analyze** results before saving, turn off **Settings → Library and sync → Save after analysis**, then choose **Keep in Library** for results you want. Queued and captured chat analyses save directly.
 - **Treat both settings exports as sensitive.** **Export settings** omits saved provider keys, custom node keys, GitHub tokens, Worker keys and Access credentials. **Export with secrets** includes credentials in plaintext. Inspect and redact files before sharing.
 - The [Worker guide](cloudflare-rag/README.md) distinguishes indexed text in D1 from full Library sync and optional photo storage. Provider and chat histories follow the policies of the services you use.
 
@@ -246,7 +246,13 @@ The player’s `Alt+W` and `Alt+F` toggles may show a notice without saving the 
 <details>
 <summary>GitHub backup and restore</summary>
 
-In **Settings → Library and sync**, enter an existing repository (`owner/repo`), branch, folder and fine-grained token with Contents read and write access. Anyone with read access to that repository can see the backup. Save, then use **Library → Sync → Push to GitHub** or **Fetch from GitHub**. Automatic push after analysis is off by default.
+**Account backup** is optional and requires a compatible account service with its GitHub App enabled. In **Settings → Library and sync**, the top status describes account sync. GitHub has a separate backup status. Sign in, choose **Connect GitHub** and review the permissions on GitHub. A first installation can require a second approval. The service creates a new private repository for your account videos, notes, transcripts and bookmarks. If the name is taken, choose a new name or cancel. Existing repositories stay untouched.
+
+The service backs up future account changes automatically. Local-only items, photos and API settings stay out. An older success can remain visible during a pending or failed backup. Disconnect stops future backups and keeps the repository. Git history can retain deleted items. Remove App access in GitHub settings to revoke permission. The GitHub App does not restore items.
+
+**Advanced · Manual GitHub setup** keeps the existing browser workflow available independently. Enter an existing repository (`owner/repo`), branch, folder and fine-grained token with Contents read and write access. Anyone with read access to that repository can see the backup. Use a separate destination from the GitHub App. After saving, choose **Import from saved repository** or use **Library → Sync → Push to manual repository** or **Fetch from manual repository**. A fetch can apply newer videos, Trash changes and profile settings. Automatic push after analysis is off by default.
+
+If your account service advertises a separate existing repository, **Check backup** under Advanced lets you review missing items before restoring them.
 
 The [extension backup](src/shared/github-sync.ts) uses this layout by default.
 

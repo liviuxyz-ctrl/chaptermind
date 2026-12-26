@@ -1042,6 +1042,27 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
     await panel.click('.tab[data-tab="watching"]');
   });
 
+  await step('Library sync settings keep manual GitHub controls separate and private', async () => {
+    await panel.click('.tab[data-tab="kb"]');
+    await panel.click('#lib-sync-btn');
+    await panel.click('#lib-sync-menu [data-preferences="library-sync-card"]');
+    assert.equal(await selectedTab(), 'settings');
+    const advanced = panel.locator('#managed-gh-advanced');
+    const token = panel.locator('#set-gh-token');
+    assert.equal(await advanced.getAttribute('aria-expanded'), 'false');
+    assert.equal(await token.isVisible(), false);
+    assert.equal(await panel.locator('#managed-gh-receipt').isVisible(), false);
+    assert.equal(await panel.locator('#account-repository').isVisible(), false);
+    await advanced.click();
+    assert.equal(await token.isVisible(), true);
+    await panel.click('#toggle-gh-token-btn');
+    assert.equal(await token.getAttribute('type'), 'text');
+    await advanced.click();
+    assert.equal(await token.getAttribute('type'), 'password');
+    assert.equal(await panel.locator('#set-analyze-saves').isVisible(), true);
+    await panel.click('#library-sync-card > summary');
+  });
+
   await step('Library: trash shows Undo, permanent delete asks first (U-3, R-1)', async () => {
     await panel.bringToFront();
     await panel.click('.tab[data-tab="kb"]');

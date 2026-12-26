@@ -418,9 +418,10 @@
                   <button type="button" role="menuitem" class="menu-item cf-only" id="cf-sync-push-btn"><span data-icon="upload"></span><span class="menu-label">Push to Cloudflare and index</span></button>
                   <button type="button" role="menuitem" class="menu-item cf-only" id="cf-sync-pull-btn"><span data-icon="download"></span><span class="menu-label">Pull from Cloudflare</span></button>
                   <div class="menu-group" role="presentation">GitHub</div>
-                  <button type="button" role="menuitem" class="menu-item" id="git-push-btn"><span data-icon="upload"></span><span class="menu-label">Push to GitHub</span></button>
-                  <button type="button" role="menuitem" class="menu-item" id="git-fetch-btn"><span data-icon="download"></span><span class="menu-label">Fetch from GitHub</span></button>
-                  <button type="button" role="menuitem" class="menu-item" id="git-open-btn"><span data-icon="external"></span><span class="menu-label">Open GitHub repository</span></button>
+                  <button type="button" role="menuitem" class="menu-item" data-preferences="library-sync-card"><span data-icon="git"></span><span class="menu-label">GitHub backup settings</span></button>
+                  <button type="button" role="menuitem" class="menu-item" id="git-push-btn" hidden><span data-icon="upload"></span><span class="menu-label">Push to manual repository</span></button>
+                  <button type="button" role="menuitem" class="menu-item" id="git-fetch-btn" hidden><span data-icon="download"></span><span class="menu-label">Fetch from manual repository</span></button>
+                  <button type="button" role="menuitem" class="menu-item" id="git-open-btn" hidden><span data-icon="external"></span><span class="menu-label">Open manual repository</span></button>
                   <div class="menu-group" role="presentation">Files</div>
                   <button type="button" role="menuitem" class="menu-item" id="export-all-md-btn"><span data-icon="download"></span><span class="menu-label">Export Markdown</span></button>
                   <button type="button" role="menuitem" class="menu-item" id="export-all-json-btn"><span data-icon="download"></span><span class="menu-label">Export JSON</span></button>
@@ -635,15 +636,6 @@
                 </div>
                 <p id="account-test-result" role="status"></p>
               </div>
-              <section id="account-repository" class="direct-provider" hidden aria-labelledby="repository-heading">
-                <h3 id="repository-heading" class="section-title">Private GitHub backup</h3>
-                <p id="repository-about">Back up account videos, notes, transcripts and bookmarks. GitHub keeps earlier versions, even after you move an item to Trash. Photos and AI keys stay out.</p>
-                <p role="status" id="repository-notice"></p>
-                <div class="sync-actions">
-                  <button type="button" class="btn btn-secondary btn-md" id="repository-check" aria-describedby="repository-about">Check backup</button>
-                  <button type="button" class="btn btn-primary btn-md" id="repository-apply" aria-describedby="repository-notice" hidden>Back up now</button>
-                </div>
-              </section>
             </section>
             <div id="connection-backup" hidden>
               <button type="button" class="account-link" id="backup-toggle" aria-expanded="false" aria-controls="backup-body">Encrypted connection backup <span data-icon="chevron-right"></span></button>
@@ -876,55 +868,106 @@
           <summary class="section-summary">
             <span data-icon="chevron-right" data-icon-size="14"></span>
             <span class="section-name">Library and sync</span>
-            <span id="sum-library" class="section-status"></span>
+            <span id="sum-library" class="section-status">This browser</span>
           </summary>
           <div class="section-body">
-            <p class="section-desc">What happens to analyzed videos, and an optional backup of the Library as Markdown and JSON to a GitHub repository you own. Trash keeps items for 30 days.</p>
-            <label class="switch-row">
-              <input type="checkbox" id="set-analyze-saves" data-autosave="analyzeSavesByDefault" />
-              <span class="switch-text"><b>Save to Library when I analyze</b><small>When off, results are kept for this session until you choose Keep in Library</small></span>
-            </label>
-            <label class="switch-row">
-              <input type="checkbox" id="set-lib-thumbs" data-autosave="libraryShowThumbnails" />
-              <span class="switch-text"><b>Show thumbnails and duration on Library cards</b><small>Displays the video thumbnail, duration badge and watch-progress bar</small></span>
-            </label>
-            <label class="switch-row">
-              <input type="checkbox" id="set-lib-tldr" data-autosave="libraryShowTldrPreview" />
-              <span class="switch-text"><b>Show 2-line TL;DR preview on Library cards</b><small>Makes it easier to scan saved videos before expanding them</small></span>
-            </label>
-            <label class="switch-row">
-              <input type="checkbox" id="set-auto-watch-progress" data-autosave="autoTrackWatchProgress" />
-              <span class="switch-text"><b>Auto-track watch progress</b><small>Records how far you watched saved videos and marks them Watched at 80%</small></span>
-            </label>
-            <h4 class="sub-head">GitHub backup</h4>
-            <div class="field">
-              <label for="set-gh-repo" class="field-label">GitHub repository (owner/repo)</label>
-              <input id="set-gh-repo" class="input" type="text" placeholder="username/chaptermind-library" aria-describedby="set-gh-repo-error" />
-              <span id="set-gh-repo-error" class="field-error hidden" role="alert"></span>
-            </div>
-            <div class="grid-2">
+            <button type="button" class="library-sync-state" data-preferences="account-card" aria-label="Open account sync settings" aria-describedby="library-sync-title library-sync-copy">
+              <span data-icon="cloud" data-icon-size="21"></span>
+              <span>
+                <strong id="library-sync-title">Library on this browser</strong>
+                <span id="library-sync-copy">Account sync is unavailable in this build.</span>
+              </span>
+              <span data-icon="chevron-right" data-icon-size="15"></span>
+            </button>
+            <section id="managed-github" aria-labelledby="managed-gh-title">
+              <div class="library-heading">
+                <h3 id="managed-gh-title"><span data-icon="git" data-icon-size="17"></span>GitHub backup</h3>
+                <span id="managed-gh-badge">Optional</span>
+              </div>
+              <p class="section-desc" id="managed-gh-description">Keep a private copy of your account Library in Markdown and JSON. Photos and API keys stay out.</p>
+              <div id="managed-gh-receipt" hidden>
+                <strong id="managed-gh-count"></strong>
+                <p id="managed-gh-last"></p>
+              </div>
+              <p role="status" id="managed-gh-status">Automatic backup requires account sign-in. Manual setup is available below.</p>
+              <div class="managed-actions">
+                <button type="button" class="btn btn-primary btn-md" id="managed-gh-connect" aria-describedby="managed-gh-description managed-gh-status" hidden>
+                  <span data-icon="git" data-icon-size="16"></span><span id="managed-gh-label">Connect GitHub</span>
+                </button>
+                <button type="button" class="btn btn-secondary btn-md" id="managed-gh-cancel" hidden>Cancel</button>
+                <a class="btn btn-secondary btn-md" id="managed-gh-open" target="_blank" rel="noopener noreferrer" hidden>Open repository</a>
+                <button type="button" class="btn btn-ghost btn-md" id="managed-gh-disconnect" hidden>Disconnect</button>
+              </div>
+            </section>
+            <button type="button" class="github-advanced-toggle" id="managed-gh-advanced" aria-controls="manual-github" aria-expanded="false">
+              <span data-icon="chevron-right" data-icon-size="14"></span>
+              <span>Advanced · Manual GitHub setup<small id="manual-gh-summary"></small></span>
+            </button>
+            <div id="manual-github" hidden>
+              <section id="account-repository" class="direct-provider" hidden aria-labelledby="repository-heading">
+                <h3 id="repository-heading" class="section-title">Existing account repository</h3>
+                <p id="repository-about">Compare your account with the separately configured private backup. Review missing items before restoring.</p>
+                <p role="status" id="repository-notice"></p>
+                <div class="sync-actions">
+                  <button type="button" class="btn btn-secondary btn-md" id="repository-check" aria-describedby="repository-about">Check backup</button>
+                  <button type="button" class="btn btn-primary btn-md" id="repository-apply" aria-describedby="repository-notice" hidden>Back up now</button>
+                </div>
+              </section>
+              <h3 class="section-title">Existing repository on this browser</h3>
+              <p class="section-desc">Use a separate repository and token for manual imports and uploads. These settings are independent of account backup.</p>
               <div class="field">
-                <label for="set-gh-branch" class="field-label">Branch</label>
-                <input id="set-gh-branch" class="input" type="text" placeholder="main" />
+                <label for="set-gh-repo" class="field-label">GitHub repository (owner/repo)</label>
+                <input id="set-gh-repo" class="input" type="text" placeholder="username/chaptermind-library" aria-describedby="set-gh-repo-error" />
+                <span id="set-gh-repo-error" class="field-error hidden" role="alert"></span>
+              </div>
+              <div class="grid-2">
+                <div class="field">
+                  <label for="set-gh-branch" class="field-label">Branch</label>
+                  <input id="set-gh-branch" class="input" type="text" placeholder="main" />
+                </div>
+                <div class="field">
+                  <label for="set-gh-folder" class="field-label">Folder</label>
+                  <input id="set-gh-folder" class="input" type="text" placeholder="knowledge-base" />
+                </div>
               </div>
               <div class="field">
-                <label for="set-gh-folder" class="field-label">Folder</label>
-                <input id="set-gh-folder" class="input" type="text" placeholder="knowledge-base" />
+                <label for="set-gh-token" class="field-label">Token (fine-grained, Contents read and write)</label>
+                <div class="inline-add">
+                  <input id="set-gh-token" class="input mono" type="password" autocomplete="off" placeholder="github_pat_... / ghp_..." />
+                  <button id="toggle-gh-token-btn" type="button" class="btn btn-secondary btn-md" aria-controls="set-gh-token">Show</button>
+                </div>
               </div>
-            </div>
-            <div class="field">
-              <label for="set-gh-token" class="field-label">Token (fine-grained, Contents read and write)</label>
-              <div class="inline-add">
-                <input id="set-gh-token" class="input mono" type="password" autocomplete="off" placeholder="github_pat_... / ghp_..." />
-                <button id="toggle-gh-token-btn" type="button" class="btn btn-secondary btn-md" aria-controls="set-gh-token">Show</button>
+              <label class="switch-row"><input type="checkbox" id="set-gh-autopush" /><span>Push newly analyzed videos to GitHub automatically</span></label>
+              <div class="section-actions">
+                <span id="gh-save-status" class="save-status" role="status"></span>
+                <button id="open-gh-repo-btn" type="button" class="btn btn-ghost btn-md"><span data-icon="external" data-icon-size="14"></span><span class="btn-label">Open</span></button>
+                <button id="test-gh-btn" type="button" class="btn btn-ghost btn-md">Test</button>
+                <button id="save-gh-settings-btn" type="button" class="btn btn-primary btn-md">Save</button>
               </div>
+              <button type="button" class="btn btn-secondary btn-md" id="manual-gh-import" hidden>Import from saved repository…</button>
             </div>
-            <label class="switch-row"><input type="checkbox" id="set-gh-autopush" /><span>Push newly analyzed videos to GitHub automatically</span></label>
-            <div class="section-actions">
-              <span id="gh-save-status" class="save-status" role="status"></span>
-              <button id="open-gh-repo-btn" type="button" class="btn btn-ghost btn-md"><span data-icon="external" data-icon-size="14"></span><span class="btn-label">Open</span></button>
-              <button id="test-gh-btn" type="button" class="btn btn-ghost btn-md">Test</button>
-              <button id="save-gh-settings-btn" type="button" class="btn btn-primary btn-md">Save</button>
+            <div class="library-preferences">
+              <div class="library-heading">
+                <h3>Library preferences</h3>
+                <span id="library-save-status" class="save-status" role="status"></span>
+              </div>
+              <label class="switch-row">
+                <input type="checkbox" id="set-analyze-saves" data-autosave="analyzeSavesByDefault" />
+                <span class="switch-text"><b>Save after analysis</b><small>Choose Keep in Library to save a result.</small></span>
+              </label>
+              <label class="switch-row">
+                <input type="checkbox" id="set-lib-thumbs" data-autosave="libraryShowThumbnails" />
+                <span class="switch-text"><b>Thumbnails and duration</b></span>
+              </label>
+              <label class="switch-row">
+                <input type="checkbox" id="set-lib-tldr" data-autosave="libraryShowTldrPreview" />
+                <span class="switch-text"><b>Two-line summaries</b></span>
+              </label>
+              <label class="switch-row">
+                <input type="checkbox" id="set-auto-watch-progress" data-autosave="autoTrackWatchProgress" />
+                <span class="switch-text"><b>Track watch progress</b><small>Mark as watched at 80%.</small></span>
+              </label>
+              <p class="section-desc">Trash keeps items for 30 days.</p>
             </div>
           </div>
         </details>

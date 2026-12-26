@@ -1,0 +1,226 @@
+import { callbackCode, managedBackup, type Account } from './account';
+
+export function checkConsent(raw: unknown, state: unknown, redirect: string) {
+  if (typeof raw !== 'string' || typeof state !== 'string' || !/^[\w-]{43}$/.test(state)) {
+    throw new Error('Invalid authorization');
+  }
+  const url = new URL(raw);
+  const fields = ['client_id', 'redirect_uri', 'state', 'code_challenge', 'code_challenge_method'];
+  if (url.origin !== 'https://github.com' || url.username || url.password || url.hash ||
+      url.pathname !== '/login/oauth/authorize' || url.searchParams.size !== fields.length ||
+      fields.some(key => url.searchParams.getAll(key).length !== 1) ||
+      !/^[\w.-]{3,100}$/.test(url.searchParams.get('client_id') || '') ||
+      url.searchParams.get('state') !== state || url.searchParams.get('redirect_uri') !== redirect ||
+      url.searchParams.get('code_challenge_method') !== 'S256' ||
+      !/^[\w-]{43}$/.test(url.searchParams.get('code_challenge') || '')) throw new Error('Invalid authorization');
+  return url.href;
+}
+
+export async function connectGitHub(owner: string, current: () => boolean, alternate = false) {
+  const redirect = chrome.identity.getRedirectURL('github');
+  const open = async (url: string) => {
+    if (!current()) throw new Error('changed');
+    const result = await chrome.identity.launchWebAuthFlow({url, interactive: true}).catch(() => undefined);
+    if (!current() || !result) throw new Error('cancelled');
+    const callback = new URL(result);
+    if (callback.username || callback.password || callback.hash || callback.origin + callback.pathname !== redirect) {
+      throw new Error('Invalid callback');
+    }
+    if (callback.searchParams.has('error')) throw new Error('cancelled');
+    return callback;
+  };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (!current()) throw new Error('changed');
+    const {url, state} = await managedBackup(owner, {op:'start', ...(alternate ? {alternate:true} : {})});
+    if (typeof state !== 'string') throw new Error('Invalid authorization');
+    const response = await open(checkConsent(url, state, redirect));
+    const code = callbackCode(response.href, redirect, state);
+    if (!current() || !/^[\w.-]{1,512}$/.test(code)) throw new Error('Invalid callback');
+    const data = await managedBackup(owner, {op:'finish',code,state});
+    if (!current()) throw new Error('changed');
+    if (!data.install) return data;
+    if (attempt || typeof data.install !== 'string' ||
+        !/^https:\/\/github\.com\/apps\/[a-z0-9-]+\/installations\/new$/.test(data.install)) throw new Error('install');
+    // Installation callback values are untrusted. Re-authorize and let GitHub identify the owner.
+    await open(data.install);
+  }
+  throw new Error('install');
+}
+
+type Receipt = {
+  status: 'available' | 'pending' | 'saved' | 'paused' | 'error';
+  repository?: string;
+  count?: number;
+  savedAt?: number;
+  error?: string;
+};
+
+export function parseBackupReceipt(data: Record<string, unknown>): Receipt {
+  const {status, repository, count, savedAt, error} = data;
+  const linked = typeof repository === 'string' &&
+    /^[a-zA-Z0-9-]+\/chaptermind-library(?:-[a-f0-9]{10})?$/.test(repository);
+  const verified = linked && typeof count === 'number' && Number.isSafeInteger(count) &&
+    count >= 0 && count <= 5500 && typeof savedAt === 'number' && Number.isSafeInteger(savedAt) &&
+    savedAt > 0 && savedAt <= 8640000000000000;
+  if (typeof status !== 'string' || !['available','pending','saved','paused','error'].includes(status) ||
+      (repository !== undefined && !linked) || (status === 'available' && linked) ||
+      (['saved','paused','error'].includes(status) && !linked) ||
+      ((status === 'saved' || savedAt !== undefined || count !== undefined) && !verified) ||
+      (status === 'error' ? typeof error !== 'string' || !error : error !== undefined)) {
+    throw new Error('Invalid receipt');
+  }
+  return {status, repository, count, savedAt, error} as Receipt;
+}
+
+const problems: Record<string, string> = {
+  account: 'Use the GitHub account that owns this backup. A GitHub account can back up one ChapterMind account.',
+  access: 'Check the GitHub App’s access to your private repository, then reconnect.',
+  approval: 'Account access has changed. Reconnect to approve automatic backup again.',
+  busy: 'Another operation is in progress. Check again in a moment.',
+  cancelled: 'Connection canceled. Your account Library is unchanged.',
+  collision: 'That name is taken. Create a separate private copy with a new name? The existing repository stays untouched.',
+  conflict: 'The repository changed outside ChapterMind. Review its history before retrying.',
+  content: 'Backup stopped. Check saved items for private credentials, unsupported data or size limits.',
+  changed: 'The Library changed during backup. Try again with the latest version.',
+  disabled: 'Automatic GitHub backup is unavailable on this service. Manual setup is available below.',
+  expired: 'Approval expired. Start the connection again.',
+  install: 'Install the GitHub App on your personal account, then retry.',
+  limited: 'Too many requests. Wait a little before trying again.',
+  session: 'Check your ChapterMind sign-in and try again.',
+  unsafe: 'Check repository privacy, collaborators and ownership before retrying.',
+  unavailable: 'Couldn’t verify GitHub backup. Check your connection and try again.',
+};
+
+const problem = (code: string) => Object.hasOwn(problems, code) ? problems[code]! : problems.unavailable!;
+
+type Operation = 'status' | 'connect' | 'alternate' | 'retry' | 'disconnect';
+
+export function bindGitHubBackup(signIn: () => void) {
+  const card = document.querySelector<HTMLDetailsElement>('#library-sync-card');
+  const box = document.getElementById('managed-github');
+  if (!card || !box) return () => {};
+  const action = box.querySelector<HTMLButtonElement>('#managed-gh-connect')!;
+  const label = box.querySelector('#managed-gh-label')!;
+  const disconnect = box.querySelector<HTMLButtonElement>('#managed-gh-disconnect')!;
+  const cancel = box.querySelector<HTMLButtonElement>('#managed-gh-cancel')!;
+  const link = box.querySelector<HTMLAnchorElement>('#managed-gh-open')!;
+  const notice = box.querySelector('#managed-gh-status')!;
+  const badge = box.querySelector('#managed-gh-badge')!;
+  const receipt = box.querySelector<HTMLElement>('#managed-gh-receipt')!;
+  const count = box.querySelector('#managed-gh-count')!;
+  const last = box.querySelector('#managed-gh-last')!;
+  let owner = '', sequence = 0, polls = 0;
+  let next: Operation = 'status';
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const offer = (operation: Operation, text: string) => {
+    next = operation;
+    label.textContent = text;
+    action.hidden = false;
+    action.classList.toggle('btn-primary', operation !== 'status');
+    action.classList.toggle('btn-secondary', operation === 'status');
+    cancel.hidden = operation !== 'alternate';
+  };
+
+  const paint = (data: Receipt) => {
+    box.dataset.state = data.status;
+    badge.textContent = {
+      available:'Optional', saved:'Connected', pending:'Pending', paused:'Paused', error:'Check backup',
+    }[data.status];
+    link.hidden = !data.repository;
+    if (data.repository) link.href = 'https://github.com/' + data.repository;
+    else link.removeAttribute('href');
+    disconnect.hidden = !data.repository || data.status === 'paused';
+    const saved = data.savedAt !== undefined;
+    receipt.hidden = !data.repository;
+    const total = data.count + (data.count === 1 ? ' video' : ' videos');
+    count.textContent = !saved ? '' : data.status === 'saved' ? total + ' backed up' : 'Last successful backup · ' + total;
+    last.textContent = [data.repository, saved ? 'Saved ' + new Date(data.savedAt!).toLocaleString() : '']
+      .filter(Boolean).join(' · ');
+    switch (data.status) {
+      case 'available':
+        notice.textContent = 'Approve on GitHub to create a new private repository and back up changes automatically. GitHub keeps earlier versions.';
+        offer('connect', 'Connect GitHub');
+        break;
+      case 'pending':
+        notice.textContent = 'Backup queued. Waiting for confirmation from GitHub.';
+        offer('status', 'Refresh');
+        break;
+      case 'saved':
+        notice.textContent = 'Changes back up automatically. GitHub retains earlier versions, including deleted items.';
+        offer('status', 'Refresh');
+        break;
+      case 'paused':
+        notice.textContent = 'Automatic backup stopped. Your repository stays on GitHub.';
+        offer('connect', 'Reconnect GitHub');
+        break;
+      case 'error':
+        notice.textContent = problem(data.error!);
+        if (['access','approval','account'].includes(data.error!)) offer('connect', 'Reconnect GitHub');
+        else offer('retry', 'Retry backup');
+        break;
+    }
+  };
+
+  const run = async (op: Operation) => {
+    if (!owner) return signIn();
+    const id = ++sequence;
+    const current = () => id === sequence;
+    const connecting = op === 'connect' || op === 'alternate';
+    clearTimeout(timer);
+    action.disabled = disconnect.disabled = true;
+    cancel.hidden = true;
+    if (connecting) notice.textContent = 'Approve GitHub access for your personal account.';
+    if (op === 'disconnect') notice.textContent = 'Stopping automatic backup…';
+    try {
+      const result = connecting ? await connectGitHub(owner, current, op === 'alternate') :
+        await managedBackup(owner, {op});
+      if (!current()) return;
+      const data = parseBackupReceipt(result);
+      paint(data);
+      if (data.status === 'pending' && card.open && polls++ < 10) {
+        timer = setTimeout(() => void run('status'), 4000);
+      }
+    } catch (e) {
+      if (!current()) return;
+      const reason = e instanceof Error ? e.message : '';
+      notice.textContent = problem(reason);
+      const neutral = ['disabled', 'cancelled'].includes(reason);
+      box.dataset.state = neutral ? 'available' : 'error';
+      badge.textContent = neutral ? 'Optional' : 'Check backup';
+      if (reason === 'collision' && connecting) offer('alternate', 'Use a new name');
+      else if (connecting && reason !== 'disabled') offer('connect', link.hidden ? 'Connect GitHub' : 'Reconnect GitHub');
+      else offer('status', 'Check again');
+    } finally {
+      if (current()) action.disabled = disconnect.disabled = false;
+    }
+  };
+  action.onclick = () => { polls = 0; void run(next); };
+  cancel.onclick = () => void run('status');
+  disconnect.onclick = () => {
+    if (confirm('Stop automatic GitHub backup for this account? Your repository and its history will stay on GitHub.')) {
+      void run('disconnect');
+    }
+  };
+  card.addEventListener('toggle', () => {
+    clearTimeout(timer);
+    if (owner && card.open && !action.disabled) { polls = 0; void run('status'); }
+  });
+  return (account: Account | null) => {
+    if (account && owner === account.id) return;
+    owner = account?.id || '';
+    sequence++;
+    polls = 0;
+    clearTimeout(timer);
+    paint({status:'available'});
+    action.disabled = disconnect.disabled = false;
+    if (!owner) {
+      notice.textContent = 'Sign in to ChapterMind to connect GitHub. No token to paste.';
+      offer('connect', 'Sign in to ChapterMind');
+    } else {
+      offer('status', 'Check backup');
+      notice.textContent = 'Check automatic GitHub backup for this account.';
+      if (card.open) void run('status');
+    }
+  };
+}

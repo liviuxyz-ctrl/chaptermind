@@ -41,7 +41,7 @@ export function callbackCode(result: string, redirect: string, state: string) {
 async function post(path: string, token?: string, body?: object) {
   const response = await accountFetch(path, {
     method: 'POST', credentials: access ? 'include' : 'omit', redirect: access ? 'manual' : 'error',
-    signal: AbortSignal.timeout(path === '/repository' ? 95000 : 15000),
+    signal: AbortSignal.timeout(path === '/repository' ? 95000 : path === '/github-backup' ? 60000 : 15000),
     headers: token ? { Authorization: 'Bearer ' + token, ...(body ? { 'Content-Type': 'application/json' } : {}) } : {
       'Content-Type': 'application/json', 'X-ChapterMind-Renewal': '1',
     },
@@ -246,6 +246,24 @@ export async function accountRepository(owner: string, op: 'review' | 'push' | '
   const data = response.ok ? await response.json() as unknown : undefined;
   if (bearer !== await token()) throw new Error('Account changed');
   return { status: response.status, data };
+}
+
+export async function managedBackup(owner: string, operation:
+  { op: 'status' | 'retry' | 'disconnect' } | { op: 'start'; alternate?: boolean } |
+  { op: 'finish'; state: string; code: string }) {
+  const bearer = await ownerBearer(owner);
+  const response = await post('/github-backup', bearer, {owner, ...operation});
+  const data = await response.json().catch(() => null);
+  if (bearer !== await token()) throw new Error('Account changed');
+  if (response.status === 404 || (response.status === 503 && data?.error === 'disabled')) {
+    throw new Error('disabled');
+  }
+  if ([401, 403].includes(response.status)) throw new Error('session');
+  if (response.status === 429) throw new Error('limited');
+  if (response.status === 409 && ['account', 'access', 'busy', 'collision', 'expired', 'limited', 'unsafe']
+    .includes(data?.error)) throw new Error(data.error);
+  if (!response.ok || !data || typeof data !== 'object' || Array.isArray(data)) throw new Error('unavailable');
+  return data as Record<string, unknown>;
 }
 
 export async function accountMoments(owner: string) {

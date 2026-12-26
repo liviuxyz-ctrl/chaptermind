@@ -628,7 +628,7 @@ export type RuntimeMessage =
   | { type: 'OPENROUTER_MODELS'; forceRefresh?: boolean }
   | { type: 'OPENROUTER_STATUS'; apiKey?: string; forceRefresh?: boolean }
   | { type: 'OPENROUTER_OAUTH_CONNECT' }
-  | { type: 'GITHUB_TEST_CONNECTION'; settings?: ExtensionSettings }
+  | { type: 'GITHUB_TEST_CONNECTION'; settings?: Partial<ExtensionSettings> }
   | { type: 'GITHUB_PUSH_ALL'; forceFull?: boolean }
   | { type: 'GITHUB_FETCH_ALL' }
   | { type: 'GITHUB_SYNC_STATUS' }

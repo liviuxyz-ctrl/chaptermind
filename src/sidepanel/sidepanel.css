@@ -3837,6 +3837,125 @@ html:has(#tab-kb.active .phone-analysis[open]) {
   overflow-wrap: anywhere;
 }
 
+/* Account sync, optional private backup and local appearance are independent. */
+#library-sync-card [hidden], #lib-sync-menu [hidden] { display: none; }
+#library-sync-card .section-body { gap: var(--sp-2); }
+#library-sync-card p, #library-sync-card h3 { margin: 0; }
+#library-sync-card p, .library-sync-state, .github-advanced-toggle {
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.library-sync-state, .github-advanced-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  min-height: 42px;
+  padding: var(--sp-2) var(--sp-1);
+  border: none;
+  border-radius: var(--r-md);
+  text-align: left;
+  font: inherit;
+  color: var(--text);
+  background: transparent;
+  cursor: pointer;
+}
+.library-sync-state:hover, .github-advanced-toggle:hover { background: var(--surface-hover); }
+.library-sync-state > [data-icon], .github-advanced-toggle > [data-icon] {
+  flex: none;
+  color: var(--muted);
+}
+.library-sync-state > :last-child { margin-left: auto; }
+.library-sync-state strong, #library-sync-copy, #manual-gh-summary { display: block; }
+#library-sync-copy, #manual-gh-summary, #managed-github p, #account-repository p {
+  font-size: var(--fs-sm);
+  color: var(--muted);
+  line-height: 1.5;
+}
+#library-sync-copy { margin-top: 2px; }
+.library-sync-state:is([data-sync="synced"], [data-sync="account"]) > :first-child { color: var(--accent-text); }
+#sum-library:is([data-sync="synced"], [data-sync="account"]),
+#managed-github[data-state="saved"] #managed-gh-badge {
+  color: var(--ok-fg);
+  background: var(--ok-bg);
+}
+#sum-library:is([data-sync="synced"], [data-sync="account"]), #managed-gh-badge {
+  border-radius: var(--r-pill);
+  padding: 3px 9px;
+  font-size: var(--fs-xs);
+  font-weight: 650;
+}
+#managed-github {
+  display: grid;
+  gap: var(--sp-2);
+  min-width: 0;
+  padding: var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--surface-raised);
+}
+.library-heading, .library-heading h3, .managed-actions, #account-repository .sync-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+.library-heading { justify-content: space-between; }
+.library-heading h3 { font-size: var(--fs-md); font-weight: 650; }
+#managed-gh-badge { color: var(--neutral-fg); background: var(--neutral-bg); }
+#managed-github[data-state="error"] :is(#managed-gh-badge, #managed-gh-status),
+#account-repository .is-error,
+#sum-library:is([data-sync="partial"], [data-sync="offline"], [data-sync="switched"]) { color: var(--warn-fg); }
+#managed-github[data-state="error"] #managed-gh-badge { background: var(--warn-bg); }
+#managed-github #managed-gh-description { color: var(--text); font-size: var(--fs-md); }
+#managed-github[data-state="saved"] #managed-gh-count { color: var(--ok-fg); }
+#managed-gh-connect:not(:has(~ :not([hidden]))) { width: 100%; }
+#managed-gh-connect.btn-secondary > [data-icon] { display: none; }
+#managed-gh-open { text-decoration: none; }
+.managed-actions:not(:has(> :not([hidden]))) { display: none; }
+#library-sync-card .btn { white-space: normal; min-width: 0; }
+.github-advanced-toggle { color: var(--muted); font-weight: 600; }
+.github-advanced-toggle[aria-expanded="true"] > [data-icon] { transform: rotate(90deg); }
+#manual-gh-summary { font-weight: 400; }
+#manual-github, #account-repository { display: grid; gap: var(--sp-2); min-width: 0; }
+#manual-github { padding: 0 var(--sp-1) var(--sp-2); }
+#manual-github .field, #manual-github .grid-2 > * { min-width: 0; }
+#account-repository { padding-bottom: var(--sp-3); border-bottom: 1px solid var(--border); }
+#account-repository + h3 { margin-top: var(--sp-1); }
+.library-preferences { padding: var(--sp-3) var(--sp-1) 0; border-top: 1px solid var(--border); }
+.library-preferences > .library-heading { min-height: 28px; }
+.library-preferences .save-status { margin-right: 0; }
+.library-preferences .switch-row { align-items: center; justify-content: space-between; min-height: 39px; }
+.library-preferences .switch-text b { font-weight: 500; }
+.library-preferences .switch-row + .switch-row { border-top: 1px solid var(--border); }
+.library-preferences .switch-row input[type="checkbox"] { order: 1; }
+#set-analyze-saves:checked + .switch-text small { display: none; }
+.library-preferences .section-desc { padding-top: var(--sp-2); }
+@media (forced-colors: none) {
+  .library-preferences .switch-row input[type="checkbox"] {
+    appearance: none;
+    width: 34px;
+    height: 20px;
+    padding: 3px;
+    border-radius: var(--r-pill);
+    background: var(--border-strong);
+    cursor: pointer;
+  }
+  .library-preferences .switch-row input[type="checkbox"]::before {
+    content: "";
+    display: block;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: var(--text);
+  }
+  .library-preferences .switch-row input[type="checkbox"]:checked { background: var(--accent); }
+  .library-preferences .switch-row input[type="checkbox"]:checked::before {
+    transform: translateX(14px);
+    background: var(--on-accent);
+  }
+}
+
 #send-bookmark { margin-top: 12px; overflow-wrap: anywhere; }
 #send-bookmark summary { cursor: pointer; font-weight: 600; }
 #send-bookmark label, #send-result { display: block; margin-top: 10px; }

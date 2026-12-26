@@ -158,7 +158,7 @@ describe('Settings switches', () => {
       return html.slice(start, html.indexOf('</details>', start));
     };
     expect(section('library-sync-card')).toContain('id="set-analyze-saves" data-autosave="analyzeSavesByDefault"');
-    expect(section('library-sync-card')).toContain('Save to Library when I analyze');
+    expect(section('library-sync-card')).toContain('Save after analysis');
     expect(section('interests-card')).toContain('id="set-watchlist-badges" data-autosave="watchlistBadges"');
     expect(section('interests-card')).toContain('Topic badges on YouTube thumbnails');
   });

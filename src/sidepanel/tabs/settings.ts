@@ -34,6 +34,8 @@ import { getEntry as syncedVideo } from '../../shared/kb-storage';
 import { bindSync, refreshAccountLibrary } from '../account-sync';
 import { bindBackup } from '../backup-controls';
 import { bindRepository } from '../repository-controls';
+import { bindGitHubBackup } from '../github-backup';
+import { bindManualSetup, showLibrarySync, showManualSettings } from '../library-settings';
 import {
   FREE_TIER_DAILY_LIMIT,
   OPENROUTER_FREE_ROUTER,
@@ -448,7 +450,7 @@ function refillSecretFields() {
   }
 }
 
-function collectSettingsFromForm(): Partial<ExtensionSettings> {
+function collectSettingsFromForm(group?: 'github'): Partial<ExtensionSettings> {
   const categoryRules = { ...settings.categoryRules };
   document.querySelectorAll('#category-rules-grid select').forEach((el) => {
     const sel = el as HTMLSelectElement;
@@ -467,7 +469,7 @@ function collectSettingsFromForm(): Partial<ExtensionSettings> {
   for (const [p, v] of Object.entries(keyDrafts)) providerKeys[p as AiProviderId] = (v ?? '').trim();
   providerKeys[provider] = apiKey;
 
-  return {
+  const fields = {
     apiProvider: provider,
     apiKey,
     providerKeys,
@@ -520,6 +522,9 @@ function collectSettingsFromForm(): Partial<ExtensionSettings> {
     ).value.trim(),
     categoryRules,
   };
+  // Keep the manual destination and token independent of ordinary settings saves.
+  const { githubRepo, githubToken, githubFolder, githubBranch, githubAutoPush, ...other } = fields;
+  return group === 'github' ? { githubRepo, githubToken, githubFolder, githubBranch, githubAutoPush } : other;
 }
 
 // ---------------------------------------------------------------------------
@@ -1136,13 +1141,16 @@ export function bindSettingsEvents() {
   };
   const backup = bindBackup(applyAccountPatch);
   const repository = bindRepository(refreshAccountLibrary);
-  const sync = bindSync(applyAccountPatch, loadKb);
+  bindManualSetup();
+  const github = bindGitHubBackup(() => openSettingsSection('account-card'));
+  const sync = bindSync(applyAccountPatch, loadKb, showLibrarySync);
   bindAccount(() => openSettingsSection('account-card'), (account, enable) => {
     sync(account, enable);
     direct(account);
     moments(account);
     backup(account);
     repository(account);
+    github(account);
   });
   document.querySelectorAll<HTMLButtonElement>('[data-preferences]').forEach((link) => {
     link.addEventListener('click', () => openSettingsSection(link.dataset.preferences!));
@@ -1297,6 +1305,16 @@ export function bindSettingsEvents() {
     if (await startBulkJob('rag-index-all')) showBanner(S.jobStartedElsewhere(jobLabel('rag-index-all')), 'info');
   });
   document.getElementById('open-gh-repo-btn')?.addEventListener('click', openConfiguredGithubRepo);
+  document.getElementById('manual-gh-import')?.addEventListener('click', () => {
+    const fields = collectSettingsFromForm('github');
+    if (!settings.githubRepo || Object.entries(fields).some(([key, value]) => settings[key as keyof ExtensionSettings] !== value)) {
+      showBanner('Save your manual GitHub settings before importing.', 'error');
+      return;
+    }
+    if (confirm('Import from ' + settings.githubRepo + '? Newer remote versions can change local videos and Trash. Topics and categories can also merge.')) {
+      document.getElementById('git-fetch-btn')?.click();
+    }
+  });
 
   // Settings tab — AI engine
   document.querySelectorAll<HTMLElement>('.provider-card').forEach((card) => {
@@ -1512,7 +1530,7 @@ export function bindSettingsEvents() {
   });
 
   document.getElementById('save-gh-settings-btn')?.addEventListener('click', async () => {
-    const partial = collectSettingsFromForm();
+    const partial = collectSettingsFromForm('github');
     if (!validateRepoField()) return;
     const keepSecrets = await askKeepSecretsForNewServer(partial);
     const saved = await saveSettingsForm(partial, keepSecrets);
@@ -1532,14 +1550,11 @@ export function bindSettingsEvents() {
   });
 
   document.getElementById('test-gh-btn')?.addEventListener('click', async () => {
-    const partial = collectSettingsFromForm();
+    const partial = collectSettingsFromForm('github');
     if (!validateRepoField()) return;
     // Ask before the test: a token the viewer clears is not tried against the new repository.
     const keepSecrets = await askKeepSecretsForNewServer(partial);
-    const candidate = {
-      ...settings,
-      ...applyOriginSecretPolicy(settings, partial, secretSaveFlags(keepSecrets)).patch,
-    };
+    const candidate = applyOriginSecretPolicy(settings, partial, secretSaveFlags(keepSecrets)).patch;
     showBanner('Testing GitHub repository access…', 'info');
     try {
       const res = await sendMessage<{
@@ -1549,6 +1564,7 @@ export function bindSettingsEvents() {
         settings: candidate,
       });
       const saved = await saveSettingsForm(partial, keepSecrets);
+      renderSectionSummaries();
       const access = res.info.canPush ? 'read and write' : 'read only';
       showBanner(
         settingsSavedMessage(
@@ -1654,6 +1670,7 @@ function validateRepoField(): boolean {
 }
 
 function statusIdFor(el: Element): string | null {
+  if (el.closest('.library-preferences')) return 'library-save-status';
   return el.closest('.settings-section')?.querySelector('.save-status')?.id ?? null;
 }
 
@@ -1690,7 +1707,7 @@ export function renderSectionSummaries() {
   set('sum-ai', eng.text === 'Set up AI' ? S.sumAiNone : eng.text);
   set('sum-interests', S.sumInterests(settings.topicsIgnore.length, settings.topicsCare.length));
   set('sum-playback', S.sumPlayback(settings.sponsorBlockEnabled, settings.targetWpm ?? 185));
-  set('sum-library', S.sumLibrary(settings.githubRepo));
+  showManualSettings(settings.githubRepo, settings.githubAutoPush);
   set('sum-search', S.sumSearch(Boolean(settings.ragEnabled), hostOf(settings.ragEndpointUrl)));
   set('sum-privacy', S.sumPrivacy(settings.usePrivacyPrefix));
   set('sum-advanced', S.sumAdvanced(settings.aiFallbackSponsorDetection));
