@@ -1258,7 +1258,6 @@ select.input {
 }
 
 .setup-card:not(.hidden) ~ #no-video-card,
-.setup-card:not([data-account='guest']) #welcome-sync,
 .setup-card:not([data-account='guest']) #welcome-sign-in,
 .setup-card[data-account='guest'] #welcome-watch,
 .setup-card[data-account='session'] #setup-dismiss-btn,
@@ -3299,24 +3298,14 @@ html:has(#tab-kb.active .phone-analysis[open]) {
   text-align: right;
 }
 
-.sync-choice:not([hidden]) {
-  display: flex;
-  align-items: flex-start;
-  text-align: left;
-  font-size: 13px;
-  line-height: 1.5;
-  gap: var(--sp-2);
-  margin: 0 0 12px;
-}
-.sync-choice input { flex: none; margin: 3px 0 0; accent-color: var(--accent); }
-#account-sync[hidden], #account-sync [hidden], #guest-sync[hidden] { display: none; }
+#account-sync[hidden], #account-sync [hidden] { display: none; }
 #account-sync p, #library-progress { line-height: 1.5; margin: 8px 0; }
 #account-sync p:not(.save-status), #library-progress { color: var(--muted); font-size: 12px; }
 #account-sync .direct-provider { border-top: 1px solid var(--border); margin-top: 8px; padding-top: 10px; }
 #account-sync .sync-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
 #account-sync .btn, #account-moments .btn, #account-moments .account-link { min-height: 40px; white-space: normal; }
 #account-moments .lib-panel-head { flex-wrap: wrap; }
-#account-moments [hidden], #account-card:has(#guest-sync[hidden]) #account-signin-info { display: none; }
+#account-moments [hidden], #account-card:has(#account-profile:not([hidden])) #account-signin-info { display: none; }
 #account-progress { overflow-wrap: anywhere; }
 #account-sync .sync-actions:has(> button:only-child[hidden]) { display: none; }
 #account-saved:empty { display: none; }

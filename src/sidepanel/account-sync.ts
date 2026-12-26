@@ -1,4 +1,6 @@
 import type { ExtensionSettings } from '../shared/types';
+import { belongsToAccount } from '../shared/profile-boundary';
+import { confirmAction } from './components/confirm-dialog';
 import {
   connectionVersion, fingerprint, keyVersions, localProviders, proposeRepair, reconcileProviders, remoteProviders, sameProviders,
   type ProviderApply, type ProviderStamp,
@@ -175,7 +177,7 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>,
   const reviewList = document.getElementById('account-conflicts');
   let generation = 0;
   let timer: ReturnType<typeof setInterval>;
-  return (account: Account | null, enable = false) => {
+  return (account: Account | null) => {
     const version = ++generation;
     clearInterval(timer);
     manual = undefined;
@@ -223,8 +225,17 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>,
         };
         check();
         const mode = accountLibraryMode(state, account.id, saved[ownerKey]);
-        const switched = mode === 'different';
-        const wasSharingAI = !switched && mode !== 'paused' && (state.shareAI ?? state.enabled) === true;
+        if (mode === 'different' || !await belongsToAccount(account.id)) {
+          check();
+          for (const ctl of [retry, toggle, libraryAction, libraryToggle, collections, aiToggle]) {
+            if (ctl) { ctl.hidden = true; ctl.onclick = null; }
+          }
+          report('Use a separate browser profile for this account. No Library or AI settings were shared.', 'switched');
+          return;
+        }
+        check();
+        toggle.hidden = false;
+        const wasSharingAI = mode !== 'paused' && (state.shareAI ?? state.enabled) === true;
         if (options.enabled !== undefined) {
           state.enrollingAI = options.enabled && (!wasSharingAI || !!state.enrollingAI);
           state.shareAI = options.enabled;
@@ -234,8 +245,7 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>,
             state.watch ??= { pins: {} };
             // This action explicitly includes the profile's topics and pins. Collections have separate consent.
             delete state.watch.accountOnly;
-            if (switched && state.clips) state.clips.enabled = false;
-            if (!switched && !state.clips) {
+            if (!state.clips) {
               // A new opt-in covers future collections. Existing browser lists always need their own choice.
               const prior = await chrome.storage.local.get(CLIP_COLLECTIONS_STORAGE_KEY);
               check();
@@ -246,9 +256,6 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>,
             }
           }
           await persist({ [ownerKey]: account.id });
-        } else if (switched) {
-          // A different account used this profile. Never attach it or its data automatically.
-          state.enabled = state.shareAI = state.enrollingAI = false;
         } else if (options.library !== undefined) {
           state.enabled = state.shareAI = state.enrollingAI = false;
           state.accountLibrary = options.library ? 'active' : 'paused';
@@ -268,8 +275,7 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>,
           await persist({ [ownerKey]: account.id });
         }
         check();
-        const active = options.enabled === true || (!switched && state.accountLibrary !== 'paused'
-          && (state.enabled || state.accountLibrary === 'active'));
+        const active = state.accountLibrary !== 'paused' && (state.enabled || state.accountLibrary === 'active');
         const profile = active && state.enabled === true;
         const sharingAI = active && (state.shareAI ?? profile) === true;
         // An account Library receives the account's own pins, topics and clips on first open.
@@ -285,17 +291,33 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>,
         if (aiToggle) {
           aiToggle.hidden = !active;
           aiToggle.textContent = sharingAI ? 'Pause AI sync' : 'Sync AI connections';
-          aiToggle.onclick = () => void run({ shareAI: !sharingAI });
+          aiToggle.onclick = async () => {
+            if (!sharingAI && !await confirmAction({
+              title: 'Sync AI connections?',
+              message: 'Share built-in provider keys and models with ' + account.email +
+                '. Your account service can unlock these keys for signed-in devices.',
+              confirmLabel: 'Sync AI connections',
+            })) return;
+            if (version === generation) void run({ shareAI: !sharingAI });
+          };
         }
-        toggle.onclick = () => void run({ enabled: !profile });
+        toggle.onclick = async () => {
+          if (!profile && !await confirmAction({
+            title: 'Share this profile with ' + account.email + '?',
+            message: 'Include local videos, notes, new collections, topics, pins, built-in AI keys and models. ' +
+              'The account service can unlock these keys. Existing collections need a separate choice.',
+            confirmLabel: 'Share with this account',
+          })) return;
+          if (version === generation) void run({ enabled: !profile });
+        };
         retry.hidden = !active;
         if (libraryToggle) {
-          libraryToggle.hidden = profile || switched && !active;
+          libraryToggle.hidden = profile;
           libraryToggle.textContent = active ? 'Pause Library' : 'Resume Library';
           libraryToggle.onclick = () => void run({ library: !active });
         }
         if (libraryAction) {
-          libraryAction.hidden = switched && !active;
+          libraryAction.hidden = false;
           libraryAction.textContent = active ? 'Refresh' : 'Resume Library';
           libraryAction.onclick = () => void run(active ? {} : { library: true });
         }
@@ -304,8 +326,7 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>,
         if (collections) collections.hidden = !clipAccess;
         if (collectionInfo) collectionInfo.hidden = !clipAccess;
         if (!active) {
-          report(switched ? 'A different account used this profile. Use a separate profile to keep your data apart.'
-            : 'Library sync is paused. Resume it to see updates from your other devices.', switched ? 'switched' : 'paused');
+          report('Library sync is paused. Resume it to see updates from your other devices.', 'paused');
           return;
         }
         if (clipAccess && options.includeClips !== undefined) {
@@ -454,6 +475,6 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>,
     manual = () => run();
     retry.onclick = () => void run();
     timer = setInterval(() => { if (!pending) void run(); }, 45000);
-    void run(enable ? { enabled: true } : {});
+    void run();
   };
 }

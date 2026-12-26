@@ -1144,8 +1144,8 @@ export function bindSettingsEvents() {
   bindManualSetup();
   const github = bindGitHubBackup(() => openSettingsSection('account-card'));
   const sync = bindSync(applyAccountPatch, loadKb, showLibrarySync);
-  bindAccount(() => openSettingsSection('account-card'), (account, enable) => {
-    sync(account, enable);
+  bindAccount(() => openSettingsSection('account-card'), account => {
+    sync(account);
     direct(account);
     moments(account);
     backup(account);

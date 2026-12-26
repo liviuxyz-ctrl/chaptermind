@@ -1,3 +1,4 @@
+import { belongsToAccount } from '../shared/profile-boundary';
 import { bindLibrarySession } from '../shared/account-trash';
 
 // Only the build may select where the extension sends a bearer.
@@ -8,6 +9,11 @@ const { origin, clientId, access = false } = typeof __CHAPTERMIND_ACCOUNT__ === 
 const key = 'chaptermind.account.v1:' + origin + ':' + clientId;
 const renewalKey = key + ':renewal';
 class AccountNotice extends Error {}
+class ProfileMismatch extends AccountNotice {
+  constructor() {
+    super('This browser profile has data from a different ChapterMind account. Use a separate browser profile. Sync is blocked here.');
+  }
+}
 class AccessRequired extends AccountNotice {
   constructor(message = 'Complete Cloudflare Access in this browser profile, then return and try again.') {
     super(message);
@@ -178,6 +184,7 @@ async function verifiedSession(): Promise<{ account: Account; bearer: string } |
   if (!account || typeof account.id !== 'string' || !account.id ||
       typeof account.email !== 'string' || !account.email ||
       !Number.isSafeInteger(account.expires) || account.expires <= Date.now()) throw new Error('Invalid session');
+  if (!await belongsToAccount(account.id)) throw new ProfileMismatch();
   return saved === await token() ? { account, bearer: saved! } : null;
 }
 
@@ -222,7 +229,7 @@ export async function librarySession(owner: string) {
   const { bearer, account } = await ownerSession(owner);
   await bindLibrarySession(owner, account.expires, key, bearer);
   async function check() {
-    if (!bearer || bearer !== await token()) throw new Error('Account changed');
+    if (!bearer || bearer !== await token() || !await belongsToAccount(owner)) throw new Error('Account changed');
   }
   const request = async (op: string, values: object = {}) => {
     await check();
@@ -312,7 +319,7 @@ export async function backupSession(owner: string) {
   };
 }
 
-export function bindAccount(openAccount: () => void = () => {}, onAccount?: (account: Account | null, enable?: boolean) => void) {
+export function bindAccount(openAccount: () => void = () => {}, onAccount?: (account: Account | null) => void) {
   const status = document.getElementById('account-status')!;
   const button = document.getElementById('account-action') as HTMLButtonElement;
   const shortcut = document.getElementById('account-shortcut') as HTMLButtonElement | null;
@@ -324,21 +331,11 @@ export function bindAccount(openAccount: () => void = () => {}, onAccount?: (acc
   const notice = document.getElementById('welcome-status');
   if (shortcut) shortcut.onclick = openAccount;
   if (!clientId) return;
-  const guestSync = document.getElementById('guest-sync');
-  const choices = ['welcome-enable-sync', 'account-enable-sync']
-    .map(id => document.getElementById(id) as HTMLInputElement | null)
-    .filter((c): c is HTMLInputElement => !!c);
-  for (const choice of choices) choice.onchange = () => {
-    for (const other of choices) other.checked = choice.checked;
-  };
   const accessLink = document.getElementById('account-access') as HTMLAnchorElement | null;
   if (accessLink && access) accessLink.href = origin + '/health';
   let revision = 0;
   let busy = false;
   let hasSession = false;
-  // A storage event can start a second refresh immediately after sign-in. Tie the choice to the
-  // issued session, so only the refresh that actually renders that session can consume it.
-  let consentedSession: string | undefined;
 
   function renderProfile(account: Account | null) {
     // The session has no photo. Derive a local avatar only from a verified identity.
@@ -358,7 +355,6 @@ export function bindAccount(openAccount: () => void = () => {}, onAccount?: (acc
     button.disabled = disabled;
     if (shortcut) shortcut.disabled = disabled;
     if (start) start.disabled = disabled;
-    for (const choice of choices) choice.disabled = disabled;
   }
 
   async function refresh() {
@@ -367,7 +363,9 @@ export function bindAccount(openAccount: () => void = () => {}, onAccount?: (acc
     disableActions(true);
     onAccount?.(null);
     let blocked = false;
+    let profileWarning = '';
     const session = await verifiedSession().catch(error => {
+      if (error instanceof ProfileMismatch) profileWarning = error.message;
       blocked = error instanceof AccessRequired;
       return null;
     });
@@ -378,21 +376,27 @@ export function bindAccount(openAccount: () => void = () => {}, onAccount?: (acc
     if (accessLink) accessLink.hidden = !access || !(blocked || (!saved && accessLink.dataset.required));
     hasSession = Boolean(saved);
     renderProfile(account);
-    if (guestSync) guestSync.hidden = hasSession;
-    const enable = Boolean(consentedSession && consentedSession === session?.bearer && saved === consentedSession);
-    if (account || saved !== consentedSession) consentedSession = undefined;
-    onAccount?.(account, enable);
-    status.textContent = account ? 'Signed in' : saved ? 'Offline or unavailable · using guest mode' : 'Guest';
+    onAccount?.(account);
+    status.textContent = profileWarning ? 'Sync blocked' : account ? 'Signed in' :
+      saved ? 'Offline or unavailable · using guest mode' : 'Guest';
+    const note = document.getElementById('account-note');
+    if (note && (profileWarning || note.dataset.profileWarning)) {
+      if (profileWarning) note.dataset.profileWarning = 'true';
+      else delete note.dataset.profileWarning;
+      note.textContent = profileWarning;
+      if (profileWarning) note.classList.add('is-visible', 'is-error');
+      else note.classList.remove('is-visible', 'is-error');
+    }
     button.textContent = saved ? 'Sign out' : 'Sign in';
     if (welcome) welcome.dataset.account = saved ? 'session' : 'guest';
     if (start) start.textContent = 'Sign in to ChapterMind';
-    if (notice && saved) notice.textContent = account ? 'Signed in to ChapterMind' : 'Account unavailable. Using guest mode.';
+    if (notice && saved) notice.textContent = profileWarning || (account ? 'Signed in to ChapterMind' : 'Account unavailable. Using guest mode.');
     if (notice && !saved && !document.getElementById('account-note')?.textContent) notice.textContent = '';
     disableActions(false);
     if (account) setTimeout(() => {
       if (run === revision) void refresh();
     }, Math.max(500, account.expires - Date.now() + 250));
-    else if (saved && !blocked) setTimeout(() => {
+    else if (saved && !blocked && !profileWarning) setTimeout(() => {
       if (run === revision) void refresh();
     }, 60000);
   }
@@ -421,9 +425,8 @@ export function bindAccount(openAccount: () => void = () => {}, onAccount?: (acc
     if (notice) notice.textContent = '';
     if (start) start.textContent = 'Signing in…';
     const leaving = hasSession;
-    const optedIn = !leaving && choices.some(choice => choice.checked);
-    consentedSession = undefined;
     const note = document.getElementById('account-note')!;
+    delete note.dataset.profileWarning;
     if (accessLink) delete accessLink.dataset.required;
     note.textContent = '';
     note.classList.remove('is-visible', 'is-error');
@@ -435,8 +438,7 @@ export function bindAccount(openAccount: () => void = () => {}, onAccount?: (acc
         if (!lock) throw new AccountNotice('An account change is in progress in another panel. Try again shortly.');
         if (leaving) await signOut();
         else if (!await token()) {
-          const authorized = await authorize(clientId);
-          if (optedIn) consentedSession = authorized;
+          await authorize(clientId);
         }
       });
     } catch (error) {
@@ -453,7 +455,6 @@ export function bindAccount(openAccount: () => void = () => {}, onAccount?: (acc
       if (notice && !leaving) notice.textContent = note.textContent;
     } finally {
       busy = false;
-      for (const choice of choices) choice.checked = false;
       await refresh();
     }
   };
