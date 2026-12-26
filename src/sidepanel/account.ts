@@ -12,7 +12,7 @@ const renewalKey = key + ':renewal';
 class AccountNotice extends Error {}
 class ProfileMismatch extends AccountNotice {
   constructor() {
-    super('This browser profile has data from a different ChapterMind account. Use a separate browser profile. Sync is blocked here.');
+    super('This profile contains data from another ChapterMind account. Sign out here, then use a separate browser profile.');
   }
 }
 class AccessRequired extends AccountNotice {
@@ -383,6 +383,8 @@ export function bindAccount(openAccount: () => void = () => {}, onAccount?: (acc
     if (account && accessLink) delete accessLink.dataset.required;
     if (accessLink) accessLink.hidden = !access || !(blocked || (!saved && accessLink.dataset.required));
     hasSession = Boolean(saved);
+    const signInInfo = document.getElementById('account-signin-info');
+    if (signInInfo) signInInfo.hidden = hasSession;
     renderProfile(account);
     onAccount?.(account);
     status.textContent = profileWarning ? 'Sync blocked' : account ? 'Signed in' :
