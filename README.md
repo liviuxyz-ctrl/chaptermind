@@ -52,10 +52,17 @@ Use a current version of Chrome. The [manifest](manifest.json) requires Chrome 1
 | Use a chat tab | Sign in to ChatGPT, Claude or Gemini | The prompt you send, including captions or Library context |
 | Analyze or ask by API | **Settings → AI engine** and a provider key | Video details, captions or your question and selected context go to the provider |
 | Run a local model | **Local / Custom** and a running server | Prompts go to that server or the default engine on fallback |
-| Add semantic search | [Deploy a Worker](cloudflare-rag/README.md) and index the Library | Passages, metadata and questions go to your Worker. Workers AI embeds text |
+| Find saved captions by meaning | A signed-in account Library with a synced OpenAI connection in API mode | After review, your question and selected uncached captions go directly to OpenAI |
+| Add a semantic index to Ask | [Deploy a Worker](cloudflare-rag/README.md) and index the Library | Passages, metadata and questions go to your Worker. Workers AI embeds text |
 | Back up videos | GitHub repository and token | Library JSON, Markdown and optional photos go to GitHub |
 
 **Check the default engine before choosing a local override.** If the node is missing, disabled or fails its health check, ChapterMind can send the prompt to your default provider without another confirmation. Provider quotas and charges may apply.
+
+### Find a passage by meaning
+
+In **Library → Account Library → Find by meaning**, enter a question and select original caption passages from synced videos in the active Space. Trash, excluded videos and unsynced edits stay out of the picker. You can review up to 31 passages from 12 videos in one request. Check the text and estimated maximum charge before choosing **Send one paid request**.
+
+The search uses OpenAI’s `text-embedding-3-small` and ranks passages by similarity. Use a timestamp to check the source. It sends no saved notes, translations or titles to OpenAI. Each question costs a request, even when all selected passages are cached. Vectors are reused in this panel only. Closing the panel or searching on another device can incur new indexing charges. Stopping a sent request cannot guarantee a refund.
 
 ### Ask about two saved talks
 

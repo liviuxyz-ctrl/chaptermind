@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="features.css" />
     <link rel="stylesheet" href="features-watchlist.css" />
     <link rel="stylesheet" href="features-library.css" />
+    <link rel="stylesheet" href="semantic-library.css" />
   </head>
   <body>
     <div id="app">
@@ -469,6 +470,11 @@
             <button type="button" class="btn btn-secondary btn-sm" id="library-account-action" hidden>Refresh</button>
           </div>
           <p id="library-progress" role="status"></p>
+          <details id="kb-semantic">
+            <summary>Find by meaning <span>OpenAI · paid</span></summary>
+            <p id="meaning-status" role="status" aria-live="polite"></p>
+            <div id="meaning-content"></div>
+          </details>
           <div class="lib-panel-head">
             <button type="button" class="account-link" id="load-moments">Show bookmarks</button>
             <button type="button" class="account-link" id="library-sync-settings">Sync settings</button>

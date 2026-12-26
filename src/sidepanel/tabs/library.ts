@@ -60,6 +60,7 @@ import { emptyState } from '../components/empty-state';
 import { renderFrameList } from '../components/frame-artifact';
 import { sanitizeFrameArtifacts } from '../../shared/frame-artifact';
 import { mountDigest } from '../components/digest-view';
+import { bindMeaningSearch } from '../components/meaning-search';
 import {
   addToCollectionEntries,
   clipInputFromTakeaway,
@@ -2111,6 +2112,7 @@ async function askLibrary(btn: HTMLButtonElement) {
 }
 
 export function bindLibraryEvents() {
+  bindMeaningSearch();
   window.addEventListener('resize', () => {
     const wrap = document.getElementById('kb-category-chips');
     if (wrap) fitFilterChips(wrap);
