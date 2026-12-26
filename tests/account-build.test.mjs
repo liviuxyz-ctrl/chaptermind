@@ -173,7 +173,7 @@ it('quarantines an old signed-in profile and still lets the user sign out', asyn
   vi.useFakeTimers();
   vi.stubGlobal('__CHAPTERMIND_ACCOUNT__', configured);
   const elements = Object.fromEntries(['account-status', 'account-action', 'account-note',
-    'account-profile', 'profile-initial', 'profile-email', 'welcome-status'].map(id =>
+    'account-profile', 'profile-initial', 'profile-email', 'welcome-status', 'account-signin-info'].map(id =>
     [id, { dataset: {}, classList: { add() {}, remove() {} } }]));
   vi.stubGlobal('document', { getElementById: id => elements[id] });
   vi.stubGlobal('window', { addEventListener() {} });
@@ -191,11 +191,13 @@ it('quarantines an old signed-in profile and still lets the user sign out', asyn
   bindAccount(undefined, onAccount);
   await vi.advanceTimersByTimeAsync(0);
   expect(elements['account-status'].textContent).toBe('Sync blocked');
+  expect(elements['account-signin-info'].hidden).toBe(true);
   expect(elements['account-note'].textContent).toContain('separate browser profile');
   expect(elements['account-profile'].hidden).toBe(true);
   expect(elements['account-action'].textContent).toBe('Sign out');
   await elements['account-action'].onclick();
   expect(elements['account-status'].textContent).toBe('Guest');
+  expect(elements['account-signin-info'].hidden).toBe(false);
   expect(elements['account-note'].textContent).toBe('');
   expect(onAccount.mock.calls.every(([account]) => account === null)).toBe(true);
   expect(local).toEqual({ 'cm.sync.active-owner': 'work' });
@@ -206,7 +208,7 @@ it('requests the built host on click and explains permission failure and local-o
   vi.useFakeTimers();
   vi.stubGlobal('__CHAPTERMIND_ACCOUNT__', configured);
   const elements = Object.fromEntries(['account-status', 'account-action', 'account-note', 'account-shortcut',
-    'account-profile', 'profile-initial', 'profile-email', 'setup-card', 'welcome-sign-in', 'welcome-status'].map(id =>
+    'account-profile', 'profile-initial', 'profile-email', 'setup-card', 'welcome-sign-in', 'welcome-status', 'account-signin-info'].map(id =>
     [id, { dataset: {}, classList: { add() {}, remove() {} } }]));
   vi.stubGlobal('document', { getElementById: id => elements[id] });
   vi.stubGlobal('window', { addEventListener() {} });
@@ -254,6 +256,7 @@ it('requests the built host on click and explains permission failure and local-o
   expect(onAccount).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'alice' }));
   expect(elements['account-status'].textContent).toBe('Signed in');
   expect(elements['account-profile'].hidden).toBe(false);
+  expect(elements['account-signin-info'].hidden).toBe(true);
   expect(elements['profile-email'].textContent).toBe('alice@example.org');
   expect(elements['profile-initial'].textContent).toBe('A');
   expect(button.textContent).toBe('Sign out');
