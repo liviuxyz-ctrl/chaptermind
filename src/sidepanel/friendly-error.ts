@@ -76,7 +76,7 @@ export function friendlyError(
     const label = opts.labels?.[noKey[1]!] ?? noKey[1]!;
     return out(
       'no-key',
-      `No ${label} API key yet. Add one in Settings, AI engine, or analyze in a Claude, ChatGPT or Gemini web tab (More, on the Now tab).`,
+      `No ${label} API key yet. Add one in Settings → AI engine.`,
       'open-ai-settings'
     );
   }

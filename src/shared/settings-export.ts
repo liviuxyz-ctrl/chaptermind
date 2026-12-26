@@ -9,16 +9,17 @@ export const SENSITIVE_SETTINGS_KEYS = [
   'ragCfAccessClientSecret',
 ] as const;
 export type SensitiveSettingsKey = (typeof SENSITIVE_SETTINGS_KEYS)[number];
-export type NonSensitiveSettings = Omit<ExtensionSettings, SensitiveSettingsKey>;
+export type NonSensitiveSettings = Omit<ExtensionSettings, SensitiveSettingsKey | 'webTabsEnabled'>;
 export type SensitiveSettings = Pick<ExtensionSettings, SensitiveSettingsKey>;
 
 const SENSITIVE_KEY_SET = new Set<string>(SENSITIVE_SETTINGS_KEYS);
-const KNOWN_SETTINGS_KEYS = new Set<string>(Object.keys(DEFAULT_SETTINGS));
+// A local site-access decision cannot be transferred in a backup.
+const KNOWN_SETTINGS_KEYS = new Set<string>(Object.keys(DEFAULT_SETTINGS).filter(k => k !== 'webTabsEnabled'));
 
 /** Return a copy of settings with all sensitive credentials stripped. */
 export function exportNonSensitiveSettings(settings: ExtensionSettings): NonSensitiveSettings {
   const result: Record<string, unknown> = {};
-  for (const key of Object.keys(DEFAULT_SETTINGS)) {
+  for (const key of KNOWN_SETTINGS_KEYS) {
     if (!SENSITIVE_KEY_SET.has(key)) {
       result[key] = settings[key as keyof ExtensionSettings];
     }

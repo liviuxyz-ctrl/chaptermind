@@ -192,6 +192,8 @@ export interface ExtensionSettings {
   openrouterDailyCap: number;
   /** OpenRouter: personal daily request cap for paid/non-free models (0 = no cap). */
   openrouterPaidDailyCap: number;
+  /** Local opt-in only. Legacy aiMode, provider preferences and settings files never grant it. */
+  webTabsEnabled: boolean;
   subscriptionProvider: SubscriptionProvider;
   bridgePillEnabled: boolean;
   inPageHudEnabled: boolean;
@@ -297,7 +299,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   stripSponsorsFromAi: true,
   aiFallbackSponsorDetection: true,
   categoryRules: { ...DEFAULT_CATEGORY_RULES },
-  aiMode: 'subscription',
+  aiMode: 'api',
   apiProvider: 'openrouter',
   apiKey: '',
   providerKeys: {},
@@ -307,6 +309,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   openrouterFreeOnly: true,
   openrouterDailyCap: 0,
   openrouterPaidDailyCap: 0,
+  webTabsEnabled: false,
   subscriptionProvider: 'gemini',
   bridgePillEnabled: true,
   inPageHudEnabled: true,
@@ -383,6 +386,8 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
 
 export interface BridgeTask {
   id: string;
+  /** Destination chat tab. tabId below is the original YouTube tab. */
+  chatTabId: number;
   kind: 'analyze_video' | 'ask_kb';
   provider: SubscriptionProvider;
   prompt: string;
@@ -457,6 +462,7 @@ export interface KbSearchResult {
 
 export type RuntimeMessage =
   | { type: 'SETTINGS_GET' }
+  | { type: 'SET_WEB_TABS_ENABLED'; enabled: boolean }
   | {
       type: 'SETTINGS_APPLY_TOPICS';
       owner: string;
@@ -616,7 +622,7 @@ export type RuntimeMessage =
       providerLabel?: string;
     }
   | { type: 'GET_BRIDGE_TASK'; provider?: SubscriptionProvider }
-  | { type: 'CLEAR_BRIDGE_TASK'; provider?: SubscriptionProvider }
+  | { type: 'CLEAR_BRIDGE_TASK'; taskId: string }
   | { type: 'IMPORT_BRIDGE_RESPONSE'; taskId: string; rawText: string }
   | {
       type: 'ASK_KB_API';

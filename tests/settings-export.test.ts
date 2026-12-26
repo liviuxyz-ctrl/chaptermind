@@ -31,6 +31,12 @@ describe('settings-export', () => {
     expect(safe.topicsIgnore).toEqual(['crypto', 'image models']);
   });
 
+  it('keeps web tab consent on this browser even when preferences travel', () => {
+    const prefs = { webTabsEnabled: true, subscriptionProvider: 'claude' as const };
+    expect(exportNonSensitiveSettings({ ...sampleSettings, ...prefs })).not.toHaveProperty('webTabsEnabled');
+    expect(parseImportedSettingsJson(JSON.stringify(prefs))).toEqual({ subscriptionProvider: 'claude' });
+  });
+
   it('includes only sensitive keys in sensitive export', () => {
     const secrets = exportSensitiveSettings(sampleSettings);
     expect(secrets).toEqual({

@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
+import { enableWebTabFixture, disableWebTabFixture } from './e2e-web-tabs.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -626,7 +627,17 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
     await panel.click('.tab[data-tab="watching"]');
   });
 
-  await step('a pasted analysis is saved and its chapters reach the page', async () => {
+  await step('web tabs start off and only appear after opting in and allowing site access', async () => {
+    const config = await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'SETTINGS_GET' }));
+    assert.equal(config.settings.webTabsEnabled, false);
+    assert.equal(await panel.locator('[data-web-tab]:not([hidden])').count(), 0);
+    assert.doesNotMatch(await panel.locator('#tab-watching').innerText(), /web tab|subscription|chatgpt|paste ai reply/i);
+    const denied = await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'PARSE_MANUAL_ANALYSIS' }));
+    assert.equal(denied.ok, false);
+    await enableWebTabFixture(panel, sw);
+  });
+
+  await step('an opted-in pasted analysis is saved and its chapters reach the page', async () => {
     const chapter = (title, startSec, relevance, tag) => ({
       title,
       startSec,
@@ -661,7 +672,8 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
         providerLabel: 'subscription:e2e',
       });
     }, '```json\n' + JSON.stringify(analysis) + '\n```');
-    assert.ok(res?.ok && res.entry, `PARSE_MANUAL_ANALYSIS failed: ${JSON.stringify(res)?.slice(0, 300)}`);
+    await disableWebTabFixture(panel, sw);
+    assert.ok(res?.ok && res.entry, 'PARSE_MANUAL_ANALYSIS failed');
     assert.equal(res.entry.chapters.length, 5);
     pastedEntry = res.entry;
     await yt.waitForFunction(
@@ -1101,7 +1113,8 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
     assert.deepEqual(first, { role: 'menuitem', inMenu: true }, 'focus is on the first menu item');
     await panel.keyboard.press('ArrowDown');
     const second = await panel.evaluate(() => document.activeElement?.textContent?.trim());
-    assert.match(second ?? '', /ChatGPT/);
+    assert.match(second ?? '', /New to me/);
+    assert.equal(await panel.locator('[data-web-tab]:visible').count(), 0);
     await shot(panel, '14-now-more-menu.png');
     await panel.keyboard.press('Escape');
     await panel.waitForSelector('#now-more-menu[hidden]', { state: 'attached', timeout: 3000 });

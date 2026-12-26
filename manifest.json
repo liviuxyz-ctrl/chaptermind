@@ -22,12 +22,15 @@
     "https://generativelanguage.googleapis.com/*",
     "https://api.openai.com/*",
     "https://api.anthropic.com/*",
-    "https://api.deepseek.com/*",
-    "https://chatgpt.com/*",
-    "https://claude.ai/*",
-    "https://gemini.google.com/*"
+    "https://api.deepseek.com/*"
+  ],
+  "optional_permissions": [
+    "scripting"
   ],
   "optional_host_permissions": [
+    "https://chatgpt.com/*",
+    "https://claude.ai/*",
+    "https://gemini.google.com/*",
     "https://*/*",
     "http://*/*",
     "https://*.workers.dev/*",
@@ -76,17 +79,6 @@
       ],
       "js": [
         "content-youtube.js"
-      ],
-      "run_at": "document_idle"
-    },
-    {
-      "matches": [
-        "https://chatgpt.com/*",
-        "https://claude.ai/*",
-        "https://gemini.google.com/*"
-      ],
-      "js": [
-        "content-ai-bridge.js"
       ],
       "run_at": "document_idle"
     }

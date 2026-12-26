@@ -150,6 +150,7 @@ describe('toBridgeTaskView (S-9)', () => {
   it('drops meta, transcript, tab id and matched ids', () => {
     const task: BridgeTask = {
       id: 'bridge-1',
+      chatTabId: 9,
       kind: 'analyze_video',
       provider: 'claude',
       prompt: 'PROMPT',

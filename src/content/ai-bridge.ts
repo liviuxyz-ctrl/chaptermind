@@ -1,20 +1,30 @@
-import type {
-  BridgeTask,
-  KnowledgeEntry,
-  RuntimeMessage,
-  SubscriptionProvider,
-} from '../shared/types';
-
-function detectBridgeProvider(): SubscriptionProvider | undefined {
-  const host = window.location.hostname.toLowerCase();
-  if (host.includes('claude.ai')) return 'claude';
-  if (host.includes('chatgpt.com')) return 'chatgpt';
-  if (host.includes('gemini.google.com')) return 'gemini';
-  return undefined;
-}
+import type { RuntimeMessage } from '../shared/types';
+import type { BridgeTaskView } from '../shared/sender-policy';
+import { WEB_TASK_LIFETIME, webAppForOrigin } from '../shared/web-tabs';
 
 let pillHost: HTMLElement | null = null;
-let currentTask: BridgeTask | null = null;
+let currentTask: BridgeTaskView | null = null;
+let expiry: number | undefined;
+const page = globalThis as typeof globalThis & { disposeChapterMindPill?: () => void };
+
+function dispose() {
+  window.clearTimeout(expiry);
+  chrome.runtime.onMessage.removeListener(onDismiss);
+  window.removeEventListener('pagehide', dispose);
+  pillHost?.remove();
+  pillHost = null;
+  currentTask = null;
+  if (page.disposeChapterMindPill === dispose) delete page.disposeChapterMindPill;
+}
+
+function onDismiss(msg: { type: string; taskId?: string }) {
+  if (msg.type === 'DISMISS_WEB_TASK' && (!currentTask || msg.taskId === currentTask.id)) dispose();
+}
+
+function closeTask() {
+  if (currentTask) void sendRuntimeMessage({ type: 'CLEAR_BRIDGE_TASK', taskId: currentTask.id }).catch(() => {});
+  dispose();
+}
 
 function sendRuntimeMessage<T = unknown>(message: RuntimeMessage): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -99,7 +109,7 @@ function insertPromptIntoComposer(promptText: string): boolean {
   return true;
 }
 
-function captureLatestAssistantResponse(kind: BridgeTask['kind']): string | null {
+function captureLatestAssistantResponse(kind: BridgeTaskView['kind']): string | null {
   if (kind === 'analyze_video') {
     // Prefer newest fenced/code block containing JSON ("chapters" / "tldr")
     const codeBlocks = Array.from(document.querySelectorAll('pre code, code, pre'));
@@ -131,13 +141,10 @@ function captureLatestAssistantResponse(kind: BridgeTask['kind']): string | null
   return null;
 }
 
-function mountBridgePill(task: BridgeTask) {
-  if (pillHost && document.contains(pillHost)) {
-    if (currentTask?.id === task.id) return;
-    pillHost.remove();
-    pillHost = null;
-  }
+function mountBridgePill(task: BridgeTaskView) {
   currentTask = task;
+  expiry = window.setTimeout(closeTask, task.createdAt + WEB_TASK_LIFETIME - Date.now());
+  window.addEventListener('pagehide', dispose);
 
   pillHost = document.createElement('div');
   pillHost.id = 'chaptermind-ai-bridge-pill';
@@ -219,12 +226,9 @@ function mountBridgePill(task: BridgeTask) {
   const closeBtn = document.createElement('button');
   closeBtn.type = 'button';
   closeBtn.className = 'close';
+  closeBtn.setAttribute('aria-label', 'Dismiss');
   closeBtn.textContent = '✕';
-  closeBtn.addEventListener('click', () => {
-    void sendRuntimeMessage({ type: 'CLEAR_BRIDGE_TASK', provider: detectBridgeProvider() });
-    pillHost?.remove();
-    pillHost = null;
-  });
+  closeBtn.addEventListener('click', closeTask);
   head.append(title, closeBtn);
 
   const sub = document.createElement('div');
@@ -245,16 +249,17 @@ function mountBridgePill(task: BridgeTask) {
   pasteBtn.type = 'button';
   pasteBtn.textContent = '1. Paste Prompt';
   pasteBtn.addEventListener('click', async () => {
-    if (!currentTask) return;
-    const inserted = insertPromptIntoComposer(currentTask.prompt);
-    try {
-      await navigator.clipboard.writeText(currentTask.prompt);
-    } catch {
-      // ignore clipboard permission issues
+    if (!(await stillActive(task))) return;
+    if (insertPromptIntoComposer(task.prompt)) {
+      status.textContent = 'Review the prompt, press Send, then choose Capture reply.';
+      return;
     }
-    status.textContent = inserted
-      ? 'Prompt pasted! Press Send in chat, then click Capture Reply.'
-      : 'Copied prompt to clipboard — press Ctrl+V in the chat box.';
+    try {
+      await navigator.clipboard.writeText(task.prompt);
+      status.textContent = 'Prompt copied. Paste it into the chat box.';
+    } catch {
+      status.textContent = 'Could not paste or copy the prompt. Try again when the chat is ready.';
+    }
   });
 
   const captureBtn = document.createElement('button');
@@ -262,30 +267,28 @@ function mountBridgePill(task: BridgeTask) {
   captureBtn.className = 'primary';
   captureBtn.textContent = '2. Capture Reply';
   captureBtn.addEventListener('click', async () => {
-    if (!currentTask) return;
-    const rawText = captureLatestAssistantResponse(currentTask.kind);
+    if (!(await stillActive(task))) return;
+    const rawText = captureLatestAssistantResponse(task.kind);
     if (!rawText) {
       status.textContent = 'No assistant reply found yet. Wait for AI to finish.';
       return;
     }
     status.textContent = 'Importing into ChapterMind...';
     try {
-      const res = await sendRuntimeMessage<{ ok: boolean; error?: string; entry?: KnowledgeEntry }>({
+      const res = await sendRuntimeMessage<{ ok: boolean; error?: string; chapterCount?: number }>({
         type: 'IMPORT_BRIDGE_RESPONSE',
-        taskId: currentTask.id,
+        taskId: task.id,
         rawText,
       });
       if (!res.ok) {
         status.textContent = res.error || 'Could not parse reply yet.';
         return;
       }
-      status.textContent = res.entry
-        ? `Saved ${res.entry.chapters.length} chapters to Knowledge Base!`
-        : 'Answer sent back to ChapterMind Side Panel!';
-      window.setTimeout(() => {
-        pillHost?.remove();
-        pillHost = null;
-      }, 2500);
+      status.textContent = res.chapterCount !== undefined
+        ? `Saved ${res.chapterCount} chapters to the Library.`
+        : 'Answer sent to the ChapterMind side panel.';
+      row.remove();
+      window.setTimeout(dispose, 2500);
     } catch (err) {
       status.textContent = err instanceof Error ? err.message : 'Import failed';
     }
@@ -297,22 +300,31 @@ function mountBridgePill(task: BridgeTask) {
   document.documentElement.appendChild(pillHost);
 }
 
-async function checkPendingBridgeTask() {
+async function pendingTask() {
   try {
-    const res = await sendRuntimeMessage<{ task: BridgeTask | null; bridgePillEnabled?: boolean }>({
-      type: 'GET_BRIDGE_TASK',
-      provider: detectBridgeProvider(),
-    });
-    if (res.bridgePillEnabled === false) return;
-    if (res.task && Date.now() - res.task.createdAt < 15 * 60 * 1000) {
-      mountBridgePill(res.task);
-    }
+    const res = await sendRuntimeMessage<{ task?: BridgeTaskView; bridgePillEnabled?: boolean }>({ type: 'GET_BRIDGE_TASK' });
+    if (res?.bridgePillEnabled === true && res.task && Date.now() - res.task.createdAt < WEB_TASK_LIFETIME) return res.task;
   } catch {
-    // ignore when service worker wakes
+    // Fail closed on extension updates or a disconnected worker.
   }
+  return null;
 }
 
-void checkPendingBridgeTask();
-window.addEventListener('focus', () => {
-  void checkPendingBridgeTask();
-});
+// Recheck before writing the clipboard, touching a composer or reading a reply on a third-party page.
+async function stillActive(task: BridgeTaskView) {
+  if (currentTask && (await pendingTask())?.id === task.id && currentTask === task) return true;
+  dispose();
+  return false;
+}
+
+if (webAppForOrigin(location.origin)) {
+  // An already open tab can receive a new handoff without navigating. Keep only the newest instance.
+  page.disposeChapterMindPill?.();
+  page.disposeChapterMindPill = dispose;
+  chrome.runtime.onMessage.addListener(onDismiss);
+  void pendingTask().then(task => {
+    if (page.disposeChapterMindPill !== dispose) return;
+    if (task) mountBridgePill(task);
+    else dispose();
+  });
+}

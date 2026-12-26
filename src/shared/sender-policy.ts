@@ -1,4 +1,5 @@
 import type { BridgeTask, RuntimeMessage, SubscriptionProvider } from './types';
+import { webAppForOrigin } from './web-tabs';
 
 /**
  * Per-origin sender policy for the service-worker message router (review S-9, S-10, S-11).
@@ -74,11 +75,6 @@ export const BROADCAST_ONLY: ReadonlySet<MessageType> = new Set<MessageType>([
 ]);
 
 const YOUTUBE_ORIGINS = new Set(['https://www.youtube.com']);
-const AI_BRIDGE_ORIGINS: Record<string, SubscriptionProvider> = {
-  'https://chatgpt.com': 'chatgpt',
-  'https://claude.ai': 'claude',
-  'https://gemini.google.com': 'gemini',
-};
 
 function senderOrigin(sender: SenderLike): string {
   if (sender.origin && sender.origin !== 'null') return sender.origin;
@@ -106,7 +102,7 @@ export function classifySender(sender: SenderLike, extensionOrigin: string): Sen
   if (!sender.tab) return { kind: 'unknown' };
   const origin = senderOrigin(sender);
   if (YOUTUBE_ORIGINS.has(origin)) return { kind: 'youtube' };
-  const provider = AI_BRIDGE_ORIGINS[origin];
+  const provider = webAppForOrigin(origin);
   if (provider) return { kind: 'ai-bridge', provider };
   return { kind: 'unknown' };
 }

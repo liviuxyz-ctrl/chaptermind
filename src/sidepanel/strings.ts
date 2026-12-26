@@ -78,7 +78,7 @@ export const S = {
   seekTo: (ts: string, title: string) => `Play from ${ts}: ${title}`,
   chapterMenu: (title: string) => `More actions for ${title}`,
   noChaptersTitle: 'No chapters yet',
-  noChaptersBody: 'Press Analyze, or send the video to a Claude, ChatGPT or Gemini tab from More.',
+  noChaptersBody: 'Analyze the transcript to create chapters.',
   allHidden: (n: number) => `All ${countLabel(n, 'matching chapter')} are hidden because they match skip topics.`,
   noChapterMatch: 'No chapters match the filter.',
   showHidden: 'Show them',
@@ -166,7 +166,7 @@ export const S = {
   analyzeFailed: 'Analysis failed',
   noTranscriptYet: 'No transcript is loaded for this video yet.',
   bridgeOpened: (p: string) =>
-    `Opened ${p} and copied a sponsor-free prompt. Use the Bridge Pill ("Paste prompt", then "Capture reply"), or choose "Paste AI reply" under More.`,
+    `Opened ${p}. Choose “Paste prompt”, review and send it, then choose “Capture reply”.`,
   bridgeFailed: 'Could not open the web tab',
   bridgeCaptured: (n: number) => `Captured ${countLabel(n, 'chapter')} from your AI subscription and saved them to the Library.`,
   bridgeAnswerCaptured: 'Captured the answer from your AI subscription.',
@@ -351,7 +351,6 @@ export const S = {
   askRetry: 'Retry',
   askBridgeOpened: (p: string, rag: boolean) =>
     `Opened ${p} with ${rag ? 'search-index' : 'Library'} context. Use "Paste prompt", then "Capture reply".`,
-  askBridgeFailed: 'Could not open the web tab',
   citeJump: (t: string, ts: string) => `Open ${t} at ${ts}`,
   synced: 'Synced',
   syncedTitle: (when: string) => `Last pushed to GitHub at ${when}`,

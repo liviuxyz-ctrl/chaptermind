@@ -182,6 +182,7 @@ describe('LIMITS_GET', () => {
     expect(rows['gh-ext'].state).toBe('off');
     expect(rows['cf-worker'].state).toBe('off');
     expect(rows['ai-openai'].state).toBe('off');
+    expect(rows['ai-openai'].note).toBe('No OpenAI API key is set.');
     expect(h.fetched).toEqual([]);
   });
 

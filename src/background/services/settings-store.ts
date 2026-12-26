@@ -10,6 +10,7 @@ import { cancelPlanJobs } from './jobs';
 import { addActivityLog } from './logs';
 import { setKeyInfoCache } from '../state';
 import { syncSnapFrameMenu } from './context-menus';
+import { hasWebTabAccess, resetWebTabs } from './bridge-store';
 
 export const SETTINGS_STORAGE_KEY = 'chaptermind_settings';
 
@@ -19,6 +20,7 @@ export async function loadSettings(): Promise<ExtensionSettings> {
   const merged: ExtensionSettings = {
     ...DEFAULT_SETTINGS,
     ...partial,
+    webTabsEnabled: partial.webTabsEnabled === true,
     providerKeys: { ...(partial.providerKeys ?? {}) },
     topicsIgnore: Array.isArray(partial.topicsIgnore)
       ? partial.topicsIgnore
@@ -56,6 +58,13 @@ export async function loadSettings(): Promise<ExtensionSettings> {
 
 export function sanitizeSettingsPatch(partial: Partial<ExtensionSettings>): Partial<ExtensionSettings> {
   const out: Partial<ExtensionSettings> = { ...partial };
+  // Neither settings imports nor stale full-form saves can grant or restore site access.
+  delete out.webTabsEnabled;
+  if ('subscriptionProvider' in out && !['gemini', 'chatgpt', 'claude'].includes(out.subscriptionProvider ?? '')) {
+    delete out.subscriptionProvider;
+  }
+  if (typeof out.bridgePillEnabled !== 'boolean') delete out.bridgePillEnabled;
+  if (typeof out.autoReturnAfterBridgeCapture !== 'boolean') delete out.autoReturnAfterBridgeCapture;
   if (out.openrouterDailyCap !== undefined) {
     const n = Math.floor(Number(out.openrouterDailyCap));
     out.openrouterDailyCap = Number.isFinite(n) ? Math.min(Math.max(n, 0), 1000) : 0;
@@ -94,6 +103,7 @@ export function sanitizeSettingsPatch(partial: Partial<ExtensionSettings>): Part
 }
 
 type SaveOptions = {
+  webTabsEnabled?: boolean;
   secretsConfirmedForNewOrigin?: boolean;
   clearedSecrets?: string[];
   expectedConnections?: string;
@@ -121,6 +131,10 @@ async function writeSettings(rawPartial: Partial<ExtensionSettings>, options: Sa
   // S-3: secrets bound to an endpoint origin never follow it to a new origin silently.
   const policy = applyOriginSecretPolicy(current, sanitizeSettingsPatch(rawPartial), options);
   const partial = policy.patch;
+  if (options.webTabsEnabled !== undefined) {
+    if (options.webTabsEnabled && !(await hasWebTabAccess())) throw new Error('Site access was not granted.');
+    partial.webTabsEnabled = options.webTabsEnabled;
+  }
   if (policy.clearedSecrets.length > 0) {
     options.clearedSecrets?.push(...policy.clearedSecrets);
     addActivityLog(
@@ -162,6 +176,10 @@ async function writeSettings(rawPartial: Partial<ExtensionSettings>, options: Sa
     } catch { /* Invalid legacy settings stay local. */ }
   }
   await chrome.storage.local.set(changes);
+  if (current.webTabsEnabled !== next.webTabsEnabled ||
+      (current.webTabsEnabled && current.bridgePillEnabled !== next.bridgePillEnabled)) {
+    await resetWebTabs(!next.webTabsEnabled);
+  }
   if (current.frameArtifactsEnabled !== next.frameArtifactsEnabled) {
     // The Snap frame right-click item exists only while the preview is on.
     syncSnapFrameMenu(next.frameArtifactsEnabled === true);
