@@ -1052,6 +1052,9 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
     assert.equal(await advanced.getAttribute('aria-expanded'), 'false');
     assert.equal(await token.isVisible(), false);
     assert.equal(await panel.locator('#managed-gh-receipt').isVisible(), false);
+    assert.match(await panel.locator('#managed-gh-description').innerText(), /videos, notes and topic rules/);
+    assert.match(await panel.locator('#managed-gh-description').innerText(), /Photos and API keys stay out/);
+    assert.match(await panel.locator('#managed-gh-connect').getAttribute('aria-describedby'), /managed-gh-description/);
     assert.equal(await panel.locator('#account-repository').isVisible(), false);
     await advanced.click();
     assert.equal(await token.isVisible(), true);
