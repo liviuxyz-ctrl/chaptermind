@@ -43,6 +43,18 @@ import { applyFocusModeToPage, refreshActiveSpaceForFocus } from './focus-mode';
 /** Library video ids from the last QUEUE_UPDATED (null until the first one arrives). */
 let lastLibraryIds: Set<string> | null = null;
 
+/** Reset suggestions and give back the viewer's speed immediately, including while paused. */
+function applyWatchPlan(plan: ReturnType<typeof migrateWatchPlan>) {
+  setActiveWatchPlan(plan);
+  state.activeWatchPlan = plan;
+  undonePlanSegmentIds.clear();
+  setPlanState(resetPlanSuggestions(planState));
+  document.getElementById(suggestToastId('plan'))?.remove();
+  runPlanPlayback(getVideoElement());
+  renderInPageStrip();
+  broadcastStateToPanel(true);
+}
+
 /** chrome.runtime.onMessage listener (registered by youtube-content.ts). */
 
 export function handleRuntimeMessage(
@@ -79,17 +91,12 @@ export function handleRuntimeMessage(
   }
 
   if (msg.type === 'SET_WATCH_PLAN') {
+    if (msg.plan && (settings.watchPlanEnabled !== true || msg.plan.videoId !== currentVideoId)) {
+      sendResponse({ ok: false });
+      return false;
+    }
     // Older panels may still send keep / fast / skip plans: read them into the current model.
-    const plan = msg.plan ? migrateWatchPlan(msg.plan) : null;
-    setActiveWatchPlan(plan);
-    state.activeWatchPlan = plan;
-    undonePlanSegmentIds.clear();
-    setPlanState(resetPlanSuggestions(planState));
-    document.getElementById(suggestToastId('plan'))?.remove();
-    // Applies at once (also while paused): entering Focus, or giving the speed back when cleared.
-    runPlanPlayback(getVideoElement());
-    renderInPageStrip();
-    broadcastStateToPanel(true);
+    applyWatchPlan(msg.plan ? migrateWatchPlan(msg.plan) : null);
     sendResponse({ ok: true });
     return false;
   }
@@ -218,6 +225,7 @@ export function handleRuntimeMessage(
     const prevMode = getEffectivePaceMode();
     const prevWatchlist = snapshotWatchlistSettings(settings);
     setSettings(msg.settings);
+    if (settings.watchPlanEnabled !== true && state.activeWatchPlan) applyWatchPlan(null);
     const nextMode = getEffectivePaceMode();
     if (!IS_HEADLESS_TAB) {
       applyWatchlistSettingsChange(prevWatchlist, settings, {

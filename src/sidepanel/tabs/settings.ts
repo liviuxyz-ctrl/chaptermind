@@ -63,6 +63,7 @@ import {
 import { renderSetupCard, resetSetupCard } from '../components/setup-card';
 import {
   updateAnalyzeButtonState,
+  renderWatchingTab,
   saveInterestUpdate,
   renderTopicChips,
   renderInterestFilterBar,
@@ -176,6 +177,7 @@ export function applyIncomingSettings(next: ExtensionSettings) {
     JSON.stringify(settings.providerKeys) !== JSON.stringify(next.providerKeys);
   const updateForm = changed && !hasProviderDraft();
   setSettings(next);
+  renderPlanSwitch();
   if (changed) {
     const status = document.getElementById('account-test-result');
     if (status) status.textContent = '';
@@ -264,7 +266,13 @@ function bindDirectProvider() {
   };
 }
 
+function renderPlanSwitch() {
+  const control = document.getElementById('set-watch-plan') as HTMLInputElement | null;
+  if (control) control.checked = settings.watchPlanEnabled === true;
+}
+
 export function renderSettingsTab() {
+  renderPlanSwitch();
   renderProviderFields();
   (document.getElementById('set-custom-url') as HTMLInputElement).value = settings.customBaseUrl;
   (document.getElementById('set-or-freeonly') as HTMLInputElement).checked = settings.openrouterFreeOnly;
@@ -1663,10 +1671,12 @@ async function autosave(partial: Partial<ExtensionSettings>, source: Element) {
   try {
     const res = await sendMessage<{ settings: ExtensionSettings }>({ type: 'SETTINGS_SAVE', settings: partial });
     setSettings(res.settings);
+    if ('watchPlanEnabled' in partial) renderWatchingTab();
     if (statusId) flashSaved(statusId);
     renderSectionSummaries();
     renderInterestFilterBar();
   } catch (err) {
+    if ('watchPlanEnabled' in partial) renderPlanSwitch();
     if (statusId) flashSaved(statusId, false);
     showErrorBanner(err, S.saveFailed);
   }

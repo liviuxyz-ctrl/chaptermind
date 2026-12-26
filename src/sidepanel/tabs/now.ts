@@ -119,6 +119,7 @@ import { renderSettingsInterestChips, loadOpenRouterStatus, engineName } from '.
 const analyzingVideoIds = new Set<string>();
 let chapterSearch = '';
 let draftWatchPlan: WatchPlan | null = null;
+let pendingPlanId: string | null = null;
 let currentNoveltyReport: NoveltyReport | null = null;
 /** G-6: `${videoId}|${durationSec}` the "Target:" presets were last built for. */
 let cutPresetKey = '';
@@ -852,9 +853,12 @@ function isPlanApplied(): boolean {
 async function pushDraftPlanIfApplied() {
   if (!draftWatchPlan || !isPlanApplied()) return;
   const tabId = await resolveTargetYouTubeTabId();
-  if (!tabId) return;
-  await sendTabMessage(tabId, { type: 'SET_WATCH_PLAN', plan: draftWatchPlan }).catch(() => {});
-  if (videoState) videoState.activeWatchPlan = draftWatchPlan;
+  const plan = draftWatchPlan;
+  if (!tabId || !settings.watchPlanEnabled || !plan || !isPlanApplied()) return;
+  const reply = await sendTabMessage<{ ok: boolean }>(tabId, { type: 'SET_WATCH_PLAN', plan }).catch(() => null);
+  if (reply?.ok && settings.watchPlanEnabled && videoState?.meta?.videoId === plan.videoId && plan === draftWatchPlan) {
+    videoState.activeWatchPlan = plan;
+  }
 }
 
 /** Brings the draft plan in line with newly pinned spans (pinned => Focus). */
@@ -981,10 +985,11 @@ function renderWatchPlanPreview() {
       focusKey: 'plan:start',
       onClick: async () => {
         const tabId = await resolveTargetYouTubeTabId();
-        if (!tabId) return;
-        const nextPlan = isApplied ? null : draftWatchPlan;
-        await sendTabMessage(tabId, { type: 'SET_WATCH_PLAN', plan: nextPlan });
-        if (videoState) videoState.activeWatchPlan = nextPlan;
+        if (!tabId || !settings.watchPlanEnabled || plan !== draftWatchPlan) return;
+        const nextPlan = isApplied ? null : plan;
+        const reply = await sendTabMessage<{ ok: boolean }>(tabId, { type: 'SET_WATCH_PLAN', plan: nextPlan });
+        if (!reply?.ok || !settings.watchPlanEnabled || videoState?.meta?.videoId !== plan.videoId) return;
+        videoState.activeWatchPlan = nextPlan;
         renderWatchingTab();
         showBanner(nextPlan ? S.planBannerStarted : S.planBannerStopped, 'success');
       },
@@ -1372,8 +1377,7 @@ export function updateAnalyzeButtonState() {
   btn.disabled = state.disabled;
   btn.textContent = state.mode === 'ready' && hasAnalysis ? S.reanalyze : state.label;
   btn.dataset.mode = state.mode;
-  // U-2: without an engine the button routes to Settings instead of failing. With an analysis
-  // present, Plan is the primary action and Analyze steps down to secondary.
+  // Without an engine, route to Settings. Keep Re-analyze secondary for saved analyses.
   btn.classList.toggle('btn-primary', state.mode !== 'setup' && !hasAnalysis);
   btn.classList.toggle('btn-secondary', state.mode !== 'setup' && hasAnalysis);
   btn.classList.toggle('btn-setup', state.mode === 'setup');
@@ -1902,6 +1906,15 @@ function renderChapterRow(ch: Chapter, activeId: string | undefined): HTMLElemen
 }
 
 export function renderWatchingTab() {
+  const planning = settings.watchPlanEnabled === true;
+  document.getElementById('hero-cut-box')?.classList.toggle('hidden', !planning);
+  if (!planning) {
+    // Drop stale video state and late AI results. Re-enabling always starts idle.
+    pendingPlanId = null;
+    draftWatchPlan = null;
+    if (videoState) videoState.activeWatchPlan = null;
+    document.getElementById('plan-clear-btn')?.classList.add('hidden');
+  }
   const noVideo = document.getElementById('no-video-card');
   const workspace = document.getElementById('video-workspace');
   if (!noVideo || !workspace) return;
@@ -1998,9 +2011,9 @@ export function renderWatchingTab() {
   }
 
   // Plans from the page are read through migrateWatchPlan (old keep / fast / skip plans included).
-  if (draftWatchPlan && draftWatchPlan.videoId !== meta.videoId) {
+  if (planning && draftWatchPlan && draftWatchPlan.videoId !== meta.videoId) {
     draftWatchPlan = migrateWatchPlan(videoState.activeWatchPlan);
-  } else if (!draftWatchPlan && videoState.activeWatchPlan?.videoId === meta.videoId) {
+  } else if (planning && !draftWatchPlan && videoState.activeWatchPlan?.videoId === meta.videoId) {
     draftWatchPlan = migrateWatchPlan(videoState.activeWatchPlan);
   }
   syncPlanWithPins();
@@ -2008,7 +2021,7 @@ export function renderWatchingTab() {
     currentNoveltyReport = null;
   }
 
-  renderCutPresets();
+  if (planning) renderCutPresets();
   renderPaceBar();
   renderWatchPlanPreview();
   renderNoveltyReport();
@@ -2697,7 +2710,7 @@ export function bindNowEvents() {
   document.getElementById('cut-budget-input')?.addEventListener('input', () => syncCutPresetSelection());
 
   document.getElementById('plan-cut-btn')?.addEventListener('click', async (e) => {
-    if (!videoState?.meta) return;
+    if (!settings.watchPlanEnabled || !videoState?.meta || pendingPlanId) return;
     if (videoState.transcriptVerification && !videoState.transcriptVerification.ok) {
       showErrorBanner(new Error('Transcript verification failed — refresh captions before planning.'), S.planMismatch);
       return;
@@ -2716,6 +2729,7 @@ export function bindNowEvents() {
     const transcript = videoState.transcript;
     const sponsorSegments = [...videoState.sponsorSegments, ...videoState.aiSponsors];
     const jobId = newJobId('plan');
+    pendingPlanId = jobId;
     try {
       const res = await runLongJob(
         {
@@ -2740,6 +2754,7 @@ export function bindNowEvents() {
             jobId,
           })
       );
+      if (pendingPlanId !== jobId || !settings.watchPlanEnabled || videoState?.meta?.videoId !== meta.videoId) return;
       draftWatchPlan = migrateWatchPlan(res.plan);
       renderWatchingTab();
       if (draftWatchPlan) {
@@ -2752,8 +2767,11 @@ export function bindNowEvents() {
         );
       }
     } catch (err) {
-      reportJobFailure(err, S.cancelPlan, S.planFailed, { retry: () => btn.click() });
+      if (pendingPlanId === jobId && settings.watchPlanEnabled) {
+        reportJobFailure(err, S.cancelPlan, S.planFailed, { retry: () => btn.click() });
+      }
     } finally {
+      if (pendingPlanId === jobId) pendingPlanId = null;
       btn.textContent = 'Plan';
     }
   });

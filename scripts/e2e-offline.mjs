@@ -710,6 +710,37 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
     );
   });
 
+  const enablePlanning = async (enable) => {
+    await panel.click('.tab[data-tab="settings"]');
+    const playback = panel.locator('#playback-card');
+    await playback.evaluate(el => { el.open = true; });
+    await panel.locator('#set-watch-plan').setChecked(enable);
+    await panel.waitForFunction(async value => {
+      const { settings } = await chrome.runtime.sendMessage({ type: 'SETTINGS_GET' });
+      return settings.watchPlanEnabled === value;
+    }, enable, { timeout: 5000 });
+    if (enable) await panel.locator('label:has(#set-watch-plan)').screenshot({ path: path.join(outDir, '10-plan-preference.png') });
+    await playback.evaluate(el => { el.open = false; });
+    await panel.click('.tab[data-tab="watching"]');
+    await panel.locator('#hero-cut-box').waitFor({ state: enable ? 'visible' : 'hidden', timeout: 5000 });
+  };
+  const sendPlan = p => panel.evaluate(async plan => {
+    const [tab] = await chrome.tabs.query({ url: 'https://www.youtube.com/*' });
+    return chrome.tabs.sendMessage(tab.id, { type: 'SET_WATCH_PLAN', plan });
+  }, p);
+
+  await step('Plan starts hidden, rejects stale requests and can be enabled in Playback', async () => {
+    assert.equal(await panel.locator('#hero-cut-box').isVisible(), false);
+    assert.equal(await panel.locator('#set-watch-plan').isChecked(), false);
+    assert.equal(await panel.locator('#chapters-list').isVisible(), true);
+    assert.equal((await sendPlan({ videoId: VIDEO_ID, segments: [] })).ok, false);
+    const refused = await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'PLAN_WATCH_CUT' }));
+    assert.match(refused.error, /Show Plan/);
+    await shot(panel, '09-plan-off.png');
+    await enablePlanning(true);
+    await shot(panel, '10-plan-on.png');
+  });
+
   await step('plan: Focus slows 1.5x to 1.0x and restores it; Skip? only suggests; Skip is undone by Alt+Z (#20)', async () => {
     const rate = () => yt.evaluate(() => document.querySelector('video')?.playbackRate ?? -1);
     const waitRate = (r) =>
@@ -746,10 +777,7 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       document.querySelector('video').playbackRate = 1.5;
     });
     await yt.waitForTimeout(200);
-    await panel.evaluate(async (p) => {
-      const [tab] = await chrome.tabs.query({ url: 'https://www.youtube.com/*' });
-      await chrome.tabs.sendMessage(tab.id, { type: 'SET_WATCH_PLAN', plan: p });
-    }, plan);
+    assert.equal((await sendPlan(plan)).ok, true);
     await tick();
     assert.equal(await rate(), 1.5, 'Normal leaves the viewer speed alone');
 
@@ -801,6 +829,19 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
     await panel.click('#plan-clear-btn');
     await waitRate(1.5);
     await panel.waitForSelector('#plan-summary-text', { state: 'detached', timeout: 5000 });
+
+    // Disabling in Settings exits an active Focus span even without another playback tick.
+    assert.equal((await sendPlan(plan)).ok, true);
+    await waitRate(1);
+    await enablePlanning(false);
+    await waitRate(1.5);
+    assert.equal((await sendPlan(plan)).ok, false);
+    assert.equal(await panel.locator('#plan-clear-btn').isVisible(), false);
+    assert.equal(await panel.locator('.plan-action-pill').count(), 0);
+    assert.equal(await panel.locator('#chapters-list').isVisible(), true);
+    await enablePlanning(true);
+    assert.equal(await panel.locator('#plan-summary-text').count(), 0, 'old plans do not restart');
+    await enablePlanning(false);
   });
 
   await step('a chapter row can be pinned and the pin is stored and reaches the page (#21)', async () => {

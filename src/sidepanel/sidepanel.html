@@ -260,7 +260,7 @@
           </div>
 
           <!-- Plan: goal, target, Focus / Normal / Skip? -->
-          <section id="hero-cut-box" class="plan-card" aria-labelledby="plan-card-title">
+          <section id="hero-cut-box" class="plan-card hidden" aria-labelledby="plan-card-title">
             <div class="plan-card-head">
               <h3 id="plan-card-title" class="section-title">Plan</h3>
               <span class="muted-small">Focus plays at 1.0x · Skip? only suggests</span>
@@ -670,7 +670,7 @@
             <span id="sum-ai" class="section-status"></span>
           </summary>
           <div class="section-body">
-            <p class="section-desc">Choose the AI that writes chapters, summaries and plans. Built-in keys are shared with your account only when Library &amp; AI sync is enabled.</p>
+            <p class="section-desc">Choose the AI for chapters and summaries. Built-in keys are shared with your account only when Library &amp; AI sync is enabled.</p>
             <div class="provider-grid" id="provider-grid" role="radiogroup" aria-label="AI provider">
               <button type="button" class="provider-card" data-provider="openrouter" role="radio">
                 <span class="pv-name">OpenRouter</span>
@@ -852,6 +852,10 @@
           </summary>
           <div class="section-body">
             <p class="section-desc">Sponsor skipping, the strip under the player, speed and keyboard shortcuts. Changes save at once.</p>
+            <label class="switch-row">
+              <input type="checkbox" id="set-watch-plan" data-autosave="watchPlanEnabled" />
+              <span class="switch-text"><b>Show Plan in Now</b><small>Set a goal and time budget for a video. Turning this off stops active plans.</small></span>
+            </label>
             <label class="switch-row"><input type="checkbox" id="set-sb-enabled" data-autosave="sponsorBlockEnabled" /><span>SponsorBlock: skip sponsors and show their bars</span></label>
             <h4 class="sub-head" id="rules-head">What to do with each segment type</h4>
             <div id="category-rules-grid" class="rules-grid" role="group" aria-labelledby="rules-head"></div>

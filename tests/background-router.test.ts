@@ -980,8 +980,20 @@ describe('#20 / #21 watch plans and pinned spans in the service worker', () => {
     text: `Odoo debugging live demos walkthrough part ${i}`,
   }));
 
+  it('refuses planning by default even if an old profile has an API key', async () => {
+    const request = { type: 'PLAN_WATCH_CUT', meta, chapters, transcript, sponsorSegments: [], goalPrompt: 'demo', budgetMinutes: 5 };
+    for (const value of [undefined, false, 'true', 1]) {
+      useTestAi({ watchPlanEnabled: value });
+      expect((await send(request)).error).toMatch(/Show Plan/);
+    }
+    await send({ type: 'SETTINGS_SAVE', settings: { watchPlanEnabled: true } }, youtubeTab);
+    await send({ type: 'SETTINGS_SAVE', settings: { watchPlanEnabled: 'yes' } });
+    expect((await send(request)).error).toMatch(/Show Plan/);
+    expect(h.aiReply).not.toHaveBeenCalled();
+  });
+
   it('PLAN_WATCH_CUT (no AI key) returns focus / normal / suggest_skip and honours stored pins', async () => {
-    h.local.chaptermind_settings = {};
+    h.local.chaptermind_settings = { watchPlanEnabled: true };
     const pin = await send({
       type: 'PROTECTED_SPAN_SET',
       videoId: meta.videoId,
@@ -1009,7 +1021,7 @@ describe('#20 / #21 watch plans and pinned spans in the service worker', () => {
   });
 
   it('PLAN_WATCH_CUT still refuses a transcript that does not belong to the video', async () => {
-    h.local.chaptermind_settings = {};
+    h.local.chaptermind_settings = { watchPlanEnabled: true };
     const res = await send({
       type: 'PLAN_WATCH_CUT',
       meta: { ...meta, durationSec: 100 },
@@ -1186,9 +1198,26 @@ describe('CANCEL_JOB for the panel progress-row jobs', () => {
     ],
   ];
 
+  it('changing Show Plan to off cancels the running provider call even if the panel is gone', async () => {
+    useTestAi({ watchPlanEnabled: true });
+    const ai = deferred<{ text: string; model: string; rateLimit: null }>();
+    let signal: AbortSignal | undefined;
+    h.aiReply.mockImplementation(async (...args: unknown[]) => {
+      signal = (args[4] as { signal?: AbortSignal } | undefined)?.signal;
+      return ai.promise;
+    });
+    const reply = send(cases[2]![1]);
+    await vi.waitFor(() => expect(h.aiReply).toHaveBeenCalled());
+    await send({ type: 'SETTINGS_SAVE', settings: { watchPlanEnabled: false } });
+    expect(signal?.aborted).toBe(true);
+    ai.resolve({ text: VALID_ANALYSIS, model: 'm', rateLimit: null });
+    expect(await reply).toEqual({ ok: false, error: 'Cancelled by user.' });
+    expect(h.db.has('panelJob001')).toBe(false);
+  });
+
   for (const [type, msg] of cases) {
     it(`${type} with a jobId is cancelled: the AI call is aborted and nothing is applied`, async () => {
-      useTestAi();
+      useTestAi({ watchPlanEnabled: type === 'PLAN_WATCH_CUT' });
       const ai = deferred<{ text: string; model: string; rateLimit: null }>();
       let aiSignal: AbortSignal | undefined;
       h.aiReply.mockImplementation(async (...args: unknown[]) => {
