@@ -737,7 +737,14 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
     await callPlayer({ type: 'APPLY_AI_SPONSORS', videoId: VIDEO_ID, segments, saved: false });
     await panel.waitForFunction(() => document.querySelector('#sb-summary-text')?.textContent === '4');
     const original = panel.viewportSize();
-    const fit = () => panel.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1);
+    const fit = () => panel.evaluate(() => {
+      const root = document.documentElement;
+      const limit = root.clientWidth + 1;
+      const controls = Array.from(document.querySelectorAll('.tabs .tab, .action-row .btn, #now-skips button'))
+        .filter(el => el.getBoundingClientRect().right > limit)
+        .map(el => el.id || el.className);
+      return { overflow: Math.max(0, root.scrollWidth - limit), controls };
+    });
     const top = () => panel.evaluate(() => window.scrollTo(0, 0));
     const show = selector => panel.waitForSelector(selector, { timeout: 5000 });
     const aiRows = panel.locator('.seg-row:has(.seg-ai)');
@@ -775,8 +782,8 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       await panel.evaluate(t => { document.documentElement.dataset.theme = t; }, width === 500 ? 'light' : 'dark');
       await top();
       await panel.waitForTimeout(250); // finish theme transitions before capturing
-      assert.equal(await fit(), true, 'segment review fits ' + width);
       await shot(panel, '04-review-' + width + '.png');
+      assert.deepEqual(await fit(), { overflow: 0, controls: [] }, 'segment review fits ' + width);
     }
     await panel.evaluate(t => {
       if (t) document.documentElement.dataset.theme = t;
@@ -815,16 +822,18 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
     assert.equal((await callPlayer({ type: 'SEEK_TO', seconds: 1, videoId: 'stale' })).ok, false);
     await position(366);
     await panel.click('#now-chapters-tab');
+  });
+
+  await step('an opted-in "crypto" chapter is auto-skipped and Alt+Z on the page undoes it (G-2)', async () => {
+    await panel.setViewportSize({ width: 400, height: 900 });
+    await panel.click('#now-chapters-tab');
     await seekFromPanel(10);
     await position(10);
     await panel.click('#skip-topics-edit-btn');
     await panel.check('#quick-autoskip-toggle');
     await panel.waitForFunction(async () => (await chrome.runtime.sendMessage({ type: 'SETTINGS_GET' })).settings.autoSkipIgnoredChapters);
     await panel.click('#skip-topics-close-btn');
-    await top();
-  });
-
-  await step('an opted-in "crypto" chapter is auto-skipped and Alt+Z on the page undoes it (G-2)', async () => {
+    await panel.evaluate(() => window.scrollTo(0, 0));
     await yt.bringToFront();
     await seekFromPanel(245);
     await yt.waitForTimeout(500);

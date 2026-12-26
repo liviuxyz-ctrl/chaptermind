@@ -2846,6 +2846,10 @@ input.now-switch:disabled { opacity: 0.6; cursor: default; }
   .seg-row .item-sub { grid-row: 3; }
 }
 @media (max-width: 360px) {
+  /* Distribute by label width. Equal columns push Limits past the edge with wider system fonts. */
+  .tabs .tab { flex: 1 1 auto; font-size: var(--fs-sm); padding-inline: 3px; }
+  .action-row { gap: var(--sp-1); flex-wrap: wrap; }
+  .action-row .btn { padding-inline: 6px; }
   .now-sections button { font-size: var(--fs-sm); gap: 4px; padding-inline: 2px; }
   .now-footer { gap: var(--sp-1); padding-inline: var(--sp-2); }
   .now-footer-status { text-align: center; white-space: normal; font-size: var(--fs-xs); }
