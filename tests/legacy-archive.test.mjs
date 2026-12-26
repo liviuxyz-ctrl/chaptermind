@@ -68,6 +68,16 @@ describe('historical account data', () => {
       .toEqual({ topicsCare: ['AI'], topicsIgnore: ['News'], topicsAllow: [], hideIgnoredChapters: false });
     expect(parseBackupIndex(index).topics).toBeUndefined();
   });
+  it.each([
+    ['https://youtu.be/' + videoId + '?si=test', 'watch?v='],
+    ['https://m.youtube.com/shorts/' + videoId + '?feature=share', 'shorts/'],
+    ['https://youtube.com/watch?v=' + videoId + '&t=35', 'watch?v='],
+  ])('expands %s after checking the original digest to match server readback', async (url, route) => {
+    const original = { ...entry, url };
+    const saved = await parseBackupVideo(original, { ...row, backupHash: await fullBackupHash(original) });
+    expect(saved.url).toBe('https://www.youtube.com/' + route + videoId);
+    expect(original.url).toBe(url);
+  });
   it('maps historical markers only after checking both original hashes, retaining every cue and note', async () => {
     const both = { ...row, contentHash: await computeEntryContentHash(entry), backupHash: await fullBackupHash(entry) };
     const original = structuredClone(entry);

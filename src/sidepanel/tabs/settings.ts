@@ -1143,8 +1143,8 @@ export function bindSettingsEvents() {
   const backup = bindBackup(applyAccountPatch);
   const repository = bindRepository(refreshAccountLibrary);
   bindManualSetup();
-  const github = bindGitHubBackup(() => openSettingsSection('account-card'));
   const importer = bindBackupImport(() => openSettingsSection('account-card'), refreshAccountLibrary);
+  const github = bindGitHubBackup(() => openSettingsSection('account-card'), importer.linked);
   const sync = bindSync(applyAccountPatch, loadKb, showLibrarySync);
   bindAccount(() => openSettingsSection('account-card'), account => {
     sync(account);
@@ -1152,8 +1152,8 @@ export function bindSettingsEvents() {
     moments(account);
     backup(account);
     repository(account);
+    importer.account(account);
     github(account);
-    importer(account);
   });
   document.querySelectorAll<HTMLButtonElement>('[data-preferences]').forEach((link) => {
     link.addEventListener('click', () => openSettingsSection(link.dataset.preferences!));

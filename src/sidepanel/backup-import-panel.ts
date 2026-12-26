@@ -38,6 +38,8 @@ export function bindBackupImport(openAccount: () => void, refresh: () => Promise
   const all = el('all') as HTMLInputElement;
   const topics = el('topics') as HTMLInputElement;
   const cancel = btn('close'), submit = btn('confirm'), login = btn('login');
+  const linked = document.getElementById('legacy-linked-source')!;
+  let reviewingLinked = false;
   let generation = 0;
   let account: Account | null = null;
   let pending: BackupReview | undefined;
@@ -52,6 +54,8 @@ export function bindBackupImport(openAccount: () => void, refresh: () => Promise
     generation++;
     pending = undefined;
     selected.clear();
+    reviewingLinked = false;
+    el('help').hidden = false;
     items.replaceChildren();
     file.value = '';
     topics.checked = false;
@@ -122,12 +126,14 @@ export function bindBackupImport(openAccount: () => void, refresh: () => Promise
   }
 
   async function review(chosen?: File) {
-    if (!account || source.hidden) return;
+    if (!account || source.hidden || (!chosen && linked.hidden)) return;
     const owner = account.id;
     clear();
     const version = generation;
     const check = () => { if (version !== generation) throw new Error('changed'); };
+    reviewingLinked = !chosen;
     source.hidden = true;
+    el('help').hidden = true;
     cancel.hidden = false;
     cancel.textContent = 'Cancel';
     show(chosen ? 'Checking the ZIP on this device…' : 'Checking GitHub access…');
@@ -180,7 +186,7 @@ export function bindBackupImport(openAccount: () => void, refresh: () => Promise
     const yes = await confirmAction({
       title: label + '?',
       message: 'Destination · ' + destination.email + '. Only missing items will be added to this account and synced to its devices. The original backup stays unchanged.',
-      confirmLabel: 'Import to this account',
+      confirmLabel: 'Import to this account', danger: false,
     });
     if (version !== generation) return;
     if (!yes) { count(); return; }
@@ -204,5 +210,18 @@ export function bindBackupImport(openAccount: () => void, refresh: () => Promise
     void refresh().catch(() => {});
   };
   clear();
-  return (next: Account | null) => { account = next; clear(); };
+  return {
+    account(next: Account | null) {
+      account = next;
+      linked.hidden = true;
+      clear();
+    },
+    linked(available: boolean) {
+      linked.hidden = !account || !available;
+      if (reviewingLinked && linked.hidden) {
+        clear();
+        show('GitHub access changed. Check the connection or choose a ZIP.', 'error');
+      }
+    },
+  };
 }

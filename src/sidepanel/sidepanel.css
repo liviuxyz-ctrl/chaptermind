@@ -3924,9 +3924,18 @@ html:has(#tab-kb.active .phone-analysis[open]) {
 }
 .legacy-body { padding: 0 var(--sp-2) var(--sp-3); }
 #legacy-import p { line-height: 1.5; font-size: var(--fs-sm); overflow-wrap: anywhere; color: var(--muted); }
-#legacy-import #legacy-import-destination { font-weight: 600; color: var(--text); }
-#legacy-import #legacy-import-status[data-result="error"] { color: var(--danger-fg); }
-#legacy-import #legacy-import-status[data-result="saved"] { color: var(--ok-fg); }
+#legacy-import #legacy-import-destination { font-weight: 600; color: var(--text); font-size: var(--fs-md); }
+#legacy-import #legacy-import-status:not(:empty) {
+  padding: var(--sp-2);
+  background: var(--surface-raised);
+  border-radius: var(--r-md);
+  color: var(--text);
+  font-weight: 550;
+}
+#legacy-import #legacy-import-status[data-result="error"] { color: var(--danger-fg); background: var(--danger-bg); }
+#legacy-import #legacy-import-status[data-result="saved"] { color: var(--ok-fg); background: var(--ok-bg); }
+#legacy-linked-source { border-top: 1px solid var(--border); }
+#legacy-linked-source .btn { width: 100%; }
 #legacy-import-items { overflow: auto; max-height: min(38vh, 300px); border-block: 1px solid var(--border); }
 #legacy-import input[type="checkbox"] { flex: 0 0 auto; width: 16px; height: 16px; accent-color: var(--accent); }
 #legacy-import label { line-height: 1.45; }

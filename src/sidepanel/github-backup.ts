@@ -95,7 +95,7 @@ const problem = (code: string) => Object.hasOwn(problems, code) ? problems[code]
 
 type Operation = 'status' | 'connect' | 'alternate' | 'retry' | 'disconnect';
 
-export function bindGitHubBackup(signIn: () => void) {
+export function bindGitHubBackup(signIn: () => void, linked?: (available: boolean) => void) {
   const card = document.querySelector<HTMLDetailsElement>('#library-sync-card');
   const box = document.getElementById('managed-github');
   if (!card || !box) return () => {};
@@ -124,6 +124,7 @@ export function bindGitHubBackup(signIn: () => void) {
 
   const paint = (data: Receipt) => {
     box.dataset.state = data.status;
+    linked?.(!!data.repository && (data.status === 'saved' || data.status === 'pending'));
     badge.textContent = {
       available:'Optional', saved:'Connected', pending:'Pending', paused:'Paused', error:'Check backup',
     }[data.status];
@@ -171,7 +172,10 @@ export function bindGitHubBackup(signIn: () => void) {
     action.disabled = disconnect.disabled = true;
     cancel.hidden = true;
     if (connecting) notice.textContent = 'Approve GitHub access for your personal account.';
-    if (op === 'disconnect') notice.textContent = 'Stopping automatic backup…';
+    if (op === 'disconnect') {
+      linked?.(false);
+      notice.textContent = 'Stopping automatic backup…';
+    }
     try {
       const result = connecting ? await connectGitHub(owner, current, op === 'alternate') :
         await managedBackup(owner, {op});
@@ -183,6 +187,7 @@ export function bindGitHubBackup(signIn: () => void) {
       }
     } catch (e) {
       if (!current()) return;
+      linked?.(false);
       const reason = e instanceof Error ? e.message : '';
       notice.textContent = problem(reason);
       const neutral = ['disabled', 'cancelled'].includes(reason);

@@ -157,5 +157,12 @@ export async function parseBackupVideo(input: unknown, row: BackupRow): Promise<
   requireImport(validVideo(entry, row.videoId));
   requireImport(new TextEncoder().encode(JSON.stringify(entry)).length <= 1_799_000, 'size');
   if (row.contentHash) requireImport(row.contentHash === await computeEntryContentHash(entry), 'hash');
+  // The account Worker strips tracking parameters and expands short links. Normalize only
+  // after verifying the original backup, so readback still checks the entire stored record.
+  const path = /^https:\/\/(?:www\.|m\.)?youtube\.com\/shorts\/([\w-]{11})\/?(?:[?#][^\r\n]*)?$/.exec(entry.url);
+  const short = path && path[1] === row.videoId && entry.url.length <= 2048;
+  entry.url = 'https://www.youtube.com/' + (short ? 'shorts/' : 'watch?v=') + row.videoId;
+  requireImport(entry.channelName.length <= 320);
+  if (entry.channelUrl && !/^https:\/\/(www\.)?youtube\.com\//.test(entry.channelUrl)) entry.channelUrl = '';
   return entry;
 }

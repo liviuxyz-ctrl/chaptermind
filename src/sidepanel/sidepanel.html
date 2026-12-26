@@ -899,13 +899,16 @@
               </button>
               <div class="legacy-body" id="legacy-import-body" hidden>
                 <p id="legacy-import-destination"></p>
-                <p id="legacy-import-help">Review a GitHub backup before adding missing videos. Existing saves and Trash stay untouched. Photos, credentials and separate Markdown files stay in the backup.</p>
+                <p id="legacy-import-help">Add missing videos and notes. Existing saves and Trash stay untouched. Photos and separate Markdown edits stay in the backup.</p>
                 <button type="button" class="btn btn-secondary btn-md" id="legacy-import-login">Open account settings</button>
                 <div id="legacy-import-source" hidden>
                   <input id="legacy-import-file" type="file" accept=".zip,application/zip" hidden />
                   <button type="button" class="btn btn-secondary btn-md" id="legacy-import-zip">Choose GitHub ZIP</button>
-                  <button type="button" class="btn btn-ghost btn-sm" id="legacy-import-github">Read linked chaptermind-kb</button>
-                  <p>ZIP files are read on this device. The GitHub option reads the old repository through your linked GitHub account.</p>
+                  <p>On GitHub, choose Code → Download ZIP. The file stays on this device. Review your selection before anything is added.</p>
+                  <div id="legacy-linked-source" hidden>
+                    <button type="button" class="btn btn-ghost btn-sm" id="legacy-import-github">Read linked chaptermind-kb</button>
+                    <p>Read the old repository through your connected GitHub account. The original stays unchanged.</p>
+                  </div>
                 </div>
                 <p id="legacy-import-status" role="status" aria-live="polite"></p>
                 <div id="legacy-import-review" hidden>
