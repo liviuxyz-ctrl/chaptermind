@@ -3,7 +3,9 @@ import { syncOwnerKey } from '../../shared/account-trash';
 import { ACTIVE_SPACE_STORAGE_KEY, SPACES_STORAGE_KEY } from '../../shared/spaces';
 import type { SemanticSegment } from '../../shared/semantic-search';
 import { MAX_REVIEWED_PASSAGES, MeaningError } from '../../shared/semantic-transport';
-import { CHANGED, openMeaningLibrary, type MeaningLibrary, type MeaningReview } from '../semantic-library';
+import {
+  CHANGED, openMeaningLibrary, SearchApiChoice, type MeaningLibrary, type MeaningReview, type SearchConsent,
+} from '../semantic-library';
 import { openOrSeekVideo } from '../messaging';
 import { kbEntries, subscribe } from '../store';
 
@@ -305,7 +307,7 @@ export function bindMeaningSearch() {
     status([reason, attempted ? BILLING : ''].filter(Boolean).join(' '), true);
     if (visible()) root.append(button('Start again', () => void start()));
   };
-  const start = async () => {
+  const start = async (consent?: SearchConsent) => {
     if (!visible()) return;
     controller?.abort();
     clearTimeout(expiry);
@@ -315,13 +317,28 @@ export function bindMeaningSearch() {
     status('Checking your account Library…' + (attempted ? ' ' + BILLING : ''));
     root.replaceChildren(button('Stop', () => stop('Search stopped.')));
     try {
-      const library = await openMeaningLibrary(kbEntries, signal, visible);
+      const library = await openMeaningLibrary(kbEntries, signal, visible, consent);
       if (!current()) return;
       expiry = setTimeout(() => stop(CHANGED), Math.min(2_147_483_647, Math.max(0, library.expires - Date.now())));
       attempted = false;
       mount({ root, status, stop, current, sending: flag => { attempted = flag; } }, library);
     } catch (error) {
-      if (current()) stop(error instanceof MeaningError ? error.message : 'Refresh the account Library and check your connection.');
+      if (!current()) return;
+      if (error instanceof SearchApiChoice) {
+        status(error.message);
+        const choose = button('Use OpenAI for search', () => {
+          if (current() && !choose.disabled) {
+            choose.disabled = true;
+            void start('openai-for-this-panel');
+          }
+        }, true);
+        root.replaceChildren(
+          detail('OpenAI bills searches separately from chat subscriptions. You’ll review the passages and cost before sending.'),
+          choose, detail('Only while this search is open. Your settings stay the same.'),
+        );
+        return;
+      }
+      stop(error instanceof MeaningError ? error.message : 'Refresh the account Library and check your connection.');
     }
   };
   const invalidate = () => { if (controller) stop(CHANGED); };

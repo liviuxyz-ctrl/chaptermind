@@ -14,7 +14,7 @@ vi.mock('../src/sidepanel/account', () => ({
 vi.mock('../src/sidepanel/messaging', () => ({ sendMessage: api.sendMessage, openOrSeekVideo: api.seek }));
 vi.mock('../src/shared/kb-storage', () => ({ getEntry: api.getEntry }));
 
-import { openMeaningLibrary } from '../src/sidepanel/semantic-library';
+import { openMeaningLibrary, SearchApiChoice } from '../src/sidepanel/semantic-library';
 import { bindMeaningSearch, cueTime, estimate, invalidatesMeaning } from '../src/sidepanel/components/meaning-search';
 import { setKbEntries } from '../src/sidepanel/store';
 
@@ -112,6 +112,46 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe('authorized account caption search', () => {
+  it('requires a new panel choice for a previous subscription preference and a separate paid review', async () => {
+    const f = await setup();
+    f.settings.aiMode = 'subscription';
+    const original = structuredClone(f.settings);
+    await expect(f.open()).rejects.toBeInstanceOf(SearchApiChoice);
+    expect(f.call).not.toHaveBeenCalled();
+    const library = await openMeaningLibrary([...f.here.values()], f.ctrl.signal, () => f.ui.visible, 'openai-for-this-panel');
+    const review = await library.review(question, pick);
+    expect(f.fetch).not.toHaveBeenCalled();
+    await expect(review.send(false, review.preview.estimatedMicroUsd, vi.fn())).rejects.toThrow();
+    expect(f.fetch).not.toHaveBeenCalled();
+    expect(f.settings).toEqual(original);
+    await expect(f.open()).rejects.toBeInstanceOf(SearchApiChoice);
+  });
+
+  it.each(['foreign profile', 'other provider', 'paused AI', 'unrecognized mode', 'mismatched key'])(
+    'keeps the normal verification after choosing OpenAI for search with %s', async issue => {
+      const f = await setup();
+      f.settings.aiMode = 'subscription';
+      if (issue === 'foreign profile') f.stored[syncOwnerKey] = 'user_else';
+      if (issue === 'other provider') f.settings.apiProvider = 'openrouter';
+      if (issue === 'paused AI') f.state.shareAI = false;
+      if (issue === 'unrecognized mode') Object.assign(f.settings, {aiMode:'invalid'});
+      if (issue === 'mismatched key') f.settings.apiKey = 'different';
+      await expect(openMeaningLibrary([...f.here.values()], f.ctrl.signal, () => f.ui.visible,
+        'openai-for-this-panel')).rejects.toThrow();
+      expect(f.fetch).not.toHaveBeenCalled();
+      expect(f.call).not.toHaveBeenCalled();
+    });
+
+  it('rechecks the remote connection before the paid request for an older profile', async () => {
+    const f = await setup();
+    f.settings.aiMode = 'subscription';
+    const library = await openMeaningLibrary([...f.here.values()], f.ctrl.signal, () => f.ui.visible, 'openai-for-this-panel');
+    const review = await library.review(question, pick);
+    f.remote.revision++;
+    await expect(review.send(true, review.preview.estimatedMicroUsd, vi.fn())).rejects.toThrow();
+    expect(f.fetch).not.toHaveBeenCalled();
+  });
+
   it.each([undefined, { origin: 'http://127.0.0.1:8791' }, { origin: 'https://bad.example.test/other' }])(
     'blocks an unconfigured or noncanonical account origin before loading captions (%j)', async build => {
       vi.stubGlobal('__CHAPTERMIND_ACCOUNT__', build);
@@ -320,8 +360,9 @@ class TestElement {
   labels() { return this.all().map(n => n.textContent).join(' '); }
 }
 
-it('requires a separate user review, opens only a clicked timestamp and clears on a Space write', async () => {
+it.each(['api','subscription'] as const)('requires separate review and clears on Space change in %s mode', async mode => {
   const f = await setup();
+  f.settings.aiMode = mode;
   setKbEntries([...f.here.values()]);
   const panel = new TestElement('details'), root = new TestElement('div'), status = new TestElement('p');
   const elements: Record<string, TestElement> = {
@@ -344,6 +385,22 @@ it('requires a separate user review, opens only a clicked timestamp and clears o
   expect(f.call).not.toHaveBeenCalled();
   panel.open = true;
   panel.fire('toggle');
+  if (mode === 'subscription') {
+    await vi.waitFor(() => expect(root.find('Use OpenAI for search')).toBeDefined());
+    expect(status.textContent).toContain('synced OpenAI key');
+    expect(root.labels()).toContain('review the passages and cost');
+    expect(root.labels()).not.toContain('Original caption');
+    expect(f.fetch).not.toHaveBeenCalled();
+    const stale = root.find('Use OpenAI for search')!;
+    panel.open = false;
+    panel.fire('toggle');
+    panel.open = true;
+    panel.fire('toggle');
+    await vi.waitFor(() => expect(root.find('Use OpenAI for search')).toBeDefined());
+    stale.fire('click');
+    expect(f.call).not.toHaveBeenCalled();
+    root.find('Use OpenAI for search')!.fire('click');
+  }
   await vi.waitFor(() => expect(root.querySelectorAll('input')).toHaveLength(3));
   const [field, first] = root.querySelectorAll('input');
   const preview = root.find('Review passages and cost')!;
@@ -366,6 +423,7 @@ it('requires a separate user review, opens only a clicked timestamp and clears o
   await vi.waitFor(() => expect(root.find('Open at 0:03.125')).toBeDefined());
   expect(f.fetch).toHaveBeenCalledOnce();
   expect(root.labels()).toContain('Source · Creator');
+  expect(f.settings.aiMode).toBe(mode);
   expect(status.textContent).toContain('2 input tokens');
   expect(api.seek).not.toHaveBeenCalled();
   root.find('Open at 0:03.125')!.fire('click');
