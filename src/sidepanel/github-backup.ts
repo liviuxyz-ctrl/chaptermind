@@ -1,4 +1,5 @@
 import { callbackCode, managedBackup, type Account, type AccountCheck } from './account';
+import { connectByDevice } from './github-device';
 
 export function checkConsent(raw: unknown, state: unknown, redirect: string) {
   if (typeof raw !== 'string' || typeof state !== 'string' || !/^[\w-]{43}$/.test(state)) {
@@ -78,6 +79,7 @@ export function parseBackupReceipt(data: Record<string, unknown>): Receipt {
 }
 
 const problems: Record<string, string> = {
+  denied: 'GitHub approval was declined. You can request a new code.',
   account: 'Use the GitHub account that owns this backup. A GitHub account can back up one ChapterMind account.',
   access: 'Check the GitHub App’s access to your private repository, then reconnect.',
   approval: 'Account access has changed. Reconnect to approve automatic backup again.',
@@ -99,7 +101,7 @@ const problems: Record<string, string> = {
 
 const problem = (code: string) => Object.hasOwn(problems, code) ? problems[code]! : problems.unavailable!;
 
-type Operation = 'status' | 'connect' | 'alternate' | 'retry' | 'disconnect';
+type Operation = 'status' | 'connect' | 'alternate' | 'device' | 'retry' | 'disconnect';
 
 export function bindGitHubBackup(signIn: () => void, linked?: (available: boolean) => void) {
   const card = document.querySelector<HTMLDetailsElement>('#library-sync-card');
@@ -119,6 +121,21 @@ export function bindGitHubBackup(signIn: () => void, linked?: (available: boolea
   const receipt = box.querySelector<HTMLElement>('#managed-gh-receipt')!;
   const count = box.querySelector('#managed-gh-count')!;
   const last = box.querySelector('#managed-gh-last')!;
+  const other = box.querySelector<HTMLElement>('#managed-gh-other');
+  const device = box.querySelector<HTMLButtonElement>('#managed-gh-device');
+  const pair = box.querySelector<HTMLElement>('#managed-gh-pair');
+  const display = box.querySelector<HTMLElement>('#managed-gh-code');
+  const expiresAt = box.querySelector<HTMLElement>('#managed-gh-expires');
+  const stop = box.querySelector<HTMLButtonElement>('#managed-gh-stop');
+  let deviceFlow = false;
+  let pairing: AbortController | undefined;
+  let expiresTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearCode = () => {
+    clearTimeout(expiresTimer);
+    if (pair) pair.hidden = true;
+    if (display) display.textContent = '';
+    if (expiresAt) expiresAt.textContent = '';
+  };
   let owner = '', sequence = 0, polls = 0;
   let recover = signIn;
   let next: Operation = 'status';
@@ -126,6 +143,7 @@ export function bindGitHubBackup(signIn: () => void, linked?: (available: boolea
 
   const offer = (operation: Operation, text: string) => {
     next = operation;
+    if (other) other.hidden = !owner || !deviceFlow || operation !== 'connect';
     if (operation === 'connect' || operation === 'alternate') description.textContent = consent;
     label.textContent = text;
     action.hidden = false;
@@ -194,12 +212,16 @@ export function bindGitHubBackup(signIn: () => void, linked?: (available: boolea
 
   const run = async (op: Operation) => {
     if (!owner) return recover();
+    if (pairing) return;
+    const byDevice = op === 'device';
+    if (byDevice && (!deviceFlow || !pair || !display || !expiresAt || !stop || other?.hidden !== false)) return;
     const id = ++sequence;
     const current = () => id === sequence;
-    const connecting = op === 'connect' || op === 'alternate';
+    const connecting = op === 'connect' || op === 'alternate' || byDevice;
     const wasLinked = !link.hidden;
     clearTimeout(timer);
     action.disabled = disconnect.disabled = true;
+    if (other) other.hidden = true;
     cancel.hidden = true;
     box.dataset.state = 'checking';
     badge.textContent = connecting ? 'Connecting…' : 'Checking…';
@@ -209,11 +231,26 @@ export function bindGitHubBackup(signIn: () => void, linked?: (available: boolea
       linked?.(false);
       notice.textContent = 'Stopping automatic backup…';
     }
+    if (byDevice) {
+      pairing = new AbortController();
+      action.hidden = true;
+      notice.textContent = 'Requesting a one-time code from GitHub…';
+    }
     try {
-      const result = connecting ? await connectGitHub(owner, current, op === 'alternate') :
+      const result = op === 'device' ? await connectByDevice(owner, pairing!.signal, value => {
+        if (!current()) return;
+        badge.textContent = 'Waiting for GitHub';
+        notice.textContent = 'Keep this panel open. Never share your code.';
+        display!.textContent = value.userCode;
+        expiresAt!.textContent = 'Expires at ' + new Date(value.expires).toLocaleTimeString();
+        pair!.hidden = false;
+        expiresTimer = setTimeout(clearCode, Math.max(0, value.expires - Date.now()));
+        stop!.focus();
+      }) : connecting ? await connectGitHub(owner, current, op === 'alternate') :
         await managedBackup(owner, {op});
       if (!current()) return;
       const data = parseBackupReceipt(result);
+      if (op === 'status') deviceFlow = result.deviceFlow === true;
       paint(data);
       if (data.status === 'pending' && card.open && polls++ < 10) {
         timer = setTimeout(() => void run('status'), 4000);
@@ -227,13 +264,29 @@ export function bindGitHubBackup(signIn: () => void, linked?: (available: boolea
       const neutral = ['disabled', 'cancelled'].includes(reason);
       box.dataset.state = neutral ? 'available' : 'error';
       badge.textContent = reason === 'disabled' ? 'Unavailable' : reason === 'cancelled' ? 'Canceled' : 'Check backup';
-      if (reason === 'collision' && connecting) offer('alternate', 'Use a new name');
+      if (byDevice && reason === 'cancelled') {
+        // A poll could already have completed on GitHub when the user stopped waiting.
+        badge.textContent = 'Waiting stopped';
+        notice.textContent = 'Stopped waiting. Check this account for the latest backup status.';
+        offer('status', 'Check backup');
+      } else if (byDevice && ['expired','denied'].includes(reason)) offer('connect', 'Connect GitHub');
+      else if (reason === 'collision' && connecting) offer('alternate', 'Use a new name');
       else if (connecting && !wasLinked && ['cancelled','expired','install'].includes(reason)) {
         offer('connect', 'Connect GitHub');
       } else offer('status', 'Check again');
     } finally {
-      if (current()) action.disabled = disconnect.disabled = false;
+      if (current()) {
+        pairing = undefined;
+        clearCode();
+        action.disabled = disconnect.disabled = false;
+        if (byDevice && card.open) action.focus();
+      }
     }
+  };
+  if (device) device.onclick = () => { polls = 0; void run('device'); };
+  if (stop) stop.onclick = () => {
+    clearCode();
+    pairing?.abort();
   };
   action.onclick = () => { polls = 0; void run(next); };
   cancel.onclick = () => void run('status');
@@ -252,6 +305,10 @@ export function bindGitHubBackup(signIn: () => void, linked?: (available: boolea
     if (account && owner === account.id) return;
     owner = account?.id || '';
     sequence++;
+    pairing?.abort();
+    pairing = undefined;
+    deviceFlow = false;
+    clearCode();
     polls = 0;
     clearTimeout(timer);
     paint({status:'available'});

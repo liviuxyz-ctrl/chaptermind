@@ -4222,6 +4222,26 @@ html:has(#tab-kb.active .phone-analysis[open]) {
 #managed-gh-connect:not(:has(~ :not([hidden]))) { width: 100%; }
 #managed-gh-connect.btn-secondary > [data-icon] { display: none; }
 #managed-gh-open { text-decoration: none; }
+#managed-gh-pair:not([hidden]), #managed-gh-other:not([hidden]) {
+  display: grid;
+  gap: var(--sp-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#managed-gh-other:not([hidden]) { border-top: 1px solid var(--border); padding-top: var(--sp-2); }
+#managed-gh-code {
+  text-align: center;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  padding: var(--sp-2);
+  font: 650 1.3rem/1.6 ui-monospace, monospace;
+  letter-spacing: .06em;
+  user-select: all;
+}
+#managed-gh-destination, #managed-gh-expires { line-height: 1.5; color: var(--muted); }
+#managed-gh-pair .btn, #managed-gh-device { min-height: 42px; }
 .managed-actions:not(:has(> :not([hidden]))) { display: none; }
 #library-sync-card .btn { white-space: normal; min-width: 0; }
 #legacy-import { min-width: 0; border-bottom: 1px solid var(--border); }
