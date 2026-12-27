@@ -53,6 +53,26 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+it('ties manual history to the repository, branch and folder without saving the token', async () => {
+  const { loadGithubSyncState, saveGithubSyncState, GH_SYNC_STATE_KEY } = await import('../src/background/services/github');
+  const local: Record<string, unknown> = { [GH_SYNC_STATE_KEY]: { lastSyncedAt: 1, hashes: { test:'old' } } };
+  vi.stubGlobal('chrome', { storage: { local: {
+    set: async (change: object) => Object.assign(local, change),
+    get: async () => local,
+  } } });
+  const destination = {...settings, githubFolder: '/library/', githubBranch: '', githubToken:'credential-in-test-only'};
+  const unknown = { lastSyncedAt: 0, hashes: {} };
+  expect(await loadGithubSyncState(destination)).toEqual(unknown);
+  await saveGithubSyncState(destination, {test:'current'});
+  expect(JSON.stringify(local)).not.toContain(destination.githubToken);
+  expect((await loadGithubSyncState({...destination, githubBranch:'main', githubFolder:'library'})).hashes)
+    .toEqual({test:'current'});
+  for (const change of [{githubRepo:'other/kb'},{githubBranch:'preview'},{githubFolder:'Library'}]) {
+    expect(await loadGithubSyncState({...destination,...change})).toEqual(unknown);
+  }
 });
 
 describe('maybeAutoPushGithub', () => {

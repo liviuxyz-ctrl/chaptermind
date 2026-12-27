@@ -426,7 +426,7 @@
             </p>
             <div class="lib-menus">
               <button id="lib-open-wide-btn" class="icon-btn icon-btn-sm" type="button" title="Open Library in a wide browser tab" aria-label="Open Library in a wide browser tab"><span data-icon="external" data-icon-size="14"></span></button>
-              <button id="git-sync-pill" class="sync-pill hidden" type="button" title="GitHub backup status. Click to push changes.">Synced</button>
+              <button id="git-sync-pill" class="sync-pill hidden" type="button" title="Push changes to the manual GitHub repository">Manual GitHub</button>
               <span class="menu-wrap">
                 <button id="lib-sync-btn" type="button" class="btn btn-ghost btn-sm menu-trigger" aria-controls="lib-sync-menu">
                   <span class="btn-label">Sync</span><span data-icon="chevron-down" data-icon-size="14"></span>
@@ -933,19 +933,20 @@
                 <h3 id="managed-gh-title"><span data-icon="git" data-icon-size="17"></span>GitHub backup</h3>
                 <span id="managed-gh-badge">Optional</span>
               </div>
-              <p class="section-desc" id="managed-gh-description">Automatically back up videos, notes and topic rules in Markdown and JSON. Photos and API keys stay out.</p>
+              <p id="managed-gh-owner" hidden>ChapterMind account · <bdi id="managed-gh-email"></bdi></p>
+              <p class="section-desc" id="managed-gh-description">Back up account videos, notes and topic rules to a private repository in Markdown and JSON. Photos and API keys stay out.</p>
               <div id="managed-gh-receipt" hidden>
                 <strong id="managed-gh-count"></strong>
                 <p id="managed-gh-last"></p>
               </div>
-              <p role="status" id="managed-gh-status">Automatic backup requires account sign-in. Manual setup is available below.</p>
+              <p role="status" id="managed-gh-status">Account backup is unavailable in this build. You can still set up a manual repository below.</p>
               <div class="managed-actions">
-                <button type="button" class="btn btn-primary btn-md" id="managed-gh-connect" aria-describedby="managed-gh-description managed-gh-status" hidden>
+                <button type="button" class="btn btn-primary btn-md" id="managed-gh-connect" aria-describedby="managed-gh-owner managed-gh-description managed-gh-status" hidden>
                   <span data-icon="git" data-icon-size="16"></span><span id="managed-gh-label">Connect GitHub</span>
                 </button>
                 <button type="button" class="btn btn-secondary btn-md" id="managed-gh-cancel" hidden>Cancel</button>
                 <a class="btn btn-secondary btn-md" id="managed-gh-open" target="_blank" rel="noopener noreferrer" hidden>Open repository</a>
-                <button type="button" class="btn btn-ghost btn-md" id="managed-gh-disconnect" hidden>Disconnect</button>
+                <button type="button" class="btn btn-ghost btn-md" id="managed-gh-disconnect" aria-describedby="managed-gh-owner managed-gh-last" hidden>Disconnect</button>
               </div>
             </section>
             <div id="legacy-import">

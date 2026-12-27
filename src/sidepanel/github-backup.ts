@@ -87,7 +87,7 @@ const problems: Record<string, string> = {
   conflict: 'The repository changed outside ChapterMind. Review its history before retrying.',
   content: 'Backup stopped. Check saved items for private credentials, unsupported data or size limits.',
   changed: 'The Library changed during backup. Try again with the latest version.',
-  disabled: 'Automatic GitHub backup is unavailable on this service. Manual setup is available below.',
+  disabled: 'GitHub backup is unavailable here. Check the ChapterMind account above or use manual setup below.',
   expired: 'Approval expired. Start the connection again.',
   install: 'Install the GitHub App on your personal account, then retry.',
   limited: 'Too many requests. Wait a little before trying again.',
@@ -112,6 +112,8 @@ export function bindGitHubBackup(signIn: () => void, linked?: (available: boolea
   const link = box.querySelector<HTMLAnchorElement>('#managed-gh-open')!;
   const notice = box.querySelector('#managed-gh-status')!;
   const badge = box.querySelector('#managed-gh-badge')!;
+  const identity = box.querySelector<HTMLElement>('#managed-gh-owner')!;
+  const email = box.querySelector('#managed-gh-email')!;
   const description = box.querySelector('#managed-gh-description')!;
   const consent = description.textContent;
   const receipt = box.querySelector<HTMLElement>('#managed-gh-receipt')!;
@@ -131,6 +133,15 @@ export function bindGitHubBackup(signIn: () => void, linked?: (available: boolea
     cancel.hidden = operation !== 'alternate';
   };
 
+  // A verified ChapterMind session is separate from the GitHub App installation.
+  // Don't leave a prior receipt or its actions on screen after a failed check.
+  const clearReceipt = () => {
+    link.hidden = disconnect.hidden = receipt.hidden = true;
+    link.removeAttribute('href');
+    count.textContent = last.textContent = '';
+    description.textContent = consent;
+  };
+
   const paint = (data: Receipt) => {
     box.dataset.state = data.status;
     linked?.(!!data.repository && (data.status === 'saved' || data.status === 'pending'));
@@ -140,7 +151,8 @@ export function bindGitHubBackup(signIn: () => void, linked?: (available: boolea
         : 'Includes account videos and notes. This connection excludes topic rules, photos and API keys.'
       : consent;
     badge.textContent = {
-      available:'Optional', saved:'Connected', pending:'Pending', paused:'Paused', error:'Check backup',
+      available:'Not linked', saved:'Backed up', pending:data.repository ? 'Queued' : 'Connecting…',
+      paused:'Paused', error:'Check backup',
     }[data.status];
     link.hidden = !data.repository;
     if (data.repository) link.href = 'https://github.com/' + data.repository;
@@ -148,21 +160,23 @@ export function bindGitHubBackup(signIn: () => void, linked?: (available: boolea
     disconnect.hidden = !data.repository || data.status === 'paused';
     const saved = data.savedAt !== undefined;
     receipt.hidden = !data.repository;
-    const total = data.count + (data.count === 1 ? ' video' : ' videos');
+    const total = saved ? data.count + (data.count === 1 ? ' video' : ' videos') : '';
     count.textContent = !saved ? '' : data.status === 'saved' ? total + ' backed up' : 'Last successful backup · ' + total;
     last.textContent = [data.repository, saved ? 'Saved ' + new Date(data.savedAt!).toLocaleString() : '']
       .filter(Boolean).join(' · ');
     switch (data.status) {
       case 'available':
-        notice.textContent = 'GitHub keeps earlier versions in a new private repository. Each GitHub login links to one ChapterMind account.';
+        notice.textContent = 'Connect once here. Your phone uses this account without another GitHub sign-in. Each GitHub login can back up one ChapterMind account.';
         offer('connect', 'Connect GitHub');
         break;
       case 'pending':
-        notice.textContent = 'Backup queued. Waiting for confirmation from GitHub.';
+        notice.textContent = data.repository
+          ? 'GitHub is linked to this account. Waiting for the latest backup to finish.'
+          : 'Checking the GitHub connection. A repository hasn’t been confirmed yet.';
         offer('status', 'Refresh');
         break;
       case 'saved':
-        notice.textContent = 'Changes back up automatically. GitHub retains earlier versions, including deleted items.';
+        notice.textContent = 'This account backs up changes from all synced devices. GitHub keeps earlier versions, including deleted items.';
         offer('status', 'Refresh');
         break;
       case 'paused':
@@ -182,9 +196,13 @@ export function bindGitHubBackup(signIn: () => void, linked?: (available: boolea
     const id = ++sequence;
     const current = () => id === sequence;
     const connecting = op === 'connect' || op === 'alternate';
+    const wasLinked = !link.hidden;
     clearTimeout(timer);
     action.disabled = disconnect.disabled = true;
     cancel.hidden = true;
+    box.dataset.state = 'checking';
+    badge.textContent = connecting ? 'Connecting…' : 'Checking…';
+    if (op === 'status' || op === 'retry') notice.textContent = 'Checking this account’s GitHub backup…';
     if (connecting) notice.textContent = 'Approve access on GitHub. One GitHub login can back up one ChapterMind account.';
     if (op === 'disconnect') {
       linked?.(false);
@@ -203,13 +221,15 @@ export function bindGitHubBackup(signIn: () => void, linked?: (available: boolea
       if (!current()) return;
       linked?.(false);
       const reason = e instanceof Error ? e.message : '';
+      clearReceipt();
       notice.textContent = problem(reason);
       const neutral = ['disabled', 'cancelled'].includes(reason);
       box.dataset.state = neutral ? 'available' : 'error';
-      badge.textContent = neutral ? 'Optional' : 'Check backup';
+      badge.textContent = reason === 'disabled' ? 'Unavailable' : reason === 'cancelled' ? 'Canceled' : 'Check backup';
       if (reason === 'collision' && connecting) offer('alternate', 'Use a new name');
-      else if (connecting && reason !== 'disabled') offer('connect', link.hidden ? 'Connect GitHub' : 'Reconnect GitHub');
-      else offer('status', 'Check again');
+      else if (connecting && !wasLinked && ['cancelled','expired','install'].includes(reason)) {
+        offer('connect', 'Connect GitHub');
+      } else offer('status', 'Check again');
     } finally {
       if (current()) action.disabled = disconnect.disabled = false;
     }
@@ -217,7 +237,7 @@ export function bindGitHubBackup(signIn: () => void, linked?: (available: boolea
   action.onclick = () => { polls = 0; void run(next); };
   cancel.onclick = () => void run('status');
   disconnect.onclick = () => {
-    if (confirm('Stop automatic GitHub backup for this account? Your repository and its history will stay on GitHub.')) {
+    if (confirm('Stop GitHub backup for this ChapterMind account on all devices? Your Library sync settings will stay the same. The repository and its history stay on GitHub.')) {
       void run('disconnect');
     }
   };
@@ -226,6 +246,8 @@ export function bindGitHubBackup(signIn: () => void, linked?: (available: boolea
     if (owner && card.open && !action.disabled) { polls = 0; void run('status'); }
   });
   return (account: Account | null) => {
+    identity.hidden = !account;
+    email.textContent = account?.email ?? '';
     if (account && owner === account.id) return;
     owner = account?.id || '';
     sequence++;
@@ -234,11 +256,13 @@ export function bindGitHubBackup(signIn: () => void, linked?: (available: boolea
     paint({status:'available'});
     action.disabled = disconnect.disabled = false;
     if (!owner) {
-      notice.textContent = 'Sign in to ChapterMind to connect GitHub. No token to paste.';
+      badge.textContent = 'Optional';
+      notice.textContent = 'Sign in with the ChapterMind account you use on your phone. You only need to connect GitHub once.';
       offer('connect', 'Sign in to ChapterMind');
     } else {
       offer('status', 'Check backup');
-      notice.textContent = 'Check automatic GitHub backup for this account.';
+      badge.textContent = 'Not checked';
+      notice.textContent = 'Check GitHub backup for this ChapterMind account.';
       if (card.open) void run('status');
     }
   };

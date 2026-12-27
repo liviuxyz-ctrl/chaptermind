@@ -6,8 +6,8 @@ const states: Record<LibrarySyncState, [string, string, string]> = {
   paused: ['Paused', 'Library sync is paused', 'Resume in Account to get updates from your other devices.'],
   switched: ['Check account', 'Separate browser profile needed', 'Another account used this profile. Open Account to review your settings.'],
   syncing: ['Syncing…', 'Syncing your Library…', 'Checking for changes across devices.'],
-  synced: ['Synced', 'Synced across devices', 'Your videos, notes and AI analyses follow your ChapterMind account.'],
-  account: ['Synced', 'Account Library synced', 'Your account videos and notes follow you. Local-only videos stay here.'],
+  synced: ['Library synced', 'Synced across devices', 'Your videos, notes and AI analyses follow your ChapterMind account.'],
+  account: ['Library synced', 'Account Library synced', 'Your account videos and notes follow you. Local-only videos stay here.'],
   partial: ['Partial sync', 'Some changes are pending', 'Open Account to review pending changes and conflicts.'],
   offline: ['Incomplete', 'Sync incomplete', 'Check your connection. ChapterMind will try again.'],
 };
