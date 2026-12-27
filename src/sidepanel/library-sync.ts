@@ -1,7 +1,7 @@
 import type { KnowledgeEntry } from '../shared/types';
 import { fingerprint } from '../shared/account-providers';
-import { validSavedHeatmap } from '../shared/saved-heatmap';
-import { externalEntry, retainSponsorBlockRanges, validSponsorBlockRanges } from '../shared/saved-sponsor-ranges';
+import { validVideo } from '../shared/library-video';
+import { externalEntry, retainSponsorBlockRanges } from '../shared/saved-sponsor-ranges';
 import type { LibraryState, LibraryStamp } from '../shared/account-trash';
 export type { LibraryState } from '../shared/account-trash';
 import { getAllEntries, putSyncedEntry } from '../shared/kb-storage';
@@ -22,36 +22,6 @@ function isMoment(row: Moment, after: string) {
     Number.isSafeInteger(row.createdAt) && row.createdAt >= 0 &&
     (row.note == null || typeof row.note === 'string') &&
     (row.spaceId == null || typeof row.spaceId === 'string');
-}
-
-// Validate the payload before writing a remote record to the local Library. This also prevents a
-// response for another video from being inserted under the wrong key during revision reconciliation.
-function validVideo(entry: KnowledgeEntry, id: string) {
-  const timestamp = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && n >= 0;
-  const cue = (c: { startSec: number; text: string; translation?: string }) =>
-    c && typeof c.text === 'string' && timestamp(c.startSec) &&
-    (c.translation == null || typeof c.translation === 'string');
-  const chapter = (c: { title: string; startTime: number }) =>
-    c && typeof c.title === 'string' && timestamp(c.startTime);
-  const phone = entry?.phoneAnalysis;
-  return entry && entry.videoId === id && typeof entry.title === 'string' && Number.isSafeInteger(entry.updatedAt) &&
-    typeof entry.tldr === 'string' && typeof entry.channelName === 'string' && timestamp(entry.durationSec) &&
-    timestamp(entry.savedAt) && timestamp(entry.updatedAt) && (entry.trashedAt == null || timestamp(entry.trashedAt)) &&
-    (entry.spaceId == null || typeof entry.spaceId === 'string') &&
-    (entry.category == null || typeof entry.category === 'string') &&
-    (entry.myTake == null || typeof entry.myTake === 'string') &&
-    (entry.knowledgeCards == null || Array.isArray(entry.knowledgeCards)) &&
-    (entry.frameArtifacts == null || Array.isArray(entry.frameArtifacts)) &&
-    (entry.heatmapPeaks === undefined || validSavedHeatmap(entry.heatmapPeaks, entry.durationSec)) &&
-    (entry.sponsorBlockRanges === undefined || validSponsorBlockRanges(entry.sponsorBlockRanges, entry.durationSec)) &&
-    Array.isArray(entry.tags) && entry.tags.every(t => typeof t === 'string') &&
-    Array.isArray(entry.keyTakeaways) && entry.keyTakeaways.every(k => k && typeof k.text === 'string' && timestamp(k.timestampSec)) &&
-    Array.isArray(entry.aiSponsors) && Array.isArray(entry.entities) &&
-    entry.entities.every(e => e && typeof e.name === 'string' && typeof e.type === 'string' && timestamp(e.timestampSec)) &&
-    Array.isArray(entry.chapters) && entry.chapters.every(chapter) &&
-    Array.isArray(entry.cleanedTranscript) && entry.cleanedTranscript.every(cue) &&
-    (!phone || (typeof phone.summary === 'string' && typeof phone.language === 'string' &&
-      Array.isArray(phone.lines) && phone.lines.every(cue) && Array.isArray(phone.chapters) && phone.chapters.every(chapter)));
 }
 
 export function mergeMoment(entry: KnowledgeEntry | undefined, row: Moment): KnowledgeEntry {
@@ -96,15 +66,19 @@ async function withTitle(entry: KnowledgeEntry, original?: KnowledgeEntry): Prom
   return { ...entry, title: 'Saved YouTube video' };
 }
 
-async function readIndex(call: Call, check: () => void, requestRanges: boolean) {
+export async function readIndex(call: Call, check: () => void, requestRanges: boolean, importing = false) {
   const remote = new Map<string, number>();
   const moments = new Map<string, Moment[]>();
   let ranges = requestRanges;
+  let createMissing = importing;
   let after = '';
   for (;;) {
     check();
-    const { items, sponsorBlockRanges } = await call('index', requestRanges ? { after, sponsorBlockRanges: 1 } : { after });
+    const { items, sponsorBlockRanges, missingOnlyImport } = await call('index', {
+      after, ...(requestRanges ? { sponsorBlockRanges: 1 } : {}), ...(importing ? { missingOnlyImport: 1 } : {}),
+    });
     if (sponsorBlockRanges !== 1) ranges = false;
+    if (missingOnlyImport !== 1) createMissing = false;
     if (!Array.isArray(items) || items.length > 200) throw new Error('invalid index');
     for (const row of items) {
       if (!validId(row?.video) || row.video <= after || !validRevision(row.revision)) throw new Error('invalid index');
@@ -127,7 +101,7 @@ async function readIndex(call: Call, check: () => void, requestRanges: boolean) 
     }
     if (items.length < 100) break;
   }
-  return { remote, moments, ranges };
+  return { remote, moments, ranges, createMissing };
 }
 
 // If both devices created the same bookmark independently, a row synthesized from that bookmark

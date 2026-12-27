@@ -1258,7 +1258,6 @@ select.input {
 }
 
 .setup-card:not(.hidden) ~ #no-video-card,
-.setup-card:not([data-account='guest']) #welcome-sync,
 .setup-card:not([data-account='guest']) #welcome-sign-in,
 .setup-card[data-account='guest'] #welcome-watch,
 .setup-card[data-account='session'] #setup-dismiss-btn,
@@ -3299,24 +3298,14 @@ html:has(#tab-kb.active .phone-analysis[open]) {
   text-align: right;
 }
 
-.sync-choice:not([hidden]) {
-  display: flex;
-  align-items: flex-start;
-  text-align: left;
-  font-size: 13px;
-  line-height: 1.5;
-  gap: var(--sp-2);
-  margin: 0 0 12px;
-}
-.sync-choice input { flex: none; margin: 3px 0 0; accent-color: var(--accent); }
-#account-sync[hidden], #account-sync [hidden], #guest-sync[hidden] { display: none; }
+#account-sync[hidden], #account-sync [hidden] { display: none; }
 #account-sync p, #library-progress { line-height: 1.5; margin: 8px 0; }
 #account-sync p:not(.save-status), #library-progress { color: var(--muted); font-size: 12px; }
 #account-sync .direct-provider { border-top: 1px solid var(--border); margin-top: 8px; padding-top: 10px; }
 #account-sync .sync-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
 #account-sync .btn, #account-moments .btn, #account-moments .account-link { min-height: 40px; white-space: normal; }
 #account-moments .lib-panel-head { flex-wrap: wrap; }
-#account-moments [hidden], #account-card:has(#guest-sync[hidden]) #account-signin-info { display: none; }
+#account-moments [hidden], #account-signin-info[hidden] { display: none; }
 #account-progress { overflow-wrap: anywhere; }
 #account-sync .sync-actions:has(> button:only-child[hidden]) { display: none; }
 #account-saved:empty { display: none; }
@@ -3914,6 +3903,45 @@ html:has(#tab-kb.active .phone-analysis[open]) {
 #managed-gh-open { text-decoration: none; }
 .managed-actions:not(:has(> :not([hidden]))) { display: none; }
 #library-sync-card .btn { white-space: normal; min-width: 0; }
+#legacy-import { min-width: 0; border-bottom: 1px solid var(--border); }
+#legacy-import [hidden], #legacy-import-status:empty { display: none; }
+#legacy-import label {
+  display: flex;
+  align-items: center;
+  min-height: 42px;
+  cursor: pointer;
+  gap: var(--sp-2);
+  padding: var(--sp-1);
+  overflow-wrap: anywhere;
+}
+#legacy-import-toggle { color: var(--text); }
+#legacy-import label:hover { background: var(--surface-hover); }
+.legacy-body, #legacy-import-source, #legacy-import-review {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sp-2);
+}
+.legacy-body { padding: 0 var(--sp-2) var(--sp-3); }
+#legacy-import p { line-height: 1.5; font-size: var(--fs-sm); overflow-wrap: anywhere; color: var(--muted); }
+#legacy-import #legacy-import-destination { font-weight: 600; color: var(--text); font-size: var(--fs-md); }
+#legacy-import #legacy-import-status:not(:empty) {
+  padding: var(--sp-2);
+  background: var(--surface-raised);
+  border-radius: var(--r-md);
+  color: var(--text);
+  font-weight: 550;
+}
+#legacy-import #legacy-import-status[data-result="error"] { color: var(--danger-fg); background: var(--danger-bg); }
+#legacy-import #legacy-import-status[data-result="saved"] { color: var(--ok-fg); background: var(--ok-bg); }
+#legacy-linked-source { border-top: 1px solid var(--border); }
+#legacy-linked-source .btn { width: 100%; }
+#legacy-import-items { overflow: auto; max-height: min(38vh, 300px); border-block: 1px solid var(--border); }
+#legacy-import input[type="checkbox"] { flex: 0 0 auto; width: 16px; height: 16px; accent-color: var(--accent); }
+#legacy-import label { line-height: 1.45; }
+#legacy-import-items label { font-size: var(--fs-sm); }
+#legacy-import-items label + label { border-top: 1px solid var(--border); }
+#legacy-import .btn { min-height: 40px; }
 .github-advanced-toggle { color: var(--muted); font-weight: 600; }
 .github-advanced-toggle[aria-expanded="true"] > [data-icon] { transform: rotate(90deg); }
 #manual-gh-summary { font-weight: 400; }
