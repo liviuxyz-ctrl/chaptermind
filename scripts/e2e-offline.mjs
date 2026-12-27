@@ -1066,6 +1066,22 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
     await panel.click('#library-sync-card > summary');
   });
 
+  await step('Backup import requires a destination and never exposes a file or manual token to a guest', async () => {
+    await panel.click('#library-sync-card > summary');
+    await panel.click('#legacy-import-toggle');
+    assert.match(await panel.locator('#legacy-import-destination').innerText(), /Sign in/);
+    assert.equal(await panel.locator('#legacy-import-zip').isVisible(), false);
+    assert.equal(await panel.locator('#legacy-import-github').isVisible(), false);
+    assert.equal(await panel.locator('#legacy-import-confirm').isVisible(), false);
+    assert.equal(await panel.locator('#set-gh-token').isVisible(), false);
+    await panel.locator('#legacy-import').scrollIntoViewIfNeeded();
+    await shot(panel, '19-backup-import-guest.png');
+    await panel.click('#legacy-import-login');
+    assert.equal(await panel.locator('#account-card').evaluate(el => el.open), true);
+    assert.equal(await panel.locator('#account-enable-sync, #welcome-enable-sync').count(), 0);
+    await panel.click('#account-card > summary');
+  });
+
   await step('Library: trash shows Undo, permanent delete asks first (U-3, R-1)', async () => {
     await panel.bringToFront();
     await panel.click('.tab[data-tab="kb"]');

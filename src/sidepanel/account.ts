@@ -1,4 +1,5 @@
 import { belongsToAccount } from '../shared/profile-boundary';
+import { reserveLibraryRequests, type LibraryActivity } from './library-pace';
 import { bindLibrarySession } from '../shared/account-trash';
 
 // Only the build may select where the extension sends a bearer.
@@ -225,14 +226,16 @@ export async function sendBookmark(owner: string, videoId: string, seconds: numb
   }
 }
 
-export async function librarySession(owner: string) {
+export async function librarySession(owner: string, activity?: LibraryActivity) {
   const { bearer, account } = await ownerSession(owner);
   await bindLibrarySession(owner, account.expires, key, bearer);
   async function check() {
     if (!bearer || bearer !== await token() || !await belongsToAccount(owner)) throw new Error('Account changed');
   }
   const request = async (op: string, values: object = {}) => {
+    await reserveLibraryRequests(1, activity);
     await check();
+    activity?.check();
     const response = await post('/library', bearer, { ...values, owner, op });
     if (!response.ok) throw new Error('Sync ' + response.status);
     const data = await response.json();
@@ -257,11 +260,16 @@ export async function accountRepository(owner: string, op: 'review' | 'push' | '
 
 export async function managedBackup(owner: string, operation:
   { op: 'status' | 'retry' | 'disconnect' } | { op: 'start'; alternate?: boolean; includeTopics?: true } |
-  { op: 'finish'; state: string; code: string }) {
+  { op: 'finish'; state: string; code: string } |
+  { op: 'legacy-index'; name: 'chaptermind-kb' } |
+  { op: 'legacy-read'; name: 'chaptermind-kb'; head: string; video: string }) {
   const bearer = await ownerBearer(owner);
   const response = await post('/github-backup', bearer, {owner, ...operation});
   const data = await response.json().catch(() => null);
-  if (bearer !== await token()) throw new Error('Account changed');
+  if (bearer !== await token() || !await belongsToAccount(owner)) throw new Error('Account changed');
+  if ((operation.op === 'legacy-index' || operation.op === 'legacy-read') && !response.ok &&
+      ['unlinked', 'approval', 'changed', 'access', 'unsafe', 'missing', 'size', 'content', 'limited', 'disabled']
+        .includes(data?.error)) throw new Error(data.error);
   if (response.status === 404 || (response.status === 503 && data?.error === 'disabled')) {
     throw new Error('disabled');
   }

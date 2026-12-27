@@ -893,6 +893,35 @@
                 <button type="button" class="btn btn-ghost btn-md" id="managed-gh-disconnect" hidden>Disconnect</button>
               </div>
             </section>
+            <div id="legacy-import">
+              <button type="button" class="github-advanced-toggle" id="legacy-import-toggle" aria-expanded="false" aria-controls="legacy-import-body">
+                <span data-icon="chevron-right" data-icon-size="14"></span>Import an existing backup
+              </button>
+              <div class="legacy-body" id="legacy-import-body" hidden>
+                <p id="legacy-import-destination"></p>
+                <p id="legacy-import-help">Add missing videos and notes. Existing saves and Trash stay untouched. Photos and separate Markdown edits stay in the backup.</p>
+                <button type="button" class="btn btn-secondary btn-md" id="legacy-import-login">Open account settings</button>
+                <div id="legacy-import-source" hidden>
+                  <input id="legacy-import-file" type="file" accept=".zip,application/zip" hidden />
+                  <button type="button" class="btn btn-secondary btn-md" id="legacy-import-zip">Choose GitHub ZIP</button>
+                  <p>On GitHub, choose Code → Download ZIP. The file stays on this device. Review your selection before anything is added.</p>
+                  <div id="legacy-linked-source" hidden>
+                    <button type="button" class="btn btn-ghost btn-sm" id="legacy-import-github">Read linked chaptermind-kb</button>
+                    <p>Read the old repository through your connected GitHub account. The original stays unchanged.</p>
+                  </div>
+                </div>
+                <p id="legacy-import-status" role="status" aria-live="polite"></p>
+                <div id="legacy-import-review" hidden>
+                  <p id="legacy-import-summary"></p>
+                  <label id="legacy-toggle-row"><input type="checkbox" id="legacy-import-all" />Select all missing videos</label>
+                  <div id="legacy-import-items" role="group" aria-label="Missing videos"></div>
+                  <label id="legacy-topics-row" hidden><input type="checkbox" id="legacy-import-topics" /><span id="legacy-topic-count"></span></label>
+                  <p id="legacy-topic-list" hidden></p>
+                  <button type="button" class="btn btn-primary btn-md" id="legacy-import-confirm">Import selected</button>
+                </div>
+                <button type="button" class="btn btn-ghost btn-sm" id="legacy-import-close" hidden>Cancel</button>
+              </div>
+            </div>
             <button type="button" class="github-advanced-toggle" id="managed-gh-advanced" aria-controls="manual-github" aria-expanded="false">
               <span data-icon="chevron-right" data-icon-size="14"></span>
               <span>Advanced · Manual GitHub setup<small id="manual-gh-summary"></small></span>
