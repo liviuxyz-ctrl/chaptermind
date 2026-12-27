@@ -1,6 +1,6 @@
 import { belongsToAccount } from '../shared/profile-boundary';
 import { reserveLibraryRequests, type LibraryActivity } from './library-pace';
-import { bindLibrarySession } from '../shared/account-trash';
+import { bindLibrarySession, clearLibrarySession, switchAccountOwner } from '../shared/account-trash';
 
 // Only the build may select where the extension sends a bearer.
 declare const __CHAPTERMIND_ACCOUNT__: { origin: string; clientId: string; access?: boolean; storageOrigin?: string };
@@ -15,11 +15,6 @@ class AccountNotice extends Error {}
 // The session check failed before the caller could send its actual request.
 // Never use this for a failed renewal or a request with an unknown outcome.
 export class SessionCheckUnavailable extends Error {}
-class ProfileMismatch extends AccountNotice {
-  constructor() {
-    super('This profile contains data from another ChapterMind account. Sign out here, then use a separate browser profile.');
-  }
-}
 class AccessRequired extends AccountNotice {
   constructor(message = 'Complete Cloudflare Access in this browser profile, then return and try again.') {
     super(message);
@@ -111,6 +106,7 @@ async function renewal(): Promise<Renewal | null> {
 async function clearSession() {
   await chrome.storage.local?.remove(renewalKey);
   await chrome.storage.session.remove(key);
+  await clearLibrarySession();
 }
 
 async function saveSession(response: Response) {
@@ -221,7 +217,6 @@ async function verifiedSession(): Promise<{ account: Account; bearer: string } |
   if (!account || typeof account.id !== 'string' || !account.id ||
       typeof account.email !== 'string' || !account.email ||
       !Number.isSafeInteger(account.expires) || account.expires <= Date.now()) throw new Error('Invalid session');
-  if (!await belongsToAccount(account.id)) throw new ProfileMismatch();
   return saved === await token() ? { account, bearer: saved! } : null;
 }
 
@@ -231,7 +226,8 @@ export async function currentAccount(): Promise<Account | null> {
 
 async function ownerSession(owner: string) {
   const session = await verifiedSession();
-  if (!session || session.account.id !== owner || await token() !== session.bearer) throw new Error('Session changed');
+  if (!session || session.account.id !== owner || await token() !== session.bearer ||
+      !await belongsToAccount(owner)) throw new Error('Session changed');
   return session;
 }
 
@@ -418,13 +414,12 @@ export function bindAccount(openAccount: () => void = () => {}, onAccount?: (acc
     renderProfile(null);
     onAccount?.(null, { state: 'checking' });
     let blocked = false;
-    let profileWarning = '';
     const session = await verifiedSession().catch(error => {
-      if (error instanceof ProfileMismatch) profileWarning = error.message;
       blocked = error instanceof AccessRequired;
       return null;
     });
     const account = session?.account ?? null;
+    if (account) await switchAccountOwner(account.id);
     const saved = (await token()) || (await renewal());
     if (run !== revision || busy) return;
     if (account && accessLink) delete accessLink.dataset.required;
@@ -438,8 +433,8 @@ export function bindAccount(openAccount: () => void = () => {}, onAccount?: (acc
     const retry = () => {
       if (run === revision && !busy) void refresh();
     };
-    const check: AccountCheck | undefined = profileWarning ? { state: 'switched' }
-      : saved && !account ? blocked ? { state: 'access' } : { state: 'offline', retry }
+    const check: AccountCheck | undefined = saved && !account
+      ? blocked ? { state: 'access' } : { state: 'offline', retry }
       : undefined;
     if (unavailable) unavailable.hidden = check?.state !== 'offline';
     if (reconnect) {
@@ -448,26 +443,24 @@ export function bindAccount(openAccount: () => void = () => {}, onAccount?: (acc
     }
     if (check) onAccount?.(null, check);
     else onAccount?.(account);
-    status.textContent = profileWarning ? 'Sync blocked' : account ? 'Signed in' :
+    status.textContent = account ? 'Signed in' :
       !saved ? 'Guest' : blocked ? 'Access required' : navigator.onLine === false ? 'Offline' : 'Unavailable';
     const note = document.getElementById('account-note');
-    if (note && (profileWarning || note.dataset.profileWarning)) {
-      if (profileWarning) note.dataset.profileWarning = 'true';
-      else delete note.dataset.profileWarning;
-      note.textContent = profileWarning;
-      if (profileWarning) note.classList.add('is-visible', 'is-error');
-      else note.classList.remove('is-visible', 'is-error');
+    if (note && note.dataset.profileWarning) {
+      delete note.dataset.profileWarning;
+      note.textContent = '';
+      note.classList.remove('is-visible', 'is-error');
     }
     button.textContent = saved ? 'Sign out' : 'Sign in';
     if (welcome) welcome.dataset.account = saved ? 'session' : 'guest';
     if (start) start.textContent = 'Sign in to ChapterMind';
-    if (notice && saved) notice.textContent = profileWarning || (account ? 'Signed in to ChapterMind' : 'Reconnect to check your account.');
+    if (notice && saved) notice.textContent = account ? 'Signed in to ChapterMind' : 'Reconnect to check your account.';
     if (notice && !saved && !document.getElementById('account-note')?.textContent) notice.textContent = '';
     disableActions(false);
     if (account) setTimeout(() => {
       if (run === revision) void refresh();
     }, Math.max(500, account.expires - Date.now() + 250));
-    else if (saved && !blocked && !profileWarning) setTimeout(() => {
+    else if (saved && !blocked) setTimeout(() => {
       if (run === revision) void refresh();
     }, 60000);
   }

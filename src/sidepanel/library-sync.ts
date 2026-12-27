@@ -9,8 +9,65 @@ import type { librarySession } from './account';
 
 type Call = Awaited<ReturnType<typeof librarySession>>;
 type Moment = { id: string; videoId: string; seconds: number; note?: string | null; createdAt: number; spaceId?: string | null };
-export type Conflict = { video: string; title: string; revision: number; hash: string; purged?: boolean };
+export type Conflict = {
+  video: string;
+  title: string;
+  revision: number;
+  hash: string;
+  purged?: boolean;
+  unconfirmed?: boolean;
+};
 export type Decision = Conflict & { keep: 'local' | 'remote' };
+export type SkipReason =
+  | 'invalid-id'
+  | 'unlinked-local'
+  | 'hash-mismatch'
+  | 'revision-regression'
+  | 'invalid-local'
+  | 'invalid-remote'
+  | 'sync-400'
+  | 'sync-404'
+  | 'sync-409'
+  | 'sync-413'
+  | 'local-conflict';
+export type SkipRecord = { reason: SkipReason; videoId?: string };
+export type SkipLogger = (level: 'warn', message: string, videoId?: string) => void;
+
+const SKIP_ERROR_REASONS: Record<string, SkipReason> = {
+  'Sync 400': 'sync-400',
+  'Sync 404': 'sync-404',
+  'Sync 409': 'sync-409',
+  'Sync 413': 'sync-413',
+  conflict: 'local-conflict',
+};
+
+export function formatSkipDiagnostic(records: readonly SkipRecord[]): { message: string; videoId?: string } | null {
+  if (!records.length) return null;
+  if (records.length === 1) {
+    const only = records[0]!;
+    return {
+      message: `Library sync skipped 1 video: ${only.reason}`,
+      ...(only.videoId ? { videoId: only.videoId } : {}),
+    };
+  }
+  const byReason = new Map<SkipReason, { count: number; ids: string[] }>();
+  for (const rec of records) {
+    const bucket = byReason.get(rec.reason) ?? { count: 0, ids: [] };
+    bucket.count += 1;
+    if (rec.videoId && bucket.ids.length < 3) bucket.ids.push(rec.videoId);
+    byReason.set(rec.reason, bucket);
+  }
+  const parts: string[] = [];
+  for (const [reason, { count, ids }] of byReason) {
+    if (ids.length) {
+      const more = count > ids.length ? ` +${count - ids.length}` : '';
+      parts.push(`${reason} (${count}: ${ids.join(', ')}${more})`);
+    } else {
+      parts.push(`${reason} (${count})`);
+    }
+  }
+  return { message: `Library sync skipped ${records.length} videos: ${parts.join(', ')}` };
+}
 
 const validId = (id: unknown): id is string => typeof id === 'string' && /^[\w-]{11}$/.test(id);
 function validRevision(value: unknown): value is number {
@@ -132,7 +189,7 @@ function pendingMoments(known: LibraryStamp | undefined, saves: Moment[]) {
 
 export async function syncVideos(call: Call, state: LibraryState, check: () => void,
     persist: () => Promise<void>, refresh: () => Promise<void>, decision?: Decision,
-    scope: 'account' | 'profile' = 'profile') {
+    scope: 'account' | 'profile' = 'profile', log?: SkipLogger) {
   const local = new Map((await getAllEntries()).map(e => [e.videoId, e]));
   const activeLibrary = state.accountLibrary === 'active' ||
     (state.accountLibrary !== 'paused' && 'enabled' in state && state.enabled === true);
@@ -142,13 +199,19 @@ export async function syncVideos(call: Call, state: LibraryState, check: () => v
   const created = Object.keys(state.newAccountVideos ?? {});
   const ids = new Set([...(scope === 'profile' ? local.keys() : created), ...remote.keys(), ...moments.keys()]);
   const conflicts: Conflict[] = [];
+  const skippedReasons: SkipRecord[] = [];
   let changed = false;
   let active = 0;
   let skipped = 0;
+  const noteSkip = (reason: SkipReason, video?: string) => {
+    skipped++;
+    const safeVideoId = video && validId(video) ? video : undefined;
+    skippedReasons.push(safeVideoId ? { reason, videoId: safeVideoId } : { reason });
+  };
   try {
     for (const video of ids) {
       check();
-      if (!validId(video)) { skipped++; continue; }
+      if (!validId(video)) { noteSkip('invalid-id'); continue; }
       const link = state.items[video];
       const known = scope === 'account' && link?.unlinked ? undefined : link;
       const original = local.get(video);
@@ -156,17 +219,36 @@ export async function syncVideos(call: Call, state: LibraryState, check: () => v
       const saves = moments.get(video) ?? [];
       // An account bookmark alone is not consent to attach an unlinked local video to it.
       if (scope === 'account' && !known?.revision && !revision && original) {
-        const createdHash = state.newAccountVideos?.[video];
-        if (!createdHash || createdHash !== await fingerprint(original)) {
-          skipped++;
+        if (original.trashedAt) continue;
+        if (!validVideo(original, video)) {
+          noteSkip('invalid-local', video);
           continue;
+        }
+        const createdHash = state.newAccountVideos?.[video];
+        const currentHash = await fingerprint(original);
+        if (!createdHash) {
+          noteSkip('unlinked-local', video);
+          continue;
+        }
+        if (createdHash !== currentHash) {
+          const decided = decision?.video === video && decision.revision === 0 && decision.hash === currentHash;
+          if (decided && decision.keep === 'remote') {
+            delete state.newAccountVideos![video];
+            await persist();
+            continue;
+          }
+          if (!(decided && decision.keep === 'local')) {
+            conflicts.push({ video, title: original.title, revision: 0, hash: currentHash, unconfirmed: true });
+            noteSkip('hash-mismatch', video);
+            continue;
+          }
         }
       }
       const { fresh, position } = pendingMoments(known, saves);
       const purge = !original && known?.trash;
       const previousPosition = { momentsThrough: known?.momentsThrough, momentIds: known?.momentIds };
       // Do not republish a server deletion, or restore a local purge from an old index.
-      if (known && revision < known.revision) { if (original || purge) skipped++; continue; }
+      if (known && revision < known.revision) { if (original || purge) noteSkip('revision-regression', video); continue; }
       if (!original && known && !purge && revision === known.revision &&
           (!fresh.length || known.purgedTrash || known.momentsThrough == null)) {
         if (known.momentsThrough == null && !known.purgedTrash) {
@@ -176,7 +258,7 @@ export async function syncVideos(call: Call, state: LibraryState, check: () => v
         continue;
       }
       if (original?.trashedAt && !revision) continue;
-      if (original && !validVideo(original, video)) { skipped++; continue; }
+      if (original && !validVideo(original, video)) { noteSkip('invalid-local', video); continue; }
       const before = original ? await fingerprint(original) : '';
       // Older Workers know the whole entry except this field. Do not treat the local-only
       // snapshot as an edit to the rest of the video when a remote note or bookmark changes.
@@ -190,7 +272,7 @@ export async function syncVideos(call: Call, state: LibraryState, check: () => v
           check();
           const incoming = await call('read', { video });
           if (!validRevision(incoming.revision) || incoming.revision < revision || !validVideo(incoming.entry, video)) {
-            skipped++;
+            noteSkip('invalid-remote', video);
             continue;
           }
           revision = incoming.revision;
@@ -243,7 +325,13 @@ export async function syncVideos(call: Call, state: LibraryState, check: () => v
         }
         // A bookmark alone never restores a trashed video. Leave it pending until a restore.
         if (!entry?.trashedAt) for (const row of fresh) entry = mergeMoment(entry, row);
-        if (!entry) continue;
+        if (!entry) {
+          if (state.newAccountVideos?.[video] && !revision) {
+            delete state.newAccountVideos[video];
+            await persist();
+          }
+          continue;
+        }
         if (!entry.trashedAt) entry = await withTitle(entry, original);
         const localHash = await fingerprint(entry);
         // Record the exact wire hash. The snapshot stays local until a later index confirms
@@ -274,9 +362,9 @@ export async function syncVideos(call: Call, state: LibraryState, check: () => v
         if (!entry.trashedAt) active++;
       } catch (issue) {
         // Retry revision races and isolated invalid/oversized entries without starving later videos.
-        if (!(issue instanceof Error) || !['Sync 400', 'Sync 404', 'Sync 409', 'Sync 413', 'conflict'].includes(issue.message))
+        if (!(issue instanceof Error) || !Object.hasOwn(SKIP_ERROR_REASONS, issue.message))
           throw issue;
-        skipped++;
+        noteSkip(SKIP_ERROR_REASONS[issue.message]!, video);
       }
     }
   } finally {
@@ -285,5 +373,21 @@ export async function syncVideos(call: Call, state: LibraryState, check: () => v
       await refresh();
     }
   }
-  return { count: active, conflicts, skipped };
+  const diagnostic = formatSkipDiagnostic(skippedReasons);
+  if (diagnostic) {
+    if (log) {
+      log('warn', diagnostic.message, diagnostic.videoId);
+    } else if (typeof chrome !== 'undefined' && typeof chrome.runtime?.sendMessage === 'function') {
+      void chrome.runtime
+        .sendMessage({
+          type: 'LOGS_APPEND',
+          scope: 'system',
+          level: 'warn',
+          message: diagnostic.message,
+          ...(diagnostic.videoId ? { videoId: diagnostic.videoId } : {}),
+        })
+        ?.catch?.(() => {});
+    }
+  }
+  return { count: active, conflicts, skipped, skippedReasons };
 }

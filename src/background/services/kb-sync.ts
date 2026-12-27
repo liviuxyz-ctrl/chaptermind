@@ -18,7 +18,7 @@ import { createRagOutbox, type OutboxState } from '../../shared/rag-outbox';
 import { addActivityLog } from './logs';
 import { loadSettings } from './settings-store';
 import { noteLibraryWrite } from './library-ids';
-import { currentOwner, recordAccountVideo } from '../../shared/account-trash';
+import { clearAccountVideo, currentOwner, recordAccountVideo } from '../../shared/account-trash';
 
 export const RAG_OUTBOX_KEY = 'chaptermind_rag_outbox_v1';
 export const RAG_OUTBOX_ALARM = 'chaptermind-rag-outbox';
@@ -114,20 +114,42 @@ export function scheduleRagOutboxDrain(): void {
   });
 }
 
-export async function saveEntry(entry: KnowledgeEntry, settings?: ExtensionSettings, original?: KnowledgeEntry | null): Promise<void> {
-  // Only an insert-only save from the active client is a new account video. File and
-  // repository imports use their own paths and remain outside automatic account sync.
-  const owner = original === null ? await currentOwner().catch(() => undefined) : undefined;
+export async function saveEntry(
+  entry: KnowledgeEntry,
+  settings?: ExtensionSettings,
+  original?: KnowledgeEntry | null,
+  options?: { trackAccountVideo?: boolean }
+): Promise<void> {
+  // Insert-only saves from the active signed-in client register a new account video;
+  // follow-up edits with a verified original advance an existing pre-sync hash.
+  // File and repository imports use kbSync.saveEntries and remain outside automatic account sync.
+  const track = options?.trackAccountVideo !== false && original !== undefined;
+  const owner = track ? await currentOwner().catch(() => undefined) : undefined;
   await kbSync.saveEntry(entry, settings, original);
-  if (owner) await recordAccountVideo(owner, entry).catch(() => {
+  if (owner) await recordAccountVideo(owner, entry, original ?? null).catch(() => {
     // The local save succeeded. Never fall back to uploading every local row.
-    void addActivityLog('system', 'warn', 'Saved locally. Check Library sync before sharing this video.');
+    if (original === null) {
+      void addActivityLog('system', 'warn', 'Saved locally. Check Library sync before sharing this video.');
+    }
   });
   void kbSync.drainDue();
 }
 
+/**
+ * Update an existing Library entry in IndexedDB without queuing a RAG re-index
+ * (watch progress, watch status, and Deep Scan mirrors), while keeping pre-sync
+ * `newAccountVideos` hashes in step for newly created account-mode videos.
+ */
+export async function updateEntry(entry: KnowledgeEntry, original: KnowledgeEntry): Promise<void> {
+  const owner = await currentOwner().catch(() => undefined);
+  await putEntry(entry, original);
+  if (owner) await recordAccountVideo(owner, entry, original).catch(() => {});
+}
+
 export async function removeEntry(videoId: string, settings?: ExtensionSettings, original?: KnowledgeEntry): Promise<void> {
+  const owner = await currentOwner().catch(() => undefined);
   await kbSync.removeEntry(videoId, settings, original);
+  if (owner) await clearAccountVideo(owner, videoId).catch(() => {});
   void kbSync.drainDue();
 }
 

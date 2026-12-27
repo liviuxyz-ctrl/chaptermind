@@ -191,12 +191,12 @@ describe('read-only review and missing-only import', () => {
       ? { revision: 1, entry: { ...record(one), title: 'Edited' } } : delegate(op, value));
     await expect(run(plan, [one])).rejects.toThrow('verify');
   });
-  it('cannot change target, import in a mixed profile or continue after sign-out', async () => {
+  it('cannot change target, import after switching active owner or continue after sign-out', async () => {
     const plan = await scan(source(one));
     await expect(commitBackup('work', plan, new Set([one]), false, check, progress)).rejects.toThrow('session');
-    local[syncStateKey('work')] = state();
+    local[syncOwnerKey] = 'work';
     await expect(run(plan, [one])).rejects.toThrow('session');
-    delete local[syncStateKey('work')];
+    local[syncOwnerKey] = owner;
     local[syncStateKey(owner)].accountLibrary = 'paused';
     await expect(run(plan, [one])).rejects.toThrow('paused');
     live = false;

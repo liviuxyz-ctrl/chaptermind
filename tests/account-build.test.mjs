@@ -207,7 +207,7 @@ it('retries an unavailable account without authorizing again or discarding a sav
   expect(network.mock.calls.map(([url]) => url)).toEqual([origin + '/session', origin + '/session']);
 });
 
-it('quarantines an old signed-in profile and still lets the user sign out', async () => {
+it('switches cleanly to a newly signed-in account and lets the user sign out', async () => {
   vi.useFakeTimers();
   vi.stubGlobal('__CHAPTERMIND_ACCOUNT__', configured);
   const elements = Object.fromEntries(['account-status', 'account-action', 'account-note',
@@ -215,30 +215,32 @@ it('quarantines an old signed-in profile and still lets the user sign out', asyn
     [id, { dataset: {}, classList: { add() {}, remove() {} } }]));
   vi.stubGlobal('document', { getElementById: id => elements[id] });
   vi.stubGlobal('window', { addEventListener() {} });
-  vi.stubGlobal('navigator', { locks: { request: async (_, opts, fn) => fn({}) } });
+  vi.stubGlobal('navigator', { locks: { request: async (_, a, b) => (typeof a === 'function' ? a({}) : b({})) } });
   const session = { ['chaptermind.account.v1:' + origin + ':' + client.CHAPTERMIND_WORKOS_CLIENT_ID]: 'test' };
   const local = { 'cm.sync.active-owner': 'work' };
   const network = vi.fn().mockResolvedValueOnce(Response.json({
     id: 'personal', email: 'personal@example.org', expires: Date.now() + 60000,
   })).mockResolvedValueOnce(Response.json({}));
   vi.stubGlobal('fetch', network);
-  vi.stubGlobal('chrome', { storage: { local: { get: async () => local, remove: async k => delete local[k] },
-    onChanged: { addListener() {} }, session: { get: async () => session, remove: async k => delete session[k] } } });
+  vi.stubGlobal('chrome', { storage: {
+    local: { get: async () => local, set: async d => Object.assign(local, d), remove: async k => delete local[k] },
+    onChanged: { addListener() {} },
+    session: { get: async () => session, remove: async k => delete session[k] },
+  } });
   const { bindAccount } = await import('../src/sidepanel/account');
   const onAccount = vi.fn();
   bindAccount(undefined, onAccount);
   await vi.advanceTimersByTimeAsync(0);
-  expect(elements['account-status'].textContent).toBe('Sync blocked');
+  expect(elements['account-status'].textContent).toBe('Signed in');
   expect(elements['account-signin-info'].hidden).toBe(true);
-  expect(elements['account-note'].textContent).toContain('separate browser profile');
-  expect(elements['account-profile'].hidden).toBe(true);
+  expect(elements['account-profile'].hidden).toBe(false);
   expect(elements['account-action'].textContent).toBe('Sign out');
+  expect(local['cm.sync.active-owner']).toBe('personal');
+  expect(onAccount).toHaveBeenCalledWith(expect.objectContaining({ id: 'personal', email: 'personal@example.org' }));
   await elements['account-action'].onclick();
   expect(elements['account-status'].textContent).toBe('Guest');
   expect(elements['account-signin-info'].hidden).toBe(false);
   expect(elements['account-note'].textContent).toBe('');
-  expect(onAccount.mock.calls.every(([account]) => account === null)).toBe(true);
-  expect(local).toEqual({ 'cm.sync.active-owner': 'work' });
   expect(network.mock.calls.map(([url]) => url)).toEqual([origin + '/session', origin + '/logout']);
 });
 
