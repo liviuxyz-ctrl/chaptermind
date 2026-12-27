@@ -41,6 +41,7 @@ import {
   renderWatchingTab,
   bindNowEvents,
   filterIncomingState,
+  applyEntryToStates,
   showFramePending,
   showFrameSnapReply,
 } from './tabs/now';
@@ -158,44 +159,12 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, sender) => {
     // Settings can change outside the form (import, another panel); keep the header chip in step.
     renderEngineChip();
     void refreshPermissionBanner();
-  } else if (msg.type === 'ANALYSIS_COMPLETED') {
-    for (const [tid, st] of tabStateByTabId.entries()) {
-      if (st.meta?.videoId === msg.entry.videoId) {
-        tabStateByTabId.set(tid, {
-          ...st,
-          kbEntry: msg.entry,
-          aiSponsors: msg.entry.aiSponsors,
-          deepScanSaved: false,
-        });
-      }
-    }
-    if (videoState?.meta?.videoId === msg.entry.videoId) {
-      videoState.kbEntry = msg.entry;
-      videoState.aiSponsors = msg.entry.aiSponsors;
-      videoState.deepScanSaved = false;
-      renderWatchingTab();
-    }
+  } else if (msg.type === 'ANALYSIS_COMPLETED' || msg.type === 'BRIDGE_ANALYSIS_READY') {
+    if (msg.type === 'BRIDGE_ANALYSIS_READY' && (!settings.webTabsEnabled || !settings.bridgePillEnabled)) return;
+    applyEntryToStates(msg.entry, msg.entry.videoId);
+    if (videoState?.meta?.videoId === msg.entry.videoId) renderWatchingTab();
     void loadKb();
-  } else if (msg.type === 'BRIDGE_ANALYSIS_READY') {
-    if (!settings.webTabsEnabled || !settings.bridgePillEnabled) return;
-    for (const [tid, st] of tabStateByTabId.entries()) {
-      if (st.meta?.videoId === msg.entry.videoId) {
-        tabStateByTabId.set(tid, {
-          ...st,
-          kbEntry: msg.entry,
-          aiSponsors: msg.entry.aiSponsors,
-          deepScanSaved: false,
-        });
-      }
-    }
-    if (videoState?.meta?.videoId === msg.entry.videoId) {
-      videoState.kbEntry = msg.entry;
-      videoState.aiSponsors = msg.entry.aiSponsors;
-      videoState.deepScanSaved = false;
-      renderWatchingTab();
-    }
-    void loadKb();
-    showBanner(
+    if (msg.type === 'BRIDGE_ANALYSIS_READY') showBanner(
       `Captured ${msg.entry.chapters.length} chapters from your AI subscription and saved them to the Library.`,
       'success'
     );

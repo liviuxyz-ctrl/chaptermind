@@ -2,7 +2,7 @@
 
 import type { SponsorCategory, SponsorSegment } from '../../shared/types';
 import { getEntry, putEntry } from '../../shared/kb-storage';
-import { sameRanges, type SavedScan } from '../../shared/deep-scan';
+import { sameRanges, scanForPlayback, type SavedScan } from '../../shared/deep-scan';
 
 export const DEEP_SCAN_STORAGE_KEY = 'chaptermind_deep_scans';
 const MAX_SAVED_VIDEOS = 150;
@@ -42,7 +42,7 @@ export function sanitizeDeepScanSegments(list: unknown): SponsorSegment[] {
     const r = raw as Record<string, unknown>;
     const startTime = Number(r.startTime);
     const endTime = Number(r.endTime);
-    if (!Number.isFinite(startTime) || !Number.isFinite(endTime) || endTime <= startTime) continue;
+    if (!Number.isFinite(startTime) || !Number.isFinite(endTime) || endTime <= Math.max(0, startTime)) continue;
     const cat = typeof r.category === 'string' && VALID_CATEGORIES.has(r.category as SponsorCategory)
       ? (r.category as SponsorCategory)
       : 'filler';
@@ -112,10 +112,10 @@ export async function getSavedDeepScan(videoId: string): Promise<SavedScan> {
   return { saved: true, segments: rec.segments, mirrored: rec.original !== undefined };
 }
 
-/** Older releases wrote through to the Library without a snapshot. Preserve unrelated analysis. */
+/** A matching range ID alone cannot establish what the viewer had before Keep. */
 function beforeScan(current: SponsorSegment[], record?: SavedDeepScanRecord): SponsorSegment[] {
-  if (!record || !sameRanges(current, record.segments)) return current;
-  return record.original ?? current.filter(s => !/^ai-deep-\d+-\d+$/.test(s.uuid));
+  if (!record?.original || !sameRanges(current, record.segments)) return current;
+  return record.original;
 }
 
 const changed = 'The analysis changed. Refresh this video before editing the scan.';
@@ -131,7 +131,9 @@ export function saveDeepScan(
     const current = existing?.aiSponsors ?? [];
     // A profile-only scan may not have a Library mirror. Otherwise the most
     // recent Library ranges are authoritative, including a change on the phone.
-    const active = prior && !prior.original ? prior.segments : current;
+    const active = scanForPlayback(prior ? {
+      saved: true, segments: prior.segments, mirrored: prior.original !== undefined,
+    } : null, existing ?? null) ?? current;
     if (existing?.trashedAt || (expected && !sameRanges(expected, active))) throw new Error(changed);
     const original = beforeScan(current, prior);
     // Never replace an analysis if its original data could not be restored losslessly.

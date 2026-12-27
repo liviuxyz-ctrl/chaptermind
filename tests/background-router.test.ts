@@ -5,6 +5,7 @@
  */
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SETTINGS, type KnowledgeEntry } from '../src/shared/types';
+import { analysisState, hasLibraryReview, scanForPlayback } from '../src/shared/deep-scan';
 import { localTopics, pinsVersion, removalKey, topicsVersion, type PinIntent } from '../src/shared/account-watch';
 import { PROTECTED_SPANS_STORAGE_KEY } from '../src/shared/protected-spans';
 import { bindLibrarySession, syncStateKey, syncOwnerKey, type LibraryState } from '../src/shared/account-trash';
@@ -439,6 +440,51 @@ describe('Library edits racing account sync', () => {
     expect(h.db.get('v1')).toEqual(newer);
   });
 
+  it('prefers a Library review over a local-only scan, even if they happen to match', () => {
+    const example = { source: 'ai', category: 'filler', actionType: 'skip', startTime: 32, endTime: 53, uuid: 'local' } as const;
+    const phone = { ...example, uuid: 'ai-deep-0-32', disabled: true };
+    const entry = makeEntry({ aiSponsors: [phone] });
+    for (const segments of [[example], [phone]]) {
+      expect(scanForPlayback({ saved: true, segments, mirrored: false }, entry)).toBeUndefined();
+    }
+    expect(scanForPlayback({ saved: true, segments: [example] }, { aiSponsors: [] })).toEqual([example]);
+    const state = { aiSponsors: [phone], deepScanSaved: true };
+    expect(analysisState(state, entry).deepScanSaved).toBe(true);
+    expect(analysisState(state, makeEntry({ aiSponsors: [] })).deepScanSaved).toBe(false);
+    expect(hasLibraryReview({ ...state, kbEntry: entry })).toBe(true);
+    const preview = { ...entry, ephemeral: true };
+    expect(hasLibraryReview({ ...state, kbEntry: preview })).toBe(false);
+    expect(analysisState(state, preview).deepScanSaved).toBe(false);
+    expect(analysisState(state, { ...entry, trashedAt: 123 }).aiSponsors).toEqual([]);
+    const draft = { id: 'existing', segments: [example] };
+    const updating = analysisState({ aiSponsors: [], deepScanDraft: draft }, entry);
+    expect(updating.deepScanDraft?.segments[0]?.disabled).toBe(true);
+    expect(analysisState({ ...state, deepScanDraft: draft }, entry).deepScanDraft).toEqual(draft);
+  });
+
+  it('rejects a stale local-only edit and restores the phone review after a fresh browser edit', async () => {
+    const browser = { uuid: 'ai-deep-1-30', source: 'ai', category: 'filler', actionType: 'skip', startTime: 30, endTime: 50 } as const;
+    h.db.delete('v1');
+    expect(await send({ type: 'DEEP_SCAN_SAVE', videoId: 'v1', segments: [browser], expected: [] })).toMatchObject({ ok: true });
+    const phone = { ...browser, disabled: true };
+    h.db.set('v1', makeEntry({ aiSponsors: [phone], myTake: 'Latest note' }));
+    const save = { type: 'DEEP_SCAN_SAVE', videoId: 'v1', segments: [browser] };
+    expect(await send({ ...save, expected: [browser] })).toMatchObject({ ok: false });
+    expect(await send({ ...save, expected: [phone] })).toMatchObject({ ok: true });
+    expect(await send({ type: 'DEEP_SCAN_CLEAR', videoId: 'v1', expected: [browser] }))
+      .toEqual({ ok: true, segments: [phone] });
+    expect(h.db.get('v1')).toMatchObject({ aiSponsors: [phone], myTake: 'Latest note' });
+  });
+
+  it('does not erase a matching Library review when a legacy record has no original', async () => {
+    const review = { uuid: 'ai-deep-1-30', source: 'ai', category: 'filler', actionType: 'skip', startTime: 30, endTime: 50 } as const;
+    h.db.delete('v1');
+    await send({ type: 'DEEP_SCAN_SAVE', videoId: 'v1', segments: [review] });
+    h.db.set('v1', makeEntry({ aiSponsors: [review] }));
+    expect((await send({ type: 'DEEP_SCAN_CLEAR', videoId: 'v1' })).segments).toEqual([review]);
+    expect(h.db.get('v1')).toMatchObject({ aiSponsors: [review] });
+  });
+
   it('rolls back a raced Keep and never broadcasts a draft as saved', async () => {
     const segment = { uuid: 'first', category: 'filler', startTime: 30, endTime: 40, source: 'ai', actionType: 'skip' };
     h.db.set('v1', makeEntry({ aiSponsors: [] }));
@@ -822,6 +868,69 @@ describe('#18 one analyzeAndSave() for the API and the queue path (A-2, K15)', (
     expect(saved.keyTakeaways.at(-1)?.source).toBe('analysis');
     expect((await send(apiMsg(id))).ok).toBe(true);
     expect((h.db.get(id) as KnowledgeEntry).keyTakeaways).toEqual(saved.keyTakeaways);
+  });
+
+  const keptRange = {
+    uuid: 'ai-deep-0-42', startTime: 42, endTime: 53, description: 'Optional tangent',
+    category: 'filler', actionType: 'skip', source: 'ai', disabled: true,
+  } as const;
+
+  it('refreshes chapters without overwriting a kept phone scan, including exclusions', async () => {
+    useTestAi({ ragEnabled: false });
+    const videoId = 'keptOnPhone';
+    const entry = makeEntry({ videoId, durationSec: 120, aiSponsors: [keptRange], myTake: 'My note' });
+    h.db.set(videoId, entry);
+    h.aiReply.mockResolvedValue({ model: 'm', rateLimit: null, text: VALID_ANALYSIS });
+    expect((await send(apiMsg(videoId))).ok).toBe(true);
+    expect(h.db.get(videoId)).toMatchObject({
+      tldr: JSON.parse(VALID_ANALYSIS).tldr, myTake: 'My note', aiSponsors: [keptRange],
+    });
+    expect(h.aiReply).toHaveBeenCalledOnce();
+  });
+
+  it('keeps choices changed by the phone during analysis, including a deliberate clear', async () => {
+    useTestAi({ ragEnabled: false });
+    for (const [videoId, ranges] of [['savedMidRun', [keptRange]], ['clearMidRun', []]] as const) {
+      const old = makeEntry({ videoId, durationSec: 120, aiSponsors: [{...keptRange, disabled:false}] });
+      h.db.set(videoId,old);
+      h.aiReply.mockImplementationOnce(async () => {
+        h.db.set(videoId, {...old, updatedAt:old.updatedAt + 1, myTake:'Saved on phone', aiSponsors:[...ranges]});
+        return { model:'m', rateLimit:null, text:VALID_ANALYSIS };
+      });
+      expect((await send(apiMsg(videoId))).ok).toBe(true);
+      expect((h.db.get(videoId) as KnowledgeEntry).aiSponsors).toEqual(ranges);
+      expect((h.db.get(videoId) as KnowledgeEntry).myTake).toBe('Saved on phone');
+    }
+    expect(h.aiReply).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not apply a kept scan to a different cut of the same video', async () => {
+    useTestAi({ ragEnabled: false });
+    const videoId = 'different01';
+    h.db.set(videoId, makeEntry({ videoId, durationSec: 91, aiSponsors: [keptRange] }));
+    h.aiReply.mockResolvedValue({ model: 'm', rateLimit: null, text: VALID_ANALYSIS });
+    expect((await send(apiMsg(videoId))).ok).toBe(true);
+    expect((h.db.get(videoId) as KnowledgeEntry).aiSponsors).toMatchObject([{ startTime: 60, endTime: 90 }]);
+  });
+
+  it('does not re-enable a disabled automatic suggestion with revised boundaries', async () => {
+    useTestAi({ ragEnabled: false });
+    const videoId = 'disabled001';
+    h.db.set(videoId, makeEntry({ videoId, durationSec: 120,
+      aiSponsors: [{ ...keptRange, uuid: 'ai-sp-disabled001-0-42', endTime: 62 }] }));
+    h.aiReply.mockResolvedValue({ model: 'm', rateLimit: null, text: VALID_ANALYSIS });
+    expect((await send(apiMsg(videoId))).ok).toBe(true);
+    expect((h.db.get(videoId) as KnowledgeEntry).aiSponsors).toMatchObject([{ startTime: 60, endTime: 90, disabled: true }]);
+  });
+
+  it('allows ordinary automatically detected ranges to be refreshed',async () => {
+    useTestAi({ ragEnabled: false });
+    const videoId = 'ordinary001';
+    h.db.set(videoId, makeEntry({ videoId,durationSec:120,
+      aiSponsors:[{...keptRange,uuid:'ai-sp-ordinary001-0-42',disabled:false}] }));
+    h.aiReply.mockResolvedValue({ model:'m',rateLimit:null,text:VALID_ANALYSIS });
+    expect((await send(apiMsg(videoId))).ok).toBe(true);
+    expect((h.db.get(videoId) as KnowledgeEntry).aiSponsors).toMatchObject([{startTime:60,endTime:90}]);
   });
 
   it('detects an intervening edit or insert before enqueueing the analysis for indexing', async () => {

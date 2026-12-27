@@ -49,6 +49,7 @@ import {
 import type { ProtectedSpan } from '../../shared/protected-spans';
 import type { NoveltyItem, NoveltyReport } from '../../shared/novelty';
 import { analyzeMessageType, isEphemeralEntry, type EphemeralEntry } from '../../shared/ephemeral-analysis';
+import { analysisState, respectExclusions } from '../../shared/deep-scan';
 import type { ActiveVideoState, RuntimeMessage } from '../../shared/types';
 import type { WatchlistScoreView } from '../../shared/watchlist';
 import { analyzeButtonState, defaultWatchPreset, watchInPresets } from '../ui-logic';
@@ -188,15 +189,14 @@ function isUnsavedEntry(entry: KnowledgeEntry | null | undefined): boolean {
 }
 
 /** Writes an analysis result into every cached tab state for that video and the current one. */
-function applyEntryToStates(entry: KnowledgeEntry | null, videoId: string) {
+export function applyEntryToStates(entry: KnowledgeEntry | null, videoId: string) {
   for (const [tid, st] of tabStateByTabId.entries()) {
     if (st.meta?.videoId === videoId) {
-      tabStateByTabId.set(tid, { ...st, kbEntry: entry, aiSponsors: entry?.aiSponsors ?? [] });
+      tabStateByTabId.set(tid, { ...st, ...analysisState(st, entry) });
     }
   }
   if (videoState?.meta?.videoId === videoId) {
-    videoState.kbEntry = entry;
-    videoState.aiSponsors = entry?.aiSponsors ?? [];
+    Object.assign(videoState, analysisState(videoState, entry));
   }
 }
 
@@ -2550,7 +2550,7 @@ export function bindNowEvents() {
         return;
       }
       if (res.delivered && !videoState.deepScanDraft) {
-        videoState.deepScanDraft = { id: jobId, segments: res.segments };
+        videoState.deepScanDraft = { id: jobId, segments: respectExclusions(res.segments, videoState.aiSponsors) };
       }
       renderWatchingTab();
       selectNowSection('skips', true);
@@ -2924,9 +2924,7 @@ export function bindNowEvents() {
         sponsorSegments: videoState.sponsorSegments,
       });
       if (signal.aborted || videoState?.meta?.videoId !== res.entry.videoId) return;
-      videoState.kbEntry = res.entry;
-      videoState.aiSponsors = res.entry.aiSponsors;
-      videoState.deepScanSaved = false;
+      applyEntryToStates(res.entry, res.entry.videoId);
       document.getElementById('manual-paste-box')?.classList.add('hidden');
       renderWatchingTab();
       await loadKb();
