@@ -302,6 +302,16 @@ npm run test:e2e:offline
 
 `npm run check` type-checks both projects, runs Vitest and builds `dist/`. Load that folder unpacked. For extension changes alone, use `npm run build`, reload the extension and refresh open YouTube tabs.
 
+<details>
+<summary>Moving a private staging gateway between Tailscale networks</summary>
+
+Only use this for the same operator-controlled computer, account service, database and WorkOS client. Verify the destination host and its owner in Tailscale first. A matching public client ID alone cannot establish trust.
+
+For a private build, keep the same `CHAPTERMIND_WORKOS_CLIENT_ID`, set `CHAPTERMIND_PIN_ACCOUNT_HOST=1`, set `CHAPTERMIND_AUTH_ORIGIN` to the new HTTPS origin and set `CHAPTERMIND_STAGING_MOVE_FROM` to the original HTTPS origin. Both must be bare machine origins under different tailnets with the same machine label. Leave `CHAPTERMIND_AUTH_ACCESS` unset. Keep the staging gateway protected behind Tailscale and Cloudflare Access.
+
+The original origin identifies the local storage partition. Keep it in subsequent private builds. The extension requests host access only for the new service and checks its public configuration before sending a credential. An unavailable or incompatible service leaves the saved sign-in intact. Reload the existing unpacked extension from the same directory to preserve the registration. For a different account service, omit the move option and sign in afresh. Keep the private package out of release artifacts.
+</details>
+
 [Pull request CI](.github/workflows/ci.yml) also runs the [offline Chromium suite](scripts/e2e-offline.mjs). Set `CHROMIUM_PATH` to use an existing binary and `E2E_OUT_DIR` to save screenshots. Fixtures exercise the interface without validating live providers, YouTube compatibility or answer quality.
 
 [Pushes to main](.github/workflows/release.yml) run checks and package a ZIP and checksum as build artifacts. Matching `v*` tags publish them on GitHub Releases. Hyphenated versions become prereleases.

@@ -3,11 +3,13 @@ import { reserveLibraryRequests, type LibraryActivity } from './library-pace';
 import { bindLibrarySession } from '../shared/account-trash';
 
 // Only the build may select where the extension sends a bearer.
-declare const __CHAPTERMIND_ACCOUNT__: { origin: string; clientId: string; access?: boolean };
-const { origin, clientId, access = false } = typeof __CHAPTERMIND_ACCOUNT__ === 'undefined'
+declare const __CHAPTERMIND_ACCOUNT__: { origin: string; clientId: string; access?: boolean; storageOrigin?: string };
+const { origin, clientId, access = false, storageOrigin } = typeof __CHAPTERMIND_ACCOUNT__ === 'undefined'
   ? { origin: 'http://127.0.0.1:8791', clientId: '' }
   : __CHAPTERMIND_ACCOUNT__;
-const key = 'chaptermind.account.v1:' + origin + ':' + clientId;
+// Keep exactly one renewal slot and one lock. Never copy a token and never
+// connect to the prior host. A different WorkOS client has a different slot.
+const key = 'chaptermind.account.v1:' + (storageOrigin ?? origin) + ':' + clientId;
 const renewalKey = key + ':renewal';
 class AccountNotice extends Error {}
 // The session check failed before the caller could send its actual request.
@@ -24,8 +26,33 @@ class AccessRequired extends AccountNotice {
   }
 }
 
+// Trust comes from the explicit HTTPS build pin. The public config catches a
+// wrong deployment before the first authenticated call in a reopened panel.
+let verifyingMove: Promise<void> | undefined;
+async function checkMovedService() {
+  if (!storageOrigin) return;
+  verifyingMove ??= (async () => {
+    const url = origin + '/android/config';
+    const response = await fetch(url, {
+      method: 'GET', credentials: 'omit', redirect: 'error', cache: 'no-store',
+      referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(10000),
+    });
+    if (response.status !== 200 || response.redirected || response.url !== url ||
+        !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '')) {
+      throw new Error('Invalid service response');
+    }
+    const data = await response.json();
+    if (data?.clientId !== clientId || data?.protocol !== 1) throw new Error('Wrong service');
+  })().catch(() => {
+    verifyingMove = undefined;
+    throw new AccountNotice('Could not verify the private ChapterMind service. Check Tailscale and try again.');
+  });
+  return verifyingMove;
+}
+
 // Chrome can reject a protected request before exposing the redirect.
 async function accountFetch(path: string, init: RequestInit) {
+  await checkMovedService();
   try {
     return await fetch(origin + path, init);
   } catch (error) {
@@ -117,6 +144,8 @@ export async function signIn(publicId: string) {
 }
 
 async function authorize(publicId: string) {
+  if (storageOrigin && publicId !== clientId) throw new AccountNotice('Check the ChapterMind account configuration.');
+  await checkMovedService();
   if (access) {
     const probe = await accountFetch('/health', {
       credentials: 'include', redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(10000),
@@ -344,6 +373,10 @@ export function bindAccount(openAccount: () => void = () => {}, onAccount?: (acc
   const profileEmail = document.getElementById('profile-email');
   const profileInitial = document.getElementById('profile-initial');
   const unavailable = document.getElementById('account-unavailable');
+  if (storageOrigin && unavailable) {
+    const help = unavailable.querySelector('[role="status"]');
+    if (help) help.textContent = 'Check that Tailscale is on the same network as the ChapterMind computer, then retry. Your local Library is still available.';
+  }
   const reconnect = document.getElementById('account-reconnect') as HTMLButtonElement | null;
   const welcome = document.getElementById('setup-card');
   const start = document.getElementById('welcome-sign-in') as HTMLButtonElement | null;
