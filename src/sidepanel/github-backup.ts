@@ -129,6 +129,7 @@ export function bindGitHubBackup(signIn: () => void, linked?: (available: boolea
   const stop = box.querySelector<HTMLButtonElement>('#managed-gh-stop');
   let deviceFlow = false;
   let pairing: AbortController | undefined;
+  const waitingNotice = 'Keep this panel open. Never share your code.';
   let expiresTimer: ReturnType<typeof setTimeout> | undefined;
   const clearCode = () => {
     clearTimeout(expiresTimer);
@@ -240,12 +241,15 @@ export function bindGitHubBackup(signIn: () => void, linked?: (available: boolea
       const result = op === 'device' ? await connectByDevice(owner, pairing!.signal, value => {
         if (!current()) return;
         badge.textContent = 'Waiting for GitHub';
-        notice.textContent = 'Keep this panel open. Never share your code.';
+        notice.textContent = waitingNotice;
         display!.textContent = value.userCode;
         expiresAt!.textContent = 'Expires at ' + new Date(value.expires).toLocaleTimeString();
         pair!.hidden = false;
         expiresTimer = setTimeout(clearCode, Math.max(0, value.expires - Date.now()));
         stop!.focus();
+      }, retry => {
+        if (!current() || pair?.hidden || pairing?.signal.aborted) return;
+        notice.textContent = retry ? 'Reconnecting to ChapterMind. Keep this panel open and use the same code.' : waitingNotice;
       }) : connecting ? await connectGitHub(owner, current, op === 'alternate') :
         await managedBackup(owner, {op});
       if (!current()) return;

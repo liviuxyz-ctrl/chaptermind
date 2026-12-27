@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { bindGitHubBackup, checkConsent, connectGitHub, parseBackupReceipt } from '../src/sidepanel/github-backup';
-import { managedBackup } from '../src/sidepanel/account';
+import { managedBackup, SessionCheckUnavailable } from '../src/sidepanel/account';
 vi.mock('../src/sidepanel/account',async importOriginal => ({
   ...await importOriginal<typeof import('../src/sidepanel/account')>(), managedBackup:vi.fn(),
 }));
@@ -174,6 +174,83 @@ it('shows only a short code, respects GitHub pacing and waits for a verified rec
   await vi.advanceTimersByTimeAsync(4000);
   expect(ui.badge.textContent).toBe('Backed up');
   expect(ui.count.textContent).toBe('8 videos backed up');
+});
+
+it('keeps the same code during a temporary session failure and observes the polling interval',async()=>{
+  const ui=panel();
+  send.mockResolvedValueOnce(offered).mockResolvedValueOnce(deviceCode())
+    .mockResolvedValueOnce({waiting:true,interval:10})
+    .mockRejectedValueOnce(new SessionCheckUnavailable())
+    .mockResolvedValueOnce({waiting:true,interval:5})
+    .mockResolvedValueOnce(saved);
+  ui.update(work);
+  await vi.advanceTimersByTimeAsync(0);
+  ui.device.onclick();
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(ui.status.textContent).toContain('Reconnecting');
+  expect(ui.code.textContent).toBe('TEST-ONLY');
+  await vi.advanceTimersByTimeAsync(9_999);
+  expect(send).toHaveBeenCalledTimes(4);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(ui.status.textContent).toContain('Never share your code');
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(ui.badge.textContent).toBe('Backed up');
+  expect(ui.code.textContent).toBe('');
+  expect(send.mock.calls.map(([,op])=>op.op)).toEqual([
+    'status','device-start','device-poll','device-poll','device-poll','device-poll',
+  ]);
+  for (const [owner,poll] of send.mock.calls.slice(2)) {
+    expect(owner).toBe(work.id);
+    expect(poll).toEqual({op:'device-poll',state});
+  }
+});
+
+it('stops after two consecutive rechecks and never starts another approval',async()=>{
+  const ui=panel();
+  send.mockResolvedValueOnce(offered).mockResolvedValueOnce(deviceCode())
+    .mockRejectedValueOnce(new SessionCheckUnavailable())
+    .mockRejectedValueOnce(new SessionCheckUnavailable())
+    .mockRejectedValueOnce(new SessionCheckUnavailable())
+    .mockResolvedValueOnce({cancelled:true});
+  ui.update(work);
+  await vi.advanceTimersByTimeAsync(0);
+  ui.device.onclick();
+  await vi.advanceTimersByTimeAsync(19_999);
+  expect(send).toHaveBeenCalledTimes(4);
+  await vi.advanceTimersByTimeAsync(200_000);
+  expect(send).toHaveBeenCalledTimes(6);
+  expect(send).toHaveBeenLastCalledWith(work.id,{op:'device-cancel',state});
+  expect(ui.badge.textContent).toBe('Check backup');
+  expect(ui.code.textContent).toBe('');
+});
+
+it.each(['stop','switch','expiry'])('respects %s during approval recovery',async action=>{
+  const ui=panel();
+  send.mockResolvedValueOnce(offered).mockResolvedValueOnce({...deviceCode(),expires:Date.now()+9_000})
+    .mockRejectedValueOnce(new SessionCheckUnavailable()).mockResolvedValue({status:'available'});
+  ui.update(work);
+  await vi.advanceTimersByTimeAsync(0);
+  ui.device.onclick();
+  await vi.advanceTimersByTimeAsync(5_000);
+  if(action==='stop')ui.stop.onclick();
+  if(action==='switch')ui.update(other);
+  await vi.advanceTimersByTimeAsync(200_000);
+  expect(send.mock.calls.filter(([,op])=>op.op==='device-poll')).toHaveLength(1);
+  expect(send).toHaveBeenCalledWith(work.id,{op:'device-cancel',state});
+  expect(ui.code.textContent).toBe('');
+  expect(ui.pair.hidden).toBe(true);
+});
+
+it.each(['session','unavailable','limited','access','expired','account'])('never retries %s as a transient preflight',async reason=>{
+  const ui=panel();
+  send.mockResolvedValueOnce(offered).mockResolvedValueOnce(deviceCode())
+    .mockRejectedValueOnce(new Error(reason)).mockResolvedValueOnce({cancelled:true});
+  ui.update(work);
+  await vi.advanceTimersByTimeAsync(0);
+  ui.device.onclick();
+  await vi.advanceTimersByTimeAsync(200_000);
+  expect(send.mock.calls.filter(([,op])=>op.op==='device-poll')).toHaveLength(1);
+  expect(ui.code.textContent).toBe('');
 });
 
 it('clears the code on stop and cancels just that outstanding work request',async()=>{

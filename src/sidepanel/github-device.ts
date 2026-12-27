@@ -1,4 +1,4 @@
-import { managedBackup } from './account';
+import { managedBackup, SessionCheckUnavailable } from './account';
 
 type Display = { userCode: string; expires: number };
 const validInterval = (value: unknown): value is number =>
@@ -18,7 +18,9 @@ function delay(milliseconds: number, signal: AbortSignal) {
 
 // Only the short user code is for display. Neither the approval handle nor the
 // code is persisted, sent to a tab, put in a URL or written to the activity log.
-export async function connectByDevice(owner: string, signal: AbortSignal, show: (value: Display) => void) {
+export async function connectByDevice(
+  owner: string, signal: AbortSignal, show: (value: Display) => void, reconnecting: (retry: boolean) => void,
+) {
   const started = Date.now();
   const data = await managedBackup(owner, {op:'device-start', includeTopics:true, allowUniqueName:true});
   const {state,userCode,expires} = data;
@@ -34,11 +36,24 @@ export async function connectByDevice(owner: string, signal: AbortSignal, show: 
       throw new Error('unavailable');
     if (signal.aborted) throw new Error('cancelled');
     show({userCode,expires});
-    let seconds = data.interval;
+    let seconds = data.interval, retries = 0;
     for (;;) {
       await delay(Math.min(seconds * 1000, Math.max(0,expires - Date.now())),signal);
       if (Date.now() >= expires) throw new Error('expired');
-      const reply = await managedBackup(owner, {op:'device-poll',state});
+      let reply: Record<string, unknown>;
+      try {
+        reply = await managedBackup(owner, {op:'device-poll',state});
+      } catch (error) {
+        if (signal.aborted) throw new Error('cancelled');
+        // Only a failed session preflight is safe to repeat. The next iteration
+        // re-verifies the owner. Never replay a grant with an unknown outcome.
+        if (!(error instanceof SessionCheckUnavailable) || retries >= 2) throw error;
+        if (Date.now() >= expires) throw new Error('expired');
+        retries++;
+        seconds = Math.max(seconds, 5 * retries);
+        reconnecting(true);
+        continue;
+      }
       if (signal.aborted) throw new Error('cancelled');
       if (reply.waiting === undefined) {
         if (typeof reply.repository !== 'string' || !['pending','saved'].includes(String(reply.status)) ||
@@ -48,6 +63,8 @@ export async function connectByDevice(owner: string, signal: AbortSignal, show: 
       }
       if (reply.waiting !== true || !validInterval(reply.interval) || Object.keys(reply).length !== 2)
         throw new Error('unavailable');
+      if (retries) reconnecting(false);
+      retries = 0;
       seconds = reply.interval;
     }
   } finally {
