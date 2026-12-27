@@ -33,6 +33,7 @@ export function getToastStack(player: HTMLElement): HTMLElement {
     });
     player.appendChild(stack);
   }
+  stack.style.bottom = player.classList.contains('ytp-fullscreen') ? '132px' : '68px';
   return stack;
 }
 

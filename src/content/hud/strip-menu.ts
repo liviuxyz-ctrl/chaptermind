@@ -105,7 +105,8 @@ export function addStripMenuItem(
   label: string,
   role: 'menuitem' | 'menuitemcheckbox' | 'menuitemradio',
   checked: boolean | null,
-  onSelect: () => void
+  onSelect: () => void,
+  onClose: () => void = () => setStripMenuOpen(null, 'trigger')
 ) {
   const item = createStripButton(cmId, label, 'cm-menu-item');
   item.setAttribute('role', role);
@@ -113,7 +114,7 @@ export function addStripMenuItem(
   if (checked !== null) item.setAttribute('aria-checked', String(checked));
   item.addEventListener('click', (e) => {
     e.stopPropagation();
-    setStripMenuOpen(null, 'trigger');
+    onClose();
     onSelect();
   });
   menu.appendChild(item);

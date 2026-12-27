@@ -28,6 +28,10 @@ import { addStripMenuItem, createStripButton, createStripMenu } from './strip-me
 import { buildSpeedMenuContent } from './speed-menu';
 import { renderTimelineOverlay } from './timeline';
 import { showQuickNoticeToast } from './toasts';
+import {
+  renderFullscreenPlayerRail,
+  renderFullscreenPlayerRailActiveOnly,
+} from './player-rail';
 import { captureCurrentVideoFrame } from '../capture/frame';
 import { isRagConfigured } from '../../shared/kb-rag-sync';
 
@@ -92,6 +96,7 @@ export async function saveStripSettings(partial: Partial<ExtensionSettings>) {
 }
 
 export function renderInPageStrip() {
+  renderFullscreenPlayerRail();
   const shadow = ensureHudMounted();
   if (!shadow) return;
 
@@ -382,6 +387,7 @@ export function renderInPageStrip() {
 }
 
 export function renderInPageStripActiveOnly() {
+  renderFullscreenPlayerRailActiveOnly();
   if (!hudShadow) return;
   const chapters = getEffectiveChapters();
   const active = getActiveChapter(chapters, state.currentTimeSec);

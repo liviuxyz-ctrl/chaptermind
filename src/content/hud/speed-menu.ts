@@ -15,7 +15,17 @@ import { maybeApplyDynamicPace } from '../playback/pace';
 import { addStripMenuItem } from './strip-menu';
 import { saveStripSettings } from './strip';
 
-export function buildSpeedMenuContent(menu: HTMLElement, chapters: Chapter[], currentRate: number) {
+export interface BuildSpeedMenuOptions {
+  /** Custom closer invoked before the item action runs (defaults to the #below strip menu closer). */
+  onClose?: () => void;
+}
+
+export function buildSpeedMenuContent(
+  menu: HTMLElement,
+  chapters: Chapter[],
+  currentRate: number,
+  options?: BuildSpeedMenuOptions
+) {
   const pace = estimateSpeakerPace(state.transcript, state.sponsorSegments, settings.targetWpm ?? 185);
   const paceMode = getEffectivePaceMode();
   const winSec = Math.min(180, Math.max(15, settings.dynamicWindowSec ?? 60));
@@ -94,6 +104,14 @@ export function buildSpeedMenuContent(menu: HTMLElement, chapters: Chapter[], cu
       sep.setAttribute('role', 'separator');
       menu.appendChild(sep);
     }
-    addStripMenuItem(menu, `speed:${item.id}`, item.label, item.role, item.checked, actions[item.id]);
+    addStripMenuItem(
+      menu,
+      `speed:${item.id}`,
+      item.label,
+      item.role,
+      item.checked,
+      actions[item.id],
+      options?.onClose
+    );
   }
 }
