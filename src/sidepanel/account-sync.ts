@@ -5,7 +5,7 @@ import {
   connectionVersion, fingerprint, keyVersions, localProviders, proposeRepair, reconcileProviders, remoteProviders, sameProviders,
   type ProviderApply, type ProviderStamp,
 } from '../shared/account-providers';
-import { librarySession, type Account } from './account';
+import { librarySession, type Account, type AccountCheck } from './account';
 import { syncVideos, type Decision } from './library-sync';
 import { accountLibraryMode, syncLock, syncOwnerKey, syncStateKey, type LibraryState } from '../shared/account-trash';
 import { sendMessage } from './messaging';
@@ -174,10 +174,12 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>,
   const aiToggle = document.querySelector<HTMLButtonElement>('#account-ai-toggle');
   const libraryAction = document.querySelector<HTMLButtonElement>('#library-account-action');
   const library = document.getElementById('library-progress');
+  const unavailable = document.getElementById('library-unavailable');
+  const reconnect = document.getElementById('library-reconnect') as HTMLButtonElement | null;
   const reviewList = document.getElementById('account-conflicts');
   let generation = 0;
   let timer: ReturnType<typeof setInterval>;
-  return (account: Account | null) => {
+  return (account: Account | null, condition?: AccountCheck) => {
     const version = ++generation;
     clearInterval(timer);
     manual = undefined;
@@ -197,7 +199,10 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>,
         element.classList.toggle('is-error', error);
       }
     };
-    report('', account ? 'checking' : 'guest');
+    const retryConnection = !account && condition?.state === 'offline' ? condition.retry : null;
+    if (unavailable) unavailable.hidden = !retryConnection;
+    if (reconnect) reconnect.onclick = retryConnection;
+    report('', account ? 'checking' : condition?.state === 'access' ? 'offline' : condition?.state ?? 'guest');
     if (!account) return;
     const key = syncStateKey(account.id);
     const ownerKey = syncOwnerKey;

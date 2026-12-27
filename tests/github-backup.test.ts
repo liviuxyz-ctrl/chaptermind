@@ -161,6 +161,32 @@ it('distinguishes the account, GitHub link and completed backup and clears every
   expect(ui.signIn).toHaveBeenCalledOnce();
 });
 
+it('offers a session check on connection loss without authorizing GitHub or retaining the old receipt', async () => {
+  const ui = panel();
+  const retry = vi.fn();
+  send.mockResolvedValueOnce(saved).mockResolvedValueOnce({ status: 'available' });
+  ui.update(work);
+  await vi.advanceTimersByTimeAsync(0);
+  ui.update(null, { state: 'offline', retry });
+  expect(ui.badge.textContent).toBe('Unavailable');
+  expect(ui.label.textContent).toBe('Retry connection');
+  expect(ui.status.textContent).not.toContain('Sign in');
+  expect([ui.email.textContent, ui.last.textContent, ui.open.href, ui.count.textContent]).toEqual(['', '', '', '']);
+  expect(ui.disconnect.hidden).toBe(true);
+  ui.connect.onclick();
+  expect(retry).toHaveBeenCalledOnce();
+  expect(ui.signIn).not.toHaveBeenCalled();
+  expect(send).toHaveBeenCalledOnce();
+  ui.update(null, { state: 'checking' });
+  expect(ui.connect.disabled).toBe(true);
+  ui.update(null, { state: 'switched' });
+  expect(ui.label.textContent).toBe('Open account');
+  ui.update(work);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(ui.badge.textContent).toBe('Not linked');
+  expect(send).toHaveBeenLastCalledWith(work.id, { op: 'status' });
+});
+
 it('cannot show a late receipt after switching accounts',async()=>{
   const ui=panel();
   let release!: (v:typeof saved) => void;

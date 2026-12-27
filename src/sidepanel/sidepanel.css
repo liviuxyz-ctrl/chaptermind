@@ -3657,6 +3657,25 @@ html:has(#tab-kb.active .phone-analysis[open]) {
   flex-wrap: nowrap;
 }
 #profile-email { overflow-wrap: anywhere; min-width: 0; }
+.account-unavailable:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-md);
+  background: var(--surface-hover);
+}
+.account-unavailable p { flex: 1 1 160px; margin: 0; line-height: 1.5; }
+.account-unavailable button { flex: 1 0 auto; min-height: 36px; }
+#library-unavailable { margin-block: var(--sp-3); }
+#account-unavailable:not([hidden]) + .account-identity #account-action {
+  background: transparent;
+  color: var(--muted);
+  border-color: var(--border);
+}
 #account-profile[hidden] + #account-action { width: 100%; }
 #account-profile:not([hidden]) + #account-action {
   background: var(--surface-hover);

@@ -2504,14 +2504,18 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
 
       // 2) Cards view: Live offline Mermaid SVG preview + Code toggle
       await studio.click('.nav-btn[data-view="cards"]');
-      await studio.waitForSelector('.cm-mermaid-svg', { timeout: 5000 });
-      const svgNodes = await studio.$$eval('.cm-mermaid-svg rect', (els) => els.length);
+      // The hidden reader may contain a second SVG. Check the visible test
+      // card itself through both toggles, independent of DOM insertion order.
+      const pipeline = studio.locator('.box-card:visible').filter({ has: studio.locator('[data-mmt="card-mm-1"]') });
+      const diagram = pipeline.locator('.cm-mermaid-svg');
+      await diagram.waitFor({ state: 'visible', timeout: 5000 });
+      const svgNodes = await diagram.locator('rect').count();
       assert.ok(svgNodes >= 6, `expected 6 Mermaid pipeline nodes, got ${svgNodes}`);
       await shot(studio, '27-studio-cards-mermaid.png');
-      await studio.click('[data-mmt="card-mm-1"][data-mmv="1"]');
-      await studio.waitForSelector('.code-block', { timeout: 3000 });
-      await studio.click('[data-mmt="card-mm-1"][data-mmv="0"]');
-      await studio.waitForSelector('.cm-mermaid-svg', { timeout: 3000 });
+      await pipeline.locator('[data-mmv="1"]').click();
+      await pipeline.locator('.code-block').waitFor({ state: 'visible', timeout: 3000 });
+      await pipeline.locator('[data-mmv="0"]').click();
+      await diagram.waitFor({ state: 'visible', timeout: 3000 });
 
       // 3) Diagrams & Slides Vault in FULL Space
       await studio.click('#nav-vault-btn');

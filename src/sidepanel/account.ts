@@ -32,6 +32,9 @@ async function accountFetch(path: string, init: RequestInit) {
   }
 }
 export type Account = { id: string; email: string; expires: number; libraryBackup?: boolean };
+export type AccountCheck =
+  | { state: 'checking' | 'switched' | 'access' }
+  | { state: 'offline'; retry: () => void };
 
 const random = () => Array.from(crypto.getRandomValues(new Uint8Array(32)),
   b => b.toString(16).padStart(2, '0')).join('');
@@ -327,13 +330,15 @@ export async function backupSession(owner: string) {
   };
 }
 
-export function bindAccount(openAccount: () => void = () => {}, onAccount?: (account: Account | null) => void) {
+export function bindAccount(openAccount: () => void = () => {}, onAccount?: (account: Account | null, check?: AccountCheck) => void) {
   const status = document.getElementById('account-status')!;
   const button = document.getElementById('account-action') as HTMLButtonElement;
   const shortcut = document.getElementById('account-shortcut') as HTMLButtonElement | null;
   const profile = document.getElementById('account-profile');
   const profileEmail = document.getElementById('profile-email');
   const profileInitial = document.getElementById('profile-initial');
+  const unavailable = document.getElementById('account-unavailable');
+  const reconnect = document.getElementById('account-reconnect') as HTMLButtonElement | null;
   const welcome = document.getElementById('setup-card');
   const start = document.getElementById('welcome-sign-in') as HTMLButtonElement | null;
   const notice = document.getElementById('welcome-status');
@@ -366,10 +371,13 @@ export function bindAccount(openAccount: () => void = () => {}, onAccount?: (acc
   }
 
   async function refresh() {
+    if (busy) return;
     const run = ++revision;
     status.textContent = 'Checking account…';
     disableActions(true);
-    onAccount?.(null);
+    if (reconnect) reconnect.disabled = true;
+    renderProfile(null);
+    onAccount?.(null, { state: 'checking' });
     let blocked = false;
     let profileWarning = '';
     const session = await verifiedSession().catch(error => {
@@ -386,9 +394,23 @@ export function bindAccount(openAccount: () => void = () => {}, onAccount?: (acc
     const signInInfo = document.getElementById('account-signin-info');
     if (signInInfo) signInInfo.hidden = hasSession;
     renderProfile(account);
-    onAccount?.(account);
+    // A failed connection leaves a saved session intact. Only a verified
+    // response may re-enable account actions or display the previous identity.
+    const retry = () => {
+      if (run === revision && !busy) void refresh();
+    };
+    const check: AccountCheck | undefined = profileWarning ? { state: 'switched' }
+      : saved && !account ? blocked ? { state: 'access' } : { state: 'offline', retry }
+      : undefined;
+    if (unavailable) unavailable.hidden = check?.state !== 'offline';
+    if (reconnect) {
+      reconnect.disabled = check?.state !== 'offline';
+      reconnect.onclick = check?.state === 'offline' ? retry : null;
+    }
+    if (check) onAccount?.(null, check);
+    else onAccount?.(account);
     status.textContent = profileWarning ? 'Sync blocked' : account ? 'Signed in' :
-      saved ? 'Offline or unavailable · using guest mode' : 'Guest';
+      !saved ? 'Guest' : blocked ? 'Access required' : navigator.onLine === false ? 'Offline' : 'Unavailable';
     const note = document.getElementById('account-note');
     if (note && (profileWarning || note.dataset.profileWarning)) {
       if (profileWarning) note.dataset.profileWarning = 'true';
@@ -400,7 +422,7 @@ export function bindAccount(openAccount: () => void = () => {}, onAccount?: (acc
     button.textContent = saved ? 'Sign out' : 'Sign in';
     if (welcome) welcome.dataset.account = saved ? 'session' : 'guest';
     if (start) start.textContent = 'Sign in to ChapterMind';
-    if (notice && saved) notice.textContent = profileWarning || (account ? 'Signed in to ChapterMind' : 'Account unavailable. Using guest mode.');
+    if (notice && saved) notice.textContent = profileWarning || (account ? 'Signed in to ChapterMind' : 'Reconnect to check your account.');
     if (notice && !saved && !document.getElementById('account-note')?.textContent) notice.textContent = '';
     disableActions(false);
     if (account) setTimeout(() => {
@@ -430,7 +452,8 @@ export function bindAccount(openAccount: () => void = () => {}, onAccount?: (acc
   button.onclick = async () => {
     if (busy || button.disabled) return;
     busy = true;
-    onAccount?.(null);
+    if (reconnect) reconnect.disabled = true;
+    onAccount?.(null, { state: 'checking' });
     disableActions(true);
     if (notice) notice.textContent = '';
     if (start) start.textContent = 'Signing in…';

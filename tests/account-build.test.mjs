@@ -169,6 +169,44 @@ it('defaults to guest, allows local development and embeds only public config', 
   }
 });
 
+it('retries an unavailable account without authorizing again or discarding a saved session', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('__CHAPTERMIND_ACCOUNT__', configured);
+  const elements = Object.fromEntries(['account-status', 'account-action', 'account-note',
+    'account-profile', 'profile-initial', 'profile-email', 'welcome-status', 'account-signin-info',
+    'account-reconnect', 'account-unavailable'].map(id =>
+    [id, { dataset: {}, classList: { add() {}, remove() {} } }]));
+  vi.stubGlobal('document', { getElementById: id => elements[id] });
+  vi.stubGlobal('window', { addEventListener() {} });
+  vi.stubGlobal('navigator', { onLine: false });
+  const name = 'chaptermind.account.v1:' + origin + ':' + client.CHAPTERMIND_WORKOS_CLIENT_ID;
+  const session = { [name]: 'current' };
+  const user = { id: 'alice', email: 'work@example.org', expires: Date.now() + 120000 };
+  const network = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(Response.json(user));
+  vi.stubGlobal('fetch', network);
+  vi.stubGlobal('chrome', { storage: { local: emptyProfile, onChanged: { addListener() {} },
+    session: { get: async () => session, remove: async k => delete session[k] } } });
+  const { bindAccount } = await import('../src/sidepanel/account');
+  const update = vi.fn();
+  bindAccount(undefined, update);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(elements['account-status'].textContent).toBe('Offline');
+  expect(elements['account-unavailable'].hidden).toBe(false);
+  expect(elements['profile-email'].textContent).toBe('');
+  const problem = update.mock.lastCall[1];
+  expect(problem.state).toBe('offline');
+  expect(elements['account-action'].textContent).toBe('Sign out');
+  elements['account-reconnect'].onclick();
+  problem.retry();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(update).toHaveBeenLastCalledWith(user);
+  expect(elements['account-unavailable'].hidden).toBe(true);
+  expect(elements['account-status'].textContent).toBe('Signed in');
+  expect(session[name]).toBe('current');
+  await vi.advanceTimersByTimeAsync(60001);
+  expect(network.mock.calls.map(([url]) => url)).toEqual([origin + '/session', origin + '/session']);
+});
+
 it('quarantines an old signed-in profile and still lets the user sign out', async () => {
   vi.useFakeTimers();
   vi.stubGlobal('__CHAPTERMIND_ACCOUNT__', configured);
