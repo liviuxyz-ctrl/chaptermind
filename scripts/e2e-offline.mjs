@@ -627,6 +627,92 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
     await panel.click('.tab[data-tab="watching"]');
   });
 
+  await step('Transcript exports review separate omissions and keep the original cue times', async () => {
+    const clean = noNewPanelProblems();
+    await panel.click('.tab[data-tab="transcript"]');
+    const toggle = panel.locator('#hide-sponsors-toggle');
+    const rows = panel.locator('#transcript-list .cue-row');
+    const search = panel.locator('#transcript-search');
+    const trigger = panel.locator('#transcript-actions-btn');
+    assert.equal(await panel.locator('#watch-caption-tracks').isVisible(), false);
+    assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
+    assert.equal(await rows.count(), 116);
+    const menu = panel.locator('#transcript-actions-menu');
+    const community = panel.locator('#export-omit-community');
+    const count = panel.locator('#transcript-export-count');
+    await trigger.focus();
+    await trigger.press('ArrowDown');
+    assert.equal(await community.evaluate(el => document.activeElement === el), true);
+    await shot(panel, '03b-transcript-export.png');
+    await community.press('Space');
+    assert.equal(await community.getAttribute('aria-checked'), 'false');
+    assert.match(await count.innerText(), /120 of 120 lines/);
+    await community.press('Escape');
+    assert.equal(await menu.isVisible(), false);
+    assert.equal(await trigger.evaluate(el => document.activeElement === el), true);
+    const beforeSize = panel.viewportSize();
+    try {
+      for (const width of [320, 555]) {
+        await panel.setViewportSize({ width, height: 565 });
+        await trigger.click();
+        const bounds = await menu.boundingBox();
+        assert.ok(bounds && bounds.x >= 0 && bounds.y >= 0 &&
+          bounds.x + bounds.width <= width && bounds.y + bounds.height <= 565);
+        assert.equal(await menu.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
+        await community.press('Escape');
+      }
+    } finally {
+      await panel.setViewportSize(beforeSize);
+    }
+    const downloadText = async (ext, include = false) => {
+      await trigger.click();
+      assert.equal(await panel.locator('#export-omit-ai').isVisible(), false);
+      assert.equal(await menu.getByRole('menuitemradio').count(), 0);
+      assert.equal(await community.getAttribute('aria-checked'), 'true');
+      assert.match(await count.innerText(), /116 of 120 lines · Original/);
+      if (include) {
+        await community.click();
+        assert.equal(await menu.isVisible(), true);
+        assert.equal(await community.getAttribute('aria-checked'), 'false');
+        assert.match(await count.innerText(), /120 of 120 lines · Original/);
+      }
+      const bounds = await menu.boundingBox();
+      assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= await panel.evaluate(() => innerWidth));
+      const [download] = await Promise.all([
+        panel.waitForEvent('download', { timeout: 5000 }),
+        panel.click('#export-transcript-' + ext + '-btn'),
+      ]);
+      try {
+        assert.ok(download.suggestedFilename().endsWith('.' + ext));
+        return fs.readFileSync(await download.path(), 'utf8');
+      } finally {
+        await download.delete();
+      }
+    };
+    const filtered = await downloadText('srt');
+    assert.equal(filtered.trim().split(/\r?\n\r?\n/).length,116);
+    assert.doesNotMatch(filtered, /Segment (?:11|12|13|14):/);
+    assert.match(filtered, /00:01:10,000 --> 00:01:15,000/);
+    await toggle.click();
+    assert.equal(await rows.count(),120);
+    assert.equal(await rows.locator('.cue-tag').count(),4);
+    assert.equal(await rows.locator('.cue-tag').first().textContent(),'SponsorBlock');
+    await search.fill('Segment 12:');
+    assert.equal(await rows.count(),1);
+    assert.match(await panel.locator('#transcript-status').innerText(),/Search only filters this list/);
+    const all = await downloadText('txt', true);
+    assert.match(all,/Segment 11:/);
+    assert.match(all,/Segment 120:/);
+    assert.equal((await downloadText('srt', true)).trim().split(/\r?\n\r?\n/).length,120);
+    assert.equal(await rows.count(), 1);
+    assert.equal(await toggle.getAttribute('aria-pressed'), 'false');
+    await search.fill('');
+    await toggle.click();
+    assert.equal(await rows.count(),116);
+    await panel.click('.tab[data-tab="watching"]');
+    clean();
+  });
+
   await step('web tabs start off and only appear after opting in and allowing site access', async () => {
     const config = await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'SETTINGS_GET' }));
     assert.equal(config.settings.webTabsEnabled, false);

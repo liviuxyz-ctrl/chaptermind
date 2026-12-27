@@ -1,12 +1,14 @@
 /** Transcript tab: sticky search, current-line highlight that follows playback, copy/export menu. */
-import { stripSponsorSegmentsFromTranscript } from '../../shared/sponsorblock';
 import { formatTimestamp } from '../../shared/chapters';
-import type { TranscriptCue } from '../../shared/types';
-import { currentCueIndex, emptyTranscriptStatus, nextRovingIndex, transcriptWindow } from '../ui-logic';
-import { videoState } from '../store';
+import { emptyTranscriptStatus, nextRovingIndex, stickyScrollMargin, transcriptWindow, TRANSCRIPT_RENDER_LIMIT } from '../ui-logic';
+import { kbEntries, subscribe, videoState } from '../store';
+import { bindWatchExport } from '../components/watch-export';
+import { captionMatch, captionParts, type SavedView } from '../components/saved-captions';
+import {
+  followWindow, playingRow, sameSavedSource, savedForVideo, watchCaptions, watchRows,
+  type WatchCaptions,
+} from '../components/watch-captions';
 import { S } from '../strings';
-import { showBanner } from '../components/banner';
-import { bindMenu } from '../components/menu';
 import { setChipPressed, setPill } from '../components/chip';
 import { emptyState } from '../components/empty-state';
 import { seekVideo } from './now';
@@ -15,34 +17,72 @@ let transcriptSearch = '';
 /** U-12: whether the user asked to render the full transcript past TRANSCRIPT_RENDER_LIMIT. */
 let transcriptShowAll = false;
 let transcriptWindowKey = '';
+let firstVisible = 0;
+let matchingStarts: number[] = [];
 let hideSponsors = true;
 let followPlayback = true;
 /** Pause auto-scroll for a few seconds after the user scrolls the list by hand. */
 let userScrolledAt = 0;
 /** Start times of the rendered rows, in order (for the current-line lookup). */
 let renderedStarts: number[] = [];
+let allStarts: number[] = [];
 let currentRowIdx = -1;
+let view: SavedView = 'Original';
+let displayed: WatchCaptions | null = null;
+let invalidateExport: (() => void) | undefined;
+let lastVideoId: string | undefined;
+let lastSaved: ReturnType<typeof savedForVideo>;
 
-function sponsorFreeCues(): TranscriptCue[] {
-  if (!videoState) return [];
-  return stripSponsorSegmentsFromTranscript(videoState.transcript, [
-    ...videoState.sponsorSegments,
-    ...videoState.aiSponsors,
-  ]).cleanedCues;
+function canFollow(list: HTMLElement) {
+  return followPlayback && !transcriptSearch && Date.now() - userScrolledAt > 4000 &&
+    document.getElementById('tab-transcript')?.classList.contains('active') && !list.contains(document.activeElement);
 }
 
 export function renderTranscriptTab() {
+  invalidateExport?.();
   const statusEl = document.getElementById('transcript-status') as HTMLElement;
   const listEl = document.getElementById('transcript-list') as HTMLElement;
   const verifiedPill = document.getElementById('transcript-verified-pill');
+  const choices = document.getElementById('watch-caption-tracks')!;
+  const actions = document.getElementById('transcript-actions-btn') as HTMLButtonElement;
+  const search = document.getElementById('transcript-search') as HTMLInputElement;
+  const sameVideo = lastVideoId === videoState?.meta?.videoId;
+  lastVideoId = videoState?.meta?.videoId;
+  const focusedCue = sameVideo && listEl.contains(document.activeElement)
+    ? (document.activeElement as HTMLElement | null)?.dataset.start : undefined;
+  const data = watchCaptions(videoState,kbEntries);
+  lastSaved = savedForVideo(videoState?.meta, kbEntries);
+  if (!sameVideo) {
+    view = 'Original';
+    userScrolledAt = 0;
+    transcriptSearch = '';
+    search.value = '';
+    transcriptWindowKey = '';
+    firstVisible = 0;
+  }
+  displayed = data;
+  document.getElementById('hide-sponsors-toggle')!.hidden = !data?.hidden.size;
+  const translated = data?.track.lines.some(line => line.translation?.trim()) ?? false;
+  choices.hidden = !translated;
+  if (!translated) view = 'Original';
+  search.placeholder = translated ? 'Search either language' : 'Search transcript…';
+  for (const btn of choices.querySelectorAll<HTMLButtonElement>('[data-caption-view]')) {
+    btn.setAttribute('aria-pressed',String(btn.dataset.captionView === view));
+    if (btn.dataset.captionView === 'Translated') btn.textContent = data?.track.language || 'Translated';
+  }
+  actions.disabled = true;
+  actions.removeAttribute('title');
   listEl.textContent = '';
   renderedStarts = [];
+  allStarts = [];
+  matchingStarts = [];
   currentRowIdx = -1;
 
   const tv = videoState?.transcriptVerification;
   if (verifiedPill) {
     // A low-confidence pass (not double-checked against the title) shows no pill at all.
-    if (tv && videoState?.transcript.length && !(tv.ok && tv.confidence !== 'verified')) {
+    if (tv && videoState?.transcript.length && !(tv.ok && tv.confidence !== 'verified') &&
+        (!tv.ok || data?.source === 'video')) {
       setPill(verifiedPill, tv.ok
         ? { label: S.verified, tone: 'ok', icon: 'check' }
         : { label: S.mismatch, tone: 'danger', icon: 'alert', title: tv.reason });
@@ -63,47 +103,65 @@ export function renderTranscriptTab() {
   if (windowKey !== transcriptWindowKey) {
     transcriptWindowKey = windowKey;
     transcriptShowAll = false;
+    firstVisible = 0;
   }
 
-  const rawCues = videoState.transcript;
-  if (rawCues.length === 0) {
-    statusEl.textContent = emptyTranscriptStatus(videoState.transcriptStatus, videoState.transcriptError);
+  if (!data) {
+    statusEl.textContent = tv?.ok === false ? S.transcriptMismatch :
+      emptyTranscriptStatus(videoState.transcriptStatus, videoState.transcriptError);
     return;
   }
 
-  const allSegs = [...videoState.sponsorSegments, ...videoState.aiSponsors];
-  const stripped = stripSponsorSegmentsFromTranscript(rawCues, allSegs);
-  const cuesToRender = hideSponsors ? stripped.cleanedCues : rawCues;
-  const q = transcriptSearch.toLowerCase();
-  const filtered = cuesToRender.filter((c) => (q ? c.text.toLowerCase().includes(q) : true));
+  const q = transcriptSearch.trim().toLowerCase();
+  const filtered = watchRows(data,q,hideSponsors);
+  const count = data.track.lines.length - (hideSponsors ? data.hidden.size : 0);
+  allStarts = data.track.lines.map(line=>line.startSec);
+  matchingStarts = filtered.map(({cue}) => cue.startSec);
+  actions.disabled = false;
+  actions.title = 'Choose which lines to copy or download';
 
   const { renderCount, remaining } = transcriptWindow(filtered.length, transcriptShowAll);
-  statusEl.textContent = S.transcriptStatus(
-    renderCount,
-    filtered.length,
-    stripped.removedCueCount,
-    stripped.removedDurationSec,
-    hideSponsors
-  );
+  const target = focusedCue !== undefined ? matchingStarts.indexOf(Number(focusedCue)) :
+    canFollow(listEl) ? playingRow(allStarts, matchingStarts, videoState.currentTimeSec) : -1;
+  firstVisible = remaining ? followWindow(filtered.length, target, firstVisible) : 0;
+  const captionStatus = S.transcriptStatus(renderCount,filtered.length,data.hidden.size,hideSponsors,firstVisible);
+  const originalCount = view === 'Original' ? 0 : data.track.lines.reduce((total, line, index) =>
+    total + Number(!line.translation?.trim() && !(hideSponsors && data.hidden.has(index))), 0);
+  statusEl.textContent = (data.source === 'saved' ? 'Saved transcript · ' : '') + captionStatus +
+    (originalCount ? ' · ' + originalCount + ' in original language' : '') +
+    (q && count ? ' · Search only filters this list' : '');
 
   if (filtered.length === 0) {
-    listEl.appendChild(emptyState({ title: S.transcriptNoMatch, compact: true }));
+    listEl.appendChild(emptyState({ title: count ? S.transcriptNoMatch : S.transcriptHidden, compact: true }));
     return;
   }
 
-  const sponsorRanges = allSegs.filter(
-    (s) => !s.disabled && s.category !== 'chapter' && s.category !== 'poi_highlight'
-  );
-
-  for (const cue of filtered.slice(0, renderCount)) {
+  const expand = (earlier: boolean) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn btn-secondary btn-md transcript-more';
+    button.textContent = earlier ? S.transcriptEarlier(firstVisible) : S.transcriptMore(remaining - firstVisible);
+    button.addEventListener('click', () => {
+      const index = earlier ? firstVisible - 1 : firstVisible + renderCount;
+      transcriptShowAll = true;
+      userScrolledAt = Date.now();
+      renderTranscriptTab();
+      listEl.querySelectorAll<HTMLElement>('.cue-row')[index]?.focus();
+    });
+    listEl.appendChild(button);
+  };
+  if (firstVisible) expand(true);
+  let restoreFocus: HTMLElement | undefined;
+  for (const {cue,marker} of filtered.slice(firstVisible, firstVisible + renderCount)) {
     const row = document.createElement('div');
-    const isSponsor =
-      !hideSponsors && sponsorRanges.some((r) => cue.startSec >= r.startTime && cue.startSec <= r.endTime);
-    row.className = `cue-row${isSponsor ? ' is-sponsor' : ''}`;
+    row.className = `cue-row${marker ? ' is-sponsor' : ''}`;
     row.setAttribute('role', 'button');
-    row.tabIndex = listEl.childElementCount === 0 ? 0 : -1;
+    row.tabIndex = renderedStarts.length === 0 ? 0 : -1;
     row.dataset.start = String(cue.startSec);
-    row.addEventListener('click', () => void seekVideo(cue.startSec));
+    if (row.dataset.start === focusedCue) restoreFocus = row;
+    row.addEventListener('click', () => {
+      if (displayed === data && data.meta.videoId === videoState?.meta?.videoId) void seekVideo(cue.startSec);
+    });
 
     const ts = document.createElement('span');
     ts.className = 'ts-badge';
@@ -111,34 +169,31 @@ export function renderTranscriptTab() {
 
     const text = document.createElement('span');
     text.className = 'cue-text';
-    text.textContent = cue.text;
+    const [main,second] = captionParts(cue,view);
+    text.textContent = main;
+    const match = captionMatch(cue,q,view);
+    if (second || match) {
+      const note = document.createElement('span');
+      note.className = second ? 'cue-translation' : 'saved-caption-match';
+      note.textContent = second || match;
+      text.append(note);
+    }
 
     row.append(ts, text);
-    if (isSponsor) {
+    if (marker) {
       // Not by colour alone: sponsor lines also carry a text tag.
       const tag = document.createElement('span');
       tag.className = 'cue-tag';
-      tag.textContent = S.sponsorLine;
+      tag.textContent = marker;
+      if (marker === 'Both') tag.setAttribute('aria-label','SponsorBlock and AI');
       row.appendChild(tag);
     }
     listEl.appendChild(row);
     renderedStarts.push(cue.startSec);
   }
 
-  if (remaining > 0) {
-    const moreBtn = document.createElement('button');
-    moreBtn.type = 'button';
-    moreBtn.className = 'btn btn-secondary btn-md transcript-more';
-    moreBtn.textContent = S.transcriptMore(remaining);
-    moreBtn.addEventListener('click', () => {
-      transcriptShowAll = true;
-      renderTranscriptTab();
-      // Keep keyboard users near where they were: focus the first newly revealed cue.
-      const rows = listEl.querySelectorAll<HTMLElement>('.cue-row');
-      rows[renderCount]?.focus();
-    });
-    listEl.appendChild(moreBtn);
-  }
+  if (remaining > firstVisible) expand(false);
+  restoreFocus?.focus({ preventScroll: true });
   updateTranscriptPlayback(true);
 }
 
@@ -149,7 +204,16 @@ export function renderTranscriptTab() {
 export function updateTranscriptPlayback(force = false) {
   const listEl = document.getElementById('transcript-list');
   if (!listEl || !videoState?.meta) return;
-  const idx = followPlayback ? currentCueIndex(renderedStarts, videoState.currentTimeSec) : -1;
+  const idx = followPlayback ? playingRow(allStarts, renderedStarts, videoState.currentTimeSec) : -1;
+  if (idx === -1 && matchingStarts.length > TRANSCRIPT_RENDER_LIMIT && !transcriptShowAll && canFollow(listEl)) {
+    const current = playingRow(allStarts, matchingStarts, videoState.currentTimeSec);
+    const next = followWindow(matchingStarts.length, current, firstVisible);
+    if (next !== firstVisible) {
+      firstVisible = next;
+      renderTranscriptTab();
+      return;
+    }
+  }
   if (idx === currentRowIdx && !force) return;
   const rows = listEl.querySelectorAll<HTMLElement>('.cue-row');
   const prev = rows[currentRowIdx];
@@ -163,10 +227,9 @@ export function updateTranscriptPlayback(force = false) {
   row.classList.add('is-current');
   row.setAttribute('aria-current', 'true');
 
-  const panel = document.getElementById('tab-transcript');
-  const visible = panel?.classList.contains('active');
-  const listHasFocus = listEl.contains(document.activeElement);
-  if (visible && !transcriptSearch && !listHasFocus && Date.now() - userScrolledAt > 4000) {
+  if (canFollow(listEl)) {
+    const toolbar = document.querySelector<HTMLElement>('#tab-transcript .toolbar-sticky');
+    if (toolbar) row.style.scrollMarginTop = stickyScrollMargin(toolbar.getBoundingClientRect().bottom) + 'px';
     const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     row.scrollIntoView({ block: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
   }
@@ -214,16 +277,27 @@ function bindTranscriptRovingFocus() {
   document.getElementById('tab-transcript')?.addEventListener('wheel', markUserScroll, { passive: true });
 }
 
-function transcriptLines(withTimestamps: boolean): string[] {
-  return sponsorFreeCues().map((c) => (withTimestamps ? `[${formatTimestamp(c.startSec)}] ${c.text}` : c.text));
-}
-
 export function bindTranscriptEvents() {
   bindTranscriptRovingFocus();
+  subscribe(key => {
+    if (key === 'kbEntries' && !sameSavedSource(savedForVideo(videoState?.meta, kbEntries), lastSaved)) {
+      renderTranscriptTab();
+    }
+  });
+  for (const button of document.querySelectorAll<HTMLButtonElement>('#watch-caption-tracks [data-caption-view]')) {
+    button.addEventListener('click', () => {
+      const mode = button.dataset.captionView;
+      if ((mode === 'Original' || mode === 'Translated' || mode === 'Both') && mode !== view) {
+        view = mode;
+        renderTranscriptTab();
+      }
+    });
+  }
 
-  const actionsBtn = document.getElementById('transcript-actions-btn') as HTMLButtonElement | null;
-  const actionsMenu = document.getElementById('transcript-actions-menu');
-  if (actionsBtn && actionsMenu) bindMenu(actionsBtn, actionsMenu);
+  invalidateExport = bindWatchExport(
+    () => displayed && displayed.meta.videoId === videoState?.meta?.videoId ? displayed : null,
+    () => view,
+  );
 
   const sponsorsBtn = document.getElementById('hide-sponsors-toggle');
   if (sponsorsBtn) {
@@ -248,33 +322,5 @@ export function bindTranscriptEvents() {
   document.getElementById('transcript-search')?.addEventListener('input', (e) => {
     transcriptSearch = (e.target as HTMLInputElement).value;
     renderTranscriptTab();
-  });
-
-  const copy = async (withTimestamps: boolean) => {
-    const lines = transcriptLines(withTimestamps);
-    if (lines.length === 0) {
-      showBanner(S.needVideo, 'error');
-      return;
-    }
-    await navigator.clipboard.writeText(lines.join('\n'));
-    showBanner(S.transcriptCopied(lines.length), 'success');
-  };
-  document.getElementById('copy-transcript-btn')?.addEventListener('click', () => void copy(true));
-  document.getElementById('copy-transcript-text-btn')?.addEventListener('click', () => void copy(false));
-  document.getElementById('export-transcript-txt-btn')?.addEventListener('click', () => {
-    const lines = transcriptLines(true);
-    if (lines.length === 0 || !videoState?.meta) {
-      showBanner(S.needVideo, 'error');
-      return;
-    }
-    const header = `${videoState.meta.title}\n${videoState.meta.channelName}\nhttps://www.youtube.com/watch?v=${videoState.meta.videoId}\n\n`;
-    const blob = new Blob([header + lines.join('\n')], { type: 'text/plain' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${videoState.meta.title.replace(/[^\w\- ]+/g, '').trim().slice(0, 80) || videoState.meta.videoId}.txt`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    showBanner(S.transcriptDownloaded, 'success');
   });
 }
