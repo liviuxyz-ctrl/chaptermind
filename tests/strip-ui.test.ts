@@ -73,8 +73,8 @@ describe('in-page strip model (U-7, D10)', () => {
   });
 
   it('auto-skip pill states', () => {
-    expect(buildStripModel(base).autoSkipLabel).toBe('Auto-skip on');
-    expect(buildStripModel({ ...base, autoSkipOn: false }).autoSkipLabel).toBe('Auto-skip off');
+    expect(buildStripModel(base).autoSkipLabel).toBe('Topic skips on');
+    expect(buildStripModel({ ...base, autoSkipOn: false }).autoSkipLabel).toBe('Topic skips off');
   });
 
   it('moves the SponsorBlock summary into the overflow note', () => {

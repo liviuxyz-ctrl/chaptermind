@@ -13,6 +13,7 @@ function preferences(rules: Partial<ExtensionSettings['categoryRules']>): Extens
 describe('Now and player segment policy', () => {
   it('starts in review mode for every category and topic', () => {
     expect(DEFAULT_SETTINGS.autoSkipIgnoredChapters).toBe(false);
+    expect(DEFAULT_SETTINGS.autoSkipAiSegments).toBe(false);
     expect(Object.values(DEFAULT_SETTINGS.categoryRules)).not.toContain('skip');
     expect(segmentPolicy(part, DEFAULT_SETTINGS, [])).toBe('show');
     expect(segmentPolicy(ai, DEFAULT_SETTINGS, [])).toBe('show');
@@ -20,18 +21,44 @@ describe('Now and player segment policy', () => {
 
   it('keeps community and AI opt-ins separate and respects category exclusions', () => {
     const community = preferences({ sponsor: 'skip' });
-    const filler = preferences({ filler: 'skip' });
+    const filler = { ...preferences({}), autoSkipAiSegments: true };
     expect(segmentPolicy(part, community, [])).toBe('skip');
     expect(segmentPolicy(ai, community, [])).toBe('show');
     expect(segmentPolicy(part, filler, [])).toBe('show');
     expect(segmentPolicy(ai, filler, [])).toBe('skip');
-    expect(segmentPolicy(ai, preferences({ sponsor: 'ignore', filler: 'skip' }), [])).toBe('ignore');
+    expect(segmentPolicy(ai, { ...preferences({ sponsor: 'ignore' }), autoSkipAiSegments:true }, [])).toBe('ignore');
     expect(segmentPolicy(part, preferences({ sponsor: 'mute' }), [])).toBe('mute');
     expect(segmentPolicy(ai, { ...filler, sponsorBlockEnabled: false }, [])).toBe('ignore');
   });
 
+  it.each(['show', 'skip', 'mute', 'ignore'] as const)('leaves community filler on %s with either AI setting', rule => {
+    const community = { ...part, category: 'filler' as const };
+    const prefs = preferences({ filler:rule });
+    for (const autoSkipAiSegments of [true, false]) {
+      const current = { ...prefs, autoSkipAiSegments };
+      expect(segmentPolicy(community, current, [])).toBe(rule);
+      expect(segmentPolicy(ai, current, [])).toBe(autoSkipAiSegments ? 'skip' : 'show');
+    }
+  });
+
+  it('only skips eligible AI ranges with explicit permission and a positive smart rule', () => {
+    const enabled = { ...DEFAULT_SETTINGS, autoSkipAiSegments: true };
+    for (const category of ['sponsor', 'interaction', 'selfpromo', 'hook'] as const) {
+      expect(segmentPolicy({ ...ai, category }, enabled, [])).toBe('skip');
+    }
+    for (const category of ['filler', 'intro', 'outro'] as const) {
+      expect(segmentPolicy({ ...ai, category }, enabled, [])).toBe('show');
+    }
+    expect(segmentPolicy({ ...ai, category: 'filler', description: 'Boilerplate setup steps' }, enabled, [])).toBe('skip');
+    expect(segmentPolicy(ai, { ...enabled, smartJunkRules: {} as never }, [])).toBe('show');
+    expect(segmentPolicy(ai, { ...enabled, autoSkipAiSegments: 'true' as never }, [])).toBe('show');
+    expect(segmentPolicy(ai, { ...enabled, sponsorBlockEnabled: false }, [])).toBe('ignore');
+    expect(segmentPolicy({ ...part, actionType: 'full' }, preferences({ sponsor: 'mute' }), [])).toBe('show');
+    expect(segmentPolicy({ ...part, actionType: 'full' }, preferences({ sponsor: 'skip' }), [])).toBe('skip');
+  });
+
   it('respects disabled ranges, pins, personality choices and suggestion-only replay hints', () => {
-    const prefs = preferences({ sponsor: 'skip', filler: 'skip' });
+    const prefs = { ...preferences({ sponsor: 'skip', filler: 'skip' }), autoSkipAiSegments: true };
     const pins = [{ id: 'keep', startSec: 8, endSec: 12 }];
     expect(segmentPolicy({ ...ai, disabled: true }, prefs, [])).toBe('excluded');
     expect(segmentPolicy(ai, prefs, pins)).toBe('protected');

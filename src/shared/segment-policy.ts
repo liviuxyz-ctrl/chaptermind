@@ -2,7 +2,7 @@ import type { CategoryRule, ExtensionSettings, SponsorSegment } from './types';
 import { resolveSmartJunkAction } from './focus-filter';
 import { rangeOverlapsProtected, type ProtectedSpan } from './protected-spans';
 
-type SegmentPreferences = Pick<ExtensionSettings, 'sponsorBlockEnabled' | 'categoryRules' | 'smartJunkRules'>;
+type SegmentPreferences = Pick<ExtensionSettings, 'sponsorBlockEnabled' | 'autoSkipAiSegments' | 'categoryRules' | 'smartJunkRules'>;
 export type SegmentPolicy = CategoryRule | 'protected' | 'keep' | 'excluded' | 'marker';
 
 /** The panel must describe the same action the player can actually take. */
@@ -16,16 +16,15 @@ export function segmentPolicy(
   const rule = prefs.categoryRules[segment.category] ?? 'show';
   if (!prefs.sponsorBlockEnabled || rule === 'ignore') return 'ignore';
   if (segment.source === 'sponsorblock') {
-    // A full-video action cannot be partially muted.
-    return segment.actionType === 'full' && rule === 'mute' ? 'skip' : rule;
+    // A mute preference never grants permission to skip an entire video.
+    return segment.actionType === 'full' && rule === 'mute' ? 'show' : rule;
   }
   if (rangeOverlapsProtected(pins, segment.startTime, segment.endTime)) return 'protected';
   if (segment.source === 'heatmap') return 'show';
   const action = resolveSmartJunkAction(segment, prefs.smartJunkRules);
   if (action === 'keep') return 'keep';
-  if (action === 'suggest') return 'show';
-  // A community category set to Skip never authorizes automatic AI skips.
-  return prefs.categoryRules.filler === 'skip' ? 'skip' : 'show';
+  // Only an explicit AI switch AND an eligible rule can move the player.
+  return segment.source === 'ai' && prefs.autoSkipAiSegments === true && action === 'skip' ? 'skip' : 'show';
 }
 
 /** Time shown in the timeline and review excludes disabled items, points and overlap. */

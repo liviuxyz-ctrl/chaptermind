@@ -247,13 +247,34 @@ initTheme();
 
 async function init() {
   hydrateIcons(document);
-  const app = document.getElementById('app');
-  if (app) observeGlyphButtons(app);
+  const app = document.getElementById('app')!;
+  // An unpacked update can load the new HTML with yesterday's worker. Do not
+  // bind account actions or save new preferences through the old contract.
+  const res = await sendMessage<{ settings: ExtensionSettings }>({ type: 'SETTINGS_GET' }).catch(() => null);
+  if (typeof res?.settings?.autoSkipAiSegments !== 'boolean') {
+    app.classList.add('hidden');
+    const notice = document.getElementById('update-required')!;
+    notice.classList.remove('hidden');
+    const reload = document.getElementById('update-reload') as HTMLButtonElement;
+    if (!res?.settings) {
+      document.getElementById('update-heading')!.textContent = 'Couldn’t load your settings';
+      document.getElementById('update-message')!.textContent = 'Your saved preferences are unchanged. Reopen this panel to try again.';
+      document.getElementById('update-advice')!.hidden = true;
+      reload.textContent = 'Try again';
+      reload.onclick = () => window.location.reload();
+    } else {
+      reload.onclick = () => chrome.runtime.reload();
+    }
+    return;
+  }
+  observeGlyphButtons(app);
   bindEvents();
-  await loadSetupCardDismissed();
-  const res = await sendMessage<{ settings: ExtensionSettings }>({ type: 'SETTINGS_GET' });
+  // Subscribers registered by bindEvents need the initial settings notification.
   setSettings(res.settings);
+  await loadSetupCardDismissed();
   renderSettingsTab();
+  renderWatchingTab();
+  app.inert = false;
   updateAnalyzeButtonState();
   const initialTab = new URLSearchParams(window.location.search).get('tab');
   if (initialTab) {

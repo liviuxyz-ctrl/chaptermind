@@ -11,7 +11,14 @@
     <link rel="stylesheet" href="semantic-library.css" />
   </head>
   <body>
-    <div id="app">
+    <section id="update-required" class="update-card hidden" role="status" aria-labelledby="update-heading">
+      <img src="icons/icon48.png" width="36" height="36" alt="" />
+      <h1 id="update-heading">Finish updating ChapterMind</h1>
+      <p id="update-message">The previous version is still running. Reload ChapterMind to use separate AI and SponsorBlock controls.</p>
+      <p id="update-advice">Finish any analysis and save your edits first. After reloading, reopen the panel and refresh open YouTube tabs. If the panel won’t open, restart the browser.</p>
+      <button id="update-reload" type="button" class="btn btn-primary btn-md" aria-describedby="update-advice">Reload extension</button>
+    </section>
+    <div id="app" inert>
       <header class="topbar">
         <div class="brand">
           <svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -353,7 +360,7 @@
             <div class="scan-controls">
               <div class="row-between">
                 <label class="fluff-switch" for="quick-autoskip-fluff-toggle">
-                  <span>Auto-skip AI filler</span>
+                  <span>AI auto-skip</span>
                   <input type="checkbox" class="now-switch" role="switch" id="quick-autoskip-fluff-toggle" aria-describedby="scan-hint" />
                 </label>
                 <button id="deep-scan-inline-btn" type="button" class="btn btn-secondary btn-sm" title="Ask your AI provider to find filler and promotions in this transcript">
@@ -885,7 +892,8 @@
             <span id="sum-playback" class="section-status"></span>
           </summary>
           <div class="section-body">
-            <p class="section-desc">Sponsor skipping, the strip under the player, speed and keyboard shortcuts. Changes save at once.</p>
+            <label class="switch-row"><input type="checkbox" id="set-sb-enabled" data-autosave="sponsorBlockEnabled" /><span>Segment suggestions and actions</span></label>
+            <p id="split-skip-review" class="section-desc" role="status" hidden>Your previous Filler rule controlled both sources. AI and community filler now suggest skips until you choose separately.</p>
             <div class="now-settings">
               <h4 class="sub-head">Now</h4>
               <label class="switch-row">
@@ -893,7 +901,7 @@
                 <input type="checkbox" class="now-switch" id="set-watch-plan" data-autosave="watchPlanEnabled" />
               </label>
               <label class="switch-row">
-                <span class="switch-text"><b>Auto-skip AI filler</b><small>Skip eligible AI segments. Suggestions and pinned passages stay visible.</small></span>
+                <span class="switch-text"><b>AI auto-skip</b><small>Skip eligible AI ranges. Keep pinned passages and review suggestions. SponsorBlock has separate rules below.</small></span>
                 <input type="checkbox" class="now-switch" id="set-ai-skip" role="switch" />
               </label>
               <div class="row-between" id="now-return-actions" hidden>
@@ -901,8 +909,8 @@
                 <button id="settings-skips-btn" type="button" class="btn btn-secondary btn-sm">Sponsor &amp; fluff</button>
               </div>
             </div>
-            <label class="switch-row"><input type="checkbox" id="set-sb-enabled" data-autosave="sponsorBlockEnabled" /><span>SponsorBlock and segment suggestions</span></label>
-            <h4 class="sub-head" id="rules-head">What to do with each segment type</h4>
+            <h4 class="sub-head" id="rules-head">SponsorBlock rules</h4>
+            <p class="section-desc">Choose what happens to community segments. Off also stops AI actions in that category.</p>
             <div id="category-rules-grid" class="rules-grid" role="group" aria-labelledby="rules-head"></div>
             <label class="switch-row"><input type="checkbox" id="set-inpage-hud" data-autosave="inPageHudEnabled" /><span>Show the chapter strip below the YouTube player</span></label>
             <label class="switch-row"><input type="checkbox" id="set-default-theater" data-autosave="defaultTheaterMode" /><span>Open watch pages in Theater mode</span></label>

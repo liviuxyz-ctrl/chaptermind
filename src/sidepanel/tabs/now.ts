@@ -2246,7 +2246,7 @@ function renderFooter() {
       ? isPlanApplied()
         ? S.planRunning
         : S.planReady
-      : settings.sponsorBlockEnabled && settings.categoryRules.filler === 'skip'
+      : settings.sponsorBlockEnabled && settings.autoSkipAiSegments === true
         ? 'AI auto-skip on'
         : 'AI auto-skip off';
   }

@@ -173,6 +173,10 @@ export interface CategoryStyle {
 
 export interface ExtensionSettings {
   sponsorBlockEnabled: boolean;
+  /** Independent of SponsorBlock category choices and chapter topic rules. */
+  autoSkipAiSegments: boolean;
+  /** A previous build stored two different switches in a single Filler rule. */
+  reviewLegacyFiller?: true;
   usePrivacyPrefix: boolean;
   stripSponsorsFromAi: boolean;
   aiFallbackSponsorDetection: boolean;
@@ -295,6 +299,7 @@ export const DEFAULT_CATEGORY_RULES: Record<SponsorCategory, CategoryRule> = {
 
 export const DEFAULT_SETTINGS: ExtensionSettings = {
   sponsorBlockEnabled: true,
+  autoSkipAiSegments: false,
   usePrivacyPrefix: true,
   stripSponsorsFromAi: true,
   aiFallbackSponsorDetection: true,

@@ -166,6 +166,24 @@ button:disabled {
   cursor: not-allowed;
 }
 
+.update-card {
+  max-width: 380px;
+  margin: clamp(24px, 12vh, 104px) auto 0;
+  padding: 0 20px 24px;
+}
+.update-card h1 {
+  margin: 16px 0 10px;
+  font-size: 20px;
+  line-height: 1.25;
+}
+.update-card p {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.update-card .btn { margin-top: 6px; min-height: 44px; width: 100%; }
+
 .hidden {
   display: none !important;
 }
