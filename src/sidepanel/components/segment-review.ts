@@ -1,7 +1,8 @@
 import type { ExtensionSettings, SponsorSegment } from '../../shared/types';
+import { isEphemeralEntry } from '../../shared/ephemeral-analysis';
 import { formatTimestamp } from '../../shared/chapters';
 import { CATEGORY_COLORS, CATEGORY_LABELS } from '../../shared/sponsorblock';
-import { segmentPolicy, type SegmentPolicy } from '../../shared/segment-policy';
+import { segmentCoverage, segmentPolicy, type SegmentPolicy } from '../../shared/segment-policy';
 import { preserveFocus } from '../dom-utils';
 import { settings, activeTabId, videoState } from '../store';
 import { sendMessage, sendTabMessage } from '../messaging';
@@ -67,24 +68,48 @@ async function editScan(videoId: string, refresh: Refresh, run: () => Promise<vo
   }
 }
 
-async function saveScan(videoId: string, segments: SponsorSegment[]) {
+async function saveScan(videoId: string, segments: SponsorSegment[], draftId?: string) {
+  if (videoState?.meta?.videoId !== videoId) return;
+  const entry = videoState.kbEntry;
+  const expected = videoState.deepScanSaved ? videoState.aiSponsors
+    : entry && !isEphemeralEntry(entry) ? entry.aiSponsors ?? [] : [];
   const saved = await sendMessage<{ segments: SponsorSegment[] }>({
-    type: 'DEEP_SCAN_SAVE', videoId, segments,
+    type: 'DEEP_SCAN_SAVE', videoId, segments, draftId, expected,
   });
   if (videoState?.meta?.videoId !== videoId) return;
+  if (draftId && videoState.deepScanDraft?.id === draftId) delete videoState.deepScanDraft;
   videoState.aiSponsors = saved.segments;
   videoState.deepScanSaved = true;
 }
 
+async function editDraft(videoId: string, draftId: string, action: 'dismiss' | { uuid: string; disabled: boolean }) {
+  const tabId = activeTabId;
+  if (!tabId || videoState?.meta?.videoId !== videoId || videoState.deepScanDraft?.id !== draftId) return;
+  const result = await sendTabMessage<{ ok: boolean }>(tabId, {
+    type: 'EDIT_DEEP_SCAN', videoId, draftId, action,
+  });
+  if (tabId !== activeTabId || videoState?.meta?.videoId !== videoId) return;
+  if (!result?.ok) throw new Error(S.reconnect);
+  if (action === 'dismiss') {
+    if (videoState.deepScanDraft?.id === draftId) delete videoState.deepScanDraft;
+    showBanner(S.deepScanDismissedToast, 'info');
+  } else if (videoState.deepScanDraft?.id === draftId) {
+    const segment = videoState.deepScanDraft.segments.find(s => s.uuid === action.uuid);
+    if (segment) segment.disabled = action.disabled;
+  }
+}
+
 function renderScanBar(review: HTMLElement, refresh: Refresh) {
   review.replaceChildren();
-  const segments = videoState?.aiSponsors ?? [];
+  const draft = videoState?.deepScanDraft;
+  const segments = draft?.segments ?? videoState?.aiSponsors ?? [];
+  if (draft && document.querySelector('#banner .banner-text')?.textContent === S.deepScanDismissedToast) hideBanner();
   const videoId = videoState?.meta?.videoId;
-  if (!segments.length || !videoId) return;
-  const kept = Boolean(videoState?.deepScanSaved);
+  if (!videoId || (!draft && !videoState?.deepScanSaved)) return;
+  const kept = !draft;
   const included = segments.filter((seg) => !seg.disabled).length;
   const bar = document.createElement('div');
-  bar.className = 'deep-scan-persist-bar' + (kept ? ' is-saved' : '');
+  bar.className = 'deep-scan-persist-bar ' + (kept ? 'is-saved' : 'is-draft');
   const info = document.createElement('span');
   info.className = 'deep-scan-persist-text';
   info.textContent = kept ? S.deepScanSavedHint(included, segments.length) : S.deepScanUnsavedHint(included, segments.length);
@@ -97,31 +122,55 @@ function renderScanBar(review: HTMLElement, refresh: Refresh) {
     title: kept ? 'Remove this saved scan and return to the original analysis' : 'Keep included and excluded ranges for this video',
     onClick: () => void editScan(videoId, refresh, async () => {
       if (kept) {
-        const res = await sendMessage<{ segments: SponsorSegment[] }>({ type: 'DEEP_SCAN_CLEAR', videoId });
+        const res = await sendMessage<{ segments: SponsorSegment[] }>({
+          type: 'DEEP_SCAN_CLEAR', videoId, expected: segments,
+        });
         if (videoState?.meta?.videoId !== videoId) return;
         videoState.deepScanSaved = false;
         videoState.aiSponsors = res.segments;
         showBanner(S.deepScanClearedToast, 'info');
       } else {
-        await saveScan(videoId, segments);
+        await saveScan(videoId, segments, draft.id);
         if (videoState?.meta?.videoId === videoId) showBanner(S.deepScanSavedToast(included), 'success');
       }
     }),
   });
-  bar.append(info, action);
+  bar.append(info);
+  if (draft) {
+    const detail = document.createElement('span');
+    detail.className = 'scan-draft-note';
+    detail.textContent = videoState?.deepScanSaved
+      ? 'Your kept scan stays active until you replace it.'
+      : 'Playback stays the same until you keep this scan.';
+    const dismiss = button({
+      label: 'Dismiss', variant: 'secondary', focusKey: 'deepscan:dismiss',
+      title: 'Discard this review and keep your current ranges',
+      disabled: pendingVideos.has(videoId),
+      onClick: () => void editScan(videoId, refresh, () => editDraft(videoId, draft.id, 'dismiss')),
+    });
+    bar.append(detail, dismiss);
+  }
+  bar.append(action);
   review.appendChild(bar);
 }
 
-export function renderSegmentReview(segments: SponsorSegment[], seconds: number, seek: Seek, refresh: Refresh) {
+export function renderSegmentReview(active: SponsorSegment[], seconds: number, seek: Seek, refresh: Refresh) {
+  const draft = videoState?.deepScanDraft;
+  const segments = draft
+    ? [...active.filter(s => s.source !== 'ai'), ...draft.segments].sort((a,b) => a.startTime - b.startTime)
+    : active;
+  if (draft) seconds = segmentCoverage(segments, videoState?.meta?.durationSec ?? 0);
   const count = document.getElementById('sb-summary-text')!;
   count.textContent = String(segments.length);
   const bySource = (['sponsorblock', 'ai', 'heatmap'] as const).flatMap(source => {
     const n = segments.filter((s) => s.source === source).length;
-    return n ? [`${n} ${sourceNames[source]}`] : [];
+    return n ? [`${n} ${sourceNames[source]}${draft && source === 'ai' ? ' proposed' : ''}`] : [];
   });
   const breakdown = document.getElementById('skips-breakdown')!;
   breakdown.textContent = segments.length ? [...bySource, formatTimestamp(seconds)].join(' · ') : '';
-  breakdown.title = 'Total ranges by source and combined time of included ranges';
+  breakdown.title = draft
+    ? 'Proposed ranges by source and combined time if kept'
+    : 'Total ranges by source and combined time of included ranges';
   const hint = document.getElementById('scan-hint')!;
   hint.textContent = !settings.sponsorBlockEnabled
     ? 'Automatic actions are off. Enable SponsorBlock and segment suggestions in Now settings.'
@@ -145,7 +194,8 @@ export function renderSegmentReview(segments: SponsorSegment[], seconds: number,
       return;
     }
     list.setAttribute('role', 'list');
-    for (const segment of segments) list.appendChild(renderSegmentRow(segment, seek, refresh));
+    for (const segment of segments) list.appendChild(renderSegmentRow(segment, seek, refresh,
+      segment.source === 'ai' ? draft?.id : undefined));
   });
 }
 
@@ -181,7 +231,7 @@ function segmentSnippet(seg: SponsorSegment): string {
   return text.length > 160 ? `“${text.slice(0, 157).trim()}…”` : `“${text}”`;
 }
 
-function renderSegmentRow(seg: SponsorSegment, seekVideo: Seek, refresh: Refresh): HTMLElement {
+function renderSegmentRow(seg: SponsorSegment, seekVideo: Seek, refresh: Refresh, draftId?: string): HTMLElement {
   const card = document.createElement('div');
   card.dataset.end = String(seg.endTime);
   card.className = `item-card seg-row${seg.disabled ? ' is-disabled' : ''}`;
@@ -234,7 +284,7 @@ function renderSegmentRow(seg: SponsorSegment, seekVideo: Seek, refresh: Refresh
   const mode = segmentPolicy(seg, settings, videoState?.protectedSpans ?? []);
   const status = document.createElement('span');
   status.className = 'seg-policy';
-  status.textContent = actionsByPolicy[mode];
+  status.textContent = draftId && !seg.disabled ? 'In review' : actionsByPolicy[mode];
   const toggle = button({
     label: seg.disabled ? 'Excluded' : 'Included',
     icon: seg.disabled ? undefined : 'check',
@@ -247,7 +297,9 @@ function renderSegmentRow(seg: SponsorSegment, seekVideo: Seek, refresh: Refresh
     onClick: () => void editScan(videoId, refresh, async () => {
       if (videoState?.meta?.videoId !== videoId || !activeTabId) return;
       const disabled = !seg.disabled;
-      if (seg.source === 'ai' && videoState.deepScanSaved) {
+      if (draftId) {
+        await editDraft(videoId, draftId, { uuid: seg.uuid, disabled });
+      } else if (seg.source === 'ai' && videoState.deepScanSaved) {
         await saveScan(videoId, videoState.aiSponsors.map(s => s.uuid === seg.uuid ? { ...s, disabled } : s));
         if (document.querySelector('#banner.success') && videoState?.meta?.videoId === videoId) hideBanner();
       } else {

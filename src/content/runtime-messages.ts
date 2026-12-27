@@ -22,6 +22,7 @@ import {
 } from './state';
 import { getVideoElement, getWatchVideoId } from './page';
 import { broadcastStateToPanel } from './runtime';
+import { updateDeepScanDraft } from './deep-scan-draft';
 import { performSkip, seekTo, undoLastSkip } from './playback/skip';
 import { setPlaybackRate } from './playback/rates';
 import { syncSilenceBoostLoop } from './playback/silence-boost';
@@ -75,6 +76,8 @@ export function handleRuntimeMessage(
           youtubeChapters: [],
           sponsorSegments: [],
           aiSponsors: [],
+          deepScanDraft: undefined,
+          deepScanSaved: false,
           transcript: [],
           transcriptStatus: 'loading',
           kbEntry: null,
@@ -203,6 +206,7 @@ export function handleRuntimeMessage(
     if (msg.entry.videoId === currentVideoId) {
       state.kbEntry = msg.entry;
       state.aiSponsors = msg.entry.aiSponsors ?? [];
+      state.deepScanSaved = false;
       renderTimelineOverlay();
       renderInPageStrip();
       broadcastStateToPanel(true);
@@ -211,10 +215,26 @@ export function handleRuntimeMessage(
     return false;
   }
 
+  if (msg.type === 'DEEP_SCAN_READY') {
+    sendResponse({ ok: msg.videoId === currentVideoId && msg.videoId === getWatchVideoId() && !state.deepScanDraft });
+    return false;
+  }
+
+  if (msg.type === 'REVIEW_DEEP_SCAN' || msg.type === 'EDIT_DEEP_SCAN') {
+    // Keep suggestions in this tab while the panel is closed. A new review must never
+    // change the player's active ranges, even if AI auto-skip is already on.
+    const sameVideo = msg.videoId === currentVideoId && msg.videoId === getWatchVideoId();
+    const ok = sameVideo && updateDeepScanDraft(state, msg);
+    if (ok) broadcastStateToPanel(true);
+    sendResponse({ ok });
+    return false;
+  }
+
   if (msg.type === 'APPLY_AI_SPONSORS') {
     if (msg.videoId === currentVideoId) {
       state.aiSponsors = msg.segments ?? [];
       if (typeof msg.saved === 'boolean') state.deepScanSaved = msg.saved;
+      if (msg.saved && msg.draftId && state.deepScanDraft?.id === msg.draftId) delete state.deepScanDraft;
       renderTimelineOverlay();
       renderInPageStrip();
       broadcastStateToPanel(true);

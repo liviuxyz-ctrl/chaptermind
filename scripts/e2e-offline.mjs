@@ -740,13 +740,20 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
     assert.equal((await settings()).autoSkipIgnoredChapters, false);
   });
 
-  await step('Sponsor review separates sources, exclusions, Keep, consent, Preview, Undo and Clear', async () => {
+  await step('Sponsor review separates drafts from playback, Dismiss, Keep, consent, Preview, Undo and Restore', async () => {
     const segments = [
       { uuid: 'ai-deep-1-280', category: 'selfpromo', startTime: 280, endTime: 295, description: 'The host promotes a course.' },
       { uuid: 'ai-deep-2-350', category: 'interaction', startTime: 350, endTime: 366, description: 'A reminder to comment and subscribe.' },
       { uuid: 'ai-deep-3-579', category: 'outro', startTime: 579, endTime: 600, description: 'Closing credits and links to more videos.' },
     ].map(seg => ({ ...seg, source: 'ai', actionType: 'skip' }));
-    await callPlayer({ type: 'APPLY_AI_SPONSORS', videoId: VIDEO_ID, segments, saved: false });
+    const propose = (draftId, ranges = segments) =>
+      callPlayer({ type: 'REVIEW_DEEP_SCAN', videoId: VIDEO_ID, segments: ranges, draftId });
+    const playerState = async () => (await callPlayer({ type: 'GET_ACTIVE_VIDEO_STATE' })).state;
+    const ready = () => callPlayer({ type: 'DEEP_SCAN_READY', videoId: VIDEO_ID });
+    assert.equal((await ready()).ok, true);
+    assert.equal((await propose('first')).ok, true);
+    assert.equal((await ready()).ok, false);
+    assert.deepEqual((await playerState()).aiSponsors, []);
     await panel.waitForFunction(() => document.querySelector('#sb-summary-text')?.textContent === '4');
     const original = panel.viewportSize();
     const fit = () => panel.evaluate(() => {
@@ -771,17 +778,51 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
     await panel.keyboard.press('ArrowRight');
     await show('#now-skips');
     assert.equal(await panel.locator('#now-chapters').isVisible(), false);
-    assert.equal(await panel.textContent('#skips-breakdown'), '1 SponsorBlock · 3 AI · 1:12');
+    assert.equal(await panel.textContent('#skips-breakdown'), '1 SponsorBlock · 3 AI proposed · 1:12');
     assert.equal(await aiRows.count(), 3);
     assert.equal(await panel.locator('.seg-sponsorblock').count(), 1);
-    assert.equal(await ai.locator('.seg-policy').textContent(), 'Suggest');
+    assert.equal(await ai.locator('.seg-policy').textContent(), 'In review');
+    const keep = panel.getByRole('button', { name: 'Keep scan', exact: true });
+    const dismiss = panel.getByRole('button', { name: 'Dismiss', exact: true });
+    const restore = panel.getByRole('button', { name: 'Restore original', exact: true });
+    await panel.click('#deep-scan-inline-btn');
+    assert.equal(await keep.evaluate(el => el === document.activeElement), true, 'another click reviews without another paid scan');
+    await dismiss.click();
+    await panel.waitForFunction(() => document.querySelector('#sb-summary-text')?.textContent === '1');
+    assert.equal((await ready()).ok, true);
+    await shot(panel, '04-review-dismissed.png');
+    assert.equal((await playerState()).deepScanDraft, undefined);
+    assert.equal((await playerState()).deepScanSaved, false);
+    assert.equal((await propose('second')).ok, true);
+    await show('#scan-review .is-draft');
     await ai.locator('.seg-include').click();
     await show('.seg-row.is-disabled .seg-ai');
-    await panel.locator('#scan-review button').click();
+    assert.equal((await playerState()).deepScanDraft.segments[0].disabled, true);
+    assert.deepEqual((await playerState()).aiSponsors, []);
+    for (const width of [320, 400, 560]) {
+      await panel.setViewportSize({ width, height: 1260 });
+      await top();
+      await shot(panel, '04-review-draft-' + width + '.png');
+      assert.deepEqual(await fit(), { overflow: 0, controls: [] }, 'scan decision fits ' + width);
+    }
+    await keep.click();
     await show('#scan-review .is-saved');
     assert.match(await panel.textContent('.deep-scan-persist-text'), /2\/3/);
     const saved = () => panel.evaluate(videoId => chrome.runtime.sendMessage({ type: 'DEEP_SCAN_GET', videoId }), VIDEO_ID);
     assert.equal((await saved()).segments[0].disabled, true);
+    assert.equal((await playerState()).deepScanDraft, undefined);
+    const previous = await saved();
+    assert.equal((await propose('replacement', segments.slice(1))).ok, true);
+    await show('#scan-review .is-draft');
+    assert.deepEqual((await playerState()).aiSponsors, previous.segments);
+    assert.equal((await callPlayer({ type: 'EDIT_DEEP_SCAN', videoId: VIDEO_ID, draftId: 'second', action: 'dismiss' })).ok, false);
+    assert.equal((await callPlayer({ type: 'EDIT_DEEP_SCAN', videoId: 'stale', draftId: 'replacement', action: 'dismiss' })).ok, false);
+    assert.equal((await propose('duplicate')).ok, false);
+    await dismiss.click();
+    await show('#scan-review .is-saved');
+    await panel.waitForSelector('#banner:not(.hidden)', { state: 'hidden', timeout: 9000 });
+    assert.deepEqual(await saved(), previous, 'dismissing a rescan leaves the kept scan and exclusions intact');
+    assert.deepEqual((await playerState()).aiSponsors, previous.segments);
     assert.equal((await settings()).categoryRules.filler, 'show');
     await ai.locator('.seg-include').click();
     await panel.waitForFunction(() => document.querySelector('.deep-scan-persist-text')?.textContent.includes('3/3'));
@@ -828,8 +869,10 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
     await position(366);
     await panel.click('#quick-autoskip-fluff-toggle');
     await panel.waitForFunction(() => !document.querySelector('#set-ai-skip').checked);
-    await panel.locator('#scan-review button').click();
+    await restore.click();
     await panel.waitForFunction(() => document.querySelector('#sb-summary-text').textContent === '1');
+    await top();
+    await shot(panel, '04-review-restored.png');
     assert.equal((await saved()).saved, false);
     assert.equal((await callPlayer({ type: 'SEEK_TO', seconds: 1, videoId: 'stale' })).ok, false);
     await position(366);

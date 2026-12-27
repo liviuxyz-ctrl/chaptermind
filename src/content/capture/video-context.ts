@@ -64,6 +64,7 @@ export async function loadVideoContext(videoId: string, forceRefresh = false) {
   setPlanState(resetPlanSuggestions(planState));
   setProtectedSpans([]);
   state.protectedSpans = [];
+  if (currentVideoId !== videoId) delete state.deepScanDraft;
   setCurrentVideoId(videoId);
   setHeadlessReportedVideoId(null);
   skippedOrHandledUuids.clear();

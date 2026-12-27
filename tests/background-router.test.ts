@@ -22,7 +22,7 @@ const h = vi.hoisted(() => ({
   aiReply: vi.fn(async (..._args: unknown[]) => ({ text: '{}', model: 'test-model', rateLimit: null })),
   tabsCreate: vi.fn(async (..._args: unknown[]) => ({ id: 77, windowId: 1 })),
   tabsUpdate: vi.fn(async (..._args: unknown[]) => ({})),
-  tabMessage: vi.fn(async (..._args: unknown[]) => undefined),
+  tabMessage: vi.fn(async (..._args: unknown[]): Promise<unknown> => undefined),
   webAccess: false,
   register: vi.fn(async (..._args: unknown[]) => {}),
   unregister: vi.fn(async (..._args: unknown[]) => {}),
@@ -432,8 +432,25 @@ describe('Library edits racing account sync', () => {
     await send({ type: 'DEEP_SCAN_SAVE', videoId: 'v1', segments: [suggestion] });
     const newer = makeEntry({ aiSponsors: [{ ...suggestion, uuid: 'newer' }], myTake: 'From phone' });
     h.db.set('v1', newer);
+    expect(await send({ type: 'DEEP_SCAN_GET', videoId: 'v1' })).toMatchObject({ saved: false, segments: [] });
+    expect(await send({ type: 'DEEP_SCAN_SAVE', videoId: 'v1', expected: [suggestion],
+      segments: [{ ...suggestion, disabled: true }] })).toMatchObject({ ok: false });
     expect((await send({ type: 'DEEP_SCAN_CLEAR', videoId: 'v1' })).segments).toEqual(newer.aiSponsors);
     expect(h.db.get('v1')).toEqual(newer);
+  });
+
+  it('rolls back a raced Keep and never broadcasts a draft as saved', async () => {
+    const segment = { uuid: 'first', category: 'filler', startTime: 30, endTime: 40, source: 'ai', actionType: 'skip' };
+    h.db.set('v1', makeEntry({ aiSponsors: [] }));
+    h.beforeWrite.mockImplementationOnce(() => h.db.set('v1', makeEntry({ myTake: 'Edited on the phone' })));
+    const save = { type: 'DEEP_SCAN_SAVE', videoId: 'v1', segments: [segment], expected: [] };
+    expect(await send(save)).toMatchObject({ ok: false });
+    expect((await send({ type: 'DEEP_SCAN_GET', videoId: 'v1' })).saved).toBe(false);
+    expect(h.tabMessage).not.toHaveBeenCalled();
+    expect(await send(save)).toMatchObject({ ok: true });
+    expect(h.db.get('v1')).toMatchObject({ aiSponsors: [segment], myTake: 'Edited on the phone' });
+    expect(await send({ type: 'DEEP_SCAN_CLEAR', videoId: 'v1', expected: [] })).toMatchObject({ ok: false });
+    expect((await send({ type: 'DEEP_SCAN_GET', videoId: 'v1' })).saved).toBe(true);
   });
 
   it('keeps Clear retryable when an edit races the restore', async () => {
@@ -1234,6 +1251,53 @@ describe('queue cancel stops the job at every stage and keeps its slot until it 
     expect(isOrphanedRunningJob(job('analyzing'), new Set(['v']))).toBe(false);
     expect(isOrphanedRunningJob(job('queued'), new Set())).toBe(false);
     expect(isOrphanedRunningJob(job('done'), new Set())).toBe(false);
+  });
+});
+
+describe('Deep Scan delivery to the requesting tab', () => {
+  const meta = captureMessage('reviewTab01').meta;
+  const request = {
+    type: 'DEEP_SKIP_SCAN', meta, tabId: 11, jobId: 'draft-one', sponsorSegments: [],
+    transcript: [{ startSec: 0, durationSec: 7, text: 'Before we begin, a word from our sponsor.' }],
+  };
+  it('refuses a stale tab before any paid request', async () => {
+    useTestAi();
+    h.tabMessage.mockResolvedValueOnce({ ok: false });
+    expect(await send(request)).toMatchObject({ ok: false });
+    expect(h.aiReply).not.toHaveBeenCalled();
+    expect(h.tabMessage).toHaveBeenCalledWith(11, { type: 'DEEP_SCAN_READY', videoId: meta.videoId });
+  });
+
+  it('sends one proposal even if the panel reopens and never applies it to the player', async () => {
+    useTestAi();
+    const ai = deferred<{ text: string; model: string; rateLimit: null }>();
+    h.aiReply.mockImplementationOnce(async () => ai.promise);
+    h.tabMessage.mockResolvedValueOnce({ ok: true }).mockResolvedValueOnce({ ok: true });
+    const pending = send(request);
+    await vi.waitFor(() => expect(h.aiReply).toHaveBeenCalledTimes(1));
+    expect(await send({ ...request, jobId: 'draft-two' })).toMatchObject({ ok: false });
+    ai.resolve({ text: JSON.stringify({ segments: [{ startSec: 0, endSec: 7, category: 'filler' }] }),
+      model: 'test-model', rateLimit: null });
+    expect(await pending).toMatchObject({ ok: true, delivered: true });
+    expect(h.aiReply).toHaveBeenCalledTimes(1);
+    expect(h.tabMessage).toHaveBeenCalledTimes(2);
+    expect(h.tabMessage).toHaveBeenLastCalledWith(11, {
+      type: 'REVIEW_DEEP_SCAN', videoId: meta.videoId, draftId: 'draft-one',
+      segments: [expect.objectContaining({ source: 'ai', startTime: 0, endTime: 7 })],
+    });
+    expect(h.db.has(meta.videoId)).toBe(false);
+    expect((await send({ type: 'DEEP_SCAN_GET', videoId: meta.videoId })).saved).toBe(false);
+  });
+
+  it('leaves a kept scan untouched when a new one finds no ranges', async () => {
+    useTestAi();
+    const kept = { uuid: 'first', category: 'outro', startTime: 70, endTime: 75, source: 'ai', actionType: 'skip' };
+    await send({ type: 'DEEP_SCAN_SAVE', videoId: meta.videoId, segments: [kept] });
+    h.tabMessage.mockClear().mockResolvedValueOnce({ ok: true });
+    h.aiReply.mockResolvedValueOnce({ text: '{"segments":[]}', model: 'test-model', rateLimit: null });
+    expect(await send(request)).toMatchObject({ ok: true, delivered: false, segments: [] });
+    expect(h.tabMessage).toHaveBeenCalledTimes(1);
+    expect(await send({ type: 'DEEP_SCAN_GET', videoId: meta.videoId })).toMatchObject({ saved: true, segments: [kept] });
   });
 });
 

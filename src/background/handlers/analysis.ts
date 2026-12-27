@@ -18,8 +18,20 @@ import { clearBridgeTask, getBridgeTask, requireWebTabs, webTabSignal } from '..
 import { analyzeAndSave, saveValidatedAnalysis } from '../services/analysis';
 import { runCancellable, throwIfCancelled } from '../services/jobs';
 import { runSearchIndexNovelty } from '../services/novelty-rag';
-import { clearSavedDeepScan, getSavedDeepScan, saveDeepScan } from '../services/deep-scan-store';
+import { clearSavedDeepScan, getSavedDeepScan, sanitizeDeepScanSegments, saveDeepScan } from '../services/deep-scan-store';
 import type { PartialHandlerRegistry } from '../router';
+
+// Closing and reopening the side panel must not create another paid request.
+const scans = new Set<string>();
+async function runScan<T>(videoId: string, jobId: string | undefined, run: (s: AbortSignal | undefined) => Promise<T>) {
+  if (scans.has(videoId)) throw new Error('Deep Scan is already running for this video.');
+  scans.add(videoId);
+  try {
+    return await runCancellable(jobId, run);
+  } finally {
+    scans.delete(videoId);
+  }
+}
 
 export const analysisHandlers = {
   CHECK_VIDEO_NOVELTY: async (msg) => {
@@ -99,8 +111,14 @@ export const analysisHandlers = {
     };
   },
 
-  DEEP_SKIP_SCAN: (msg) => runCancellable(msg.jobId, async (signal) => {
+  DEEP_SKIP_SCAN: (msg) => runScan(msg.meta.videoId, msg.jobId, async (signal) => {
     const startedAt = Date.now();
+    if (msg.tabId) {
+      const ready = await chrome.tabs.sendMessage(msg.tabId, {
+        type: 'DEEP_SCAN_READY', videoId: msg.meta.videoId,
+      }).catch(() => null);
+      if (!ready?.ok || !msg.jobId) throw new Error('Check the video tab or finish the existing review before scanning.');
+    }
     const settings = await loadSettings();
     const stripped = stripSponsorSegmentsFromTranscript(msg.transcript, msg.sponsorSegments);
     const formatted = formatTranscriptForPrompt(stripped.cleanedCues);
@@ -124,21 +142,18 @@ export const analysisHandlers = {
       `Deep Skip Scan (${stripped.cleanedCues.length} cues, ephemeral — not saved to Library)`,
       msg.meta.videoId
     );
+    throwIfCancelled(signal);
     const { text: rawReply } = await runAi(settings, prompt, true, 'any', signal, 'deepScan');
     throwIfCancelled(signal);
-    const segments = parseDeepSkipScanResponse(rawReply, msg.meta.durationSec);
-    const tabs = await chrome.tabs.query({ url: 'https://www.youtube.com/*' }).catch(() => []);
-    for (const tab of tabs) {
-      if (tab.id) {
-        chrome.tabs
-          .sendMessage(tab.id, {
-            type: 'APPLY_AI_SPONSORS',
-            videoId: msg.meta.videoId,
-            segments,
-            saved: false,
-          })
-          .catch(() => {});
-      }
+    const segments = sanitizeDeepScanSegments(parseDeepSkipScanResponse(rawReply, msg.meta.durationSec));
+    // Only the originating watch tab gets the draft. It can survive closing the panel,
+    // but no player receives replacement ranges until the user chooses Keep scan.
+    let delivered = false;
+    if (segments.length && msg.tabId && msg.jobId) {
+      const reply = await chrome.tabs.sendMessage(msg.tabId, {
+        type: 'REVIEW_DEEP_SCAN', videoId: msg.meta.videoId, draftId: msg.jobId, segments,
+      }).catch(() => null);
+      delivered = reply?.ok === true;
     }
     const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
     addActivityLog(
@@ -147,7 +162,7 @@ export const analysisHandlers = {
       `Deep Skip Scan found ${segments.length} skip/fluff segment(s) in ${elapsedSec}s`,
       msg.meta.videoId
     );
-    return { ok: true, segments };
+    return { ok: true, segments, delivered };
   }),
 
   DEEP_SCAN_GET: async (msg) => {
@@ -159,7 +174,7 @@ export const analysisHandlers = {
     if (typeof msg.videoId !== 'string' || !msg.videoId || msg.videoId.length > 32) {
       throw new Error('Invalid video id for Deep Scan save.');
     }
-    const segments = await saveDeepScan(msg.videoId, Array.isArray(msg.segments) ? msg.segments : []);
+    const segments = await saveDeepScan(msg.videoId, Array.isArray(msg.segments) ? msg.segments : [], msg.draftId, msg.expected);
     addActivityLog('ai', 'success', `Kept Deep Scan (${segments.length} segment(s))`, msg.videoId);
     return { ok: true, segments };
   },
@@ -168,7 +183,7 @@ export const analysisHandlers = {
     if (typeof msg.videoId !== 'string' || !msg.videoId || msg.videoId.length > 32) {
       throw new Error('Invalid video id for Deep Scan clear.');
     }
-    const segments = await clearSavedDeepScan(msg.videoId);
+    const segments = await clearSavedDeepScan(msg.videoId, msg.expected);
     addActivityLog('ai', 'info', 'Cleared saved Deep Scan', msg.videoId);
     return { ok: true, segments };
   },
