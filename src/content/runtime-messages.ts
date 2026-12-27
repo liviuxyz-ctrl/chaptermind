@@ -1,4 +1,6 @@
 import type { RuntimeMessage } from '../shared/types';
+import { analysisState } from '../shared/deep-scan';
+import { isEphemeralEntry } from '../shared/ephemeral-analysis';
 import { normalizePlaybackRate } from '../shared/pace';
 import { migrateWatchPlan } from '../shared/watch-plan';
 import { resetPlanSuggestions } from '../shared/plan-playback';
@@ -204,9 +206,7 @@ export function handleRuntimeMessage(
 
   if (msg.type === 'APPLY_ANALYSIS') {
     if (msg.entry.videoId === currentVideoId) {
-      state.kbEntry = msg.entry;
-      state.aiSponsors = msg.entry.aiSponsors ?? [];
-      state.deepScanSaved = false;
+      Object.assign(state, analysisState(state, msg.entry));
       renderTimelineOverlay();
       renderInPageStrip();
       broadcastStateToPanel(true);
@@ -234,6 +234,9 @@ export function handleRuntimeMessage(
     if (msg.videoId === currentVideoId) {
       state.aiSponsors = msg.segments ?? [];
       if (typeof msg.saved === 'boolean') state.deepScanSaved = msg.saved;
+      if (msg.saved === false && state.kbEntry && !isEphemeralEntry(state.kbEntry)) {
+        state.kbEntry = { ...state.kbEntry, aiSponsors: state.aiSponsors };
+      }
       if (msg.saved && msg.draftId && state.deepScanDraft?.id === msg.draftId) delete state.deepScanDraft;
       renderTimelineOverlay();
       renderInPageStrip();

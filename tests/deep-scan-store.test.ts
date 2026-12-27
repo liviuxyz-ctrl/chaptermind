@@ -25,6 +25,7 @@ describe('sanitizeDeepScanSegments', () => {
       },
       // Invalid (end <= start) should be dropped
       { uuid: 'bad', category: 'filler', actionType: 'skip', startTime: 50, endTime: 40, source: 'ai' },
+      { uuid: 'before', category: 'filler', actionType: 'skip', startTime: -5, endTime: -1, source: 'ai' },
     ]);
 
     expect(out).toHaveLength(2);

@@ -12,6 +12,7 @@ import type {
   LogScope,
 } from '../../shared/types';
 import { stripSponsorSegmentsFromTranscript } from '../../shared/sponsorblock';
+import { isReviewedRange, respectExclusions, sameRanges } from '../../shared/deep-scan';
 import { formatTranscriptForPrompt } from '../../shared/transcript';
 import { buildVideoAnalysisPrompt, parseAiAnalysisResponse } from '../../shared/prompts';
 import { formatHeatmapForPrompt } from '../../shared/heatmap';
@@ -119,6 +120,8 @@ export interface SaveAnalysisOptions {
   startedAt?: number;
   /** Do not re-create a video purged while the provider was working. */
   startedWithEntry?: boolean;
+  /** Detect a later Keep, exclusion or restore without overwriting it with the chapter reply. */
+  initialRanges?: SponsorSegment[];
   /** Cancelled jobs stop here, before anything is saved. */
   signal?: AbortSignal;
   /** Panel broadcast after the save (the bridge path has its own). Default ANALYSIS_COMPLETED. */
@@ -172,7 +175,7 @@ export function buildValidatedEntry(settings: ExtensionSettings, input: Analysis
 }
 
 /** Refresh generated content without losing work done in the Library or on a phone. */
-export function retainViewerData(entry: KnowledgeEntry, existing: KnowledgeEntry): void {
+export function retainViewerData(entry: KnowledgeEntry, existing: KnowledgeEntry, initialRanges?: SponsorSegment[]): void {
   if (entry.videoId !== existing.videoId) throw new Error('Cannot combine different videos.');
   if (existing.trashedAt) throw new Error('Restore this video from Trash before re-analyzing it.');
   if (!entry.title?.trim() || entry.title === entry.videoId || entry.title === 'Saved YouTube video') {
@@ -189,6 +192,16 @@ export function retainViewerData(entry: KnowledgeEntry, existing: KnowledgeEntry
   }
   const ranges = retainSponsorBlockRanges(entry, existing).sponsorBlockRanges;
   if (ranges) entry.sponsorBlockRanges = ranges;
+  const previous = existing.aiSponsors ?? [];
+  // Only reuse skip timings on the same cut. A phone may have explicitly cleared
+  // every range while the provider was working, so [] is a meaningful decision.
+  if (!existing.durationSec || Math.abs(entry.durationSec - existing.durationSec) <= 1) {
+    if (previous.some(isReviewedRange) || (initialRanges && !sameRanges(previous, initialRanges))) {
+      entry.aiSponsors = previous;
+    } else if (previous.some(row => row.disabled)) {
+      entry.aiSponsors = respectExclusions(entry.aiSponsors, previous);
+    }
+  }
   entry.savedAt = existing.savedAt ?? entry.savedAt;
   entry.updatedAt = Math.max(entry.updatedAt, (existing.updatedAt ?? 0) + 1);
   if (existing.phoneAnalysis) entry.phoneAnalysis = existing.phoneAnalysis;
@@ -239,7 +252,7 @@ export async function persistAnalyzedEntry(
   // A read failure, concurrent edit or purge must stop the write before any success notification.
   const original = await getEntry(entry.videoId);
   if (!original && opts.startedWithEntry) throw new Error('This video was deleted during analysis. Nothing was saved.');
-  if (original) retainViewerData(entry, original);
+  if (original) retainViewerData(entry, original, opts.initialRanges);
   throwIfCancelled(opts.signal);
   await saveEntry(entry, settings, original ?? null);
   const handoff = opts.completedMessage === 'BRIDGE_ANALYSIS_READY' ? opts.signal : undefined;
@@ -273,9 +286,10 @@ export async function analyzeAndSave(
   const startedAt = opts.startedAt ?? Date.now();
   const before = await getEntry(input.meta.videoId);
   if (before?.trashedAt) throw new Error('Restore this video from Trash before re-analyzing it.');
+  const initialRanges = before?.aiSponsors ?? [];
   const reply = await requestAnalysisReply(settings, input, opts.signal, opts.queueSponsorVideo);
   return saveValidatedAnalysis(settings, reply, {
-    logScope: opts.logScope, startedAt, signal: opts.signal, startedWithEntry: !!before,
+    logScope: opts.logScope, startedAt, signal: opts.signal, startedWithEntry: !!before, initialRanges,
   });
 }
 

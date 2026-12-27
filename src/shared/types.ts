@@ -431,7 +431,7 @@ export interface ActiveVideoState {
   } | null;
   sponsorSegments: SponsorSegment[];
   aiSponsors: SponsorSegment[];
-  /** True when `aiSponsors` came from an explicit saved Deep Scan for this video. */
+  /** True when this browser has a matching local record for Restore original. */
   deepScanSaved?: boolean;
   /** One tab's uncommitted review. Never included in playback rules or Library data. */
   deepScanDraft?: { id: string; segments: SponsorSegment[] };

@@ -879,6 +879,61 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
     await panel.click('#now-chapters-tab');
   });
 
+  await step('Library reviews keep exclusions, stay editable and offer Restore only with a local snapshot', async () => {
+    const read = async () => (await panel.evaluate(videoId =>
+      chrome.runtime.sendMessage({ type: 'KB_GET', videoId }), VIDEO_ID)).entry;
+    const original = await read();
+    const size = panel.viewportSize();
+    // Wire format of a kept review. This offline scenario has no account connection.
+    const ranges = [
+      { uuid:'ai-deep-0-400', category:'filler', startTime:400, endTime:415, description:'A short aside.', disabled:true },
+      { uuid:'ai-deep-1-450', category:'selfpromo', startTime:450, endTime:465, description:'Course promotion.' },
+    ].map(seg => ({...seg, source:'ai', actionType:'skip'}));
+    const shotAt = async (name) => {
+      await panel.setViewportSize({width:400,height:1140});
+      await panel.evaluate(() => window.scrollTo(0,0));
+      await shot(panel, name);
+    };
+    const review = panel.locator('#scan-review');
+    const restore = review.getByRole('button', {name:'Restore original',exact:true});
+    const show = text => panel.waitForFunction(value =>
+      document.querySelector('#scan-review .deep-scan-persist-text')?.textContent.includes(value), text);
+    const apply = entry => callPlayer({type:'APPLY_ANALYSIS',entry});
+    try {
+      const imported = {...original, aiSponsors:ranges, updatedAt:Date.now()};
+      await seedEntries([imported]);
+      await apply(imported);
+      await panel.click('#now-skips-tab');
+      await show('Kept in Library');
+      assert.equal(await restore.count(),0);
+      assert.match(await review.innerText(), /1\/2/);
+      await panel.waitForSelector('#banner:not(.hidden)',{state:'hidden',timeout:9000});
+      await shotAt('04-library-kept.png');
+      const first=panel.locator('.seg-row:has(.seg-ai)').first();
+      await first.locator('.seg-include').click();
+      await show('2/2');
+      await restore.waitFor({state:'visible'});
+      const changed = await read();
+      assert.equal(Boolean(changed.aiSponsors[0].disabled),false);
+      const refreshed = {...changed, tldr:'Refreshed summary with the same review.',updatedAt:changed.updatedAt+1};
+      await seedEntries([refreshed]);
+      await apply(refreshed);
+      assert.equal((await callPlayer({type:'GET_ACTIVE_VIDEO_STATE'})).state.deepScanSaved,true);
+      await shotAt('04-library-after-edit.png');
+      await restore.click();
+      await show('Kept in Library');
+      assert.equal(await restore.count(),0);
+      assert.deepEqual((await read()).aiSponsors,ranges);
+      assert.equal((await read()).tldr,refreshed.tldr);
+      assert.equal((await settings()).categoryRules.filler,'show');
+    } finally {
+      await seedEntries([original]);
+      await apply(original);
+      await panel.setViewportSize(size);
+      await panel.click('#now-chapters-tab');
+    }
+  });
+
   await step('an opted-in "crypto" chapter is auto-skipped and Alt+Z on the page undoes it (G-2)', async () => {
     await panel.setViewportSize({ width: 400, height: 900 });
     await panel.click('#now-chapters-tab');
@@ -1073,6 +1128,15 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
     const showAll = panel.locator('#chapters-expand[aria-expanded="false"]');
     if (await showAll.isVisible()) await showAll.click();
     const pinSel = '#chapters-list .item-card[data-chapter-id] .ch-pin-btn';
+    // The button is optimistic. Wait for storage and the watch tab to agree,
+    // including after unpinning, before the next test can change the video.
+    const synced = (count) => panel.waitForFunction(async ({ videoId, count }) => {
+      const { spans } = await chrome.runtime.sendMessage({ type: 'PROTECTED_SPANS_GET', videoId });
+      if (spans?.length !== count) return false;
+      const [tab] = await chrome.tabs.query({ url: 'https://www.youtube.com/*' });
+      const { state } = await chrome.tabs.sendMessage(tab.id, { type: 'GET_ACTIVE_VIDEO_STATE' });
+      return state?.meta?.videoId === videoId && state.protectedSpans?.length === count;
+    }, { videoId: VIDEO_ID, count }, { timeout: 5000, polling: 100 });
     await panel.waitForSelector(pinSel, { timeout: 5000 });
     const lastPin = panel.locator(pinSel).last();
     assert.equal(await lastPin.getAttribute('aria-pressed'), 'false');
@@ -1085,6 +1149,7 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       pinSel,
       { timeout: 5000 }
     );
+    await synced(1);
     const stored = await panel.evaluate((vid) => chrome.runtime.sendMessage({ type: 'PROTECTED_SPANS_GET', videoId: vid }), VIDEO_ID);
     assert.equal(stored?.spans?.length, 1, 'one pinned span stored');
     assert.equal(stored.spans[0].startSec, 480);
@@ -1105,6 +1170,7 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
       pinSel,
       { timeout: 5000 }
     );
+    await synced(0);
   });
 
   await step('skip topics editor opens from "edit" and an added topic persists', async () => {
