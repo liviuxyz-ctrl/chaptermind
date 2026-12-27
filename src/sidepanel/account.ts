@@ -10,6 +10,9 @@ const { origin, clientId, access = false } = typeof __CHAPTERMIND_ACCOUNT__ === 
 const key = 'chaptermind.account.v1:' + origin + ':' + clientId;
 const renewalKey = key + ':renewal';
 class AccountNotice extends Error {}
+// The session check failed before the caller could send its actual request.
+// Never use this for a failed renewal or a request with an unknown outcome.
+export class SessionCheckUnavailable extends Error {}
 class ProfileMismatch extends AccountNotice {
   constructor() {
     super('This profile contains data from another ChapterMind account. Sign out here, then use a separate browser profile.');
@@ -183,6 +186,7 @@ async function verifiedSession(): Promise<{ account: Account; bearer: string } |
     response = await post('/session', saved);
   }
   if (saved !== await token()) return null;
+  if ([502, 503, 504].includes(response.status)) throw new SessionCheckUnavailable('Unavailable');
   if (!response.ok) throw new Error('Unavailable');
   const account = await response.json();
   if (!account || typeof account.id !== 'string' || !account.id ||

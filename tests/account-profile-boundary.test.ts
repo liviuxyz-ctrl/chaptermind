@@ -22,6 +22,33 @@ function profile(owner?: string, historical: string[] = []) {
 }
 
 describe('one account per local browser profile', () => {
+  it.each([502,503,504])('classifies a %i session outage before sending any GitHub poll',async status=>{
+    profile('work',['work']);
+    vi.stubGlobal('__CHAPTERMIND_ACCOUNT__',{clientId:'client_test',origin:'https://auth.example.org'});
+    const network=vi.fn().mockResolvedValueOnce(new Response(null,{status}));
+    vi.stubGlobal('fetch',network);
+    const {managedBackup,SessionCheckUnavailable}=await import('../src/sidepanel/account');
+    await expect(managedBackup('work',{op:'device-poll',state:'a'.repeat(43)}))
+      .rejects.toBeInstanceOf(SessionCheckUnavailable);
+    expect(network.mock.calls.map(([url])=>url)).toEqual(['https://auth.example.org/session']);
+  });
+
+  it('does not classify a lost GitHub reply as a safe preflight failure',async()=>{
+    profile('work',['work']);
+    vi.stubGlobal('__CHAPTERMIND_ACCOUNT__',{clientId:'client_test',origin:'https://auth.example.org'});
+    const network=vi.fn()
+      .mockResolvedValueOnce(Response.json({id:'work',email:'work@example.org',expires:Date.now()+60000}))
+      .mockResolvedValueOnce(new Response(null,{status:502}));
+    vi.stubGlobal('fetch',network);
+    const {managedBackup,SessionCheckUnavailable}=await import('../src/sidepanel/account');
+    const reply=managedBackup('work',{op:'device-poll',state:'a'.repeat(43)});
+    await expect(reply).rejects.toThrow('unavailable');
+    await expect(reply).rejects.not.toBeInstanceOf(SessionCheckUnavailable);
+    expect(network.mock.calls.map(([url])=>url)).toEqual([
+      'https://auth.example.org/session','https://auth.example.org/github-backup',
+    ]);
+  });
+
   it('accepts a clean profile or the same account without reading settings or profile data', async () => {
     const { local, read } = profile();
     expect(await belongsToAccount('work')).toBe(true);
