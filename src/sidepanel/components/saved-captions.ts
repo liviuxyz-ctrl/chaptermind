@@ -26,6 +26,17 @@ function trimmed(value: unknown) {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+// Whole-second rows from an older device cannot identify two separate words at that second.
+export function uniqueCueSeconds(lines: readonly TranscriptCue[]) {
+  const unique = new Map<number, TranscriptCue | null>();
+  for (const line of lines) {
+    if (!Number.isFinite(line?.startSec)) continue;
+    const second = Math.floor(line.startSec);
+    unique.set(second, unique.has(second) ? null : line);
+  }
+  return unique;
+}
+
 /** Match by the original timestamp and words. A stale selection must never replace a longer transcript. */
 export function captionTracks(video: SavedVideo): SavedTrack[] {
   const extra = video.phoneAnalysis;
@@ -44,18 +55,8 @@ export function captionTracks(video: SavedVideo): SavedTrack[] {
   const main: SavedTrack = { lines: primary, summary, chapters, language: '' };
   if (!extra || !saved.length) return [main];
 
-  // Whole-second rows from an older device cannot identify two separate words at that second.
-  const index = (lines: TranscriptCue[]) => {
-    const unique = new Map<number, TranscriptCue | null>();
-    for (const line of lines) {
-      if (!Number.isFinite(line?.startSec)) continue;
-      const second = Math.floor(line.startSec);
-      unique.set(second, unique.has(second) ? null : line);
-    }
-    return unique;
-  };
-  const source = index(primary);
-  const old = index(saved);
+  const source = uniqueCueSeconds(primary);
+  const old = uniqueCueSeconds(saved);
   const aligned = primary.every((cue, i) => !i || cue.startSec > primary[i - 1]!.startSec) && saved.every((line, i) => {
     const start = line.startSec;
     if (i && start <= saved[i - 1]!.startSec) return false;

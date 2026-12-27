@@ -46,6 +46,7 @@ import {
   showFrameSnapReply,
 } from './tabs/now';
 import { renderTranscriptTab, bindTranscriptEvents, updateTranscriptPlayback } from './tabs/transcript';
+import { sameWatchSource } from './components/watch-captions';
 import { initTheme } from './theme';
 import { hydrateIcons } from './icons';
 import {
@@ -122,9 +123,10 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, sender) => {
       // A full broadcast proves the content script is there: reopen the playback port if it dropped.
       playbackPort.nudge(sender.tab.id);
     }
+    const previous = videoState;
     setVideoState(incoming);
     const nextSig = getWatchingRenderSignature();
-    if (nextSig === lastWatchingRenderSig) {
+    if (nextSig === lastWatchingRenderSig && sameWatchSource(previous, incoming)) {
       updateWatchingPlaybackOnly();
       updateTranscriptPlayback();
     } else {
@@ -162,7 +164,10 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, sender) => {
   } else if (msg.type === 'ANALYSIS_COMPLETED' || msg.type === 'BRIDGE_ANALYSIS_READY') {
     if (msg.type === 'BRIDGE_ANALYSIS_READY' && (!settings.webTabsEnabled || !settings.bridgePillEnabled)) return;
     applyEntryToStates(msg.entry, msg.entry.videoId);
-    if (videoState?.meta?.videoId === msg.entry.videoId) renderWatchingTab();
+    if (videoState?.meta?.videoId === msg.entry.videoId) {
+      renderWatchingTab();
+      renderTranscriptTab();
+    }
     void loadKb();
     if (msg.type === 'BRIDGE_ANALYSIS_READY') showBanner(
       `Captured ${msg.entry.chapters.length} chapters from your AI subscription and saved them to the Library.`,

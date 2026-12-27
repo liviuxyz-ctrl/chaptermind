@@ -229,13 +229,18 @@ export const S = {
 
   // ---- Transcript tab ---------------------------------------------------------
   transcriptOpenVideo: 'Open a YouTube video to read its transcript.',
-  transcriptStatus: (shown: number, total: number, removed: number, removedSec: number, hidden: boolean) =>
-    `${shown < total ? `${shown} of ${total}` : total} lines · ${removed} sponsor lines (${removedSec}s) ${hidden ? 'hidden' : 'marked'}`,
+  transcriptStatus: (shown: number, total: number, removed: number, hidden: boolean, first = 0) =>
+    (first ? `Lines ${first + 1}–${first + shown} of ${total}` : shown < total ? `${shown} of ${total} lines` : countLabel(total,'line')) +
+    (removed ? ` · ${removed} ${hidden ? 'hidden' : 'marked'}` : ''),
+  transcriptEarlier: (n: number) => `Show ${n} earlier ${n === 1 ? 'line' : 'lines'}`,
   transcriptMore: (n: number) => `Show the remaining ${countLabel(n, 'line')}`,
-  transcriptCopied: (n: number) => `Copied ${countLabel(n, 'sponsor-free line')}.`,
+  transcriptCopied: (n: number) => `Copied ${countLabel(n, 'line')}.`,
   transcriptDownloaded: 'Downloaded the transcript.',
   transcriptNoMatch: 'No lines match the search.',
-  sponsorLine: 'Sponsor',
+  transcriptHidden: 'All lines are marked. Turn off Hide marked lines to read them.',
+  transcriptMismatch: 'The available captions do not match this video.',
+  transcriptCopyFailed: 'Couldn’t copy. Use Export to download the transcript instead.',
+  transcriptFileFailed: 'Check the transcript timestamps before exporting.',
 
   // ---- Library ----------------------------------------------------------------
   trashChip: (n: number) => `Trash (${n})`,

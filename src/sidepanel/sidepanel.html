@@ -394,19 +394,37 @@
             </span>
             <span class="menu-wrap">
               <button id="transcript-actions-btn" type="button" class="btn btn-ghost btn-md menu-trigger" aria-controls="transcript-actions-menu">
-                <span data-icon="copy" data-icon-size="14"></span><span class="btn-label">Copy</span><span data-icon="chevron-down" data-icon-size="14"></span>
+                <span data-icon="download" data-icon-size="14"></span><span class="btn-label">Export</span><span data-icon="chevron-down" data-icon-size="14"></span>
               </button>
               <div id="transcript-actions-menu" class="menu" role="menu" aria-label="Copy and export the transcript" hidden>
+                <div id="transcript-export-count" class="export-status" role="status"></div>
+                <button type="button" class="menu-item" role="menuitemcheckbox" id="export-omit-community" aria-checked="true" hidden>
+                  <span class="menu-check"></span><span class="menu-label">Omit SponsorBlock</span><span class="menu-hint"></span>
+                </button>
+                <button type="button" class="menu-item" role="menuitemcheckbox" id="export-omit-ai" aria-checked="true" hidden>
+                  <span class="menu-check"></span><span class="menu-label">Omit AI segments</span><span class="menu-hint"></span>
+                </button>
+                <div id="transcript-export-language" class="menu-group" role="presentation" hidden>Export language</div>
+                <button type="button" role="menuitemradio" class="menu-item" data-file-track="Original" aria-checked="true" hidden><span class="menu-check"></span><span class="menu-label">Original</span></button>
+                <button type="button" role="menuitemradio" class="menu-item" data-file-track="Translated" aria-checked="false" hidden><span class="menu-check"></span><span class="menu-label">Translated</span></button>
+                <button type="button" role="menuitemradio" class="menu-item" data-file-track="Both" aria-checked="false" hidden><span class="menu-check"></span><span class="menu-label">Both</span></button>
+                <div class="menu-sep" role="separator"></div>
                 <button type="button" role="menuitem" class="menu-item" id="copy-transcript-btn"><span data-icon="copy"></span><span class="menu-label">Copy with timestamps</span></button>
                 <button type="button" role="menuitem" class="menu-item" id="copy-transcript-text-btn"><span data-icon="copy"></span><span class="menu-label">Copy text only</span></button>
                 <button type="button" role="menuitem" class="menu-item" id="export-transcript-txt-btn"><span data-icon="download"></span><span class="menu-label">Download .txt</span></button>
+                <button type="button" role="menuitem" class="menu-item" id="export-transcript-srt-btn"><span data-icon="download"></span><span class="menu-label">Download .srt</span></button>
               </div>
             </span>
           </div>
           <div class="chip-row">
-            <button id="hide-sponsors-toggle" type="button" class="chip active" aria-pressed="true" title="Hide lines inside sponsor segments">No sponsors</button>
+            <button id="hide-sponsors-toggle" type="button" class="chip active" aria-pressed="true" title="Hide SponsorBlock and AI lines in the reader only" hidden>Hide marked lines</button>
             <button id="follow-playback-toggle" type="button" class="chip active" aria-pressed="true" title="Highlight and keep the playing line in view">Follow playback</button>
             <span id="transcript-verified-pill" class="pill pill-ok hidden"></span>
+          </div>
+          <div class="saved-caption-tracks" id="watch-caption-tracks" role="group" aria-label="Transcript language" hidden>
+            <button type="button" aria-pressed="true" data-caption-view="Original">Original</button>
+            <button type="button" aria-pressed="false" data-caption-view="Translated">Translated</button>
+            <button type="button" aria-pressed="false" data-caption-view="Both">Both</button>
           </div>
           <div id="transcript-status" class="muted-small" role="status"></div>
         </div>
