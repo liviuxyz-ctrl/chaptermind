@@ -1343,30 +1343,37 @@ export function renderKbTab() {
   });
 }
 
+let manualStatusRequest = 0;
 async function refreshGithubSyncPill() {
   const syncPill = document.getElementById('git-sync-pill');
   if (!syncPill) return;
+  const request = ++manualStatusRequest;
   try {
     const res = await sendMessage<{ configured: boolean; unsyncedCount: number; lastSyncedAt: number }>({
       type: 'GITHUB_SYNC_STATUS',
     });
+    if (request !== manualStatusRequest) return;
     if (!res.configured) {
       syncPill.classList.add('hidden');
       return;
     }
     syncPill.classList.remove('hidden');
     syncPill.textContent = '';
+    syncPill.classList.toggle('unsynced', res.unsyncedCount > 0);
+    syncPill.classList.toggle('unverified', !res.lastSyncedAt && !res.unsyncedCount);
     if (res.unsyncedCount > 0) {
-      syncPill.classList.add('unsynced');
       syncPill.append(icon('upload', 12), document.createTextNode(S.unsynced(res.unsyncedCount)));
       syncPill.title = S.unsyncedTitle(res.unsyncedCount);
-    } else {
-      syncPill.classList.remove('unsynced');
+    } else if (res.lastSyncedAt) {
       syncPill.append(icon('check', 12), document.createTextNode(S.synced));
-      syncPill.title = res.lastSyncedAt ? S.syncedTitle(new Date(res.lastSyncedAt).toLocaleTimeString()) : S.syncedAll;
+      syncPill.title = S.syncedTitle(new Date(res.lastSyncedAt).toLocaleString());
+    } else {
+      syncPill.append(icon('git', 12), document.createTextNode(S.manualGitHub));
+      syncPill.title = S.manualGitHubUnchecked;
     }
+    syncPill.setAttribute('aria-label', syncPill.title);
   } catch {
-    syncPill.classList.add('hidden');
+    if (request === manualStatusRequest) syncPill.classList.add('hidden');
   }
 }
 

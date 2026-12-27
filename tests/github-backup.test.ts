@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { checkConsent, connectGitHub, parseBackupReceipt } from '../src/sidepanel/github-backup';
+import { bindGitHubBackup, checkConsent, connectGitHub, parseBackupReceipt } from '../src/sidepanel/github-backup';
 import { managedBackup } from '../src/sidepanel/account';
 vi.mock('../src/sidepanel/account',async importOriginal => ({
   ...await importOriginal<typeof import('../src/sidepanel/account')>(), managedBackup:vi.fn(),
@@ -11,7 +11,7 @@ const url='https://github.com/login/oauth/authorize?'+new URLSearchParams({
   client_id:'example',redirect_uri:redirect,state,code_challenge:'c'.repeat(43),code_challenge_method:'S256',
 });
 const response=redirect+'?code=example&state='+state;
-afterEach(()=>{ vi.unstubAllGlobals(); vi.resetAllMocks(); });
+afterEach(()=>{ vi.useRealTimers(); vi.unstubAllGlobals(); vi.resetAllMocks(); });
 function start(){
   const flow=vi.fn();
   vi.stubGlobal('chrome',{identity:{getRedirectURL:()=>redirect,launchWebAuthFlow:flow}});
@@ -100,4 +100,117 @@ it('only accepts complete saved receipts and keeps older successes separate from
     {savedAt:undefined}, {savedAt:0}, {savedAt:Number.MAX_SAFE_INTEGER}, {error:'access'}]) {
     expect(() => parseBackupReceipt({...saved, ...patch})).toThrow('Invalid receipt');
   }
+});
+
+const work = { id: 'alice', email: 'work@example.org', expires: 50000 };
+const other = { id: 'bob', email: 'other@example.org', expires: 50000 };
+const saved = { status:'saved', repository:'sample/chaptermind-library', count:8, savedAt:100, includeTopics:true };
+
+function panel() {
+  vi.useFakeTimers();
+  const ids = ['connect','label','disconnect','cancel','open','status','badge','owner','email',
+    'description','receipt','count','last'] as const;
+  const element = () => ({
+    textContent:'', hidden:false, disabled:false, onclick:()=>{}, href:'',
+    removeAttribute(key: string) { if (key === 'href') this.href = ''; },
+    classList:{toggle() {}},
+  });
+  const elements = Object.fromEntries(ids.map(k => [k,element()])) as Record<typeof ids[number], ReturnType<typeof element>>;
+  const box = {dataset:{state:''}, querySelector:(selector:string) => elements[selector.slice('#managed-gh-'.length) as keyof typeof elements]};
+  const card = {open:true, addEventListener:vi.fn()};
+  vi.stubGlobal('document', {querySelector:()=>card, getElementById:()=>box});
+  const signIn = vi.fn(), linked = vi.fn();
+  const update = bindGitHubBackup(signIn, linked);
+  return {update, linked, signIn, ...elements};
+}
+
+it('distinguishes the account, GitHub link and completed backup and clears every detail at sign-out',async()=>{
+  const ui=panel();
+  send.mockResolvedValueOnce({status:'available'}).mockResolvedValueOnce({status:'pending'})
+    .mockResolvedValueOnce({status:'pending',repository:saved.repository}).mockResolvedValueOnce(saved);
+  ui.update(work);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(ui.email.textContent).toBe(work.email);
+  expect(ui.owner.hidden).toBe(false);
+  expect(ui.badge.textContent).toBe('Not linked');
+  expect(ui.label.textContent).toBe('Connect GitHub');
+  expect(ui.status.textContent).toContain('without another GitHub sign-in');
+  expect(send).toHaveBeenLastCalledWith(work.id,{op:'status'});
+
+  // An operation on another client can be in flight before a repository is bound.
+  ui.update(null);
+  ui.update(work);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(ui.badge.textContent).toBe('Connecting…');
+  expect(ui.linked).toHaveBeenLastCalledWith(false);
+  expect(ui.receipt.hidden).toBe(true);
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(ui.badge.textContent).toBe('Queued');
+  expect(ui.count.textContent).toBe('');
+  expect(ui.linked).toHaveBeenLastCalledWith(true);
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(ui.badge.textContent).toBe('Backed up');
+  expect(ui.count.textContent).toBe('8 videos backed up');
+  expect(ui.open.href).toBe('https://github.com/'+saved.repository);
+  ui.update(null);
+  expect(ui.owner.hidden).toBe(true);
+  expect(ui.open.hidden).toBe(true);
+  expect(ui.disconnect.hidden).toBe(true);
+  expect([ui.email.textContent,ui.open.href,ui.count.textContent,ui.last.textContent]).toEqual(['','','','']);
+  ui.connect.onclick();
+  expect(ui.signIn).toHaveBeenCalledOnce();
+});
+
+it('cannot show a late receipt after switching accounts',async()=>{
+  const ui=panel();
+  let release!: (v:typeof saved) => void;
+  send.mockReturnValueOnce(new Promise(resolve=>{release=resolve;})).mockRejectedValueOnce(new Error('disabled'));
+  ui.update(work);
+  ui.update(other);
+  release(saved);
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(send).toHaveBeenLastCalledWith(other.id,{op:'status'});
+  expect(ui.email.textContent).toBe(other.email);
+  expect(ui.badge.textContent).toBe('Unavailable');
+  expect(ui.open.href).toBe('');
+  expect(ui.receipt.hidden).toBe(true);
+  expect(ui.linked).toHaveBeenLastCalledWith(false);
+});
+
+it('cancels the previous account’s poll and treats old receipts as history until the new backup lands',async()=>{
+  const ui=panel();
+  send.mockResolvedValueOnce({...saved,status:'pending'}).mockResolvedValueOnce({status:'available'});
+  ui.update(work);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(ui.badge.textContent).toBe('Queued');
+  expect(ui.count.textContent).toBe('Last successful backup · 8 videos');
+  ui.update(other);
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(ui.badge.textContent).toBe('Not linked');
+  expect(ui.email.textContent).toBe(other.email);
+  expect(ui.last.textContent).toBe('');
+  expect(ui.open.href).toBe('');
+});
+
+it('drops stale success and repository controls on a failed refresh, then recovers from a new receipt',async()=>{
+  const ui=panel();
+  send.mockResolvedValueOnce(saved).mockRejectedValueOnce(new Error('session'))
+    .mockResolvedValueOnce({...saved,status:'paused'});
+  ui.update(work);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(ui.disconnect.hidden).toBe(false);
+  ui.connect.onclick();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(ui.badge.textContent).toBe('Check backup');
+  expect(ui.label.textContent).toBe('Check again');
+  expect(ui.open.hidden).toBe(true);
+  expect(ui.disconnect.hidden).toBe(true);
+  expect([ui.open.href,ui.count.textContent,ui.last.textContent]).toEqual(['','','']);
+  ui.connect.onclick();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(ui.badge.textContent).toBe('Paused');
+  expect(ui.count.textContent).toBe('Last successful backup · 8 videos');
+  expect(ui.label.textContent).toBe('Reconnect GitHub');
 });

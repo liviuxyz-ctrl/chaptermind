@@ -2995,6 +2995,12 @@ input.now-switch:disabled { opacity: 0.6; cursor: default; }
   color: var(--warn-fg);
 }
 
+.sync-pill.unverified {
+  border-color: var(--border);
+  background: var(--neutral-bg);
+  color: var(--neutral-fg);
+}
+
 .filter-row {
   display: flex;
   align-items: center;
@@ -4190,6 +4196,8 @@ html:has(#tab-kb.active .phone-analysis[open]) {
 #account-repository .is-error,
 #sum-library:is([data-sync="partial"], [data-sync="offline"], [data-sync="switched"]) { color: var(--warn-fg); }
 #managed-github[data-state="error"] #managed-gh-badge { background: var(--warn-bg); }
+#managed-gh-owner, #managed-gh-receipt { min-width: 0; overflow-wrap: anywhere; }
+#managed-gh-email { color: var(--text); font-weight: 600; }
 #managed-github #managed-gh-description { color: var(--text); font-size: var(--fs-md); }
 #managed-github[data-state="saved"] #managed-gh-count { color: var(--ok-fg); }
 #managed-gh-connect:not(:has(~ :not([hidden]))) { width: 100%; }

@@ -34,7 +34,7 @@ export const syncHandlers = {
         const res = await pushKnowledgeBaseToGithub(settings, entries, fetch, {
           forceFull: Boolean(msg.forceFull),
         });
-        await saveGithubSyncState(res.syncedHashes);
+        await saveGithubSyncState(settings, res.syncedHashes);
         addActivityLog(
           'github',
           'success',
@@ -94,7 +94,7 @@ export const syncHandlers = {
           kbCategoryMeta: mergedMeta,
         });
       }
-      await saveGithubSyncState(result.syncedHashes);
+      await saveGithubSyncState(settings, result.syncedHashes);
       addActivityLog(
         'github',
         'success',
@@ -117,7 +117,7 @@ export const syncHandlers = {
     if (!configured) {
       return { ok: true, configured: false, unsyncedCount: 0, lastSyncedAt: 0 };
     }
-    const [syncState, allEntries] = await Promise.all([loadGithubSyncState(), getAllEntries()]);
+    const [syncState, allEntries] = await Promise.all([loadGithubSyncState(settings), getAllEntries()]);
     const active = getActiveEntries(allEntries);
     let unsyncedCount = 0;
     for (const e of active) {

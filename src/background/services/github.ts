@@ -29,18 +29,35 @@ export interface GithubSyncState {
   hashes: Record<string, string>;
 }
 
-export async function loadGithubSyncState(): Promise<GithubSyncState> {
+type ManualDestination = Pick<ExtensionSettings, 'githubRepo' | 'githubBranch' | 'githubFolder'>;
+
+// Scope the last manual operation to its destination. Changing a token alone
+// does not change the destination, and credentials never go into the receipt.
+function destination(settings: ManualDestination) {
+  return JSON.stringify([
+    settings.githubRepo.trim().toLowerCase(),
+    settings.githubBranch.trim() || 'main',
+    settings.githubFolder.trim().replace(/^\/+|\/+$/g, '') || 'knowledge-base',
+  ]);
+}
+
+export async function loadGithubSyncState(settings: ManualDestination): Promise<GithubSyncState> {
   const stored = await chrome.storage.local.get(GH_SYNC_STATE_KEY);
-  const raw = stored[GH_SYNC_STATE_KEY] as Partial<GithubSyncState> | undefined;
+  const raw = stored[GH_SYNC_STATE_KEY] as (Partial<GithubSyncState> & { destination?: string }) | undefined;
+  if (raw?.destination !== destination(settings) ||
+      typeof raw.lastSyncedAt !== 'number' || !Number.isSafeInteger(raw.lastSyncedAt) || raw.lastSyncedAt <= 0 ||
+      raw.lastSyncedAt > 8640000000000000) {
+    return { lastSyncedAt: 0, hashes: {} };
+  }
   return {
-    lastSyncedAt: typeof raw?.lastSyncedAt === 'number' ? raw.lastSyncedAt : 0,
-    hashes: raw?.hashes && typeof raw.hashes === 'object' ? raw.hashes : {},
+    lastSyncedAt: raw.lastSyncedAt,
+    hashes: raw.hashes && typeof raw.hashes === 'object' && !Array.isArray(raw.hashes) ? raw.hashes : {},
   };
 }
 
-export async function saveGithubSyncState(hashes: Record<string, string>) {
+export async function saveGithubSyncState(settings: ManualDestination, hashes: Record<string, string>) {
   await chrome.storage.local.set({
-    [GH_SYNC_STATE_KEY]: { lastSyncedAt: Date.now(), hashes },
+    [GH_SYNC_STATE_KEY]: { destination: destination(settings), lastSyncedAt: Date.now(), hashes },
   });
 }
 
@@ -69,7 +86,7 @@ async function runAutoPushOnce(): Promise<void> {
       );
     }
   }
-  await saveGithubSyncState(res.syncedHashes);
+  await saveGithubSyncState(latestSettings, res.syncedHashes);
   addActivityLog(
     'github',
     'success',

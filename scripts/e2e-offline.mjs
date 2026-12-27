@@ -1322,6 +1322,22 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
     assert.match(await panel.locator('#managed-gh-description').innerText(), /videos, notes and topic rules/);
     assert.match(await panel.locator('#managed-gh-description').innerText(), /Photos and API keys stay out/);
     assert.match(await panel.locator('#managed-gh-connect').getAttribute('aria-describedby'), /managed-gh-description/);
+    assert.match(await panel.locator('#managed-gh-connect').getAttribute('aria-describedby'), /managed-gh-owner/);
+    assert.equal(await panel.locator('#managed-gh-owner').isVisible(), false);
+    assert.equal(await panel.locator('#managed-gh-email').textContent(), '');
+    assert.equal(await panel.locator('#managed-gh-disconnect').isVisible(), false);
+    assert.equal(await panel.locator('#managed-gh-open').getAttribute('href'), null);
+    const github = panel.locator('#managed-github');
+    const original = panel.viewportSize();
+    try {
+      for (const width of [320, 400]) {
+        await panel.setViewportSize({width, height:800});
+        assert.ok(await github.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+        await github.screenshot({path: path.join(outDir, `19-guest-github-${width}.png`)});
+      }
+    } finally {
+      await panel.setViewportSize(original);
+    }
     assert.equal(await panel.locator('#account-repository').isVisible(), false);
     await advanced.click();
     assert.equal(await token.isVisible(), true);

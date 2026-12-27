@@ -353,11 +353,12 @@ export const S = {
   askBridgeOpened: (p: string, rag: boolean) =>
     `Opened ${p} with ${rag ? 'search-index' : 'Library'} context. Use "Paste prompt", then "Capture reply".`,
   citeJump: (t: string, ts: string) => `Open ${t} at ${ts}`,
-  synced: 'Synced',
-  syncedTitle: (when: string) => `Last pushed to GitHub at ${when}`,
-  syncedAll: 'Everything is backed up to GitHub',
-  unsynced: (n: number) => `${n} unsynced`,
-  unsyncedTitle: (n: number) => `${countLabel(n, 'video')} changed since the last push. Click to push now.`,
+  synced: 'Manual · synced',
+  syncedTitle: (when: string) => `Last sync with the manual GitHub repository on ${when}. Click to push now.`,
+  manualGitHub: 'Manual GitHub',
+  manualGitHubUnchecked: 'No sync recorded for this manual repository. Click to push now.',
+  unsynced: (n: number) => `Manual · ${n} pending`,
+  unsyncedTitle: (n: number) => `${countLabel(n, 'video')} pending for the manual GitHub repository. Click to push now.`,
   gitPushing: 'Pushing the Library to GitHub…',
   gitPushed: (videos: number, files: number, delta: number) =>
     `Pushed ${countLabel(videos, 'video')} to GitHub (${files} files updated${delta ? `, ${delta} unchanged` : ''}).`,
@@ -369,7 +370,7 @@ export const S = {
   gitRepoInvalid: 'Invalid GitHub repository',
   cfPushLabel: 'Pushing to Cloudflare and indexing',
   cfPushed: (synced: number, skipped: number, indexed: number, gh: boolean) =>
-    `Cloud sync done: ${synced} synced, ${skipped} unchanged, ${indexed} indexed${gh ? ', GitHub backup queued' : ''}.`,
+    `Cloud sync done: ${synced} synced, ${skipped} unchanged, ${indexed} indexed${gh ? ', search index GitHub backup queued' : ''}.`,
   cfPushFailed: 'Cloud push failed',
   cfPulling: 'Pulling the Library and profile from Cloudflare…',
   cfPulled: (n: number, total: number) => `Pulled ${countLabel(n, 'new or updated video')} from Cloudflare (${total} in total).`,
