@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { updateDeepScanDraft } from '../src/content/deep-scan-draft';
+import { scanForPlayback } from '../src/shared/deep-scan';
 import type { ActiveVideoState, SponsorSegment } from '../src/shared/types';
 
 const example: SponsorSegment = {
@@ -9,6 +10,15 @@ const review = { type: 'REVIEW_DEEP_SCAN', videoId: 'video', draftId: 'one' } as
 const edit = { type: 'EDIT_DEEP_SCAN', videoId: 'video', draftId: 'one' } as const;
 
 describe('Deep Scan review', () => {
+  it('uses the Library version after a phone edit and keeps local-only reviews available', () => {
+    const kept = { saved: true, segments: [example], mirrored: true };
+    expect(scanForPlayback(kept, { aiSponsors: [{ ...example, disabled: true }] })).toBeUndefined();
+    expect(scanForPlayback(kept, { aiSponsors: [], trashedAt: 1 })).toBeUndefined();
+    expect(scanForPlayback(kept, null)).toBeUndefined();
+    expect(scanForPlayback(kept, { aiSponsors: [example] })).toEqual([example]);
+    expect(scanForPlayback({ ...kept, mirrored: false }, null)).toEqual([example]);
+  });
+
   it('keeps new suggestions apart from the committed ranges through toggles and dismissal', () => {
     const state: Pick<ActiveVideoState, 'aiSponsors' | 'deepScanSaved' | 'deepScanDraft'> = {
       aiSponsors: [{ ...example, uuid: 'kept' }], deepScanSaved: true,

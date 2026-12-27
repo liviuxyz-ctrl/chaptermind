@@ -2,6 +2,7 @@
 
 import type { SponsorCategory, SponsorSegment } from '../../shared/types';
 import { getEntry, putEntry } from '../../shared/kb-storage';
+import { sameRanges, type SavedScan } from '../../shared/deep-scan';
 
 export const DEEP_SCAN_STORAGE_KEY = 'chaptermind_deep_scans';
 const MAX_SAVED_VIDEOS = 150;
@@ -103,31 +104,12 @@ async function pushToYouTubeTabs(videoId: string, segments: SponsorSegment[], sa
   }
 }
 
-export async function getSavedDeepScan(
-  videoId: string
-): Promise<{ saved: boolean; segments: SponsorSegment[] }> {
+export async function getSavedDeepScan(videoId: string): Promise<SavedScan> {
   if (!videoId || videoId.length > 32) return { saved: false, segments: [] };
   const store = await loadStore();
   const rec = store[videoId];
   if (!rec) return { saved: false, segments: [] };
-  // A phone can replace the active analysis while this browser still holds a
-  // local undo snapshot. A stale snapshot must never win on the next visit.
-  if (rec.original) {
-    const entry = await getEntry(videoId);
-    if (!entry || entry.trashedAt || !sameRanges(entry.aiSponsors ?? [], rec.segments)) {
-      return { saved: false, segments: [] };
-    }
-  }
-  return { saved: true, segments: rec.segments };
-}
-
-function sameRanges(a: SponsorSegment[], b: SponsorSegment[]): boolean {
-  return a.length === b.length && a.every((r, i) => {
-    const s = b[i]!;
-    return r.uuid === s.uuid && r.startTime === s.startTime && r.endTime === s.endTime &&
-      r.actionType === s.actionType && r.source === s.source && r.category === s.category &&
-      r.description === s.description && Boolean(r.disabled) === Boolean(s.disabled) && r.votes === s.votes;
-  });
+  return { saved: true, segments: rec.segments, mirrored: rec.original !== undefined };
 }
 
 /** Older releases wrote through to the Library without a snapshot. Preserve unrelated analysis. */

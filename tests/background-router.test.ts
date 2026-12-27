@@ -432,7 +432,7 @@ describe('Library edits racing account sync', () => {
     await send({ type: 'DEEP_SCAN_SAVE', videoId: 'v1', segments: [suggestion] });
     const newer = makeEntry({ aiSponsors: [{ ...suggestion, uuid: 'newer' }], myTake: 'From phone' });
     h.db.set('v1', newer);
-    expect(await send({ type: 'DEEP_SCAN_GET', videoId: 'v1' })).toMatchObject({ saved: false, segments: [] });
+    expect(await send({ type: 'DEEP_SCAN_GET', videoId: 'v1' })).toMatchObject({ saved: true, mirrored: true, segments: [suggestion] });
     expect(await send({ type: 'DEEP_SCAN_SAVE', videoId: 'v1', expected: [suggestion],
       segments: [{ ...suggestion, disabled: true }] })).toMatchObject({ ok: false });
     expect((await send({ type: 'DEEP_SCAN_CLEAR', videoId: 'v1' })).segments).toEqual(newer.aiSponsors);
