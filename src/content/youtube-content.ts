@@ -26,6 +26,12 @@ import { handlePlaybackTick } from './playback/tick';
 import { initPlaybackTickPort } from './playback/tick-port';
 import { syncStripTheme } from './hud/mount';
 import { renderInPageStrip } from './hud/strip';
+import {
+  disposeFullscreenPlayerRail,
+  handleFullscreenRailNavigation,
+  initFullscreenPlayerRail,
+  syncFullscreenPlayerRail,
+} from './hud/player-rail';
 import { getStripMenuParts, openStripMenu, setStripMenuOpen } from './hud/strip-menu';
 import { renderTimelineOverlay } from './hud/timeline';
 import {
@@ -134,6 +140,7 @@ void sendRuntimeMessage<{ settings?: ExtensionSettings }>({ type: 'SETTINGS_GET'
   .finally(() => {
     checkNavigation();
     if (!IS_HEADLESS_TAB) {
+      initFullscreenPlayerRail();
       void Promise.all([
         sendRuntimeMessage<{ jobs?: QueueJob[] }>({ type: 'QUEUE_LIST' }).catch(() => ({ jobs: [] })),
         sendRuntimeMessage<{ ids?: string[] }>({ type: 'KB_IDS_GET' }).catch(() => ({ ids: [] })),
@@ -153,6 +160,7 @@ const onYouTubeNavigation = () =>
   setTimeout(() => {
     if (!contentLifecycle.check()) return;
     checkNavigation();
+    if (!IS_HEADLESS_TAB) handleFullscreenRailNavigation();
     scheduleScanThumbnailButtons();
     void refreshActiveSpaceForFocus().then(() => applyFocusModeToPage());
   }, 250);
@@ -169,6 +177,7 @@ const observer = new MutationObserver(() => {
   if (settings.inPageHudEnabled && !document.getElementById('chaptermind-inpage-host')) {
     renderInPageStrip();
   }
+  syncFullscreenPlayerRail();
   scheduleScanThumbnailButtons();
   scheduleFocusModeScan();
 });
@@ -204,6 +213,7 @@ contentLifecycle.onStop(() => {
   window.removeEventListener('yt-page-data-updated', onYouTubeNavigation);
   document.removeEventListener('keydown', handleShortcutKeydown);
   document.removeEventListener('pointerdown', onOutsidePointerDown, true);
+  disposeFullscreenPlayerRail();
   document.getElementById('chaptermind-inpage-host')?.remove();
   document.getElementById('chaptermind-timeline-overlay')?.remove();
   document.querySelectorAll('.cm-thumb-slot').forEach((el) => el.remove());
