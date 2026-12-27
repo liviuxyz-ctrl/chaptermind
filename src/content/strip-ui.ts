@@ -109,7 +109,7 @@ export function buildStripModel(input: StripModelInput): StripModel {
     controls,
     title: formatStripTitle(input.chapterCount, input.activeIndex, input.activeTitle, input.videoTitle),
     peakLabel: input.peakSec !== null ? `🔥 Peak ${formatTimestamp(input.peakSec)}` : null,
-    autoSkipLabel: input.autoSkipOn ? 'Auto-skip on' : 'Auto-skip off',
+    autoSkipLabel: input.autoSkipOn ? 'Topic skips on' : 'Topic skips off',
     overflow,
     overflowNote:
       input.sponsorSegmentCount > 0

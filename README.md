@@ -46,6 +46,14 @@ Use a current version of Chrome. The [manifest](manifest.json) requires Chrome 1
 
 ## Setup
 
+### Decide what skips
+
+New installations suggest skips. In **Settings → Playback**, turn on **AI auto-skip** to skip eligible AI ranges. **SponsorBlock rules** control community ranges independently. Select **Suggest** to see a choice, **Mute** to silence a range, or **Auto-skip** to jump. **Off** also stops AI actions for that category. Topic-based chapter skips have their own switch in **Skip topics and interests**. Use **Undo** or **Alt+Z** to reverse a jump.
+
+Earlier builds used the same preference for community filler and AI skips. If that preference was set to skip, both return to suggestions until you choose separately. Other category rules stay in place. A highlight is a point on the timeline, so it only has **Show** and **Off**.
+
+If an unpacked update prompts you to reload, finish any running analysis, select **Reload extension**, reopen the panel and refresh open YouTube tabs. If the panel won’t open, restart your browser. You can keep your existing installation and saved Library.
+
 | Goal | Required setup | What leaves the browser |
 | --- | --- | --- |
 | Find saved captions by meaning | A signed-in account Library with a synced OpenAI connection in API mode | After review, your question and selected uncached captions go directly to OpenAI |

@@ -103,7 +103,8 @@ export function handlePlaybackTick() {
   // Only release mutes ChapterMind applied. A viewer's own mute stays unchanged.
   if (activeMutedUuid) {
     const seg = getAllSkipSegments().find((s) => s.uuid === activeMutedUuid);
-    if (previewing || seg?.disabled || !seg || video.currentTime < seg.startTime || video.currentTime >= seg.endTime) {
+    if (previewing || !seg || segmentPolicy(seg, settings, protectedSpans) !== 'mute' ||
+        video.currentTime < seg.startTime || video.currentTime >= seg.endTime) {
       video.muted = false;
       setActiveMutedUuid(null);
     }

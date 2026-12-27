@@ -1065,6 +1065,61 @@ describe('#17 persisted RAG outbox in the service worker', () => {
   });
 });
 
+describe('separate community and AI skip preferences', () => {
+  const load = async () => (await send({type:'SETTINGS_GET'})).settings;
+  const patch = async (settings: object) => (await send({type:'SETTINGS_SAVE', settings})).settings;
+
+  it('asks for a fresh choice on old shared Skip without rewriting the profile on read', async () => {
+    const old = { categoryRules:{ filler:'skip', sponsor:'mute', intro:'ignore' }, autoSkipIgnoredChapters:true };
+    h.local.chaptermind_settings = old;
+    const migrated = await load();
+    expect(migrated).toMatchObject({
+      categoryRules:{ filler:'show', sponsor:'mute', intro:'ignore' }, autoSkipAiSegments:false,
+      autoSkipIgnoredChapters:true, reviewLegacyFiller:true,
+    });
+    expect(old.categoryRules.filler).toBe('skip');
+    await patch({targetWpm:190});
+    expect(await load()).toMatchObject({reviewLegacyFiller:true,autoSkipAiSegments:false,categoryRules:{filler:'show'}});
+    await patch({autoSkipAiSegments:true});
+    const after = await load();
+    expect(after).toMatchObject({autoSkipAiSegments:true,categoryRules:{filler:'show',sponsor:'mute'}});
+    expect(after).not.toHaveProperty('reviewLegacyFiller');
+  });
+
+  it('keeps new category choices independent on save and reload', async () => {
+    await patch({categoryRules:{ filler:'skip' }});
+    expect(await load()).toMatchObject({autoSkipAiSegments:false,categoryRules:{filler:'skip'}});
+    await patch({autoSkipAiSegments:true});
+    await patch({categoryRules:{filler:'mute'}});
+    expect(await load()).toMatchObject({autoSkipAiSegments:true,categoryRules:{filler:'mute'}});
+    await patch({autoSkipAiSegments:false});
+    expect(await load()).toMatchObject({autoSkipAiSegments:false,categoryRules:{filler:'mute'}});
+  });
+
+  it('does not treat text in storage or an imported shared Skip as permission', async () => {
+    h.local.chaptermind_settings = {autoSkipAiSegments:'yes',categoryRules:{filler:'skip'}};
+    expect(await load()).toMatchObject({autoSkipAiSegments:false,categoryRules:{filler:'show'}});
+    await patch({autoSkipAiSegments:'true'});
+    expect(await load()).toMatchObject({autoSkipAiSegments:false});
+    await send({type:'SETTINGS_IMPORT',settings:{categoryRules:{filler:'skip',sponsor:'mute'}}});
+    expect(await load()).toMatchObject({autoSkipAiSegments:false,categoryRules:{filler:'show',sponsor:'mute'}});
+  });
+
+  it('distinguishes a current export from an old combined rule on import', async () => {
+    await send({type:'SETTINGS_IMPORT',settings:{autoSkipAiSegments:false,categoryRules:{filler:'skip'}}});
+    expect(await load()).toMatchObject({autoSkipAiSegments:false,categoryRules:{filler:'skip'}});
+    await send({type:'SETTINGS_IMPORT',settings:{autoSkipAiSegments:true,categoryRules:{filler:'show'}}});
+    expect(await load()).toMatchObject({autoSkipAiSegments:true,categoryRules:{filler:'show'}});
+  });
+
+  it('requires actual booleans for other automatic controls as well', async () => {
+    h.local.chaptermind_settings = {autoSkipIgnoredChapters:'false',sponsorBlockEnabled:'off'};
+    expect(await load()).toMatchObject({autoSkipIgnoredChapters:false,sponsorBlockEnabled:false});
+    await patch({autoSkipIgnoredChapters:1,sponsorBlockEnabled:1});
+    expect(await load()).toMatchObject({autoSkipIgnoredChapters:false,sponsorBlockEnabled:false});
+  });
+});
+
 describe('#16 settings import / export / origin change (S-3, S-7)', () => {
   const secrets = { ragApiKey: 'rag-secret', ragCfAccessClientId: 'cf-id', ragCfAccessClientSecret: 'cf-secret' };
 

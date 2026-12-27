@@ -20,35 +20,36 @@ const actionsByPolicy: Record<SegmentPolicy, string> = {
   skip: 'Auto-skip', mute: 'Mute', show: 'Suggest', ignore: 'Off',
   protected: 'Pinned', keep: 'Keep', excluded: 'Off', marker: 'Marker',
 };
-let savingFiller = false;
+let pendingAiSkip: boolean | undefined;
 const pendingVideos = new Set<string>();
 
 export function syncFillerControls() {
-  const enabled = settings.categoryRules.filler === 'skip';
+  const enabled = pendingAiSkip ?? (settings.autoSkipAiSegments === true);
   for (const id of ['quick-autoskip-fluff-toggle', 'set-ai-skip']) {
     const input = document.getElementById(id) as HTMLInputElement | null;
     if (!input) continue;
     input.checked = enabled;
-    input.disabled = savingFiller || !settings.sponsorBlockEnabled;
-    input.title = settings.sponsorBlockEnabled ? '' : 'Turn on SponsorBlock and segment suggestions first.';
+    input.disabled = pendingAiSkip !== undefined || !settings.sponsorBlockEnabled;
+    input.title = settings.sponsorBlockEnabled ? '' : 'Turn on segment suggestions in Playback first.';
   }
-  const rule = document.getElementById('rule-filler') as HTMLSelectElement | null;
-  if (rule) rule.value = settings.categoryRules.filler;
+  const review = document.getElementById('split-skip-review');
+  if (review) review.hidden = !settings.reviewLegacyFiller;
 }
 
 export function bindFillerControls(save: (patch: Partial<ExtensionSettings>) => Promise<void>, refresh: Refresh) {
   for (const id of ['quick-autoskip-fluff-toggle', 'set-ai-skip']) {
     document.getElementById(id)?.addEventListener('change', async (event) => {
-      if (savingFiller || !settings.sponsorBlockEnabled) return;
+      if (pendingAiSkip !== undefined || !settings.sponsorBlockEnabled) return;
       const on = (event.currentTarget as HTMLInputElement).checked;
-      savingFiller = true;
+      pendingAiSkip = on;
+      syncFillerControls();
       try {
-        await save({ categoryRules: { ...settings.categoryRules, filler: on ? 'skip' : 'show' } });
+        await save({ autoSkipAiSegments: on });
         showBanner(on ? S.fluffOn : S.fluffOff, 'info');
       } catch (error) {
         showErrorBanner(error, S.saveFailed);
       } finally {
-        savingFiller = false;
+        pendingAiSkip = undefined;
         refresh();
       }
     });
@@ -185,8 +186,8 @@ export function renderSegmentReview(active: SponsorSegment[], seconds: number, s
     : 'Total ranges by source and combined time of included ranges';
   const hint = document.getElementById('scan-hint')!;
   hint.textContent = !settings.sponsorBlockEnabled
-    ? 'Automatic actions are off. Enable SponsorBlock and segment suggestions in Now settings.'
-    : settings.categoryRules.filler === 'skip'
+    ? 'Segment actions are off. Turn on segment suggestions in Playback.'
+    : settings.autoSkipAiSegments === true
       ? 'Only ranges marked Auto-skip are skipped. Undo with Alt+Z.'
       : 'Review each AI suggestion. SponsorBlock uses your separate category rules.';
   const review = document.getElementById('scan-review')!;

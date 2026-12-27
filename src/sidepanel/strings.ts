@@ -404,7 +404,7 @@ export const S = {
   saved: 'Saved',
   savedAuto: 'Saved',
   saveFailed: 'Not saved',
-  ruleLabels: { skip: 'Skip', mute: 'Mute', show: 'Mark only', ignore: 'Off' } as Record<string, string>,
+  ruleLabels: { skip: 'Auto-skip', mute: 'Mute', show: 'Suggest', ignore: 'Off' } as Record<string, string>,
   ruleFor: (cat: string) => `Rule for ${cat}`,
   wpmRange: 'Enter a number from 120 to 280.',
   urlInvalid: 'Use an https:// address (http only for localhost or 127.0.0.1).',
@@ -412,7 +412,12 @@ export const S = {
   accessDenied: 'Chrome access to that server was not granted, so nothing was saved. Press Save again and choose Allow.',
   sumAiNone: 'Not set up',
   sumInterests: (skip: number, care: number) => `${skip} skip · ${care} priority`,
-  sumPlayback: (sb: boolean, wpm: number) => `Sponsors ${sb ? 'on' : 'off'} · ${wpm} wpm`,
+  sumPlayback: (ai: boolean, community: boolean, topics: boolean, wpm: number) => {
+    const sources = [ai && 'AI', community && 'Community', topics && 'Topic'].filter(Boolean);
+    const mode = sources.length === 0 ? 'Auto-skip off'
+      : sources.length === 1 ? sources[0] + ' skips' : 'Auto-skip on';
+    return `${mode} · ${wpm} wpm`;
+  },
   sumLibrary: (repo: string) => (repo ? `GitHub: ${repo}` : 'GitHub not set up'),
   sumSearch: (on: boolean, host: string) => (on && host ? `On · ${host}` : 'Off'),
   sumPrivacy: (prefix: boolean) => (prefix ? 'Hash prefix on' : 'Hash prefix off'),

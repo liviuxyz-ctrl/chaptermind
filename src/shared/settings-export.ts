@@ -52,7 +52,13 @@ export function filterKnownSettings(parsed: unknown): Partial<ExtensionSettings>
       filtered[key] = value;
     }
   }
-  return filtered as Partial<ExtensionSettings>;
+  const patch = filtered as Partial<ExtensionSettings>;
+  // An old export does not identify which of the two skip controls was used.
+  if (typeof patch.autoSkipAiSegments !== 'boolean') {
+    delete patch.autoSkipAiSegments;
+    if (patch.categoryRules?.filler === 'skip') patch.categoryRules = { ...patch.categoryRules, filler: 'show' };
+  }
+  return patch;
 }
 
 /** Parse an imported settings JSON string, keeping only recognized ExtensionSettings keys. */

@@ -21,6 +21,10 @@ export async function loadSettings(): Promise<ExtensionSettings> {
     ...DEFAULT_SETTINGS,
     ...partial,
     webTabsEnabled: partial.webTabsEnabled === true,
+    autoSkipAiSegments: partial.autoSkipAiSegments === true,
+    autoSkipIgnoredChapters: partial.autoSkipIgnoredChapters === true,
+    sponsorBlockEnabled: partial.sponsorBlockEnabled === undefined
+      ? DEFAULT_SETTINGS.sponsorBlockEnabled : partial.sponsorBlockEnabled === true,
     providerKeys: { ...(partial.providerKeys ?? {}) },
     topicsIgnore: Array.isArray(partial.topicsIgnore)
       ? partial.topicsIgnore
@@ -49,6 +53,12 @@ export async function loadSettings(): Promise<ExtensionSettings> {
       ...(partial.categoryRules ?? {}),
     },
   };
+  // Older builds mapped both “AI auto-skip” and “Filler / Tangent” to this
+  // one value. Neither preference can be inferred. Retain all other choices.
+  if (typeof partial.autoSkipAiSegments !== 'boolean' && partial.categoryRules?.filler === 'skip') {
+    merged.categoryRules.filler = 'show';
+    merged.reviewLegacyFiller = true;
+  }
   // Migrate the legacy single key into the per-provider key map.
   if (merged.apiKey && !merged.providerKeys[merged.apiProvider]) {
     merged.providerKeys[merged.apiProvider] = merged.apiKey;
@@ -60,6 +70,10 @@ export function sanitizeSettingsPatch(partial: Partial<ExtensionSettings>): Part
   const out: Partial<ExtensionSettings> = { ...partial };
   // Neither settings imports nor stale full-form saves can grant or restore site access.
   delete out.webTabsEnabled;
+  delete out.reviewLegacyFiller;
+  if (typeof out.autoSkipAiSegments !== 'boolean') delete out.autoSkipAiSegments;
+  if (typeof out.autoSkipIgnoredChapters !== 'boolean') delete out.autoSkipIgnoredChapters;
+  if (typeof out.sponsorBlockEnabled !== 'boolean') delete out.sponsorBlockEnabled;
   if ('subscriptionProvider' in out && !['gemini', 'chatgpt', 'claude'].includes(out.subscriptionProvider ?? '')) {
     delete out.subscriptionProvider;
   }
@@ -156,6 +170,10 @@ async function writeSettings(rawPartial: Partial<ExtensionSettings>, options: Sa
       ...(partial.categoryRules ?? {}),
     },
   };
+  if (typeof partial.autoSkipAiSegments === 'boolean' ||
+      (partial.categoryRules?.filler !== undefined && partial.categoryRules.filler !== current.categoryRules.filler)) {
+    delete next.reviewLegacyFiller;
+  }
   if (partial.apiKey !== undefined) {
     next.providerKeys[next.apiProvider] = next.apiKey;
   } else if (partial.apiProvider !== undefined) {

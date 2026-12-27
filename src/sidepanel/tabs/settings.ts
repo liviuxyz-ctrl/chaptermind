@@ -132,6 +132,13 @@ export const PROVIDER_META: Record<
   },
 };
 
+// Chapters and highlights are navigation markers, never playback actions.
+const communityControls = ALL_SPONSOR_CATEGORIES.filter(cat => cat !== 'chapter');
+const communityRanges = communityControls.filter(cat => cat !== 'poi_highlight');
+function ruleValue(category: SponsorCategory, rule: CategoryRule = 'show'): CategoryRule {
+  // Old configurations may say “skip” or “mute” for a point. It was only ever displayed.
+  return category === 'poi_highlight' && rule !== 'ignore' ? 'show' : rule;
+}
 let orModels: OpenRouterModel[] = [];
 let orStatus: OpenRouterStatus | null = null;
 /** Unsaved key edits per provider, so flipping between provider cards never loses typing. */
@@ -179,6 +186,13 @@ export function applyIncomingSettings(next: ExtensionSettings) {
   const updateForm = changed && !hasProviderDraft();
   setSettings(next);
   renderPlanSwitch();
+  renderSectionSummaries();
+  const master = document.getElementById('set-sb-enabled') as HTMLInputElement | null;
+  if (master) master.checked = next.sponsorBlockEnabled;
+  for (const cat of communityControls) {
+    const control = document.getElementById('rule-' + cat) as HTMLSelectElement | null;
+    if (control) control.value = ruleValue(cat, next.categoryRules[cat]);
+  }
   if (changed) {
     const status = document.getElementById('account-test-result');
     if (status) status.textContent = '';
@@ -362,7 +376,7 @@ export function renderSettingsTab() {
 
   const rulesGrid = document.getElementById('category-rules-grid') as HTMLElement;
   rulesGrid.textContent = '';
-  for (const cat of ALL_SPONSOR_CATEGORIES) {
+  for (const cat of communityControls) {
     const row = document.createElement('div');
     row.className = 'rule-row';
 
@@ -374,22 +388,25 @@ export function renderSettingsTab() {
     dot.style.background = CATEGORY_COLORS[cat];
     dot.setAttribute('aria-hidden', 'true');
     const lbl = document.createElement('span');
-    lbl.textContent = CATEGORY_LABELS[cat];
+    lbl.textContent = cat === 'poi_highlight' ? 'Highlight marker' : CATEGORY_LABELS[cat];
     left.append(dot, lbl);
 
     const sel = document.createElement('select');
     sel.className = 'input rule-select';
     sel.id = `rule-${cat}`;
     sel.dataset.category = cat;
-    for (const optVal of ['skip', 'mute', 'show', 'ignore'] as CategoryRule[]) {
+    const choices: CategoryRule[] = cat === 'poi_highlight' ? ['show', 'ignore'] : ['skip', 'mute', 'show', 'ignore'];
+    for (const optVal of choices) {
       const opt = document.createElement('option');
       opt.value = optVal;
-      opt.textContent = S.ruleLabels[optVal] ?? optVal;
+      opt.textContent = cat === 'poi_highlight' && optVal === 'show' ? 'Show' : S.ruleLabels[optVal] ?? optVal;
       sel.appendChild(opt);
     }
-    sel.value = settings.categoryRules[cat] ?? 'show';
+    sel.value = ruleValue(cat, settings.categoryRules[cat]);
     sel.addEventListener('change', () => {
-      void autosave({ categoryRules: { ...settings.categoryRules, [cat]: sel.value as CategoryRule } }, sel);
+      // The worker serializes and merges per-category patches. A stale panel
+      // must not restore a skip rule changed in another window.
+      void autosave({ categoryRules: { [cat]: sel.value } as ExtensionSettings['categoryRules'] }, sel);
     });
 
     row.append(left, sel);
@@ -453,16 +470,9 @@ function refillSecretFields() {
   }
 }
 
+// A provider or repository form must never resubmit stale auto-skip choices.
+// Those controls save immediately and independently.
 function collectSettingsFromForm(group?: 'github'): Partial<ExtensionSettings> {
-  const categoryRules = { ...settings.categoryRules };
-  document.querySelectorAll('#category-rules-grid select').forEach((el) => {
-    const sel = el as HTMLSelectElement;
-    const cat = sel.dataset.category as SponsorCategory | undefined;
-    if (cat) {
-      categoryRules[cat] = sel.value as CategoryRule;
-    }
-  });
-
   const provider = (document.getElementById('set-api-provider') as HTMLSelectElement)
     .value as AiProviderId;
   const apiKey = (document.getElementById('set-api-key') as HTMLInputElement).value.trim();
@@ -484,7 +494,6 @@ function collectSettingsFromForm(group?: 'github'): Partial<ExtensionSettings> {
     openrouterPaidDailyCap: Number.isFinite(paidCapRaw)
       ? Math.min(Math.max(Math.floor(paidCapRaw), 0), 10000)
       : 0,
-    sponsorBlockEnabled: (document.getElementById('set-sb-enabled') as HTMLInputElement).checked,
     usePrivacyPrefix: (document.getElementById('set-privacy-prefix') as HTMLInputElement).checked,
     stripSponsorsFromAi: (document.getElementById('set-strip-ai') as HTMLInputElement).checked,
     aiFallbackSponsorDetection: (
@@ -498,9 +507,6 @@ function collectSettingsFromForm(group?: 'github'): Partial<ExtensionSettings> {
       280,
       Math.max(120, Math.round(Number((document.getElementById('set-target-wpm') as HTMLInputElement).value) || 185))
     ),
-    autoSkipIgnoredChapters: (
-      document.getElementById('set-autoskip-ignored') as HTMLInputElement
-    ).checked,
     githubRepo: (document.getElementById('set-gh-repo') as HTMLInputElement).value.trim(),
     githubBranch:
       (document.getElementById('set-gh-branch') as HTMLInputElement).value.trim() || 'main',
@@ -517,7 +523,6 @@ function collectSettingsFromForm(group?: 'github'): Partial<ExtensionSettings> {
     ragCfAccessClientSecret: (
       document.getElementById('set-rag-cf-secret') as HTMLInputElement
     ).value.trim(),
-    categoryRules,
   };
   // Keep the manual destination and token independent of ordinary settings saves.
   const { githubRepo, githubToken, githubFolder, githubBranch, githubAutoPush, ...other } = fields;
@@ -1477,6 +1482,15 @@ export function bindSettingsEvents() {
         return;
       }
       const details = [...preview.endpointLines];
+      if (imported.autoSkipIgnoredChapters === true && !settings.autoSkipIgnoredChapters) {
+        details.push('Chapters matching your skip topics will be skipped automatically.');
+      }
+      if (imported.autoSkipAiSegments === true && !settings.autoSkipAiSegments) {
+        details.push('AI auto-skip will turn on for eligible segments.');
+      }
+      if (communityRanges.some(cat => imported.categoryRules?.[cat] === 'skip')) {
+        details.push('This file includes automatic SponsorBlock skips. Check Playback after importing.');
+      }
       for (const c of preview.clearedSecrets) details.push(`Stored ${c} will be cleared (its server changes).`);
       if (preview.secretKeys.length > 0 && !preview.secretsAllowed) {
         details.push(
@@ -1488,7 +1502,7 @@ export function bindSettingsEvents() {
         title: 'Import settings?',
         message: preview.endpointChanged
           ? `This file changes where ChapterMind sends data. Check the servers below before importing ${preview.applyCount} setting(s).`
-          : `${preview.applyCount} setting(s) will be applied.${details.length ? ' Servers in the file:' : ''}`,
+          : `${preview.applyCount} setting(s) will be applied.`,
         confirmLabel: 'Import',
         danger: preview.endpointChanged,
         details,
@@ -1686,7 +1700,14 @@ async function autosave(partial: Partial<ExtensionSettings>, source: Element) {
     renderInterestFilterBar();
   } catch (err) {
     if ('watchPlanEnabled' in partial) renderPlanSwitch();
-    if ('categoryRules' in partial || 'sponsorBlockEnabled' in partial) renderWatchingTab();
+    if ('categoryRules' in partial || 'sponsorBlockEnabled' in partial) {
+      if (source instanceof HTMLSelectElement && source.dataset.category) {
+        const category = source.dataset.category as SponsorCategory;
+        source.value = ruleValue(category, settings.categoryRules[category]);
+      }
+      if (source instanceof HTMLInputElement && source.id === 'set-sb-enabled') source.checked = settings.sponsorBlockEnabled;
+      renderWatchingTab();
+    }
     if (statusId) flashSaved(statusId, false);
     showErrorBanner(err, S.saveFailed);
   }
@@ -1709,7 +1730,10 @@ export function renderSectionSummaries() {
   const eng = engineLabel();
   set('sum-ai', eng.text === 'Set up AI' ? S.sumAiNone : eng.text);
   set('sum-interests', S.sumInterests(settings.topicsIgnore.length, settings.topicsCare.length));
-  set('sum-playback', S.sumPlayback(settings.sponsorBlockEnabled, settings.targetWpm ?? 185));
+  set('sum-playback', S.sumPlayback(
+    settings.sponsorBlockEnabled && settings.autoSkipAiSegments === true,
+    settings.sponsorBlockEnabled && communityRanges.some(cat => settings.categoryRules[cat] === 'skip'),
+    settings.autoSkipIgnoredChapters === true, settings.targetWpm ?? 185));
   showManualSettings(settings.githubRepo, settings.githubAutoPush);
   set('sum-search', S.sumSearch(Boolean(settings.ragEnabled), hostOf(settings.ragEndpointUrl)));
   set('sum-privacy', S.sumPrivacy(settings.usePrivacyPrefix));
