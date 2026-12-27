@@ -26,7 +26,11 @@ type Scope = Awaited<ReturnType<typeof localScope>>;
 type Check = () => void;
 
 export const CHANGED = 'Your account, Library or AI settings changed. Reopen search to review current captions.';
-const PROVIDER = 'Choose OpenAI in API mode and sync that connection in Account before using meaning search.';
+const PROVIDER = 'Choose OpenAI in AI providers & keys and sync that connection in Account before searching.';
+export class SearchApiChoice extends MeaningError {
+  constructor() { super('Search with your synced OpenAI key?'); }
+}
+export type SearchConsent = 'openai-for-this-panel';
 const SYNC = 'Refresh your signed-in account Library first. Paused and local-only videos stay private.';
 const SPACE = 'The active Space is unavailable. Choose a current Space before searching.';
 const INPUT = 'Choose up to 31 saved passages from up to 12 videos and enter a short question.';
@@ -57,7 +61,7 @@ function spaceScope(stored: Record<string, unknown>) {
 }
 
 /** A sync stamp and the live session are both required. Neither a profile key nor an email is authority. */
-async function localScope(owner: string) {
+async function localScope(owner: string, consent?: SearchConsent) {
   const key = syncStateKey(owner);
   const stored = await chrome.storage.local.get([key, syncOwnerKey, ACTIVE_SPACE_STORAGE_KEY, SPACES_STORAGE_KEY]);
   const state = stored[key] as State | undefined;
@@ -70,9 +74,13 @@ async function localScope(owner: string) {
     && Number.isSafeInteger(ai.revision) && ai.revision > 0, PROVIDER);
   const config = await settings();
   const local = localProviders(config);
-  requireCurrent(config.aiMode === 'api' && local.selection?.provider === 'openai' && local.keys.openai
+  requireCurrent(local.selection?.provider === 'openai' && local.keys.openai
     && (!config.apiKey || config.apiKey === local.keys.openai)
     && ai.selected === JSON.stringify(local.selection) && ai.hash === await fingerprint(local.keys), PROVIDER);
+  // Some older installations kept the subscription preference after the mode
+  // selector was retired. Ask here without modifying settings or opening a tab.
+  if (config.aiMode === 'subscription' && consent !== 'openai-for-this-panel') throw new SearchApiChoice();
+  requireCurrent(config.aiMode === 'api' || config.aiMode === 'subscription', PROVIDER);
   const version = await connectionVersion(config);
   const signature = await fingerprint([space.id, spaces, state.items, state.enabled, state.shareAI, state.accountLibrary,
     ai.revision, ai.hash, version]);
@@ -117,7 +125,8 @@ export type MeaningLibrary = Awaited<ReturnType<typeof openMeaningLibrary>>;
 export type MeaningReview = Awaited<ReturnType<MeaningLibrary['review']>>;
 
 /** A single visible panel owns this cache. It never enters profile storage, exports, prompts or sync. */
-export async function openMeaningLibrary(entries: readonly KnowledgeEntry[], signal: AbortSignal, visible: () => boolean) {
+export async function openMeaningLibrary(entries: readonly KnowledgeEntry[], signal: AbortSignal,
+    visible: () => boolean, consent?: SearchConsent) {
   const identity = await currentAccount();
   requireCurrent(identity && !signal.aborted && visible(), SYNC);
   const { id: owner, expires } = identity;
@@ -127,7 +136,7 @@ export async function openMeaningLibrary(entries: readonly KnowledgeEntry[], sig
   const check = () => requireCurrent(current());
   check();
   const call = await librarySession(owner);
-  const scope = await localScope(owner);
+  const scope = await localScope(owner, consent);
   const members = await index(call, check);
   const videos = [];
   for (const entry of entries) {
@@ -157,7 +166,7 @@ export async function openMeaningLibrary(entries: readonly KnowledgeEntry[], sig
 
   async function passages(id: string) {
     await call.check();
-    requireCurrent((await localScope(owner)).signature === scope.signature);
+    requireCurrent((await localScope(owner, consent)).signature === scope.signature);
     const entry = await localEntry(id);
     await call.check();
     check();
@@ -168,7 +177,7 @@ export async function openMeaningLibrary(entries: readonly KnowledgeEntry[], sig
   async function verify(ids: readonly string[], guard: Check) {
     guard();
     await call.check();
-    requireCurrent((await localScope(owner)).signature === scope.signature);
+    requireCurrent((await localScope(owner, consent)).signature === scope.signature);
     const latest = await index(call, guard);
     requireCurrent(latest.size === members.size && [...members].every(([id, rev]) => latest.get(id) === rev));
     for (const id of ids) {
@@ -187,7 +196,7 @@ export async function openMeaningLibrary(entries: readonly KnowledgeEntry[], sig
     requireCurrent(remote.revision === scope.providerRevision && remote.selection?.provider === 'openai'
       && remote.keys.openai && sameProviders(localProviders(config), remote)
       && await connectionVersion(config) === scope.version, PROVIDER);
-    requireCurrent((await localScope(owner)).signature === scope.signature);
+    requireCurrent((await localScope(owner, consent)).signature === scope.signature);
     await call.check();
     guard();
     return action(remote.keys.openai);
