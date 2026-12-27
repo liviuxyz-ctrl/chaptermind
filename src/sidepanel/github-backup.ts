@@ -1,4 +1,4 @@
-import { callbackCode, managedBackup, type Account } from './account';
+import { callbackCode, managedBackup, type Account, type AccountCheck } from './account';
 
 export function checkConsent(raw: unknown, state: unknown, redirect: string) {
   if (typeof raw !== 'string' || typeof state !== 'string' || !/^[\w-]{43}$/.test(state)) {
@@ -120,6 +120,7 @@ export function bindGitHubBackup(signIn: () => void, linked?: (available: boolea
   const count = box.querySelector('#managed-gh-count')!;
   const last = box.querySelector('#managed-gh-last')!;
   let owner = '', sequence = 0, polls = 0;
+  let recover = signIn;
   let next: Operation = 'status';
   let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -192,7 +193,7 @@ export function bindGitHubBackup(signIn: () => void, linked?: (available: boolea
   };
 
   const run = async (op: Operation) => {
-    if (!owner) return signIn();
+    if (!owner) return recover();
     const id = ++sequence;
     const current = () => id === sequence;
     const connecting = op === 'connect' || op === 'alternate';
@@ -245,7 +246,7 @@ export function bindGitHubBackup(signIn: () => void, linked?: (available: boolea
     clearTimeout(timer);
     if (owner && card.open && !action.disabled) { polls = 0; void run('status'); }
   });
-  return (account: Account | null) => {
+  return (account: Account | null, check?: AccountCheck) => {
     identity.hidden = !account;
     email.textContent = account?.email ?? '';
     if (account && owner === account.id) return;
@@ -255,7 +256,27 @@ export function bindGitHubBackup(signIn: () => void, linked?: (available: boolea
     clearTimeout(timer);
     paint({status:'available'});
     action.disabled = disconnect.disabled = false;
-    if (!owner) {
+    recover = signIn;
+    if (!owner && check) {
+      box.dataset.state = check.state === 'checking' ? 'checking' : 'error';
+      if (check.state === 'offline') {
+        badge.textContent = 'Unavailable';
+        notice.textContent = 'Reconnect to ChapterMind to check this account’s GitHub backup.';
+        recover = check.retry;
+        offer('status', 'Retry connection');
+      } else if (check.state === 'checking') {
+        badge.textContent = 'Checking…';
+        notice.textContent = 'Checking your ChapterMind account…';
+        offer('status', 'Checking account…');
+        action.disabled = true;
+      } else {
+        badge.textContent = 'Check account';
+        notice.textContent = check.state === 'switched'
+          ? 'This profile belongs to a different ChapterMind account.'
+          : 'Complete the access check to see your GitHub backup.';
+        offer('status', 'Open account');
+      }
+    } else if (!owner) {
       badge.textContent = 'Optional';
       notice.textContent = 'Sign in with the ChapterMind account you use on your phone. You only need to connect GitHub once.';
       offer('connect', 'Sign in to ChapterMind');

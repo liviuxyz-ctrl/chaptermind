@@ -11,7 +11,8 @@ vi.mock('../src/sidepanel/messaging', () => ({ sendMessage: async () => ({ setti
 vi.mock('../src/shared/kb-storage', () => ({ getAllEntries: async () => [] }));
 
 const account = { id: 'alice', email: 'alice@example.org', expires: Date.now() + 60000 };
-const elements = Object.fromEntries(['account-sync', 'account-enable', 'account-retry', 'account-progress', 'account-ai-toggle',
+const elements = Object.fromEntries(['library-unavailable', 'library-reconnect',
+  'account-sync', 'account-enable', 'account-retry', 'account-progress', 'account-ai-toggle',
   'library-progress', 'account-library-toggle', 'library-account-action', 'account-conflicts', 'account-collections', 'account-collections-info'].map(id => [id, {
     textContent: '', hidden: false, disabled: false, onclick: () => {}, classList: { toggle() {} }, replaceChildren() {},
   }]));
@@ -59,6 +60,23 @@ beforeEach(() => {
     return Object.assign(events.operations, { check: async () => {} });
   });
   bind = bindSync(async () => {}, async () => {});
+});
+
+it('distinguishes an unreachable account from a signed-out Library and clears stale retry actions', () => {
+  const state = vi.fn(), retry = vi.fn();
+  const show = bindSync(async () => {}, async () => {}, state);
+  show(null, { state: 'offline', retry });
+  expect(elements['library-unavailable']!.hidden).toBe(false);
+  expect(state).toHaveBeenLastCalledWith('offline');
+  elements['library-reconnect']!.onclick();
+  expect(retry).toHaveBeenCalledOnce();
+  show(null, { state: 'switched' });
+  expect(state).toHaveBeenLastCalledWith('switched');
+  expect(elements['library-unavailable']!.hidden).toBe(true);
+  expect(elements['library-reconnect']!.onclick).toBeNull();
+  show(null);
+  expect(state).toHaveBeenLastCalledWith('guest');
+  expect(events.sessions).not.toHaveBeenCalled();
 });
 
 afterEach(() => {
