@@ -26,13 +26,53 @@ export type LibraryState = {
 
 export function accountLibraryMode(
   state: LibraryState & { enabled: boolean }, owner: string, previous: unknown
-): 'account' | 'profile' | 'paused' | 'different' {
-  if (previous && previous !== owner) return 'different';
+): 'account' | 'profile' | 'paused' {
+  // Switching to another account always starts in Account-only mode so existing local
+  // videos and AI keys from the prior account are never uploaded automatically.
+  if (previous && previous !== owner) return 'account';
   if (state.accountLibrary === 'paused') return 'paused';
   if (state.enabled === true) return 'profile';
   // Older builds stored the active owner on opt-in and left it in place when Pause was clicked.
   if (state.accountLibrary !== 'active' && owner === previous) return 'paused';
   return 'account';
+}
+
+export async function clearLibrarySession() {
+  await chrome.storage.session?.remove?.(sessionKey);
+}
+
+/**
+ * Activate `owner` as the current signed-in account for this browser profile.
+ * If a different account previously used this profile, downgrade full-profile and AI sharing
+ * on the incoming account so local data from the previous account is never auto-uploaded.
+ */
+export async function switchAccountOwner(owner: string) {
+  if (!owner || !chrome.storage?.local) return;
+  const current = (await chrome.storage.local.get(syncOwnerKey))[syncOwnerKey];
+  if (current == null || current === owner) return;
+  const run = async () => {
+    const key = syncStateKey(owner);
+    const saved = await chrome.storage.local.get([syncOwnerKey, key]);
+    const previous = saved[syncOwnerKey];
+    if (previous == null || previous === owner) return;
+    const updates: Record<string, unknown> = { [syncOwnerKey]: owner };
+    const existing = saved[key] as (LibraryState & { enabled?: boolean; shareAI?: boolean; enrollingAI?: boolean }) | undefined;
+    if (existing?.enabled || existing?.shareAI || existing?.enrollingAI) {
+      updates[key] = {
+        ...existing,
+        enabled: false,
+        shareAI: false,
+        enrollingAI: false,
+        accountLibrary: existing.accountLibrary === 'paused' ? 'paused' : 'active',
+      };
+    }
+    await chrome.storage.local.set?.(updates);
+  };
+  if (typeof navigator !== 'undefined' && typeof navigator.locks?.request === 'function') {
+    await navigator.locks.request(syncLock, run);
+  } else {
+    await run();
+  }
 }
 
 type Binding = { owner: string; expires: number; accountKey: string; version: string };

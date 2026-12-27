@@ -1,5 +1,4 @@
 import type { ExtensionSettings } from '../shared/types';
-import { belongsToAccount } from '../shared/profile-boundary';
 import { confirmAction } from './components/confirm-dialog';
 import {
   connectionVersion, fingerprint, keyVersions, localProviders, proposeRepair, reconcileProviders, remoteProviders, sameProviders,
@@ -252,15 +251,8 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>,
           await chrome.storage.local.set({ ...extra, [key]: state });
         };
         check();
+        const switchedAccount = Boolean(saved[ownerKey] && saved[ownerKey] !== account.id);
         const mode = accountLibraryMode(state, account.id, saved[ownerKey]);
-        if (mode === 'different' || !await belongsToAccount(account.id)) {
-          check();
-          for (const ctl of [retry, toggle, libraryAction, libraryToggle, collections, aiToggle]) {
-            if (ctl) { ctl.hidden = true; ctl.onclick = null; }
-          }
-          report('Use a separate browser profile for this account. No Library or AI settings were shared.', 'switched');
-          return;
-        }
         check();
         toggle.hidden = false;
         const wasSharingAI = mode !== 'paused' && (state.shareAI ?? state.enabled) === true;
@@ -291,6 +283,14 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>,
         } else if (options.shareAI !== undefined && mode !== 'paused' && saved[ownerKey] === account.id) {
           state.shareAI = state.enrollingAI = options.shareAI;
           await persist();
+        } else if (switchedAccount) {
+          // Switching accounts in the same browser profile starts in safe Account-only mode
+          // so local videos and AI keys from the previous account are never uploaded automatically.
+          state.enabled = false;
+          state.shareAI = false;
+          state.enrollingAI = false;
+          state.accountLibrary = 'active';
+          await persist({ [ownerKey]: account.id });
         } else if (mode === 'account' && (state.accountLibrary !== 'active' || !saved[ownerKey])) {
           // No confirmed account stamp exists for an orphaned legacy profile. Retain the
           // user's local records but never publish stale edits, tags or Trash by inference.
