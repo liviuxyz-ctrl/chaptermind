@@ -8,8 +8,8 @@ import type {
   KnowledgeEntry,
   ExtensionSettings,
   SponsorCategory,
-  SubscriptionProvider,
 } from '../../shared/types';
+import { bindWebTabs } from '../components/web-tabs';
 import {
   ALL_SPONSOR_CATEGORIES,
   CATEGORY_COLORS,
@@ -142,8 +142,6 @@ let orModelsError: string | null = null;
 export function renderSettingsInterestChips() {
   const autoSkipEl = document.getElementById('set-autoskip-ignored') as HTMLInputElement | null;
   if (autoSkipEl) autoSkipEl.checked = settings.autoSkipIgnoredChapters;
-  const autoReturnEl = document.getElementById('set-autoreturn-bridge') as HTMLInputElement | null;
-  if (autoReturnEl) autoReturnEl.checked = settings.autoReturnAfterBridgeCapture;
 
   renderTopicChips('set-ignore-chips', settings.topicsIgnore, 'ignore', (topic) => {
     void saveInterestUpdate({ topicsIgnore: removeTopic(settings.topicsIgnore, topic) });
@@ -295,10 +293,6 @@ export function renderSettingsTab() {
       routeCount > 0 ? `${routeCount} custom task route(s)` : 'Default engine for all tasks'
     } · ${nodeCount} local/Tailscale node(s)`;
   }
-  (document.getElementById('set-sub-provider') as HTMLSelectElement).value =
-    settings.subscriptionProvider;
-  (document.getElementById('set-bridge-pill') as HTMLInputElement).checked =
-    settings.bridgePillEnabled;
   (document.getElementById('set-sb-enabled') as HTMLInputElement).checked =
     settings.sponsorBlockEnabled;
   (document.getElementById('set-privacy-prefix') as HTMLInputElement).checked =
@@ -490,9 +484,6 @@ function collectSettingsFromForm(group?: 'github'): Partial<ExtensionSettings> {
     openrouterPaidDailyCap: Number.isFinite(paidCapRaw)
       ? Math.min(Math.max(Math.floor(paidCapRaw), 0), 10000)
       : 0,
-    subscriptionProvider: (document.getElementById('set-sub-provider') as HTMLSelectElement)
-      .value as SubscriptionProvider,
-    bridgePillEnabled: (document.getElementById('set-bridge-pill') as HTMLInputElement).checked,
     sponsorBlockEnabled: (document.getElementById('set-sb-enabled') as HTMLInputElement).checked,
     usePrivacyPrefix: (document.getElementById('set-privacy-prefix') as HTMLInputElement).checked,
     stripSponsorsFromAi: (document.getElementById('set-strip-ai') as HTMLInputElement).checked,
@@ -509,9 +500,6 @@ function collectSettingsFromForm(group?: 'github'): Partial<ExtensionSettings> {
     ),
     autoSkipIgnoredChapters: (
       document.getElementById('set-autoskip-ignored') as HTMLInputElement
-    ).checked,
-    autoReturnAfterBridgeCapture: (
-      document.getElementById('set-autoreturn-bridge') as HTMLInputElement
     ).checked,
     githubRepo: (document.getElementById('set-gh-repo') as HTMLInputElement).value.trim(),
     githubBranch:
@@ -954,7 +942,7 @@ export function renderEngineChip() {
             ? 'auto-picked free models'
             : shortModelName(settings.apiModel)
         }`
-      : 'No AI key yet. Press "Set up AI", or use More to analyze in a Claude, ChatGPT or Gemini web tab.';
+      : 'Choose “Set up AI” to connect a provider or a local model.';
     hint.classList.toggle('warn', !ready);
   }
   updateAnalyzeButtonState();
@@ -1131,6 +1119,7 @@ function bindMoments() {
 }
 
 export function bindSettingsEvents() {
+  bindWebTabs();
   const moments = bindMoments();
   document.getElementById('refresh-btn')?.addEventListener('click', () => {
     const saves = document.querySelector<HTMLButtonElement>('#load-moments');

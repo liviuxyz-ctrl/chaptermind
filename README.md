@@ -50,9 +50,9 @@ Use a current version of Chrome. The [manifest](manifest.json) requires Chrome 1
 | --- | --- | --- |
 | Find saved captions by meaning | A signed-in account Library with a synced OpenAI connection in API mode | After review, your question and selected uncached captions go directly to OpenAI |
 | Search and skip | None | YouTube requests and a video ID hash prefix to SponsorBlock by default |
-| Use a chat tab | Sign in to ChatGPT, Claude or Gemini | The prompt you send, including captions or Library context |
 | Analyze or ask by API | **Settings → AI engine** and a provider key | Video details, captions or your question and selected context go to the provider |
 | Run a local model | **Local / Custom** and a running server | Prompts go to that server or the default engine on fallback |
+| Use a chat tab (off by default) | **Settings → AI engine → Advanced → Enable web tabs**, allow site access and sign in to a web app | The prompt you paste, including captions or Library context |
 | Add semantic search | [Deploy a Worker](cloudflare-rag/README.md) and index the Library | Passages, metadata and questions go to your Worker. Workers AI embeds text |
 | Back up videos | Optional GitHub App on a compatible account service, or manual repository and token | Library JSON and Markdown go to GitHub. Manual photo sync is separate |
 
@@ -177,9 +177,10 @@ The optional checkbox at sign-in or **Settings → ChapterMind account → Inclu
 - `sponsor.ajay.app` for SponsorBlock. Turning off the hash prefix in **Settings → Privacy and data** sends the full video ID.
 - `api.github.com` for backup and restore.
 - `openrouter.ai`, `api.openai.com`, `api.anthropic.com`, `generativelanguage.googleapis.com` and `api.deepseek.com` for provider requests. The panel can fetch OpenRouter’s model catalog even without a key.
-- `chatgpt.com`, `claude.ai` and `gemini.google.com` for the prompt and reply controls in chat tabs.
 
 **Runtime access.** The manifest allows optional HTTP and HTTPS hosts, including Workers and loopback addresses. The extension requests a pattern for the configured scheme and hostname. It can cover multiple ports and paths. Check the destination before granting access.
+
+**Optional web tabs.** Enabling web tabs requests `scripting` and site access to `chatgpt.com`, `claude.ai` and `gemini.google.com`. This choice starts off even on profiles that used chat tabs before. It stays local to the browser. Direct API requests never fall back to a chat tab. Turning the option off cancels pending handoffs and removes the floating controls. It leaves open tabs, saved analyses, API keys and provider preferences in place. It cannot retract text already pasted or sent.
 
 **Storage and retention**
 
@@ -203,7 +204,7 @@ Set the default in **Settings → AI engine** first. **Now → Set up AI** check
 - For an OpenAI-compatible server such as Ollama, choose **Local / Custom**, enter its base URL (for example `http://localhost:11434/v1`) and a model served there. Use HTTPS for remote servers. The client also accepts HTTP for loopback, supported LAN and Tailscale hosts.
 - In **Studio → AI Routes & Nodes**, choose **Add Node**, then **Ping & Models** to check access and discover models. For example, assign chapters to Ollama and answers to Gemini with its own key and model. Deep Scan and diagram generation have separate routes. **Ask this video** uses the default engine.
 - The [resolver](src/shared/ai-routing.ts) can revert to the default before sending a task, including when a vision override lacks the required capability. See **Library → Organize → Activity logs** for fallback warnings. A later model request can still fail. For Snap OCR, see the separate Worker path below.
-- For a chat tab, use **Now → More → Send to ChatGPT tab** or **Library → Organize → Ask in ChatGPT tab**. Claude and Gemini are also available. Choose **Paste Prompt**, review and send it, then **Capture Reply**. The prompt may also be copied to the clipboard.
+- To use a web app, turn on **Settings → AI engine → Advanced → Enable web tabs** and grant access. Your preferred app appears first in **Now → More** and **Library → Organize**. Choose a tab, then **Paste Prompt**, review and send it, then **Capture Reply**. The prompt may also be copied to the clipboard. If you hide the capture button, you can import a video analysis from **Now → More → Paste AI reply**.
 
 </details>
 

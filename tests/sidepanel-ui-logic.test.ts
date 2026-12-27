@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { S } from '../src/sidepanel/strings';
+import { WEB_TAB_ACCESS } from '../src/shared/web-tabs';
 import {
   TRANSCRIPT_RENDER_LIMIT,
   analyzeButtonState,
@@ -175,7 +176,7 @@ describe('analyze button state (U-2)', () => {
       'No API key configured for openrouter. Add one in Settings or use Subscription mode.',
       labels
     );
-    expect(out).toContain('No OpenRouter API key yet');
+    expect(out).toBe('No OpenRouter API key yet. Add one in Settings → AI engine.');
     expect(out).not.toContain('openrouter');
     expect(friendlyAiError('No API key configured for anthropic.', labels)).toContain('Claude');
     expect(friendlyAiError('HTTP 500', labels)).toBe('HTTP 500');
@@ -183,6 +184,23 @@ describe('analyze button state (U-2)', () => {
 });
 
 describe('origin pattern for permission requests (S-8)', () => {
+  it('grants direct provider access without installing chat site access or scripts', () => {
+    const manifest = JSON.parse(manifestText);
+    expect(manifest.permissions).not.toContain('scripting');
+    expect(manifest.optional_permissions).toContain('scripting');
+    for (const host of WEB_TAB_ACCESS.origins) {
+      expect(manifest.host_permissions).not.toContain(host);
+      expect(manifest.optional_host_permissions).toContain(host);
+    }
+    for (const script of manifest.content_scripts) {
+      expect(script.matches).toEqual(['https://www.youtube.com/*']);
+      expect(script.js).not.toContain('content-ai-bridge.js');
+    }
+    for (const host of ['openrouter.ai', 'api.openai.com', 'api.anthropic.com', 'generativelanguage.googleapis.com', 'api.deepseek.com']) {
+      expect(manifest.host_permissions).toContain(`https://${host}/*`);
+    }
+  });
+
   it('uses the exact https host and drops path/query/port', () => {
     expect(originPatternForUrl('https://chaptermind-rag.me.workers.dev')).toBe('https://chaptermind-rag.me.workers.dev/*');
     expect(originPatternForUrl('  https://rag.example.com:8443/api/v1?x=1  ')).toBe('https://rag.example.com/*');

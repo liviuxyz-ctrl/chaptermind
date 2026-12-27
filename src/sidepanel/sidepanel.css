@@ -1077,7 +1077,8 @@ select.input {
   box-shadow: var(--shadow);
 }
 
-.menu[hidden] {
+.menu[hidden],
+[data-web-tab][hidden] {
   display: none;
 }
 
@@ -3483,6 +3484,85 @@ html:has(#tab-kb.active .phone-analysis[open]) {
 
 .settings-section[open] > .section-summary > [data-icon] {
   transform: rotate(90deg);
+}
+
+.web-options {
+  padding: 0 var(--sp-3) var(--sp-2);
+}
+
+.web-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  min-height: 40px;
+  cursor: pointer;
+  line-height: 1.45;
+  padding-block: 6px;
+}
+
+.web-switch input {
+  appearance: none;
+  flex: none;
+  margin: 0;
+  padding: 3px;
+  width: 34px;
+  height: 20px;
+  border-radius: var(--r-pill);
+  background: var(--subtle);
+  cursor: pointer;
+}
+
+.web-switch input::before {
+  content: '';
+  display: block;
+  border-radius: 50%;
+  background: var(--surface);
+  width: 14px;
+  height: 14px;
+}
+
+.web-switch input:checked { background: var(--accent); }
+.web-switch input:checked::before { transform: translateX(14px); }
+.web-switch input:disabled { opacity: .6; cursor: wait; }
+#web-tabs-notice:empty { display: none; }
+#web-tabs-notice { margin: var(--sp-1) 0; }
+#set-sub-provider { border: 0; padding: 0; margin: var(--sp-2) 0; min-width: 0; }
+#set-sub-provider legend { font-weight: 600; padding: 0; margin-bottom: var(--sp-2); }
+
+.web-choices {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--sp-1);
+}
+
+.web-choices label { position: relative; }
+.web-choices input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+.web-choices span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-1);
+  min-height: 34px;
+  font-size: var(--fs-sm);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+
+.web-choices label:hover span { background: var(--surface-hover); }
+.web-choices input:checked + span {
+  color: var(--ok-fg);
+  font-weight: 600;
+  background: var(--ok-bg);
+  border-color: var(--accent);
+}
+.web-choices input:checked + span::before { content: '✓'; }
+.web-choices input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+@media (forced-colors: active) {
+  .web-switch input { appearance: auto; }
+  .web-switch input::before { display: none; }
 }
 
 .section-name {

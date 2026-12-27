@@ -217,12 +217,12 @@
                   <span class="btn-label">More</span><span data-icon="chevron-down" data-icon-size="14"></span>
                 </button>
                 <div id="now-more-menu" class="menu" role="menu" aria-label="More actions for this video" hidden>
-                  <div class="menu-group" role="presentation">Analyze in a web tab (no key)</div>
-                  <button type="button" role="menuitem" class="menu-item" data-bridge-provider="claude"><span data-icon="chat"></span><span class="menu-label">Send to Claude tab</span></button>
-                  <button type="button" role="menuitem" class="menu-item" data-bridge-provider="chatgpt"><span data-icon="chat"></span><span class="menu-label">Send to ChatGPT tab</span></button>
-                  <button type="button" role="menuitem" class="menu-item" data-bridge-provider="gemini"><span data-icon="chat"></span><span class="menu-label">Send to Gemini tab</span></button>
-                  <button type="button" role="menuitem" class="menu-item" id="toggle-manual-paste-btn"><span data-icon="paste"></span><span class="menu-label">Paste AI reply…</span></button>
-                  <div class="menu-sep" role="separator"></div>
+                  <div data-web-tab hidden class="menu-group" role="presentation">Analyze in a web tab (no key)</div>
+                  <button data-web-tab hidden type="button" role="menuitem" class="menu-item" data-bridge-provider="claude"><span data-icon="chat"></span><span class="menu-label">Send to Claude tab</span></button>
+                  <button data-web-tab hidden type="button" role="menuitem" class="menu-item" data-bridge-provider="chatgpt"><span data-icon="chat"></span><span class="menu-label">Send to ChatGPT tab</span></button>
+                  <button data-web-tab hidden type="button" role="menuitem" class="menu-item" data-bridge-provider="gemini"><span data-icon="chat"></span><span class="menu-label">Send to Gemini tab</span></button>
+                  <button data-web-tab hidden type="button" role="menuitem" class="menu-item" id="toggle-manual-paste-btn"><span data-icon="paste"></span><span class="menu-label">Paste AI reply…</span></button>
+                  <div data-web-tab hidden class="menu-sep" role="separator"></div>
                   <button type="button" role="menuitem" class="menu-item" id="ask-video-menu-item" aria-controls="ask-video-box"><span data-icon="sparkle"></span><span class="menu-label">Ask this video…</span></button>
                   <button type="button" role="menuitem" class="menu-item" id="whats-new-btn"><span data-icon="compare"></span><span class="menu-label">New to me? Compare with Library</span></button>
                   <button type="button" role="menuitem" class="menu-item" id="deep-skip-scan-btn"><span data-icon="scissors"></span><span class="menu-label">Deep Scan for fluff</span></button>
@@ -460,10 +460,10 @@
                   <button type="button" role="menuitem" class="menu-item" id="digest-open-btn"><span data-icon="list"></span><span class="menu-label">Weekly digest…</span></button>
                   <button type="button" role="menuitem" class="menu-item" id="collections-open-btn"><span data-icon="clip"></span><span class="menu-label">Clip collections…</span></button>
                   <button type="button" role="menuitem" class="menu-item" id="logs-open-btn"><span data-icon="logs"></span><span class="menu-label">Activity logs</span><span id="logs-menu-count" class="menu-hint"></span></button>
-                  <div class="menu-group" role="presentation">Ask in a web tab (no key)</div>
-                  <button type="button" role="menuitem" class="menu-item" data-ask-sub="claude"><span data-icon="chat"></span><span class="menu-label">Ask in Claude tab</span></button>
-                  <button type="button" role="menuitem" class="menu-item" data-ask-sub="chatgpt"><span data-icon="chat"></span><span class="menu-label">Ask in ChatGPT tab</span></button>
-                  <button type="button" role="menuitem" class="menu-item" data-ask-sub="gemini"><span data-icon="chat"></span><span class="menu-label">Ask in Gemini tab</span></button>
+                  <div data-web-tab hidden class="menu-group" role="presentation">Ask in a web tab (no key)</div>
+                  <button data-web-tab hidden type="button" role="menuitem" class="menu-item" data-ask-sub="claude"><span data-icon="chat"></span><span class="menu-label">Ask in Claude tab</span></button>
+                  <button data-web-tab hidden type="button" role="menuitem" class="menu-item" data-ask-sub="chatgpt"><span data-icon="chat"></span><span class="menu-label">Ask in ChatGPT tab</span></button>
+                  <button data-web-tab hidden type="button" role="menuitem" class="menu-item" data-ask-sub="gemini"><span data-icon="chat"></span><span class="menu-label">Ask in Gemini tab</span></button>
                 </div>
               </span>
             </div>
@@ -798,17 +798,31 @@
               <span id="settings-routing-summary" class="field-hint">Default engine for all tasks · 0 local nodes</span>
             </div>
 
-            <h4 class="sub-head">Claude, ChatGPT and Gemini web tabs</h4>
-            <div class="field">
-              <label for="set-sub-provider" class="field-label">Preferred web subscription</label>
-              <select id="set-sub-provider" class="input" data-autosave="subscriptionProvider">
-                <option value="gemini">Gemini (gemini.google.com)</option>
-                <option value="chatgpt">ChatGPT (chatgpt.com)</option>
-                <option value="claude">Claude (claude.ai)</option>
-              </select>
+            <div id="ai-advanced" class="disclosure">
+              <button type="button" class="disclosure-trigger" aria-expanded="false" aria-controls="web-tabs"><span data-icon="chevron-right" data-icon-size="14"></span>Advanced</button>
+              <div id="web-tabs" class="web-options hidden" role="group" aria-label="Web tabs">
+                <label class="web-switch">
+                  <span class="switch-text">
+                    <b id="web-tabs-label">Enable web tabs</b>
+                    <small id="web-tabs-hint">Off by default. Only direct API actions appear.</small>
+                  </span>
+                  <input type="checkbox" role="switch" id="set-web-tabs" aria-labelledby="web-tabs-label" aria-describedby="web-tabs-hint" aria-controls="web-tab-options" disabled />
+                </label>
+                <div id="web-tab-options" hidden>
+                  <fieldset id="set-sub-provider">
+                    <legend>Preferred web app</legend>
+                    <div class="web-choices">
+                      <label><input type="radio" name="web-app" data-autosave="subscriptionProvider" value="gemini" /><span>Gemini</span></label>
+                      <label><input type="radio" name="web-app" data-autosave="subscriptionProvider" value="chatgpt" /><span>ChatGPT</span></label>
+                      <label><input type="radio" name="web-app" data-autosave="subscriptionProvider" value="claude" /><span>Claude</span></label>
+                    </div>
+                  </fieldset>
+                  <label class="web-switch"><span>Show the Capture reply button</span><input type="checkbox" role="switch" id="set-bridge-pill" data-autosave="bridgePillEnabled" /></label>
+                  <label class="web-switch"><span>Return to YouTube after capture</span><input type="checkbox" role="switch" id="set-autoreturn-bridge" data-autosave="autoReturnAfterBridgeCapture" /></label>
+                </div>
+                <p id="web-tabs-notice" class="field-error" role="alert"></p>
+              </div>
             </div>
-            <label class="switch-row"><input type="checkbox" id="set-bridge-pill" data-autosave="bridgePillEnabled" /><span>Show the floating Bridge Pill on Gemini, ChatGPT and Claude</span></label>
-            <label class="switch-row"><input type="checkbox" id="set-autoreturn-bridge" data-autosave="autoReturnAfterBridgeCapture" /><span>Return to the YouTube tab after "Capture reply"</span></label>
 
             <div class="section-actions">
               <span id="ai-save-status" class="save-status" role="status"></span>

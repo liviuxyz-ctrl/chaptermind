@@ -21,6 +21,13 @@ const h = vi.hoisted(() => ({
   deleteVideoFromRag: vi.fn(async (..._args: unknown[]) => {}),
   aiReply: vi.fn(async (..._args: unknown[]) => ({ text: '{}', model: 'test-model', rateLimit: null })),
   tabsCreate: vi.fn(async (..._args: unknown[]) => ({ id: 77, windowId: 1 })),
+  tabsUpdate: vi.fn(async (..._args: unknown[]) => ({})),
+  tabMessage: vi.fn(async (..._args: unknown[]) => undefined),
+  webAccess: false,
+  register: vi.fn(async (..._args: unknown[]) => {}),
+  unregister: vi.fn(async (..._args: unknown[]) => {}),
+  inject: vi.fn(async (..._args: unknown[]) => []),
+  query: vi.fn(async (..._args: unknown[]) => [] as chrome.tabs.Tab[]),
   fetch: vi.fn(async (..._args: unknown[]) => new Response('not found', { status: 404 })),
 }));
 
@@ -94,11 +101,23 @@ beforeAll(async () => {
       lastError: undefined,
     },
     storage: { local: makeStorageArea(h.local), session: makeStorageArea(h.session) },
+    permissions: {
+      contains: async (access: chrome.permissions.Permissions) =>
+        !access.permissions?.includes('scripting') || h.webAccess,
+      remove: async () => { h.webAccess = false; return true; },
+    },
+    scripting: {
+      getRegisteredContentScripts: async () => [],
+      registerContentScripts: h.register,
+      unregisterContentScripts: h.unregister,
+      executeScript: h.inject,
+    },
     tabs: {
-      query: async () => [],
-      sendMessage: async () => undefined,
+      query: h.query,
+      get: async () => ({ status: 'complete' }),
+      sendMessage: h.tabMessage,
       create: (...args: unknown[]) => h.tabsCreate(...args),
-      update: async () => ({}),
+      update: h.tabsUpdate,
       remove: async () => {},
       onRemoved: noopEvent,
     },
@@ -115,7 +134,7 @@ const chatgptTab = {
   id: RUNTIME_ID,
   url: 'https://chatgpt.com/c/1',
   origin: 'https://chatgpt.com',
-  tab: { id: 9, windowId: 1 },
+  tab: { id: 77, windowId: 1 },
 };
 const claudeTab = { id: RUNTIME_ID, url: 'https://claude.ai/new', origin: 'https://claude.ai', tab: { id: 10 } };
 const youtubeTab = {
@@ -168,6 +187,11 @@ function enableRag(extra: Record<string, unknown> = {}) {
 const indexedIds = () => h.indexEntryToRag.mock.calls.map((c: unknown[]) => (c[2] as KnowledgeEntry).videoId);
 const deletedIds = () => h.deleteVideoFromRag.mock.calls.map((c: unknown[]) => c[2] as string);
 
+async function optIntoWebTabs() {
+  h.webAccess = true;
+  expect(await send({ type: 'SET_WEB_TABS_ENABLED', enabled: true })).toMatchObject({ settings: { webTabsEnabled: true } });
+}
+
 beforeEach(() => {
   h.db.clear();
   h.beforeWrite.mockReset();
@@ -180,6 +204,8 @@ beforeEach(() => {
   h.aiReply.mockReset();
   h.aiReply.mockImplementation(async () => ({ text: '{}', model: 'test-model', rateLimit: null }));
   h.tabsCreate.mockClear();
+  h.webAccess = false;
+  for (const fn of [h.tabsUpdate, h.tabMessage, h.register, h.unregister, h.inject, h.query]) fn.mockClear();
   enableRag();
 });
 
@@ -609,6 +635,7 @@ describe('per-origin sender policy (S-9, S-10)', () => {
   });
 
   it('GET_BRIDGE_TASK returns only prompt/kind/id/title, scoped to the calling AI site', async () => {
+    await optIntoWebTabs();
     const meta = {
       videoId: 'b1',
       url: 'https://www.youtube.com/watch?v=b1',
@@ -638,6 +665,8 @@ describe('per-origin sender policy (S-9, S-10)', () => {
     expect(res.task!.meta).toEqual({ title: 'Bridge Video' });
     expect(res.task).not.toHaveProperty('cleanedTranscript');
     expect(res.task).not.toHaveProperty('tabId');
+    expect(res.task).not.toHaveProperty('chatTabId');
+    expect(await send({ type: 'GET_BRIDGE_TASK' }, { ...chatgptTab, tab: { id: 78 } })).toMatchObject({ task: null });
 
     // claude.ai cannot read or import chatgpt's task, even by asking for it explicitly.
     const other = (await send({ type: 'GET_BRIDGE_TASK', provider: 'chatgpt' }, claudeTab)) as {
@@ -1311,7 +1340,149 @@ const E2E_MANUAL_ANALYSIS =
   }) +
   '\n```';
 
+describe('web tabs require a separate, local opt-in', () => {
+  const { meta, transcript } = captureMessage('webTabsTest');
+  const start = {
+    type: 'START_SUBSCRIPTION_BRIDGE', kind: 'analyze_video', provider: 'chatgpt',
+    meta, transcript, sponsorSegments: [], tabId: 11,
+  };
+  const disable = () => send({ type: 'SET_WEB_TABS_ENABLED', enabled: false });
+  const task = () => send({ type: 'GET_BRIDGE_TASK' }, chatgptTab);
+  const capture = (taskId: unknown) => send({ type: 'IMPORT_BRIDGE_RESPONSE', taskId, rawText: VALID_ANALYSIS }, chatgptTab);
+
+  it.each([undefined, false, 'true', 1])('fails closed with legacy preferences and webTabsEnabled=%s', async value => {
+    h.webAccess = true; // Previous site grants are not opt-in.
+    h.local.chaptermind_settings = {
+      aiMode: 'subscription', bridgePillEnabled: true, autoReturnAfterBridgeCapture: true,
+      subscriptionProvider: 'claude', ...(value === undefined ? {} : { webTabsEnabled: value }),
+    };
+    h.session.chaptermind_bridge_task = { chatgpt: {
+      ...start, id: 'old', createdAt: Date.now(), chatTabId: 77, prompt: 'previous prompt',
+    } };
+    expect(await send({ type: 'SETTINGS_GET' })).toMatchObject({ settings: { webTabsEnabled: false } });
+    for (const provider of ['claude', 'gemini', 'chatgpt']) {
+      for (const kind of ['analyze_video', 'ask_kb']) {
+        expect(await send({ ...start, provider, kind, question: 'test' })).toMatchObject({ ok: false, error: 'Web tabs are off.' });
+      }
+    }
+    expect(await task()).toEqual({ task: null, bridgePillEnabled: false });
+    expect(await capture('old')).toMatchObject({ ok: false });
+    expect(await send({ ...start, type: 'PARSE_MANUAL_ANALYSIS', rawText: VALID_ANALYSIS })).toMatchObject({ ok: false });
+    expect(await send({ type: 'CLEAR_BRIDGE_TASK', taskId: 'old' }, chatgptTab)).toMatchObject({ ok: false });
+    for (const fn of [h.query, h.tabsCreate, h.tabsUpdate, h.tabMessage, h.register, h.inject, h.aiReply]) expect(fn).not.toHaveBeenCalled();
+    expect(h.db.size).toBe(0);
+  });
+
+  it('refuses missing permissions, third-party senders, imports and stale form submissions', async () => {
+    const request = { type: 'SET_WEB_TABS_ENABLED', enabled: true };
+    expect(await send(request)).toMatchObject({ ok: false });
+    h.webAccess = true;
+    for (const sender of [youtubeTab, chatgptTab]) expect(await send(request, sender)).toMatchObject({ ok: false });
+    for (const type of ['SETTINGS_SAVE', 'SETTINGS_IMPORT']) {
+      expect(await send({ type, settings: { webTabsEnabled: true, aiMode: 'subscription' } }))
+        .toMatchObject({ settings: { webTabsEnabled: false } });
+    }
+    expect(await send(start)).toMatchObject({ ok: false });
+  });
+
+  it('retires pending prompts, preserves provider settings and never replays after re-enabling', async () => {
+    useTestAi({ apiModel: 'test-model', providerKeys: { gemini: 'fixture' }, subscriptionProvider: 'claude' });
+    const before = (await send({ type: 'SETTINGS_GET' })).settings;
+    await optIntoWebTabs();
+    const { taskId } = await send(start);
+    expect(await task()).toMatchObject({ task: { id: taskId } });
+    expect(h.register).toHaveBeenCalledWith([expect.objectContaining({ matches: ['https://chatgpt.com/*'] })]);
+    expect(h.inject).toHaveBeenCalledWith({ target: { tabId: 77 }, files: ['content-ai-bridge.js'] });
+    expect((await disable()).settings).toEqual(before);
+    expect(h.webAccess).toBe(false);
+    expect(h.session.chaptermind_bridge_task).toBeUndefined();
+    expect(h.tabMessage).toHaveBeenCalledWith(77, { type: 'DISMISS_WEB_TASK', taskId });
+    expect(h.unregister).toHaveBeenCalledWith({ ids: ['chaptermind-web-chatgpt'] });
+    expect(await capture(taskId)).toMatchObject({ ok: false });
+    await optIntoWebTabs();
+    expect(await task()).toMatchObject({ task: null });
+    expect(await capture(taskId)).toMatchObject({ ok: false });
+    expect(h.db.size).toBe(0);
+    expect(h.tabsUpdate).not.toHaveBeenCalled();
+  });
+
+  it('cancels a handoff while the destination is being looked up', async () => {
+    await optIntoWebTabs();
+    let resume!: (tabs: chrome.tabs.Tab[]) => void;
+    const pending = new Promise<chrome.tabs.Tab[]>(resolve => { resume = resolve; });
+    h.query.mockImplementationOnce(() => pending);
+    const started = send(start);
+    await vi.waitFor(() => expect(h.query).toHaveBeenCalledWith({ url: 'https://chatgpt.com/*' }));
+    const stopping = disable();
+    await vi.waitFor(() => expect(h.local.chaptermind_settings).toMatchObject({ webTabsEnabled: false }));
+    resume([]);
+    await stopping;
+    expect(await started).toMatchObject({ ok: false });
+    expect(h.tabsCreate).not.toHaveBeenCalled();
+    expect(h.inject).not.toHaveBeenCalled();
+    expect(h.session.chaptermind_bridge_task).toBeUndefined();
+  });
+
+  it('does not inject or expose prompts when the capture button is hidden', async () => {
+    await optIntoWebTabs();
+    await send({ type: 'SETTINGS_SAVE', settings: { bridgePillEnabled: false } });
+    expect(await send(start)).toMatchObject({ ok: true });
+    expect(h.tabsCreate).toHaveBeenCalledOnce();
+    expect(h.inject).not.toHaveBeenCalled();
+    expect(h.register).not.toHaveBeenCalled();
+    expect(await task()).toMatchObject({ task: null });
+    expect(h.session.chaptermind_bridge_task).toBeUndefined();
+  });
+
+  it('aborts an in-flight Library lookup without fallback, even if access is granted again', async () => {
+    h.db.set('v1', makeEntry());
+    await optIntoWebTabs();
+    let active: AbortSignal | undefined;
+    h.fetch.mockImplementationOnce(async (_url, init) => {
+      active = (init as RequestInit).signal ?? undefined;
+      return new Promise<Response>((_resolve, reject) => {
+        active?.addEventListener('abort', () => reject(new Error('Stopped')), { once: true });
+      });
+    });
+    const pending = send({ ...start, kind: 'ask_kb', question: 'What did the speaker recommend?' });
+    await vi.waitFor(() => expect(active).toBeDefined());
+    await disable();
+    await optIntoWebTabs();
+    expect(active?.aborted).toBe(true);
+    expect(await pending).toMatchObject({ ok: false });
+    expect(h.tabsCreate).not.toHaveBeenCalled();
+    expect(h.register).not.toHaveBeenCalled();
+    expect(await task()).toMatchObject({ task: null });
+  });
+
+  it('drops expired tasks and refuses capture or delivery after permission loss', async () => {
+    await optIntoWebTabs();
+    const { taskId } = await send(start);
+    const pending = h.session.chaptermind_bridge_task as { chatgpt: { createdAt: number } };
+    pending.chatgpt.createdAt -= 16 * 60 * 1000;
+    expect(await task()).toMatchObject({ task: null });
+    expect(await capture(taskId)).toMatchObject({ ok: false });
+    expect(h.session.chaptermind_bridge_task).toBeUndefined();
+    const newer = await send(start);
+    h.webAccess = false;
+    expect(await task()).not.toHaveProperty('task.prompt');
+    expect(await capture(newer.taskId)).toMatchObject({ ok: false });
+    expect(h.db.size).toBe(0);
+    expect(h.tabsUpdate).not.toHaveBeenCalled();
+  });
+
+  it('handles a normal API failure without opening a chat or creating a task', async () => {
+    useTestAi({ aiMode: 'subscription' });
+    h.aiReply.mockRejectedValueOnce(new Error('Provider unavailable.'));
+    expect(await send({ ...start, type: 'ANALYZE_VIDEO_API', youtubeChapters: [] })).toMatchObject({ ok: false });
+    expect(h.aiReply).toHaveBeenCalled();
+    expect(h.tabsCreate).not.toHaveBeenCalled();
+    expect(h.session.chaptermind_bridge_task).toBeUndefined();
+  });
+});
+
 describe('manual and bridge imports use the same validation + entry path as analyzeAndSave', () => {
+  beforeEach(optIntoWebTabs);
   const manual = (videoId: string, rawText: string) => ({
     type: 'PARSE_MANUAL_ANALYSIS',
     rawText,
@@ -1373,7 +1544,7 @@ describe('manual and bridge imports use the same validation + entry path as anal
     useTestAi({ aiFallbackSponsorDetection: false });
     const taskId = await startBridge('bridgeSpon1');
     const res = await send({ type: 'IMPORT_BRIDGE_RESPONSE', taskId, rawText: VALID_ANALYSIS }, chatgptTab);
-    expect(res.ok).toBe(true);
+    expect(res).toEqual({ ok: true, chapterCount: 1 });
     const e = h.db.get('bridgeSpon1') as KnowledgeEntry;
     expect(e.aiSponsors).toEqual([]);
     expect(e.aiProviderUsed).toBe('subscription:chatgpt');

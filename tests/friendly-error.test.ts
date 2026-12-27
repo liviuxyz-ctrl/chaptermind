@@ -57,7 +57,7 @@ describe('friendlyError mapping table', () => {
 
   it('names the provider the way the UI does for a missing key', () => {
     const fe = friendlyError('No API key configured for gemini.', { labels });
-    expect(fe.message).toMatch(/^No Gemini API key yet/);
+    expect(fe.message).toBe('No Gemini API key yet. Add one in Settings → AI engine.');
   });
 
   it('falls back to the provider id when no label is known', () => {

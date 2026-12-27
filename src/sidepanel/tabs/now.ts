@@ -88,6 +88,7 @@ import { bindNowSections, resetNowSections, selectNowSection, updateChapterWindo
 import { renderSegmentReview, syncFillerControls, bindFillerControls, syncSkipTargets } from '../components/segment-review';
 import { segmentCoverage } from '../../shared/segment-policy';
 import { renderSetupCard } from '../components/setup-card';
+import { sendToWebTab, webTabSignal } from '../components/web-tabs';
 import { button, iconButton, setButtonLabel } from '../components/button';
 import { chip, pill, removableChip, setChipPressed, setPill } from '../components/chip';
 import { bindMenu, createMenu, setMenuItemChecked, type MenuEntry } from '../components/menu';
@@ -2826,36 +2827,29 @@ export function bindNowEvents() {
 
   // Subscription bridge (Claude / ChatGPT / Gemini web tabs)
   document.querySelectorAll<HTMLElement>('[data-bridge-provider]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      if (!videoState?.meta) return;
+    btn.addEventListener('click', () => {
+      if (!webTabSignal() || !videoState?.meta) return;
       if (videoState.transcript.length === 0) {
         showErrorBanner(new Error('No transcript loaded yet for this video.'), S.noTranscriptYet);
         return;
       }
-      const provider = btn.dataset.bridgeProvider as SubscriptionProvider;
-      try {
-        const res = await sendMessage<{ prompt: string }>({
-          type: 'START_SUBSCRIPTION_BRIDGE',
-          provider,
-          kind: 'analyze_video',
-          meta: videoState.meta,
-          transcript: videoState.transcript,
-          youtubeChapters: videoState.youtubeChapters,
-          sponsorSegments: videoState.sponsorSegments,
-          heatmapPeaks: videoState.heatmapPeaks ?? [],
-          tabId: activeTabId ?? undefined,
-        });
-        await navigator.clipboard.writeText(res.prompt).catch(() => {});
-        const names: Record<string, string> = { claude: 'Claude', chatgpt: 'ChatGPT', gemini: 'Gemini' };
-        showBanner(S.bridgeOpened(names[provider] ?? provider), 'success');
-      } catch (err) {
-        showErrorBanner(err, S.bridgeFailed);
-      }
+      void sendToWebTab({
+        type: 'START_SUBSCRIPTION_BRIDGE',
+        provider: btn.dataset.bridgeProvider as SubscriptionProvider,
+        kind: 'analyze_video',
+        meta: videoState.meta,
+        transcript: videoState.transcript,
+        youtubeChapters: videoState.youtubeChapters,
+        sponsorSegments: videoState.sponsorSegments,
+        heatmapPeaks: videoState.heatmapPeaks ?? [],
+        tabId: activeTabId ?? undefined,
+      });
     });
   });
 
   // Paste AI reply
   document.getElementById('toggle-manual-paste-btn')?.addEventListener('click', () => {
+    if (!webTabSignal()) return;
     document.getElementById('manual-paste-box')?.classList.remove('hidden');
     document.getElementById('manual-paste-input')?.focus();
   });
@@ -2865,6 +2859,8 @@ export function bindNowEvents() {
   });
 
   document.getElementById('copy-prompt-only-btn')?.addEventListener('click', async () => {
+    const signal = webTabSignal();
+    if (!signal) return;
     if (!videoState?.meta || videoState.transcript.length === 0) {
       showBanner(S.needVideo, 'error');
       return;
@@ -2880,12 +2876,14 @@ export function bindNowEvents() {
       videoState.sponsorSegments.filter((s) => s.category !== 'chapter').length,
       { topicsCare: settings.topicsCare, topicsIgnore: settings.topicsIgnore }
     );
+    if (signal.aborted) return;
     await navigator.clipboard.writeText(prompt);
-    showBanner(S.promptCopied, 'success');
+    if (!signal.aborted) showBanner(S.promptCopied, 'success');
   });
 
   document.getElementById('import-manual-btn')?.addEventListener('click', async () => {
-    if (!videoState?.meta) return;
+    const signal = webTabSignal();
+    if (!signal || !videoState?.meta) return;
     const rawText = (document.getElementById('manual-paste-input') as HTMLTextAreaElement).value;
     if (!rawText.trim()) {
       showBanner(S.pasteFirst, 'error');
@@ -2899,14 +2897,15 @@ export function bindNowEvents() {
         transcript: videoState.transcript,
         sponsorSegments: videoState.sponsorSegments,
       });
+      if (signal.aborted || videoState?.meta?.videoId !== res.entry.videoId) return;
       videoState.kbEntry = res.entry;
       videoState.aiSponsors = res.entry.aiSponsors;
       document.getElementById('manual-paste-box')?.classList.add('hidden');
       renderWatchingTab();
       await loadKb();
-      showBanner(S.imported(res.entry.chapters.length), 'success');
+      if (!signal.aborted) showBanner(S.imported(res.entry.chapters.length), 'success');
     } catch (err) {
-      showErrorBanner(err, S.parseFailed);
+      if (!signal.aborted) showErrorBanner(err, S.parseFailed);
     }
   });
 

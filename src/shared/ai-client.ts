@@ -146,7 +146,7 @@ export async function callAiProviderDetailed(
   const model = (settings.apiModel ?? '').trim();
 
   if (provider !== 'custom' && !apiKey) {
-    throw new Error(`No API key configured for ${provider}. Add one in Settings or use Subscription mode.`);
+    throw new Error(`No API key configured for ${provider}. Add one in Settings → AI engine.`);
   }
 
   const cancelled = () => {

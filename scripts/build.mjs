@@ -222,6 +222,7 @@ async function build() {
   const requiredPaths = [
     manifest.background?.service_worker,
     manifest.side_panel?.default_path,
+    'content-ai-bridge.js', // Loaded only for an explicitly enabled web handoff.
     ...Object.values(manifest.icons || {}),
     ...Object.values(manifest.action?.default_icon || {}),
     ...(manifest.content_scripts || []).flatMap((cs) => cs.js || []),
@@ -234,7 +235,7 @@ async function build() {
     }
   }
 
-  console.log(`Build verified: ${requiredPaths.length} manifest assets present in dist/`);
+  console.log(`Build verified: ${requiredPaths.length} required assets present in dist/`);
 }
 
 build().catch((err) => {

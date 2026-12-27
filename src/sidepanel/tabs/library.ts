@@ -53,6 +53,7 @@ import { icon } from '../icons';
 import { type BannerAction, showBanner, showErrorBanner, friendlyActionHandler } from '../components/banner';
 import { confirmAction } from '../components/confirm-dialog';
 import { renderSetupCard } from '../components/setup-card';
+import { sendToWebTab, webTabSignal } from '../components/web-tabs';
 import { button, iconButton } from '../components/button';
 import { chip, pill, removableChip, setChipPressed } from '../components/chip';
 import { bindMenu, createMenu, renderMenuItems, setMenuItemChecked, type MenuEntry } from '../components/menu';
@@ -2185,30 +2186,23 @@ export function bindLibraryEvents() {
   });
 
   document.querySelectorAll<HTMLElement>('[data-ask-sub]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
+    btn.addEventListener('click', () => {
+      if (!webTabSignal()) return;
       const q = (document.getElementById('kb-search-input') as HTMLInputElement).value.trim();
       if (!q) {
         showBanner(S.askEmpty, 'error');
         document.getElementById('kb-search-input')?.focus();
         return;
       }
-      const provider = btn.dataset.askSub as SubscriptionProvider;
-      const names: Record<string, string> = { claude: 'Claude', chatgpt: 'ChatGPT', gemini: 'Gemini' };
-      try {
-        const res = await sendMessage<{ prompt: string; ragUsed?: boolean }>({
-          type: 'START_SUBSCRIPTION_BRIDGE',
-          provider,
-          kind: 'ask_kb',
-          question: q,
-          categoryFilter: kbCategoryFilter,
-          tagFilter: kbTagFilter,
-          entityTypeFilter: kbEntityFilter,
-        });
-        await navigator.clipboard.writeText(res.prompt).catch(() => {});
-        showBanner(S.askBridgeOpened(names[provider] ?? provider, Boolean(res.ragUsed)), 'success');
-      } catch (err) {
-        showErrorBanner(err, S.askBridgeFailed);
-      }
+      void sendToWebTab({
+        type: 'START_SUBSCRIPTION_BRIDGE',
+        provider: btn.dataset.askSub as SubscriptionProvider,
+        kind: 'ask_kb',
+        question: q,
+        categoryFilter: kbCategoryFilter,
+        tagFilter: kbTagFilter,
+        entityTypeFilter: kbEntityFilter,
+      });
     });
   });
 

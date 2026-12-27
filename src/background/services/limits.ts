@@ -254,9 +254,7 @@ async function aiRows(settings: ExtensionSettings): Promise<LimitRow[]> {
         `ai-${provider}`,
         'ai',
         `${name} API`,
-        settings.aiMode === 'subscription'
-          ? 'AI runs through your web subscription tab; there is no API quota to show.'
-          : `No ${name} API key is set.`
+        `No ${name} API key is set.`
       ),
     ];
   }

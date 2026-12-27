@@ -48,6 +48,11 @@ export const settingsHandlers = {
     return { settings: fromExtensionPage ? settings : redactSecrets(settings) };
   },
 
+  SET_WEB_TABS_ENABLED: async (msg, { fromExtensionPage }) => {
+    if (!fromExtensionPage || typeof msg.enabled !== 'boolean') throw new Error('Invalid web tab setting.');
+    return { settings: await saveSettings({}, { webTabsEnabled: msg.enabled }) };
+  },
+
   SETTINGS_APPLY_TOPICS: async (msg, { fromExtensionPage }) => {
     if (!fromExtensionPage) throw new Error('Extension page only');
     const settings = await saveSettings(localTopics(msg.topics), {

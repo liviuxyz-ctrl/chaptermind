@@ -14,7 +14,7 @@ import { getActiveEntries, getAllEntries } from '../../shared/kb-storage';
 import { addActivityLog } from '../services/logs';
 import { loadSettings } from '../services/settings-store';
 import { runAi } from '../services/ai';
-import { setBridgeTask, getBridgeTask } from '../services/bridge-store';
+import { clearBridgeTask, getBridgeTask, requireWebTabs, webTabSignal } from '../services/bridge-store';
 import { analyzeAndSave, saveValidatedAnalysis } from '../services/analysis';
 import { runCancellable, throwIfCancelled } from '../services/jobs';
 import { runSearchIndexNovelty } from '../services/novelty-rag';
@@ -202,7 +202,9 @@ export const analysisHandlers = {
   }),
 
   PARSE_MANUAL_ANALYSIS: async (msg) => {
+    const signal = webTabSignal();
     const settings = await loadSettings();
+    await requireWebTabs(settings, signal);
     const stripped = settings.stripSponsorsFromAi
       ? stripSponsorSegmentsFromTranscript(msg.transcript, msg.sponsorSegments)
       : { cleanedCues: msg.transcript, removedCueCount: 0, removedDurationSec: 0 };
@@ -218,19 +220,23 @@ export const analysisHandlers = {
         rawReply: msg.rawText,
         label: msg.providerLabel || 'subscription-manual',
       },
-      { logScope: 'ai' }
+      { logScope: 'ai', signal }
     );
+    throwIfCancelled(signal);
     return { ok: true, entry };
   },
 
-  IMPORT_BRIDGE_RESPONSE: async (msg, { bridgeProvider }) => {
-    const task = await getBridgeTask(undefined, msg.taskId);
-    if (!task || task.id !== msg.taskId || (bridgeProvider && task.provider !== bridgeProvider)) {
+  IMPORT_BRIDGE_RESPONSE: async (msg, { bridgeProvider, sender }) => {
+    const signal = webTabSignal();
+    const settings = await loadSettings();
+    await requireWebTabs(settings, signal);
+    if (!bridgeProvider || settings.bridgePillEnabled !== true) return { ok: false };
+    const task = await getBridgeTask(bridgeProvider, sender.tab?.id);
+    if (!task || task.id !== msg.taskId) {
       return { ok: false, error: 'Bridge task expired or not found.' };
     }
 
     if (task.kind === 'analyze_video' && task.meta) {
-      const settings = await loadSettings();
       // An invalid reply throws here and keeps the task, so the reply can be captured again.
       const entry = await saveValidatedAnalysis(
         settings,
@@ -242,13 +248,19 @@ export const analysisHandlers = {
           rawReply: msg.rawText,
           label: `subscription:${task.provider}`,
         },
-        { logScope: 'ai', completedMessage: 'BRIDGE_ANALYSIS_READY', preferredTabId: task.tabId }
+        { logScope: 'ai', completedMessage: 'BRIDGE_ANALYSIS_READY', signal }
       );
-      await setBridgeTask(null, task.provider);
-      if (settings.autoReturnAfterBridgeCapture && task.tabId) {
-        chrome.tabs.update(task.tabId, { active: true }).catch(() => {});
+      await clearBridgeTask(task);
+      throwIfCancelled(signal);
+      if (task.tabId && (await loadSettings()).autoReturnAfterBridgeCapture === true) {
+        const source = await chrome.tabs.get(task.tabId).catch(() => undefined);
+        throwIfCancelled(signal);
+        if (source?.url?.startsWith('https://www.youtube.com/')) {
+          chrome.tabs.update(task.tabId, { active: true }).catch(() => {});
+        }
       }
-      return { ok: true, entry };
+      // The chat tab needs a confirmation, never the saved Library entry.
+      return { ok: true, chapterCount: entry.chapters.length };
     }
 
     if (task.kind === 'ask_kb') {
@@ -256,7 +268,8 @@ export const analysisHandlers = {
       const usedEntries = task.matchedVideoIds?.length
         ? allEntries.filter((e) => task.matchedVideoIds?.includes(e.videoId))
         : allEntries.slice(0, 5);
-      await setBridgeTask(null, task.provider);
+      await clearBridgeTask(task);
+      throwIfCancelled(signal);
       chrome.runtime
         .sendMessage({
           type: 'BRIDGE_KB_ANSWER_READY',

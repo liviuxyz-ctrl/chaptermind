@@ -10,7 +10,8 @@ import { RAG_OUTBOX_ALARM, kbSync, scheduleRagOutboxDrain } from './services/kb-
 import { recoverStaleQueueJobs, enqueueHeadlessJob, processHeadlessQueue } from './services/queue';
 import { closeOrphanedHeadlessTabs } from './services/capture';
 import { CONTEXT_MENU_QUEUE_ID, CONTEXT_MENU_SNAP_FRAME_ID, ensureContextMenus } from './services/context-menus';
-import { loadSettings } from './services/settings-store';
+import { loadSettings, saveSettings } from './services/settings-store';
+import { hasWebTabAccess } from './services/bridge-store';
 import { createFrameArtifactFromScreenshot } from './handlers/frame-artifact';
 import { JOBS_ALARM } from './services/job-runner';
 import { jobRunner } from './services/bulk-jobs';
@@ -23,6 +24,17 @@ void chrome.storage.local.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' });
 const pendingHeadlessCaptures = getPendingHeadlessCaptures();
 
 const EXTENSION_ORIGIN = chrome.runtime.getURL('');
+
+async function checkWebTabAccess() {
+  const settings = await loadSettings();
+  if (settings.webTabsEnabled && !(await hasWebTabAccess())) {
+    await saveSettings({}, { webTabsEnabled: false });
+  }
+}
+
+// Revoking site access in Chrome must also retire an open handoff and its menu actions.
+chrome.permissions?.onRemoved?.addListener(() => void checkWebTabAccess().catch(() => {}));
+void checkWebTabAccess().catch(() => {});
 
 chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() => {});
 

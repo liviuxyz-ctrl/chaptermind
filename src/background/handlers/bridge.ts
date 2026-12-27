@@ -8,17 +8,23 @@ import { formatHeatmapForPrompt } from '../../shared/heatmap';
 import { getActiveEntries, getAllEntries, searchKnowledgeBase } from '../../shared/kb-storage';
 import { buildRagQuestionPrompt, searchRag } from '../../shared/rag-client';
 import { toBridgeTaskView } from '../../shared/sender-policy';
+import { WEB_APPS } from '../../shared/web-tabs';
 import { addActivityLog } from '../services/logs';
 import { loadSettings } from '../services/settings-store';
-import { setBridgeTask, getBridgeTask, openOrFocusSubscriptionTab } from '../services/bridge-store';
+import { clearBridgeTask, getBridgeTask, openOrFocusSubscriptionTab, requireWebTabs, webTabSignal } from '../services/bridge-store';
+import { throwIfCancelled } from '../services/jobs';
 import { ragAuthFrom } from '../services/kb-sync';
 import type { PartialHandlerRegistry } from '../router';
 
 export const bridgeHandlers = {
   START_SUBSCRIPTION_BRIDGE: async (msg) => {
+    const signal = webTabSignal();
     const settings = await loadSettings();
+    await requireWebTabs(settings, signal);
+    if (!Object.hasOwn(WEB_APPS, msg.provider)) throw new Error('Unknown web app.');
     let prompt = '';
-    let task: BridgeTask;
+    let task: Omit<BridgeTask, 'chatTabId'>;
+    let ragUsed = false;
 
     if (msg.kind === 'analyze_video') {
       if (!msg.meta || !msg.transcript) {
@@ -47,7 +53,7 @@ export const bridgeHandlers = {
         heatmapSummary || undefined
       );
       task = {
-        id: `bridge-${Date.now()}`,
+        id: crypto.randomUUID(),
         kind: 'analyze_video',
         provider: msg.provider,
         prompt,
@@ -63,12 +69,12 @@ export const bridgeHandlers = {
       const question = (msg.question ?? '').trim();
       if (!question) throw new Error('Enter a question first.');
       const allEntries = getActiveEntries(await getAllEntries());
+      throwIfCancelled(signal);
       if (allEntries.length === 0) {
         throw new Error('Your Knowledge Base is empty. Analyze at least one video first.');
       }
 
       let targetEntries: KnowledgeEntry[] = [];
-      let ragUsed = false;
       if (settings.ragEnabled && settings.ragEndpointUrl.trim()) {
         try {
           const hits = await searchRag(
@@ -80,8 +86,11 @@ export const bridgeHandlers = {
               tag: msg.tagFilter,
               entityType: msg.entityTypeFilter,
             },
-            10
+            10,
+            fetch,
+            signal
           );
+          throwIfCancelled(signal);
           if (hits.length > 0) {
             prompt = buildRagQuestionPrompt(question, hits);
             const hitIds = new Set(hits.map((h) => h.chunk.videoId));
@@ -89,6 +98,7 @@ export const bridgeHandlers = {
             ragUsed = true;
           }
         } catch (err) {
+          throwIfCancelled(signal);
           addActivityLog(
             'ai',
             'warn',
@@ -109,7 +119,7 @@ export const bridgeHandlers = {
       }
 
       task = {
-        id: `bridge-${Date.now()}`,
+        id: crypto.randomUUID(),
         kind: 'ask_kb',
         provider: msg.provider,
         prompt,
@@ -117,28 +127,33 @@ export const bridgeHandlers = {
         question,
         matchedVideoIds: targetEntries.map((e) => e.videoId),
       };
-      await setBridgeTask(task);
-      await openOrFocusSubscriptionTab(msg.provider);
-      return { ok: true, prompt, taskId: task.id, ragUsed };
     }
 
-    await setBridgeTask(task);
-    await openOrFocusSubscriptionTab(msg.provider);
-    return { ok: true, prompt, taskId: task.id };
+    await openOrFocusSubscriptionTab(task, settings.bridgePillEnabled === true, signal);
+    throwIfCancelled(signal);
+    return { ok: true, prompt, taskId: task.id, ragUsed };
   },
 
-  GET_BRIDGE_TASK: async (msg, { bridgeProvider }) => {
-    const [task, settings] = await Promise.all([
-      getBridgeTask(bridgeProvider ?? msg.provider),
-      loadSettings(),
-    ]);
+  GET_BRIDGE_TASK: async (_msg, { bridgeProvider, sender }) => {
+    const signal = webTabSignal();
+    const settings = await loadSettings();
+    if (!bridgeProvider || !settings.webTabsEnabled || settings.bridgePillEnabled !== true) {
+      return { task: null, bridgePillEnabled: false };
+    }
+    await requireWebTabs(settings, signal);
+    const task = await getBridgeTask(bridgeProvider, sender.tab?.id);
+    throwIfCancelled(signal);
     // The bridge runs on a third-party site: send only what it needs, never meta/transcript.
     return { task: toBridgeTaskView(task), bridgePillEnabled: settings.bridgePillEnabled };
   },
 
-  CLEAR_BRIDGE_TASK: async (msg, { fromExtensionPage, bridgeProvider }) => {
-    if (!fromExtensionPage && !bridgeProvider) return { ok: false };
-    await setBridgeTask(null, bridgeProvider ?? msg.provider);
+  CLEAR_BRIDGE_TASK: async (msg, { sender, bridgeProvider }) => {
+    if (!bridgeProvider) return { ok: false };
+    const signal = webTabSignal();
+    await requireWebTabs(await loadSettings(), signal);
+    const task = await getBridgeTask(bridgeProvider, sender.tab?.id);
+    if (!task || task.id !== msg.taskId) return { ok: false };
+    await clearBridgeTask(task);
     return { ok: true };
   },
 } satisfies PartialHandlerRegistry;

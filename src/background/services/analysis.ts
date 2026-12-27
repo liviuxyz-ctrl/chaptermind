@@ -242,7 +242,10 @@ export async function persistAnalyzedEntry(
   if (original) retainViewerData(entry, original);
   throwIfCancelled(opts.signal);
   await saveEntry(entry, settings, original ?? null);
-  await pushAnalysisToYouTubeTabs(entry, opts.preferredTabId);
+  const handoff = opts.completedMessage === 'BRIDGE_ANALYSIS_READY' ? opts.signal : undefined;
+  throwIfCancelled(handoff);
+  await pushAnalysisToYouTubeTabs(entry, opts.preferredTabId, handoff);
+  throwIfCancelled(handoff);
   chrome.runtime
     .sendMessage({ type: opts.completedMessage ?? 'ANALYSIS_COMPLETED', entry })
     .catch(() => {});
@@ -374,11 +377,12 @@ async function requestAnalysisReply(
   };
 }
 
-export async function pushAnalysisToYouTubeTabs(entry: KnowledgeEntry, preferredTabId?: number) {
+export async function pushAnalysisToYouTubeTabs(entry: KnowledgeEntry, preferredTabId?: number, signal?: AbortSignal) {
   if (preferredTabId) {
     chrome.tabs.sendMessage(preferredTabId, { type: 'APPLY_ANALYSIS', entry }).catch(() => {});
   }
   const ytTabs = await chrome.tabs.query({ url: 'https://www.youtube.com/*' });
+  throwIfCancelled(signal);
   for (const t of ytTabs) {
     if (t.id && t.id !== preferredTabId) {
       chrome.tabs.sendMessage(t.id, { type: 'APPLY_ANALYSIS', entry }).catch(() => {});

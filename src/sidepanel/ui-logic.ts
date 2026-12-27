@@ -123,7 +123,7 @@ export function friendlyAiError(message: string, labels: Record<string, string>)
   const m = /No API key configured for ([a-z0-9_-]+)/i.exec(message);
   if (!m) return message;
   const label = labels[m[1]!] ?? m[1]!;
-  return `No ${label} API key yet. Add one in Settings, AI engine, or analyze in a Claude, ChatGPT or Gemini web tab (More, on the Now tab).`;
+  return `No ${label} API key yet. Add one in Settings → AI engine.`;
 }
 
 // ---------------------------------------------------------------------------

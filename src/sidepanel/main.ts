@@ -175,6 +175,7 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, sender) => {
     }
     void loadKb();
   } else if (msg.type === 'BRIDGE_ANALYSIS_READY') {
+    if (!settings.webTabsEnabled || !settings.bridgePillEnabled) return;
     for (const [tid, st] of tabStateByTabId.entries()) {
       if (st.meta?.videoId === msg.entry.videoId) {
         tabStateByTabId.set(tid, {
@@ -197,6 +198,7 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, sender) => {
   } else if (msg.type === 'OPENROUTER_USAGE_UPDATED') {
     void loadOpenRouterStatus(false);
   } else if (msg.type === 'BRIDGE_KB_ANSWER_READY') {
+    if (!settings.webTabsEnabled || !settings.bridgePillEnabled) return;
     const ansBox = document.getElementById('kb-answer-box');
     if (ansBox) {
       renderKbAnswer(ansBox, msg.answer, msg.entries ?? []);

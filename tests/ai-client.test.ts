@@ -17,6 +17,34 @@ function makeOpenAiSettings(model: string): ExtensionSettings {
   };
 }
 
+describe('direct providers are independent of web tabs', () => {
+  it.each([
+    ['openai', 'api.openai.com', 'gpt-4.1-mini'],
+    ['openrouter', 'openrouter.ai', 'openrouter/free'],
+    ['gemini', 'generativelanguage.googleapis.com', 'gemini-2.5-flash'],
+    ['anthropic', 'api.anthropic.com', 'claude-sonnet-4-20250514'],
+    ['deepseek', 'api.deepseek.com', 'deepseek-chat'],
+    ['custom', 'localhost', 'llama3.2'],
+  ] as const)('keeps %s on its API for legacy profiles, with and without explicit opt-in', async (apiProvider, host, apiModel) => {
+    const destinations: string[] = [];
+    for (const webTabsEnabled of [false, true]) {
+      const settings = { ...DEFAULT_SETTINGS, aiMode: 'subscription' as const, apiProvider, apiModel,
+        apiKey: apiProvider === 'custom' ? '' : 'fixture', webTabsEnabled };
+      const result = await callAiProviderDetailed(settings, 'Reply OK', false, async input => {
+        destinations.push(new URL(String(input)).hostname);
+        return new Response(JSON.stringify({
+          content: [{ type: 'text', text: 'OK' }],
+          candidates: [{ content: { parts: [{ text: 'OK' }] } }],
+          choices: [{ message: { content: 'OK' } }],
+        }));
+      });
+      expect(result.text).toBe('OK');
+      expect(result.model).toBe(apiModel);
+    }
+    expect(destinations).toEqual([host, host]);
+  });
+});
+
 describe('callAiProvider temperature handling', () => {
   it.each([
     ['gpt-5-mini', false],

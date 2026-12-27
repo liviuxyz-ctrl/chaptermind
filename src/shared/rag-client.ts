@@ -264,7 +264,8 @@ export async function searchRag(
   query: string,
   filters: RagSearchFilters = {},
   topK = 10,
-  fetchFn: typeof fetch = fetch
+  fetchFn: typeof fetch = fetch,
+  signal?: AbortSignal
 ): Promise<RagSearchHit[]> {
   const base = validateBaseUrl(endpointUrl);
   const res = await ragFetch(
@@ -273,6 +274,7 @@ export async function searchRag(
       method: 'POST',
       headers: buildRagHeaders(auth),
       body: JSON.stringify({ query, topK, filters }),
+      signal,
     },
     8_000,
     fetchFn

@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
+import { enableWebTabFixture, disableWebTabFixture } from './e2e-web-tabs.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -295,16 +296,10 @@ async function run() {
     assert.equal(tabsCheck.length, 5);
 
     // Test Settings persistence
-    await spPage.click('.tab[data-tab="settings"]');
-    if (!(await spPage.locator('#set-sub-provider').isVisible())) {
-      await spPage.click('#ai-config-card > summary');
-    }
-    await spPage.selectOption('#set-sub-provider', 'claude');
-    await spPage.click('#save-settings-btn');
-    await spPage.waitForTimeout(400);
+    await enableWebTabFixture(spPage, sw);
     await spPage.reload({ waitUntil: 'domcontentloaded' });
     await spPage.waitForTimeout(500);
-    const savedSubProvider = await spPage.$eval('#set-sub-provider', (el) => el.value);
+    const savedSubProvider = await spPage.$eval('[name="web-app"]:checked', (el) => el.value);
     assert.equal(savedSubProvider, 'claude', 'Saved settings must persist across reload');
 
     // Test PARSE_MANUAL_ANALYSIS + APPLY_ANALYSIS + KB search
@@ -376,6 +371,7 @@ async function run() {
         rawText: '```json\n' + mockAiJson + '\n```',
       }
     );
+    await disableWebTabFixture(spPage, sw);
     assert.ok(importRes?.ok && importRes?.entry, 'PARSE_MANUAL_ANALYSIS must succeed');
     console.log('9) Imported AI analysis to KB:', {
       chapters: importRes.entry.chapters.length,
