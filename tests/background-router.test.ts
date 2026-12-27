@@ -386,6 +386,40 @@ describe('Library edits racing account sync', () => {
     expect(h.db.get('v1')).toEqual(previous);
   });
 
+  it('clears only the saved scan after multiple per-range edits, restoring the original analysis', async () => {
+    const original = { uuid: 'analysis', source: 'ai', category: 'intro', actionType: 'skip', startTime: 1, endTime: 8 } as const;
+    const suggestion = { ...original, uuid: 'ai-deep-1-30', startTime: 30, endTime: 50 };
+    h.db.set('v1', makeEntry({ aiSponsors: [original], myTake: 'My note' }));
+    for (const disabled of [false, true]) {
+      const result = await send({ type: 'DEEP_SCAN_SAVE', videoId: 'v1', segments: [{ ...suggestion, disabled }] });
+      expect(result.ok).toBe(true);
+    }
+    expect(h.db.get('v1')).toMatchObject({ aiSponsors: [{ ...suggestion, disabled: true }] });
+    expect(await send({ type: 'DEEP_SCAN_CLEAR', videoId: 'v1' })).toEqual({ ok: true, segments: [original] });
+    expect(h.db.get('v1')).toMatchObject({ aiSponsors: [original], myTake: 'My note' });
+    expect((await send({ type: 'DEEP_SCAN_GET', videoId: 'v1' })).saved).toBe(false);
+  });
+
+  it('preserves a newer analysis from another device on Clear', async () => {
+    const suggestion = { uuid: 'deep', source: 'ai', category: 'intro', actionType: 'skip', startTime: 1, endTime: 8 } as const;
+    h.db.set('v1', makeEntry({ aiSponsors: [] }));
+    await send({ type: 'DEEP_SCAN_SAVE', videoId: 'v1', segments: [suggestion] });
+    const newer = makeEntry({ aiSponsors: [{ ...suggestion, uuid: 'newer' }], myTake: 'From phone' });
+    h.db.set('v1', newer);
+    expect((await send({ type: 'DEEP_SCAN_CLEAR', videoId: 'v1' })).segments).toEqual(newer.aiSponsors);
+    expect(h.db.get('v1')).toEqual(newer);
+  });
+
+  it('keeps Clear retryable when an edit races the restore', async () => {
+    const suggestion = { uuid: 'deep', source: 'ai', category: 'intro', actionType: 'skip', startTime: 1, endTime: 8 } as const;
+    h.db.set('v1', makeEntry({ aiSponsors: [] }));
+    await send({ type: 'DEEP_SCAN_SAVE', videoId: 'v1', segments: [suggestion] });
+    h.beforeWrite.mockImplementationOnce(() => h.db.set('v1', makeEntry({ myTake: 'Someone edited' })));
+    expect((await send({ type: 'DEEP_SCAN_CLEAR', videoId: 'v1' })).ok).toBe(false);
+    expect((await send({ type: 'DEEP_SCAN_GET', videoId: 'v1' })).saved).toBe(true);
+    expect(h.db.get('v1')).toMatchObject({ myTake: 'Someone edited' });
+  });
+
   it('keeps a deep scan in its own store without clobbering a concurrent Library edit', async () => {
     const latest = makeEntry({ myTake: 'Just arrived from phone' });
     h.beforeWrite.mockImplementationOnce(() => h.db.set('v1', latest));
@@ -980,8 +1014,20 @@ describe('#20 / #21 watch plans and pinned spans in the service worker', () => {
     text: `Odoo debugging live demos walkthrough part ${i}`,
   }));
 
+  it('refuses planning by default even if an old profile has an API key', async () => {
+    const request = { type: 'PLAN_WATCH_CUT', meta, chapters, transcript, sponsorSegments: [], goalPrompt: 'demo', budgetMinutes: 5 };
+    for (const value of [undefined, false, 'true', 1]) {
+      useTestAi({ watchPlanEnabled: value });
+      expect((await send(request)).error).toMatch(/Show Plan/);
+    }
+    await send({ type: 'SETTINGS_SAVE', settings: { watchPlanEnabled: true } }, youtubeTab);
+    await send({ type: 'SETTINGS_SAVE', settings: { watchPlanEnabled: 'yes' } });
+    expect((await send(request)).error).toMatch(/Show Plan/);
+    expect(h.aiReply).not.toHaveBeenCalled();
+  });
+
   it('PLAN_WATCH_CUT (no AI key) returns focus / normal / suggest_skip and honours stored pins', async () => {
-    h.local.chaptermind_settings = {};
+    h.local.chaptermind_settings = { watchPlanEnabled: true };
     const pin = await send({
       type: 'PROTECTED_SPAN_SET',
       videoId: meta.videoId,
@@ -1009,7 +1055,7 @@ describe('#20 / #21 watch plans and pinned spans in the service worker', () => {
   });
 
   it('PLAN_WATCH_CUT still refuses a transcript that does not belong to the video', async () => {
-    h.local.chaptermind_settings = {};
+    h.local.chaptermind_settings = { watchPlanEnabled: true };
     const res = await send({
       type: 'PLAN_WATCH_CUT',
       meta: { ...meta, durationSec: 100 },
@@ -1186,9 +1232,26 @@ describe('CANCEL_JOB for the panel progress-row jobs', () => {
     ],
   ];
 
+  it('changing Show Plan to off cancels the running provider call even if the panel is gone', async () => {
+    useTestAi({ watchPlanEnabled: true });
+    const ai = deferred<{ text: string; model: string; rateLimit: null }>();
+    let signal: AbortSignal | undefined;
+    h.aiReply.mockImplementation(async (...args: unknown[]) => {
+      signal = (args[4] as { signal?: AbortSignal } | undefined)?.signal;
+      return ai.promise;
+    });
+    const reply = send(cases[2]![1]);
+    await vi.waitFor(() => expect(h.aiReply).toHaveBeenCalled());
+    await send({ type: 'SETTINGS_SAVE', settings: { watchPlanEnabled: false } });
+    expect(signal?.aborted).toBe(true);
+    ai.resolve({ text: VALID_ANALYSIS, model: 'm', rateLimit: null });
+    expect(await reply).toEqual({ ok: false, error: 'Cancelled by user.' });
+    expect(h.db.has('panelJob001')).toBe(false);
+  });
+
   for (const [type, msg] of cases) {
     it(`${type} with a jobId is cancelled: the AI call is aborted and nothing is applied`, async () => {
-      useTestAi();
+      useTestAi({ watchPlanEnabled: type === 'PLAN_WATCH_CUT' });
       const ai = deferred<{ text: string; model: string; rateLimit: null }>();
       let aiSignal: AbortSignal | undefined;
       h.aiReply.mockImplementation(async (...args: unknown[]) => {

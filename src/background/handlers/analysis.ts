@@ -168,9 +168,9 @@ export const analysisHandlers = {
     if (typeof msg.videoId !== 'string' || !msg.videoId || msg.videoId.length > 32) {
       throw new Error('Invalid video id for Deep Scan clear.');
     }
-    await clearSavedDeepScan(msg.videoId);
+    const segments = await clearSavedDeepScan(msg.videoId);
     addActivityLog('ai', 'info', 'Cleared saved Deep Scan', msg.videoId);
-    return { ok: true };
+    return { ok: true, segments };
   },
 
   ANALYZE_VIDEO_API: (msg) => runCancellable(msg.jobId, async (signal) => {

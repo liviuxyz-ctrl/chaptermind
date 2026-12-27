@@ -17,21 +17,24 @@ import { addActivityLog } from '../services/logs';
 import { loadSettings } from '../services/settings-store';
 import { loadProtectedStore, replaceProtectedSpans, updateProtectedSpan } from '../services/protected-spans-store';
 import { runAi } from '../services/ai';
-import { runCancellable, throwIfCancelled } from '../services/jobs';
+import { runPlanJob, throwIfCancelled } from '../services/jobs';
 import { getSeenTranscriptFingerprints } from '../state';
 import type { PartialHandlerRegistry } from '../router';
 
 const seenTranscriptFingerprints = getSeenTranscriptFingerprints();
 
 export const planHandlers = {
-  PLAN_WATCH_CUT: (msg) => runCancellable(msg.jobId, async (signal) => {
+  PLAN_WATCH_CUT: (msg) => runPlanJob(msg.jobId, async (signal) => {
     const settings = await loadSettings();
+    throwIfCancelled(signal);
+    if (!settings.watchPlanEnabled) throw new Error('Turn on Show Plan in Settings → Playback first.');
     const verification = verifyTranscriptOwnership(msg.meta, msg.transcript, seenTranscriptFingerprints);
     if (!verification.ok && verification.confidence === 'mismatch') {
       throw new Error(`Refused to build cut: ${verification.reason || 'Transcript does not match video.'}`);
     }
     // Pinned spans come from storage (authoritative) plus whatever the panel sent.
     const storedSpans = getVideoProtectedSpans(await loadProtectedStore(), msg.meta.videoId);
+    throwIfCancelled(signal);
     const sentSpans = (Array.isArray(msg.protectedSpans) ? msg.protectedSpans : [])
       .map(normalizeProtectedSpan)
       .filter((s): s is ProtectedSpan => s !== null);

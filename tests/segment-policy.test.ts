@@ -1,0 +1,54 @@
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_SETTINGS, type ExtensionSettings, type SponsorSegment } from '../src/shared/types';
+import { segmentCoverage, segmentPolicy } from '../src/shared/segment-policy';
+
+const part: SponsorSegment = {
+  source: 'sponsorblock', uuid: 'first', category: 'sponsor', actionType: 'skip', startTime: 10, endTime: 30,
+};
+const ai = { ...part, source: 'ai' } as const;
+function preferences(rules: Partial<ExtensionSettings['categoryRules']>): ExtensionSettings {
+  return { ...DEFAULT_SETTINGS, categoryRules: { ...DEFAULT_SETTINGS.categoryRules, ...rules } };
+}
+
+describe('Now and player segment policy', () => {
+  it('starts in review mode for every category and topic', () => {
+    expect(DEFAULT_SETTINGS.autoSkipIgnoredChapters).toBe(false);
+    expect(Object.values(DEFAULT_SETTINGS.categoryRules)).not.toContain('skip');
+    expect(segmentPolicy(part, DEFAULT_SETTINGS, [])).toBe('show');
+    expect(segmentPolicy(ai, DEFAULT_SETTINGS, [])).toBe('show');
+  });
+
+  it('keeps community and AI opt-ins separate and respects category exclusions', () => {
+    const community = preferences({ sponsor: 'skip' });
+    const filler = preferences({ filler: 'skip' });
+    expect(segmentPolicy(part, community, [])).toBe('skip');
+    expect(segmentPolicy(ai, community, [])).toBe('show');
+    expect(segmentPolicy(part, filler, [])).toBe('show');
+    expect(segmentPolicy(ai, filler, [])).toBe('skip');
+    expect(segmentPolicy(ai, preferences({ sponsor: 'ignore', filler: 'skip' }), [])).toBe('ignore');
+    expect(segmentPolicy(part, preferences({ sponsor: 'mute' }), [])).toBe('mute');
+    expect(segmentPolicy(ai, { ...filler, sponsorBlockEnabled: false }, [])).toBe('ignore');
+  });
+
+  it('respects disabled ranges, pins, personality choices and suggestion-only replay hints', () => {
+    const prefs = preferences({ sponsor: 'skip', filler: 'skip' });
+    const pins = [{ id: 'keep', startSec: 8, endSec: 12 }];
+    expect(segmentPolicy({ ...ai, disabled: true }, prefs, [])).toBe('excluded');
+    expect(segmentPolicy(ai, prefs, pins)).toBe('protected');
+    expect(segmentPolicy({ ...ai, description: 'This is a joke' }, prefs, [])).toBe('keep');
+    expect(segmentPolicy({ ...ai, category: 'filler' }, prefs, [])).toBe('show');
+    expect(segmentPolicy({ ...part, source: 'heatmap' }, prefs, [])).toBe('show');
+    expect(segmentPolicy({ ...part, source: 'heatmap' }, prefs, pins)).toBe('protected');
+    expect(segmentPolicy({ ...part, actionType: 'poi' }, prefs, [])).toBe('marker');
+  });
+
+  it('counts included time only once with overlapping, disabled and out-of-bounds detections', () => {
+    const segments = [
+      { ...ai, startTime: 19, endTime: 42 }, part, { ...part, startTime: -5, endTime: 3 },
+      { ...part, startTime: 3, endTime: 10, disabled: true }, { ...ai, startTime: 0, endTime: 50, actionType: 'poi' as const },
+    ];
+    expect(segmentCoverage(segments, 40)).toBe(33);
+    expect(segments[0]?.startTime).toBe(19);
+    expect(segmentCoverage([], 0)).toBe(0);
+  });
+});

@@ -6,6 +6,7 @@ import { currentOwner } from '../../shared/account-trash';
 import { topicsVersion } from '../../shared/account-watch';
 import { markSignedEdit } from '../../shared/account-edits';
 import { applyOriginSecretPolicy } from '../../shared/settings-security';
+import { cancelPlanJobs } from './jobs';
 import { addActivityLog } from './logs';
 import { setKeyInfoCache } from '../state';
 import { syncSnapFrameMenu } from './context-menus';
@@ -36,6 +37,7 @@ export async function loadSettings(): Promise<ExtensionSettings> {
       ...DEFAULT_SETTINGS.kbCategoryMeta,
       ...(partial.kbCategoryMeta ?? {}),
     },
+    watchPlanEnabled: partial.watchPlanEnabled === true,
     trashRetentionDays:
       typeof partial.trashRetentionDays === 'number' && partial.trashRetentionDays > 0
         ? partial.trashRetentionDays
@@ -62,6 +64,7 @@ export function sanitizeSettingsPatch(partial: Partial<ExtensionSettings>): Part
     const n = Math.floor(Number(out.openrouterPaidDailyCap));
     out.openrouterPaidDailyCap = Number.isFinite(n) ? Math.min(Math.max(n, 0), 10000) : 0;
   }
+  if (typeof out.watchPlanEnabled !== 'boolean') delete out.watchPlanEnabled;
   if (out.targetWpm !== undefined) {
     const n = Math.round(Number(out.targetWpm));
     out.targetWpm = Number.isFinite(n) ? Math.min(Math.max(n, 120), 280) : 185;
@@ -163,6 +166,7 @@ async function writeSettings(rawPartial: Partial<ExtensionSettings>, options: Sa
     // The Snap frame right-click item exists only while the preview is on.
     syncSnapFrameMenu(next.frameArtifactsEnabled === true);
   }
+  if (current.watchPlanEnabled && !next.watchPlanEnabled) cancelPlanJobs();
 
   // Notify Side Panel (full) and open YouTube tabs (secrets redacted).
   chrome.runtime.sendMessage({ type: 'SETTINGS_UPDATED', settings: next }).catch(() => {});

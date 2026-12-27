@@ -235,6 +235,8 @@ export interface ExtensionSettings {
   crispVoiceEnabled: boolean;
   /** Automatically switch YouTube watch pages into Theater Mode by default. */
   defaultTheaterMode: boolean;
+  /** Show the optional goal and time budget in Now and allow plans to control playback. */
+  watchPlanEnabled: boolean;
   /**
    * Speed inside a plan's Focus spans (v0.4 Phase 2). Fixed at 1.0 for this release (no UI);
    * never applied when the viewer's own speed is already slower.
@@ -275,10 +277,10 @@ export interface ExtensionSettings {
 }
 
 export const DEFAULT_CATEGORY_RULES: Record<SponsorCategory, CategoryRule> = {
-  sponsor: 'skip',
-  selfpromo: 'skip',
-  interaction: 'skip',
-  intro: 'skip',
+  sponsor: 'show',
+  selfpromo: 'show',
+  interaction: 'show',
+  intro: 'show',
   outro: 'show',
   preview: 'show',
   hook: 'show',
@@ -324,7 +326,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
     'developer tools',
   ],
   topicsAllow: [],
-  autoSkipIgnoredChapters: true,
+  autoSkipIgnoredChapters: false,
   hideIgnoredChapters: false,
   autoReturnAfterBridgeCapture: true,
   githubRepo: '',
@@ -356,6 +358,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   silenceThresholdDb: -38,
   crispVoiceEnabled: false,
   defaultTheaterMode: true,
+  watchPlanEnabled: false,
   focusPlaybackRate: 1.0,
   analyzeSavesByDefault: true,
   watchlistBadges: true,
@@ -681,11 +684,20 @@ export type RuntimeMessage =
   | { type: 'LOGS_CLEAR' }
   // Tab-targeted messages
   | { type: 'GET_ACTIVE_VIDEO_STATE' }
-  | { type: 'SEEK_TO'; seconds: number; /** Set for skips (e.g. "Jump past") so they are undoable via Alt+Z. */ skipReason?: string; skipSegmentUuid?: string }
+  | {
+      type: 'SEEK_TO';
+      seconds: number;
+      videoId?: string;
+      /** Forward skips carry an undo key. A preview is an ordinary seek without a skip. */
+      skipReason?: string;
+      skipSegmentUuid?: string;
+      skipChapterId?: string;
+      previewSegmentUuid?: string;
+    }
   | { type: 'SET_PLAYBACK_RATE'; rate: number }
   | { type: 'REFRESH_VIDEO' }
   | { type: 'APPLY_ANALYSIS'; entry: KnowledgeEntry }
-  | { type: 'TOGGLE_SEGMENT_DISABLED'; uuid: string; disabled: boolean }
+  | { type: 'TOGGLE_SEGMENT_DISABLED'; videoId?: string; uuid: string; disabled: boolean }
   | { type: 'SETTINGS_UPDATED'; settings: ExtensionSettings }
   // Broadcast to side panel
   | { type: 'VIDEO_STATE_CHANGED'; state: ActiveVideoState }

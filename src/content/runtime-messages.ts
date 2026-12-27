@@ -7,6 +7,8 @@ import { suggestToastId } from './strip-ui';
 import {
   IS_HEADLESS_TAB,
   currentVideoId,
+  getAllSkipSegments,
+  setPreviewRange,
   getEffectivePaceMode,
   planState,
   protectedSpans,
@@ -42,6 +44,18 @@ import { applyFocusModeToPage, refreshActiveSpaceForFocus } from './focus-mode';
 
 /** Library video ids from the last QUEUE_UPDATED (null until the first one arrives). */
 let lastLibraryIds: Set<string> | null = null;
+
+/** Reset suggestions and give back the viewer's speed immediately, including while paused. */
+function applyWatchPlan(plan: ReturnType<typeof migrateWatchPlan>) {
+  setActiveWatchPlan(plan);
+  state.activeWatchPlan = plan;
+  undonePlanSegmentIds.clear();
+  setPlanState(resetPlanSuggestions(planState));
+  document.getElementById(suggestToastId('plan'))?.remove();
+  runPlanPlayback(getVideoElement());
+  renderInPageStrip();
+  broadcastStateToPanel(true);
+}
 
 /** chrome.runtime.onMessage listener (registered by youtube-content.ts). */
 
@@ -79,17 +93,12 @@ export function handleRuntimeMessage(
   }
 
   if (msg.type === 'SET_WATCH_PLAN') {
+    if (msg.plan && (settings.watchPlanEnabled !== true || msg.plan.videoId !== currentVideoId)) {
+      sendResponse({ ok: false });
+      return false;
+    }
     // Older panels may still send keep / fast / skip plans: read them into the current model.
-    const plan = msg.plan ? migrateWatchPlan(msg.plan) : null;
-    setActiveWatchPlan(plan);
-    state.activeWatchPlan = plan;
-    undonePlanSegmentIds.clear();
-    setPlanState(resetPlanSuggestions(planState));
-    document.getElementById(suggestToastId('plan'))?.remove();
-    // Applies at once (also while paused): entering Focus, or giving the speed back when cleared.
-    runPlanPlayback(getVideoElement());
-    renderInPageStrip();
-    broadcastStateToPanel(true);
+    applyWatchPlan(msg.plan ? migrateWatchPlan(msg.plan) : null);
     sendResponse({ ok: true });
     return false;
   }
@@ -150,14 +159,28 @@ export function handleRuntimeMessage(
   }
 
   if (msg.type === 'SEEK_TO') {
+    // A user can change videos while the side panel resolves its target tab.
+    if (!Number.isFinite(msg.seconds) ||
+        (msg.videoId && (msg.videoId !== currentVideoId || msg.videoId !== getWatchVideoId()))) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    const preview = msg.previewSegmentUuid
+      ? getAllSkipSegments().find((s) => s.uuid === msg.previewSegmentUuid && s.startTime === msg.seconds)
+      : null;
+    if (msg.previewSegmentUuid && !preview) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    setPreviewRange(preview ?? null);
     if (typeof msg.skipReason === 'string' && msg.skipReason) {
       // Panel "Jump past" and other skips: record in the shared undo stack.
       performSkip(
         getVideoElement()?.currentTime ?? state.currentTimeSec,
         msg.seconds,
         msg.skipReason.slice(0, 200),
-        msg.skipSegmentUuid ? 'segment' : 'manual',
-        msg.skipSegmentUuid ?? ''
+        msg.skipSegmentUuid ? 'segment' : msg.skipChapterId ? 'chapter' : 'manual',
+        msg.skipSegmentUuid ?? msg.skipChapterId ?? ''
       );
     } else {
       seekTo(msg.seconds);
@@ -201,12 +224,12 @@ export function handleRuntimeMessage(
   }
 
   if (msg.type === 'TOGGLE_SEGMENT_DISABLED') {
-    for (const seg of state.sponsorSegments) {
-      if (seg.uuid === msg.uuid) seg.disabled = msg.disabled;
+    const seg = getAllSkipSegments().find((s) => s.uuid === msg.uuid);
+    if (!seg || (msg.videoId && (msg.videoId !== currentVideoId || msg.videoId !== getWatchVideoId()))) {
+      sendResponse({ ok: false });
+      return false;
     }
-    for (const seg of state.aiSponsors) {
-      if (seg.uuid === msg.uuid) seg.disabled = msg.disabled;
-    }
+    seg.disabled = msg.disabled;
     renderTimelineOverlay();
     renderInPageStrip();
     broadcastStateToPanel(true);
@@ -218,6 +241,7 @@ export function handleRuntimeMessage(
     const prevMode = getEffectivePaceMode();
     const prevWatchlist = snapshotWatchlistSettings(settings);
     setSettings(msg.settings);
+    if (settings.watchPlanEnabled !== true && state.activeWatchPlan) applyWatchPlan(null);
     const nextMode = getEffectivePaceMode();
     if (!IS_HEADLESS_TAB) {
       applyWatchlistSettingsChange(prevWatchlist, settings, {

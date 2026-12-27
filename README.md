@@ -213,7 +213,8 @@ Set the default in **Settings → AI engine** first. **Now → Set up AI** check
 - **Library → Ask** searches across Spaces. A recognized title and time in the model’s reply can become a jump button. Check the video it opens. Studio shows the answer as text.
 - In [indexed API answers](src/shared/spaces.ts), **Adopt** boosts a match, **Caveat** keeps its weight and can add your note, **Disagree** lowers it and asks the model to treat it as a counterexample, and **Low Signal** drops known matches. The model may ignore instructions. The [chat tab path](src/background/handlers/bridge.ts) can query the index without Studio’s Space and stance filtering. These controls are unsuitable for isolating sensitive material.
 - **Studio → Inbox & Brief** lets you change Spaces, save a counter-rule, export Markdown or use **Auto-Extract Cards** on older videos. Full Spaces include **Diagrams & Slides**. Simple Spaces hide that view.
-- **Now** offers Plan, Deep Scan and **Play Peaks** when replay data is available. Use **Settings → Skip topics and interests** to review the initial skip list and automatic skipping. **Studio → Work Mode & Junk** can dim or hide distractions.
+- **Now** offers Deep Scan and **Play Peaks** when replay data is available. To set a viewing goal and time budget, turn on **Settings → Playback → Show Plan in Now**. Plan starts off. Turning it off again cancels planning and stops active plans while keeping your chapter pins.
+- Use **Settings → Skip topics and interests** to review the initial skip list and automatic skipping. **Studio → Work Mode & Junk** can dim or hide distractions.
 - **Library** includes the queue, digest, clip collections and Trash. **Limits** shows available usage information for connected services.
 
 </details>

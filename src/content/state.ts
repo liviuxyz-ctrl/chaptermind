@@ -58,7 +58,23 @@ export function setSettings(next: ExtensionSettings) {
   settings = next;
 }
 
+// Preview only masks automatic actions while the viewer is within this exact range.
+// It never changes category rules, the saved scan or the undo stack.
+let previewRange: Pick<SponsorSegment, 'startTime' | 'endTime'> | null = null;
+
+export function setPreviewRange(segment: SponsorSegment | null) {
+  previewRange = segment;
+}
+
+export function previewingAt(time: number): boolean {
+  if (previewRange && (time < previewRange.startTime - 0.1 || time >= previewRange.endTime)) {
+    previewRange = null;
+  }
+  return previewRange !== null;
+}
+
 export function setCurrentVideoId(next: string | null) {
+  if (currentVideoId !== next) setPreviewRange(null);
   currentVideoId = next;
 }
 
