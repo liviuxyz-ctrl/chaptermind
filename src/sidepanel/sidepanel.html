@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="features.css" />
     <link rel="stylesheet" href="features-watchlist.css" />
     <link rel="stylesheet" href="features-library.css" />
+    <link rel="stylesheet" href="semantic-library.css" />
   </head>
   <body>
     <div id="app">
@@ -81,14 +82,15 @@
             <circle cx="143" cy="107" r="5" fill="#effdfa"/>
           </svg>
           <h2 id="setup-card-title">Welcome to ChapterMind</h2>
-          <p class="welcome-copy">Follow the transcript and skip sponsors as you watch YouTube.</p>
+          <p class="welcome-copy">Sign in to see the same saved videos, captions and notes on your phone and in Brave.</p>
+
           <div class="welcome-actions">
             <button type="button" class="btn btn-primary btn-md" id="welcome-sign-in">Sign in to ChapterMind</button>
             <a class="btn btn-primary btn-md" id="welcome-watch" href="https://www.youtube.com/" target="_blank" rel="noopener noreferrer">Open YouTube <span data-icon="external" data-icon-size="15"></span></a>
             <button type="button" class="btn btn-ghost btn-md" id="setup-dismiss-btn">Continue as guest</button>
           </div>
           <p id="welcome-status" role="status"></p>
-          <p class="welcome-privacy">Your library stays in this browser profile unless you set up sync separately.</p>
+          <p class="welcome-privacy">Synced videos and keys stay here after sign-out. Use a separate profile on a shared device.</p>
           <div class="welcome-links">
             <button type="button" class="account-link" data-preferences="account-card">Account, data &amp; privacy <span data-icon="chevron-right"></span></button>
             <details>
@@ -256,7 +258,7 @@
           </div>
 
           <!-- Plan: goal, target, Focus / Normal / Skip? -->
-          <section id="hero-cut-box" class="plan-card" aria-labelledby="plan-card-title">
+          <section id="hero-cut-box" class="plan-card hidden" aria-labelledby="plan-card-title">
             <div class="plan-card-head">
               <h3 id="plan-card-title" class="section-title">Plan</h3>
               <span class="muted-small">Focus plays at 1.0x · Skip? only suggests</span>
@@ -272,19 +274,22 @@
             <div id="watch-plan-preview" class="watch-plan-preview hidden"></div>
           </section>
 
-          <section class="chapters-stage" aria-label="Chapters">
+          <div class="now-sections" role="tablist" aria-label="Video details">
+            <button type="button" id="now-chapters-tab" role="tab" aria-selected="true" aria-controls="now-chapters">
+              Chapters <span id="chapters-count" class="now-count">0</span>
+            </button>
+            <button type="button" id="now-skips-tab" role="tab" aria-selected="false" tabindex="-1" aria-controls="now-skips">
+              Sponsor &amp; fluff <span id="sb-summary-text" class="now-count">0</span>
+            </button>
+          </div>
+
+          <section id="now-chapters" class="chapters-stage" role="tabpanel" aria-labelledby="now-chapters-tab">
             <div class="chapters-head">
-              <p id="chapters-summary" class="chapters-summary">
-                <span id="chapters-summary-text">0 chapters</span>
-                <button id="skip-topics-edit-btn" type="button" class="link-btn link-strong" aria-expanded="false" aria-controls="skip-topics-editor">edit</button>
-              </p>
               <div class="chapters-tools">
-                <button id="chapter-search-toggle" type="button" class="icon-btn icon-btn-sm" aria-label="Filter chapters" title="Filter chapters" aria-expanded="false" aria-controls="chapter-search-row">
-                  <span data-icon="search"></span>
-                </button>
                 <span class="menu-wrap">
-                  <button id="chapters-view-btn" type="button" class="icon-btn icon-btn-sm menu-trigger" aria-label="Chapter source and navigation" title="Chapter source and navigation" aria-controls="chapters-view-menu">
-                    <span data-icon="sliders"></span>
+                  <button id="chapters-view-btn" type="button" class="btn btn-secondary btn-sm menu-trigger" title="Chapter source and navigation" aria-controls="chapters-view-menu">
+                    <span id="chapter-source-label" class="btn-label">Best available</span>
+                    <span data-icon="chevron-down" data-icon-size="14"></span>
                   </button>
                   <div id="chapters-view-menu" class="menu" role="menu" aria-label="Chapter source and navigation" hidden>
                     <div class="menu-group" role="presentation">Chapter source</div>
@@ -299,6 +304,13 @@
                     <button type="button" role="menuitem" class="menu-item" id="next-ch-btn"><span data-icon="chevron-right"></span><span class="menu-label">Next chapter</span><span class="menu-hint">]</span></button>
                   </div>
                 </span>
+              </div>
+              <div class="chapter-nav">
+                <button id="chapter-search-toggle" type="button" class="icon-btn icon-btn-sm" aria-label="Filter chapters" title="Filter chapters" aria-expanded="false" aria-controls="chapter-search-row">
+                  <span data-icon="search"></span>
+                </button>
+                <button id="chapter-prev" type="button" class="icon-btn icon-btn-sm" aria-label="Previous chapter" title="Previous chapter ([)"><span data-icon="chevron-left"></span></button>
+                <button id="chapter-next" type="button" class="icon-btn icon-btn-sm" aria-label="Next chapter" title="Next chapter (])"><span data-icon="chevron-right"></span></button>
               </div>
             </div>
 
@@ -326,23 +338,32 @@
             </div>
 
             <div id="chapters-list" class="flat-list"></div>
+            <button type="button" id="chapters-expand" class="btn btn-secondary btn-md" aria-expanded="false" aria-controls="chapters-list" hidden>Show all chapters</button>
+            <p id="chapters-summary" class="chapters-summary">
+              <span id="chapters-summary-text"></span>
+              <button id="skip-topics-edit-btn" type="button" class="link-btn link-strong" aria-expanded="false" aria-controls="skip-topics-editor">Edit skip topics</button>
+            </p>
           </section>
 
-          <section id="sb-drawer" class="disclosure">
-            <button id="sb-drawer-toggle" type="button" class="disclosure-trigger" aria-expanded="false" aria-controls="sb-drawer-body">
-              <span data-icon="chevron-right" data-icon-size="14"></span>
-              <span class="disclosure-label">Sponsor and fluff segments</span>
-              <span id="sb-summary-text" class="disclosure-count">0</span>
-            </button>
-            <div id="sb-drawer-body" class="disclosure-body hidden">
+          <section id="now-skips" class="chapters-stage" role="tabpanel" aria-labelledby="now-skips-tab" hidden>
+            <div class="row-between skips-heading">
+              <h3 class="section-title">Sponsor &amp; fluff</h3>
+              <span class="muted-small" id="skips-breakdown"></span>
+            </div>
+            <div class="scan-controls">
               <div class="row-between">
-                <label class="switch-row"><input type="checkbox" id="quick-autoskip-fluff-toggle" /><span>Skip AI-found fluff automatically</span></label>
-                <button id="deep-scan-inline-btn" type="button" class="btn btn-secondary btn-sm" title="AI scan for rambling, self-promo and YouTube meta-talk (not saved to the Library)">
+                <label class="fluff-switch" for="quick-autoskip-fluff-toggle">
+                  <span>Auto-skip AI filler</span>
+                  <input type="checkbox" class="now-switch" role="switch" id="quick-autoskip-fluff-toggle" aria-describedby="scan-hint" />
+                </label>
+                <button id="deep-scan-inline-btn" type="button" class="btn btn-secondary btn-sm" title="Ask your AI provider to find filler and promotions in this transcript">
                   <span data-icon="scissors" data-icon-size="14"></span><span class="btn-label">Deep Scan</span>
                 </button>
               </div>
-              <div id="segments-list" class="flat-list"></div>
+              <p id="scan-hint" class="muted-small"></p>
+              <div id="scan-review"></div>
             </div>
+            <div id="segments-list" class="flat-list"></div>
           </section>
 
           <footer id="now-footer" class="now-footer">
@@ -350,6 +371,7 @@
               <span data-icon="undo" data-icon-size="14"></span><span class="btn-label">Undo skip</span><kbd>Alt+Z</kbd>
             </button>
             <span id="now-footer-status" class="now-footer-status"></span>
+            <button id="now-settings-btn" type="button" class="btn btn-secondary btn-sm"><span data-icon="sliders" data-icon-size="14"></span><span class="btn-label">Now settings</span></button>
             <button id="plan-clear-btn" type="button" class="btn btn-ghost btn-sm hidden" title="Stop and discard this plan (your speed is restored)">Clear plan</button>
           </footer>
         </div>
@@ -414,9 +436,10 @@
                   <button type="button" role="menuitem" class="menu-item cf-only" id="cf-sync-push-btn"><span data-icon="upload"></span><span class="menu-label">Push to Cloudflare and index</span></button>
                   <button type="button" role="menuitem" class="menu-item cf-only" id="cf-sync-pull-btn"><span data-icon="download"></span><span class="menu-label">Pull from Cloudflare</span></button>
                   <div class="menu-group" role="presentation">GitHub</div>
-                  <button type="button" role="menuitem" class="menu-item" id="git-push-btn"><span data-icon="upload"></span><span class="menu-label">Push to GitHub</span></button>
-                  <button type="button" role="menuitem" class="menu-item" id="git-fetch-btn"><span data-icon="download"></span><span class="menu-label">Fetch from GitHub</span></button>
-                  <button type="button" role="menuitem" class="menu-item" id="git-open-btn"><span data-icon="external"></span><span class="menu-label">Open GitHub repository</span></button>
+                  <button type="button" role="menuitem" class="menu-item" data-preferences="library-sync-card"><span data-icon="git"></span><span class="menu-label">GitHub backup settings</span></button>
+                  <button type="button" role="menuitem" class="menu-item" id="git-push-btn" hidden><span data-icon="upload"></span><span class="menu-label">Push to manual repository</span></button>
+                  <button type="button" role="menuitem" class="menu-item" id="git-fetch-btn" hidden><span data-icon="download"></span><span class="menu-label">Fetch from manual repository</span></button>
+                  <button type="button" role="menuitem" class="menu-item" id="git-open-btn" hidden><span data-icon="external"></span><span class="menu-label">Open manual repository</span></button>
                   <div class="menu-group" role="presentation">Files</div>
                   <button type="button" role="menuitem" class="menu-item" id="export-all-md-btn"><span data-icon="download"></span><span class="menu-label">Export Markdown</span></button>
                   <button type="button" role="menuitem" class="menu-item" id="export-all-json-btn"><span data-icon="download"></span><span class="menu-label">Export JSON</span></button>
@@ -447,7 +470,7 @@
           </div>
           <div id="kb-filter-row" class="filter-row">
             <div id="kb-category-chips" class="filter-chips" role="group" aria-label="Categories"></div>
-            <button id="kb-trash-tab-btn" class="chip chip-trash" type="button" aria-pressed="false" title="Trash: kept 30 days, then deleted">Trash (0)</button>
+            <button id="kb-trash-tab-btn" class="chip chip-trash" type="button" aria-pressed="false" title="Local Trash is emptied after 30 days">Trash (0)</button>
             <span class="menu-wrap">
               <button id="kb-filter-btn" type="button" class="chip menu-trigger" aria-controls="kb-filter-menu">
                 <span data-icon="filter" data-icon-size="13"></span><span class="chip-label">Filter</span><span data-icon="chevron-down" data-icon-size="12"></span>
@@ -461,8 +484,18 @@
 
         <section id="account-moments" class="lib-panel" hidden aria-label="Account saves">
           <div class="lib-panel-head">
-            <h3 class="section-title">Account saves</h3>
-            <button type="button" class="btn btn-secondary btn-sm" id="load-moments">Show saves</button>
+            <h3 class="section-title">Account Library</h3>
+            <button type="button" class="btn btn-secondary btn-sm" id="library-account-action" hidden>Refresh</button>
+          </div>
+          <p id="library-progress" role="status"></p>
+          <details id="kb-semantic">
+            <summary>Find by meaning <span>OpenAI · paid</span></summary>
+            <p id="meaning-status" role="status" aria-live="polite"></p>
+            <div id="meaning-content"></div>
+          </details>
+          <div class="lib-panel-head">
+            <button type="button" class="account-link" id="load-moments">Show bookmarks</button>
+            <button type="button" class="account-link" id="library-sync-settings">Sync settings</button>
           </div>
           <div id="moment-list" aria-live="polite"></div>
           <details id="send-bookmark">
@@ -540,7 +573,7 @@
         </div>
 
         <div id="kb-trash-banner" class="trash-banner hidden">
-          <span id="kb-trash-info" class="muted-small">Items in Trash are kept for 30 days.</span>
+          <span id="kb-trash-info" class="muted-small">Local copies expire after 30 days. Synced copies stay in account Trash.</span>
           <button id="kb-empty-trash-btn" class="btn btn-danger btn-sm" type="button">Empty Trash</button>
         </div>
 
@@ -585,24 +618,46 @@
             <span class="section-status" id="account-status" role="status">Guest</span>
           </summary>
           <div class="section-body">
+            <p class="section-desc" id="account-signin-info">Sign in to see your account Library. Edits to those videos sync between your phone and this browser.</p>
+
+            <p class="save-status" id="account-note" role="status"></p>
             <div class="account-identity">
               <div id="account-profile" hidden>
                 <span id="profile-initial" aria-hidden="true"></span>
                 <strong id="profile-email"></strong>
               </div>
-              <button type="button" class="btn btn-md btn-primary" id="account-action" disabled>Sign-in unavailable in this build</button>
+              <button type="button" class="btn btn-md btn-primary" id="account-action" aria-describedby="account-note" disabled>Sign-in unavailable in this build</button>
             </div>
             <a id="account-access" hidden target="_blank" rel="noopener noreferrer">Open Cloudflare Access <span data-icon="external" data-icon-size="14"></span></a>
-            <p class="save-status" id="account-note" role="status"></p>
-            <p class="section-desc">Sign-in can last up to 7 days. Enable account sync below to share this profile’s Library and built-in AI keys. Anyone using this browser profile can access its library, API keys and sync settings after sign-out. Use a separate profile on shared devices.</p>
-            <div id="connection-backup" hidden>
-              <section id="account-sync" hidden>
-                <h3 class="section-title">Library &amp; AI sync</h3>
-                <p class="section-desc">Share videos, notes, transcripts, AI model and built-in provider keys with your signed-in devices. The service encrypts keys and can unlock them. Other connections stay here.</p>
-                <button type="button" class="btn btn-primary btn-md" id="account-enable">Enable account sync</button>
+            <p class="section-desc">Sign-in lasts up to 7 days. Your Library and keys stay here after sign-out. Enabled sync resumes for the same account. Use separate profiles on shared devices.</p>
+            <section id="account-sync" hidden>
+              <h3 class="section-title">Library &amp; AI sync</h3>
+              <p class="save-status is-visible" role="status" id="account-progress"></p>
+              <div class="sync-actions">
                 <button type="button" class="btn btn-secondary btn-sm" hidden id="account-retry">Sync now</button>
-                <p class="save-status is-visible" role="status" id="account-progress"></p>
-              </section>
+                <button type="button" class="btn btn-secondary btn-sm" hidden id="account-library-toggle">Pause Library</button>
+              </div>
+              <p id="account-ai-info">Sync built-in AI keys and the selected model across signed-in devices. The service encrypts and can unlock your keys. Connecting restores missing keys. Pausing keeps saved copies.</p>
+              <button type="button" class="btn btn-secondary btn-md" hidden id="account-ai-toggle" aria-describedby="account-ai-info">Sync AI connections</button>
+              <p id="account-sharing-info">While this panel is open, your account Library syncs videos, topic rules, chapter pins and collections. You can also include this browser’s local videos, topics and pins. Older local collections need a separate choice.</p>
+              <div class="sync-actions">
+                <button type="button" class="btn btn-primary btn-md" id="account-enable" aria-describedby="account-sharing-info account-ai-info">Include local data and AI keys</button>
+              </div>
+              <p hidden id="account-collections-info"></p>
+              <button type="button" class="btn btn-secondary btn-sm" hidden id="account-collections">Include clip collections</button>
+              <div id="account-conflicts"></div>
+              <div class="direct-provider">
+                <h3 class="section-title">Direct AI</h3>
+                <p id="account-model"></p>
+                <div class="sync-actions" id="account-saved" role="group" aria-label="Saved providers"></div>
+                <div class="sync-actions">
+                  <button type="button" class="btn btn-secondary btn-sm" id="account-provider">Choose provider</button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="account-test" hidden>Test connection</button>
+                </div>
+                <p id="account-test-result" role="status"></p>
+              </div>
+            </section>
+            <div id="connection-backup" hidden>
               <button type="button" class="account-link" id="backup-toggle" aria-expanded="false" aria-controls="backup-body">Encrypted connection backup <span data-icon="chevron-right"></span></button>
               <div id="backup-body" hidden>
                 <p>Optional separate backup protected by your own recovery code.</p>
@@ -627,7 +682,7 @@
             <span id="sum-ai" class="section-status"></span>
           </summary>
           <div class="section-body">
-            <p class="section-desc">The AI that writes chapters, summaries and plans. Keys stay in this browser.</p>
+            <p class="section-desc">Choose the AI for chapters and summaries. Built-in keys are shared with your account only when Library &amp; AI sync is enabled.</p>
             <div class="provider-grid" id="provider-grid" role="radiogroup" aria-label="AI provider">
               <button type="button" class="provider-card" data-provider="openrouter" role="radio">
                 <span class="pv-name">OpenRouter</span>
@@ -809,7 +864,22 @@
           </summary>
           <div class="section-body">
             <p class="section-desc">Sponsor skipping, the strip under the player, speed and keyboard shortcuts. Changes save at once.</p>
-            <label class="switch-row"><input type="checkbox" id="set-sb-enabled" data-autosave="sponsorBlockEnabled" /><span>SponsorBlock: skip sponsors and show their bars</span></label>
+            <div class="now-settings">
+              <h4 class="sub-head">Now</h4>
+              <label class="switch-row">
+                <span class="switch-text"><b>Show Plan in Now</b><small>Set a goal and time budget for a video. Turning this off stops active plans.</small></span>
+                <input type="checkbox" class="now-switch" id="set-watch-plan" data-autosave="watchPlanEnabled" />
+              </label>
+              <label class="switch-row">
+                <span class="switch-text"><b>Auto-skip AI filler</b><small>Skip eligible AI segments. Suggestions and pinned passages stay visible.</small></span>
+                <input type="checkbox" class="now-switch" id="set-ai-skip" role="switch" />
+              </label>
+              <div class="row-between" id="now-return-actions" hidden>
+                <button id="settings-chapters-btn" type="button" class="btn btn-primary btn-sm">View chapters</button>
+                <button id="settings-skips-btn" type="button" class="btn btn-secondary btn-sm">Sponsor &amp; fluff</button>
+              </div>
+            </div>
+            <label class="switch-row"><input type="checkbox" id="set-sb-enabled" data-autosave="sponsorBlockEnabled" /><span>SponsorBlock and segment suggestions</span></label>
             <h4 class="sub-head" id="rules-head">What to do with each segment type</h4>
             <div id="category-rules-grid" class="rules-grid" role="group" aria-labelledby="rules-head"></div>
             <label class="switch-row"><input type="checkbox" id="set-inpage-hud" data-autosave="inPageHudEnabled" /><span>Show the chapter strip below the YouTube player</span></label>
@@ -833,55 +903,135 @@
           <summary class="section-summary">
             <span data-icon="chevron-right" data-icon-size="14"></span>
             <span class="section-name">Library and sync</span>
-            <span id="sum-library" class="section-status"></span>
+            <span id="sum-library" class="section-status">This browser</span>
           </summary>
           <div class="section-body">
-            <p class="section-desc">What happens to analyzed videos, and an optional backup of the Library as Markdown and JSON to a GitHub repository you own. Trash keeps items for 30 days.</p>
-            <label class="switch-row">
-              <input type="checkbox" id="set-analyze-saves" data-autosave="analyzeSavesByDefault" />
-              <span class="switch-text"><b>Save to Library when I analyze</b><small>When off, results are kept for this session until you choose Keep in Library</small></span>
-            </label>
-            <label class="switch-row">
-              <input type="checkbox" id="set-lib-thumbs" data-autosave="libraryShowThumbnails" />
-              <span class="switch-text"><b>Show thumbnails and duration on Library cards</b><small>Displays the video thumbnail, duration badge and watch-progress bar</small></span>
-            </label>
-            <label class="switch-row">
-              <input type="checkbox" id="set-lib-tldr" data-autosave="libraryShowTldrPreview" />
-              <span class="switch-text"><b>Show 2-line TL;DR preview on Library cards</b><small>Makes it easier to scan saved videos before expanding them</small></span>
-            </label>
-            <label class="switch-row">
-              <input type="checkbox" id="set-auto-watch-progress" data-autosave="autoTrackWatchProgress" />
-              <span class="switch-text"><b>Auto-track watch progress</b><small>Records how far you watched saved videos and marks them Watched at 80%</small></span>
-            </label>
-            <h4 class="sub-head">GitHub backup</h4>
-            <div class="field">
-              <label for="set-gh-repo" class="field-label">GitHub repository (owner/repo)</label>
-              <input id="set-gh-repo" class="input" type="text" placeholder="username/chaptermind-library" aria-describedby="set-gh-repo-error" />
-              <span id="set-gh-repo-error" class="field-error hidden" role="alert"></span>
+            <button type="button" class="library-sync-state" data-preferences="account-card" aria-label="Open account sync settings" aria-describedby="library-sync-title library-sync-copy">
+              <span data-icon="cloud" data-icon-size="21"></span>
+              <span>
+                <strong id="library-sync-title">Library on this browser</strong>
+                <span id="library-sync-copy">Account sync is unavailable in this build.</span>
+              </span>
+              <span data-icon="chevron-right" data-icon-size="15"></span>
+            </button>
+            <section id="managed-github" aria-labelledby="managed-gh-title">
+              <div class="library-heading">
+                <h3 id="managed-gh-title"><span data-icon="git" data-icon-size="17"></span>GitHub backup</h3>
+                <span id="managed-gh-badge">Optional</span>
+              </div>
+              <p class="section-desc" id="managed-gh-description">Automatically back up videos, notes and topic rules in Markdown and JSON. Photos and API keys stay out.</p>
+              <div id="managed-gh-receipt" hidden>
+                <strong id="managed-gh-count"></strong>
+                <p id="managed-gh-last"></p>
+              </div>
+              <p role="status" id="managed-gh-status">Automatic backup requires account sign-in. Manual setup is available below.</p>
+              <div class="managed-actions">
+                <button type="button" class="btn btn-primary btn-md" id="managed-gh-connect" aria-describedby="managed-gh-description managed-gh-status" hidden>
+                  <span data-icon="git" data-icon-size="16"></span><span id="managed-gh-label">Connect GitHub</span>
+                </button>
+                <button type="button" class="btn btn-secondary btn-md" id="managed-gh-cancel" hidden>Cancel</button>
+                <a class="btn btn-secondary btn-md" id="managed-gh-open" target="_blank" rel="noopener noreferrer" hidden>Open repository</a>
+                <button type="button" class="btn btn-ghost btn-md" id="managed-gh-disconnect" hidden>Disconnect</button>
+              </div>
+            </section>
+            <div id="legacy-import">
+              <button type="button" class="github-advanced-toggle" id="legacy-import-toggle" aria-expanded="false" aria-controls="legacy-import-body">
+                <span data-icon="chevron-right" data-icon-size="14"></span>Import an existing backup
+              </button>
+              <div class="legacy-body" id="legacy-import-body" hidden>
+                <p id="legacy-import-destination"></p>
+                <p id="legacy-import-help">Add missing videos and notes. Existing saves and Trash stay untouched. Photos and separate Markdown edits stay in the backup.</p>
+                <button type="button" class="btn btn-secondary btn-md" id="legacy-import-login">Open account settings</button>
+                <div id="legacy-import-source" hidden>
+                  <input id="legacy-import-file" type="file" accept=".zip,application/zip" hidden />
+                  <button type="button" class="btn btn-secondary btn-md" id="legacy-import-zip">Choose GitHub ZIP</button>
+                  <p>On GitHub, choose Code → Download ZIP. The file stays on this device. Review your selection before anything is added.</p>
+                  <div id="legacy-linked-source" hidden>
+                    <button type="button" class="btn btn-ghost btn-sm" id="legacy-import-github">Read linked chaptermind-kb</button>
+                    <p>Read the old repository through your connected GitHub account. The original stays unchanged.</p>
+                  </div>
+                </div>
+                <p id="legacy-import-status" role="status" aria-live="polite"></p>
+                <div id="legacy-import-review" hidden>
+                  <p id="legacy-import-summary"></p>
+                  <label id="legacy-toggle-row"><input type="checkbox" id="legacy-import-all" />Select all missing videos</label>
+                  <div id="legacy-import-items" role="group" aria-label="Missing videos"></div>
+                  <label id="legacy-topics-row" hidden><input type="checkbox" id="legacy-import-topics" /><span id="legacy-topic-count"></span></label>
+                  <p id="legacy-topic-list" hidden></p>
+                  <button type="button" class="btn btn-primary btn-md" id="legacy-import-confirm">Import selected</button>
+                </div>
+                <button type="button" class="btn btn-ghost btn-sm" id="legacy-import-close" hidden>Cancel</button>
+              </div>
             </div>
-            <div class="grid-2">
+            <button type="button" class="github-advanced-toggle" id="managed-gh-advanced" aria-controls="manual-github" aria-expanded="false">
+              <span data-icon="chevron-right" data-icon-size="14"></span>
+              <span>Advanced · Manual GitHub setup<small id="manual-gh-summary"></small></span>
+            </button>
+            <div id="manual-github" hidden>
+              <section id="account-repository" class="direct-provider" hidden aria-labelledby="repository-heading">
+                <h3 id="repository-heading" class="section-title">Existing account repository</h3>
+                <p id="repository-about">Compare your account with the separately configured private backup. Review missing items before restoring.</p>
+                <p role="status" id="repository-notice"></p>
+                <div class="sync-actions">
+                  <button type="button" class="btn btn-secondary btn-md" id="repository-check" aria-describedby="repository-about">Check backup</button>
+                  <button type="button" class="btn btn-primary btn-md" id="repository-apply" aria-describedby="repository-notice" hidden>Back up now</button>
+                </div>
+              </section>
+              <h3 class="section-title">Existing repository on this browser</h3>
+              <p class="section-desc">Use a separate repository and token for manual imports and uploads. These settings are independent of account backup.</p>
               <div class="field">
-                <label for="set-gh-branch" class="field-label">Branch</label>
-                <input id="set-gh-branch" class="input" type="text" placeholder="main" />
+                <label for="set-gh-repo" class="field-label">GitHub repository (owner/repo)</label>
+                <input id="set-gh-repo" class="input" type="text" placeholder="username/chaptermind-library" aria-describedby="set-gh-repo-error" />
+                <span id="set-gh-repo-error" class="field-error hidden" role="alert"></span>
+              </div>
+              <div class="grid-2">
+                <div class="field">
+                  <label for="set-gh-branch" class="field-label">Branch</label>
+                  <input id="set-gh-branch" class="input" type="text" placeholder="main" />
+                </div>
+                <div class="field">
+                  <label for="set-gh-folder" class="field-label">Folder</label>
+                  <input id="set-gh-folder" class="input" type="text" placeholder="knowledge-base" />
+                </div>
               </div>
               <div class="field">
-                <label for="set-gh-folder" class="field-label">Folder</label>
-                <input id="set-gh-folder" class="input" type="text" placeholder="knowledge-base" />
+                <label for="set-gh-token" class="field-label">Token (fine-grained, Contents read and write)</label>
+                <div class="inline-add">
+                  <input id="set-gh-token" class="input mono" type="password" autocomplete="off" placeholder="github_pat_... / ghp_..." />
+                  <button id="toggle-gh-token-btn" type="button" class="btn btn-secondary btn-md" aria-controls="set-gh-token">Show</button>
+                </div>
               </div>
-            </div>
-            <div class="field">
-              <label for="set-gh-token" class="field-label">Token (fine-grained, Contents read and write)</label>
-              <div class="inline-add">
-                <input id="set-gh-token" class="input mono" type="password" autocomplete="off" placeholder="github_pat_... / ghp_..." />
-                <button id="toggle-gh-token-btn" type="button" class="btn btn-secondary btn-md" aria-controls="set-gh-token">Show</button>
+              <label class="switch-row"><input type="checkbox" id="set-gh-autopush" /><span>Push newly analyzed videos to GitHub automatically</span></label>
+              <div class="section-actions">
+                <span id="gh-save-status" class="save-status" role="status"></span>
+                <button id="open-gh-repo-btn" type="button" class="btn btn-ghost btn-md"><span data-icon="external" data-icon-size="14"></span><span class="btn-label">Open</span></button>
+                <button id="test-gh-btn" type="button" class="btn btn-ghost btn-md">Test</button>
+                <button id="save-gh-settings-btn" type="button" class="btn btn-primary btn-md">Save</button>
               </div>
+              <button type="button" class="btn btn-secondary btn-md" id="manual-gh-import" hidden>Import from saved repository…</button>
             </div>
-            <label class="switch-row"><input type="checkbox" id="set-gh-autopush" /><span>Push newly analyzed videos to GitHub automatically</span></label>
-            <div class="section-actions">
-              <span id="gh-save-status" class="save-status" role="status"></span>
-              <button id="open-gh-repo-btn" type="button" class="btn btn-ghost btn-md"><span data-icon="external" data-icon-size="14"></span><span class="btn-label">Open</span></button>
-              <button id="test-gh-btn" type="button" class="btn btn-ghost btn-md">Test</button>
-              <button id="save-gh-settings-btn" type="button" class="btn btn-primary btn-md">Save</button>
+            <div class="library-preferences">
+              <div class="library-heading">
+                <h3>Library preferences</h3>
+                <span id="library-save-status" class="save-status" role="status"></span>
+              </div>
+              <label class="switch-row">
+                <input type="checkbox" id="set-analyze-saves" data-autosave="analyzeSavesByDefault" />
+                <span class="switch-text"><b>Save after analysis</b><small>Choose Keep in Library to save a result.</small></span>
+              </label>
+              <label class="switch-row">
+                <input type="checkbox" id="set-lib-thumbs" data-autosave="libraryShowThumbnails" />
+                <span class="switch-text"><b>Thumbnails and duration</b></span>
+              </label>
+              <label class="switch-row">
+                <input type="checkbox" id="set-lib-tldr" data-autosave="libraryShowTldrPreview" />
+                <span class="switch-text"><b>Two-line summaries</b></span>
+              </label>
+              <label class="switch-row">
+                <input type="checkbox" id="set-auto-watch-progress" data-autosave="autoTrackWatchProgress" />
+                <span class="switch-text"><b>Track watch progress</b><small>Mark as watched at 80%.</small></span>
+              </label>
+              <p class="section-desc">Trash keeps items for 30 days.</p>
             </div>
           </div>
         </details>

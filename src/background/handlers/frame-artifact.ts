@@ -208,7 +208,9 @@ export async function createFrameArtifact(msg: CreateInput): Promise<CreateReply
   const now = Date.now();
   const artifact: FrameArtifact = { id: newFrameArtifactId(now), timeSec, ...parsed, createdAt: now };
   // Re-read: the entry may have changed while the vision model was working.
-  const base = (await getEntry(msg.videoId)) ?? minimalEntry(msg, now);
+  const latest = await getEntry(msg.videoId);
+  if (latest?.trashedAt || (existing && !latest)) return fail('not-in-library', FRAME_MESSAGES.notInLibrary);
+  const base = latest ?? minimalEntry(msg, now);
   if (!base) return fail('not-in-library', FRAME_MESSAGES.notInLibrary);
   const entry: KnowledgeEntry = {
     ...base,
@@ -216,7 +218,7 @@ export async function createFrameArtifact(msg: CreateInput): Promise<CreateReply
     updatedAt: now,
   };
   // saveEntry queues the re-index: the artifact becomes a 'frame' chunk (src/shared/chunker.ts).
-  await saveEntry(entry, settings);
+  await saveEntry(entry, settings, latest ?? null);
 async function syncFramePhotoRemote(
   settings: ExtensionSettings,
   videoId: string,
@@ -309,7 +311,7 @@ export const frameArtifactHandlers = {
       updatedAt: Date.now(),
     };
     const settings = await loadSettings();
-    await saveEntry(updated);
+    await saveEntry(updated, settings, entry);
     await deleteFrameThumb(msg.artifactId).catch(() => {});
     const mode = settings.framePhotoSyncMode ?? 'off';
     if ((mode === 'r2' || mode === 'both') && isRagConfigured(settings)) {
@@ -440,7 +442,7 @@ export const frameArtifactHandlers = {
       frameArtifacts: nextArtifacts,
       updatedAt: Date.now(),
     };
-    await saveEntry(updated, settings);
+    await saveEntry(updated, settings, entry);
     addActivityLog('ai', 'success', `Generated Mermaid diagram for frame (${label})`, entry.videoId);
     return { ok: true, artifact: nextArt, entry: updated, model: label };
   },

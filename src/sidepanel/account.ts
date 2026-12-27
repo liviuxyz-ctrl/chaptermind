@@ -1,3 +1,7 @@
+import { belongsToAccount } from '../shared/profile-boundary';
+import { reserveLibraryRequests, type LibraryActivity } from './library-pace';
+import { bindLibrarySession } from '../shared/account-trash';
+
 // Only the build may select where the extension sends a bearer.
 declare const __CHAPTERMIND_ACCOUNT__: { origin: string; clientId: string; access?: boolean };
 const { origin, clientId, access = false } = typeof __CHAPTERMIND_ACCOUNT__ === 'undefined'
@@ -6,6 +10,11 @@ const { origin, clientId, access = false } = typeof __CHAPTERMIND_ACCOUNT__ === 
 const key = 'chaptermind.account.v1:' + origin + ':' + clientId;
 const renewalKey = key + ':renewal';
 class AccountNotice extends Error {}
+class ProfileMismatch extends AccountNotice {
+  constructor() {
+    super('This profile contains data from another ChapterMind account. Sign out here, then use a separate browser profile.');
+  }
+}
 class AccessRequired extends AccountNotice {
   constructor(message = 'Complete Cloudflare Access in this browser profile, then return and try again.') {
     super(message);
@@ -22,7 +31,7 @@ async function accountFetch(path: string, init: RequestInit) {
     throw new AccessRequired('Could not reach the account service. Check Cloudflare Access in this browser profile, then retry.');
   }
 }
-export type Account = { id: string; email: string; expires: number };
+export type Account = { id: string; email: string; expires: number; libraryBackup?: boolean };
 
 const random = () => Array.from(crypto.getRandomValues(new Uint8Array(32)),
   b => b.toString(16).padStart(2, '0')).join('');
@@ -38,7 +47,8 @@ export function callbackCode(result: string, redirect: string, state: string) {
 
 async function post(path: string, token?: string, body?: object) {
   const response = await accountFetch(path, {
-    method: 'POST', credentials: access ? 'include' : 'omit', redirect: access ? 'manual' : 'error', signal: AbortSignal.timeout(15000),
+    method: 'POST', credentials: access ? 'include' : 'omit', redirect: access ? 'manual' : 'error',
+    signal: AbortSignal.timeout(path === '/repository' ? 95000 : path === '/github-backup' ? 60000 : 15000),
     headers: token ? { Authorization: 'Bearer ' + token, ...(body ? { 'Content-Type': 'application/json' } : {}) } : {
       'Content-Type': 'application/json', 'X-ChapterMind-Renewal': '1',
     },
@@ -134,7 +144,7 @@ async function authorize(publicId: string) {
   if (response.status === 403) throw new AccountNotice('Access denied. Check the registered extension ID and service access.');
   if (response.status === 429) throw new AccountNotice('Too many sign-in attempts. Wait a moment and try again.');
   if (!response.ok) throw new AccountNotice('The account service could not complete sign-in. Try again later.');
-  await saveSession(response);
+  return saveSession(response);
 }
 
 async function renew(stale: string | undefined) {
@@ -161,7 +171,7 @@ async function renew(stale: string | undefined) {
   });
 }
 
-export async function currentAccount(): Promise<Account | null> {
+async function verifiedSession(): Promise<{ account: Account; bearer: string } | null> {
   let saved = await token();
   let response = saved ? await post('/session', saved) : null;
   if (!response || response.status === 401) {
@@ -175,7 +185,22 @@ export async function currentAccount(): Promise<Account | null> {
   if (!account || typeof account.id !== 'string' || !account.id ||
       typeof account.email !== 'string' || !account.email ||
       !Number.isSafeInteger(account.expires) || account.expires <= Date.now()) throw new Error('Invalid session');
-  return account;
+  if (!await belongsToAccount(account.id)) throw new ProfileMismatch();
+  return saved === await token() ? { account, bearer: saved! } : null;
+}
+
+export async function currentAccount(): Promise<Account | null> {
+  return (await verifiedSession())?.account ?? null;
+}
+
+async function ownerSession(owner: string) {
+  const session = await verifiedSession();
+  if (!session || session.account.id !== owner || await token() !== session.bearer) throw new Error('Session changed');
+  return session;
+}
+
+async function ownerBearer(owner: string) {
+  return (await ownerSession(owner)).bearer;
 }
 
 export async function signOut() {
@@ -190,10 +215,7 @@ export async function sendBookmark(owner: string, videoId: string, seconds: numb
   if (!/^[\w-]{11}$/.test(videoId) || !Number.isSafeInteger(seconds) || seconds < 0 || seconds > 2147483647) {
     throw new Error('Invalid bookmark');
   }
-  const saved = await token();
-  if (!saved || (await currentAccount())?.id !== owner || saved !== await token()) {
-    throw new Error('Session changed');
-  }
+  const saved = await ownerBearer(owner);
   // Match Android's operation ID so retries and round trips keep one bookmark.
   const id = 'bookmark-' + videoId + '-' + seconds;
   const response = await post('/saves', saved, { id, videoId, timestampSeconds: seconds });
@@ -204,26 +226,63 @@ export async function sendBookmark(owner: string, videoId: string, seconds: numb
   }
 }
 
-export async function librarySession(owner: string) {
-  if ((await currentAccount())?.id !== owner) throw new Error('Sign in again');
-  const bearer = await token();
+export async function librarySession(owner: string, activity?: LibraryActivity) {
+  const { bearer, account } = await ownerSession(owner);
+  await bindLibrarySession(owner, account.expires, key, bearer);
   async function check() {
-    if (!bearer || bearer !== await token()) throw new Error('Account changed');
+    if (!bearer || bearer !== await token() || !await belongsToAccount(owner)) throw new Error('Account changed');
   }
-  return async (op: string, values: object = {}) => {
+  const request = async (op: string, values: object = {}) => {
+    await reserveLibraryRequests(1, activity);
     await check();
+    activity?.check();
     const response = await post('/library', bearer, { ...values, owner, op });
-    await check();
     if (!response.ok) throw new Error('Sync ' + response.status);
-    return response.json();
+    const data = await response.json();
+    await check();
+    return data;
   };
+  return Object.assign(request, { check });
+}
+
+/** Only a trusted, owner-scoped service may offer this backup. No GitHub token or local data leaves the panel. */
+export async function accountRepository(owner: string, op: 'review' | 'push' | 'restore', review?: string) {
+  const { bearer, account } = await ownerSession(owner);
+  if (account.libraryBackup !== true ||
+      (op === 'review' ? review !== undefined : typeof review !== 'string' || !/^[a-f0-9]{64}$/.test(review))) {
+    throw new Error('Check backup access');
+  }
+  const response = await post('/repository', bearer, { owner, op, review });
+  const data = response.ok ? await response.json() as unknown : undefined;
+  if (bearer !== await token()) throw new Error('Account changed');
+  return { status: response.status, data };
+}
+
+export async function managedBackup(owner: string, operation:
+  { op: 'status' | 'retry' | 'disconnect' } | { op: 'start'; alternate?: boolean; includeTopics?: true } |
+  { op: 'finish'; state: string; code: string } |
+  { op: 'legacy-index'; name: 'chaptermind-kb' } |
+  { op: 'legacy-read'; name: 'chaptermind-kb'; head: string; video: string }) {
+  const bearer = await ownerBearer(owner);
+  const response = await post('/github-backup', bearer, {owner, ...operation});
+  const data = await response.json().catch(() => null);
+  if (bearer !== await token() || !await belongsToAccount(owner)) throw new Error('Account changed');
+  if ((operation.op === 'legacy-index' || operation.op === 'legacy-read') && !response.ok &&
+      ['unlinked', 'approval', 'changed', 'access', 'unsafe', 'missing', 'size', 'content', 'limited', 'disabled']
+        .includes(data?.error)) throw new Error(data.error);
+  if (response.status === 404 || (response.status === 503 && data?.error === 'disabled')) {
+    throw new Error('disabled');
+  }
+  if ([401, 403].includes(response.status)) throw new Error('session');
+  if (response.status === 429) throw new Error('limited');
+  if (response.status === 409 && ['account', 'access', 'approval', 'busy', 'collision', 'expired', 'limited', 'unsafe']
+    .includes(data?.error)) throw new Error(data.error);
+  if (!response.ok || !data || typeof data !== 'object' || Array.isArray(data)) throw new Error('unavailable');
+  return data as Record<string, unknown>;
 }
 
 export async function accountMoments(owner: string) {
-  const saved = await token();
-  if (!saved || (await currentAccount())?.id !== owner || await token() !== saved) {
-    throw new Error('Session changed');
-  }
+  const saved = await ownerBearer(owner);
   // A bodyless POST carries the extension Origin even when a cross-origin GET would omit it.
   const response = await post('/saves/list', saved);
   if (!response.ok) throw new Error('Library unavailable');
@@ -312,28 +371,42 @@ export function bindAccount(openAccount: () => void = () => {}, onAccount?: (acc
     disableActions(true);
     onAccount?.(null);
     let blocked = false;
-    const account = await currentAccount().catch(error => {
+    let profileWarning = '';
+    const session = await verifiedSession().catch(error => {
+      if (error instanceof ProfileMismatch) profileWarning = error.message;
       blocked = error instanceof AccessRequired;
       return null;
     });
+    const account = session?.account ?? null;
     const saved = (await token()) || (await renewal());
     if (run !== revision || busy) return;
     if (account && accessLink) delete accessLink.dataset.required;
     if (accessLink) accessLink.hidden = !access || !(blocked || (!saved && accessLink.dataset.required));
     hasSession = Boolean(saved);
+    const signInInfo = document.getElementById('account-signin-info');
+    if (signInInfo) signInInfo.hidden = hasSession;
     renderProfile(account);
     onAccount?.(account);
-    status.textContent = account ? 'Signed in' : saved ? 'Offline or unavailable · using guest mode' : 'Guest';
+    status.textContent = profileWarning ? 'Sync blocked' : account ? 'Signed in' :
+      saved ? 'Offline or unavailable · using guest mode' : 'Guest';
+    const note = document.getElementById('account-note');
+    if (note && (profileWarning || note.dataset.profileWarning)) {
+      if (profileWarning) note.dataset.profileWarning = 'true';
+      else delete note.dataset.profileWarning;
+      note.textContent = profileWarning;
+      if (profileWarning) note.classList.add('is-visible', 'is-error');
+      else note.classList.remove('is-visible', 'is-error');
+    }
     button.textContent = saved ? 'Sign out' : 'Sign in';
     if (welcome) welcome.dataset.account = saved ? 'session' : 'guest';
     if (start) start.textContent = 'Sign in to ChapterMind';
-    if (notice && saved) notice.textContent = account ? 'Signed in to ChapterMind' : 'Account unavailable. Using guest mode.';
+    if (notice && saved) notice.textContent = profileWarning || (account ? 'Signed in to ChapterMind' : 'Account unavailable. Using guest mode.');
     if (notice && !saved && !document.getElementById('account-note')?.textContent) notice.textContent = '';
     disableActions(false);
     if (account) setTimeout(() => {
       if (run === revision) void refresh();
     }, Math.max(500, account.expires - Date.now() + 250));
-    else if (saved && !blocked) setTimeout(() => {
+    else if (saved && !blocked && !profileWarning) setTimeout(() => {
       if (run === revision) void refresh();
     }, 60000);
   }
@@ -343,8 +416,8 @@ export function bindAccount(openAccount: () => void = () => {}, onAccount?: (acc
   if (access) window.addEventListener('focus', () => {
     if (!busy && accessLink && !accessLink.hidden && hasSession) void refresh();
   });
-  window.addEventListener('online', refresh);
-  window.addEventListener('offline', refresh);
+  window.addEventListener('online', () => void refresh());
+  window.addEventListener('offline', () => void refresh());
   // Only the explicit action in Settings may sign out. Forward sign-in clicks
   // synchronously so the browser permission prompt retains the user gesture.
   if (shortcut) shortcut.onclick = () => {
@@ -363,6 +436,7 @@ export function bindAccount(openAccount: () => void = () => {}, onAccount?: (acc
     if (start) start.textContent = 'Signing in…';
     const leaving = hasSession;
     const note = document.getElementById('account-note')!;
+    delete note.dataset.profileWarning;
     if (accessLink) delete accessLink.dataset.required;
     note.textContent = '';
     note.classList.remove('is-visible', 'is-error');
@@ -373,7 +447,9 @@ export function bindAccount(openAccount: () => void = () => {}, onAccount?: (acc
       await navigator.locks.request(key, { ifAvailable: true }, async lock => {
         if (!lock) throw new AccountNotice('An account change is in progress in another panel. Try again shortly.');
         if (leaving) await signOut();
-        else if (!await token()) await authorize(clientId);
+        else if (!await token()) {
+          await authorize(clientId);
+        }
       });
     } catch (error) {
       if (!leaving && error instanceof AccessRequired && accessLink) {

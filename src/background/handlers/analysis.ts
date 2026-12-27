@@ -37,7 +37,7 @@ export const analysisHandlers = {
       );
       return { ok: true, report: viaIndex.report, usedAi: false, method: 'search-index' as const };
     }
-    const fallbackReason = viaIndex.reason;
+    let fallbackReason: string = viaIndex.reason;
     if (
       viaIndex.reason === 'timeout' ||
       viaIndex.reason === 'search-error' ||
@@ -57,15 +57,9 @@ export const analysisHandlers = {
 
     if (hasApiKey && related.length > 0) {
       try {
-        const prompt = buildNoveltyDiffPrompt(msg.meta, msg.chapters, msg.transcript, related);
-        const { text: raw } = await runAi(settings, prompt, true, 'any');
-        const report = parseNoveltyDiffResponse(
-          raw,
-          msg.meta.videoId,
-          msg.meta.durationSec,
-          related,
-          allActive.length
-        );
+        const request = buildNoveltyDiffPrompt(msg.meta, msg.chapters, msg.transcript, related);
+        const { text: raw } = await runAi(settings, request.prompt, true, 'any');
+        const report = parseNoveltyDiffResponse(raw, request);
         addActivityLog(
           'ai',
           'success',
@@ -74,16 +68,16 @@ export const analysisHandlers = {
         );
         return {
           ok: true,
-          report: { ...report, method: 'local' as const, fallbackReason },
+          report,
           usedAi: true,
-          method: 'local' as const,
-          fallbackReason,
+          method: 'provider' as const,
         };
-      } catch (err) {
+      } catch {
+        fallbackReason = 'provider-unverified';
         addActivityLog(
           'ai',
           'warn',
-          `Novelty AI diff failed — using local fallback: ${err instanceof Error ? err.message : String(err)}`,
+          'Could not verify an AI comparison. Showing a local estimate.',
           msg.meta.videoId
         );
       }
@@ -94,7 +88,7 @@ export const analysisHandlers = {
       msg.chapters,
       msg.transcript,
       related,
-      allActive.length
+      related.length
     );
     return {
       ok: true,
@@ -174,9 +168,9 @@ export const analysisHandlers = {
     if (typeof msg.videoId !== 'string' || !msg.videoId || msg.videoId.length > 32) {
       throw new Error('Invalid video id for Deep Scan clear.');
     }
-    await clearSavedDeepScan(msg.videoId);
+    const segments = await clearSavedDeepScan(msg.videoId);
     addActivityLog('ai', 'info', 'Cleared saved Deep Scan', msg.videoId);
-    return { ok: true };
+    return { ok: true, segments };
   },
 
   ANALYZE_VIDEO_API: (msg) => runCancellable(msg.jobId, async (signal) => {

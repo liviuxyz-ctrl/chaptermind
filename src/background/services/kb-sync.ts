@@ -18,6 +18,7 @@ import { createRagOutbox, type OutboxState } from '../../shared/rag-outbox';
 import { addActivityLog } from './logs';
 import { loadSettings } from './settings-store';
 import { noteLibraryWrite } from './library-ids';
+import { currentOwner, recordAccountVideo } from '../../shared/account-trash';
 
 export const RAG_OUTBOX_KEY = 'chaptermind_rag_outbox_v1';
 export const RAG_OUTBOX_ALARM = 'chaptermind-rag-outbox';
@@ -41,16 +42,17 @@ export const ragOutbox = createRagOutbox({
 
 export const kbSync = createKbRagSync<ExtensionSettings>({
   // Every Library write passes here: drop the cached active-id list (library-ids.ts).
-  putEntry: async (entry) => {
+  putEntry: async (entry, original) => {
     try {
-      await putEntry(entry);
+      if (original === undefined) await putEntry(entry);
+      else await putEntry(entry, original);
     } finally {
       noteLibraryWrite();
     }
   },
-  deleteEntry: async (videoId) => {
+  deleteEntry: async (videoId, original) => {
     try {
-      await deleteEntry(videoId);
+      await deleteEntry(videoId, original);
     } finally {
       noteLibraryWrite();
     }
@@ -112,20 +114,27 @@ export function scheduleRagOutboxDrain(): void {
   });
 }
 
-export async function saveEntry(entry: KnowledgeEntry, settings?: ExtensionSettings): Promise<void> {
-  await kbSync.saveEntry(entry, settings);
+export async function saveEntry(entry: KnowledgeEntry, settings?: ExtensionSettings, original?: KnowledgeEntry | null): Promise<void> {
+  // Only an insert-only save from the active client is a new account video. File and
+  // repository imports use their own paths and remain outside automatic account sync.
+  const owner = original === null ? await currentOwner().catch(() => undefined) : undefined;
+  await kbSync.saveEntry(entry, settings, original);
+  if (owner) await recordAccountVideo(owner, entry).catch(() => {
+    // The local save succeeded. Never fall back to uploading every local row.
+    void addActivityLog('system', 'warn', 'Saved locally. Check Library sync before sharing this video.');
+  });
   void kbSync.drainDue();
 }
 
-export async function removeEntry(videoId: string, settings?: ExtensionSettings): Promise<void> {
-  await kbSync.removeEntry(videoId, settings);
+export async function removeEntry(videoId: string, settings?: ExtensionSettings, original?: KnowledgeEntry): Promise<void> {
+  await kbSync.removeEntry(videoId, settings, original);
   void kbSync.drainDue();
 }
 
 export async function purgeExpiredTrash(retentionDays = 30): Promise<void> {
   const entries = await getAllEntries();
-  const expiredIds = getExpiredTrashIds(entries, retentionDays);
-  for (const id of expiredIds) {
-    await removeEntry(id);
+  const expiredIds = new Set(getExpiredTrashIds(entries, retentionDays));
+  for (const entry of entries) {
+    if (expiredIds.has(entry.videoId)) await removeEntry(entry.videoId, undefined, entry);
   }
 }

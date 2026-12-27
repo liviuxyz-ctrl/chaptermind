@@ -17,7 +17,7 @@ function setup() {
   let user = 'alice';
   let challenge = '';
   vi.stubGlobal('chrome', {
-    storage: { session: {
+    storage: { local: { get: async () => ({}), remove: async () => {} }, session: {
       get: async () => ({ ...store }),
       set: async (data: object) => Object.assign(store, data),
       remove: async (key: string) => { delete store[key]; },

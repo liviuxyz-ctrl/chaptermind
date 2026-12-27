@@ -277,7 +277,7 @@ export async function runSingleHeadlessJob(videoId: string, signal?: AbortSignal
         youtubeChapters: capture.youtubeChapters,
         sponsorSegments,
       },
-      { logScope: 'queue', startedAt, signal }
+      { logScope: 'queue', startedAt, signal, queueSponsorVideo: videoId }
     );
 
     await updateQueueJob(

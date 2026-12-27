@@ -1,7 +1,9 @@
 /** Library CRUD, trash, categories, tags, bulk import and clip highlights. */
 
 import type { KnowledgeEntry } from '../../shared/types';
+import { changeLibraryTrash } from '../../shared/account-trash';
 import {
+  editedTags,
   getActiveEntries,
   getAllEntries,
   getEntry,
@@ -46,7 +48,9 @@ export const libraryHandlers = {
   },
 
   KB_DELETE: async (msg) => {
-    await removeEntry(msg.videoId);
+    const entry = await getEntry(msg.videoId);
+    if (!entry?.trashedAt) return { ok: false, error: 'The video is no longer in Trash.' };
+    await removeEntry(msg.videoId, undefined, entry);
     await broadcastQueueUpdated();
     return { ok: true };
   },
@@ -60,7 +64,7 @@ export const libraryHandlers = {
       category: category || undefined,
       updatedAt: Date.now(),
     };
-    await saveEntry(updated);
+    await saveEntry(updated, undefined, entry);
     return { ok: true, entry: updated };
   },
 
@@ -78,7 +82,7 @@ export const libraryHandlers = {
           : {}),
       updatedAt: Date.now(),
     };
-    await putEntry(updated);
+    await putEntry(updated, entry);
     return { ok: true, entry: updated };
   },
 
@@ -95,7 +99,7 @@ export const libraryHandlers = {
       watchedPercent: update.watchedPercent,
       watchStatus: update.watchStatus,
     };
-    await putEntry(updated);
+    await putEntry(updated, entry);
     return { ok: true, changed: true, entry: updated };
   },
 
@@ -111,7 +115,7 @@ export const libraryHandlers = {
       updatedAt: Date.now(),
     };
     // Re-sync with RAG so excluded entries are muted and disagree/adopt notes update.
-    await saveEntry(updated);
+    await saveEntry(updated, undefined, entry);
     return { ok: true, entry: updated };
   },
 
@@ -124,7 +128,7 @@ export const libraryHandlers = {
       spaceId: spaceId || undefined,
       updatedAt: Date.now(),
     };
-    await saveEntry(updated);
+    await saveEntry(updated, undefined, entry);
     return { ok: true, entry: updated };
   },
 
@@ -143,7 +147,7 @@ export const libraryHandlers = {
       knowledgeCards: nextCards,
       updatedAt: Date.now(),
     };
-    await saveEntry(updated);
+    await saveEntry(updated, undefined, entry);
     return { ok: true, entry: updated, card: clean };
   },
 
@@ -156,13 +160,14 @@ export const libraryHandlers = {
       knowledgeCards: nextCards,
       updatedAt: Date.now(),
     };
-    await saveEntry(updated);
+    await saveEntry(updated, undefined, entry);
     return { ok: true, entry: updated };
   },
 
   KB_EXTRACT_CARDS: async (msg) => {
     const entry = typeof msg.videoId === 'string' ? await getEntry(msg.videoId) : null;
     if (!entry) return { ok: false, error: 'Library entry not found.' };
+    if (entry.trashedAt) return { ok: false, error: 'Restore this video before extracting cards.' };
     const [settings, allSpaces] = await Promise.all([loadSettings(), loadSpaces()]);
     const spId = resolveEntrySpaceId(entry, allSpaces);
     const sp = allSpaces.find((s) => s.id === spId) ?? allSpaces[0]!;
@@ -208,8 +213,15 @@ export const libraryHandlers = {
     } catch {
       return { ok: false, error: 'Could not parse AI cards JSON.' };
     }
-    const existing = entry.knowledgeCards ?? [];
+    // Phone edits, restores and purges can arrive while the provider is working. Append only
+    // to the current copy, and condition the write on that exact snapshot.
+    const latest = await getEntry(entry.videoId);
+    if (!latest || latest.trashedAt) return { ok: false, error: 'Video removed while extracting cards. Nothing saved.' };
+    if (latest.spaceId !== entry.spaceId || resolveEntrySpaceId(latest, allSpaces) !== spId)
+      return { ok: false, error: 'The video moved to a different Space. Extract cards again there.' };
+    const existing = latest.knowledgeCards ?? [];
     const seenTitles = new Set(existing.map((c) => c.title.trim().toLowerCase()));
+    const seenIds = new Set(existing.map(c => c.id));
     const rawList = Array.isArray(parsed.cards) ? parsed.cards : [];
     const extracted: KnowledgeCard[] = [];
     for (let i = 0; i < rawList.length && extracted.length < 5; i++) {
@@ -221,20 +233,21 @@ export const libraryHandlers = {
       const clean = sanitizeKnowledgeCard(obj);
       if (!clean) continue;
       const key = clean.title.trim().toLowerCase();
-      if (seenTitles.has(key)) continue;
+      if (seenTitles.has(key) || seenIds.has(clean.id)) continue;
       seenTitles.add(key);
+      seenIds.add(clean.id);
       extracted.push(clean);
     }
     if (extracted.length === 0) {
       return { ok: false, error: 'No new cards could be extracted from this video.' };
     }
     const updated: KnowledgeEntry = {
-      ...entry,
-      spaceId: sp.id,
+      ...latest,
+      spaceId: latest.spaceId || sp.id,
       knowledgeCards: [...existing, ...extracted],
-      updatedAt: Date.now(),
+      updatedAt: Math.max(Date.now(), (latest.updatedAt ?? 0) + 1),
     };
-    await saveEntry(updated, settings);
+    await saveEntry(updated, settings, latest);
     addActivityLog('ai', 'success', `Auto-extracted ${extracted.length} card(s) (${label})`, entry.videoId);
     return { ok: true, added: extracted.length, entry: updated, model: label };
   },
@@ -255,15 +268,19 @@ export const libraryHandlers = {
   KB_SET_TAGS: async (msg) => {
     const entry = await getEntry(msg.videoId);
     if (!entry) return { ok: false, error: 'Library entry not found.' };
-    const cleanTags = Array.from(
-      new Set((msg.tags ?? []).map((t) => normalizeTag(String(t))).filter(Boolean))
-    ).slice(0, 20);
+    const previous = entry.tags ?? [];
+    if (entry.trashedAt || (msg.previousTags && JSON.stringify(msg.previousTags) !== JSON.stringify(previous)))
+      return { ok: false, error: 'conflict' };
+    const cleanTags = editedTags(previous, (msg.tags ?? []).map(String));
+    if (cleanTags.length > 20 && cleanTags.some(tag => !previous.includes(tag)))
+      return { ok: false, error: 'Remove a tag before adding another.' };
+    if (JSON.stringify(cleanTags) === JSON.stringify(previous)) return { ok: true, entry };
     const updated: KnowledgeEntry = {
       ...entry,
       tags: cleanTags,
       updatedAt: Date.now(),
     };
-    await saveEntry(updated);
+    await saveEntry(updated, undefined, entry);
     return { ok: true, entry: updated };
   },
 
@@ -280,7 +297,7 @@ export const libraryHandlers = {
         category: category || undefined,
         updatedAt: now,
       };
-      await saveEntry(updated, settings);
+      await saveEntry(updated, settings, entry);
       updatedCount += 1;
     }
     return { ok: true, updatedCount };
@@ -322,7 +339,8 @@ export const libraryHandlers = {
           tags: nextTags,
           updatedAt: now,
         },
-        settings
+        settings,
+        entry
       );
       updatedCount += 1;
     }
@@ -342,7 +360,7 @@ export const libraryHandlers = {
       updatedAt: Date.now(),
     };
     // saveEntry removes trashed entries from the RAG index.
-    await saveEntry(updated);
+    await changeLibraryTrash(updated, () => saveEntry(updated, undefined, entry));
     await broadcastQueueUpdated();
     return { ok: true, entry: updated };
   },
@@ -352,7 +370,7 @@ export const libraryHandlers = {
     if (!entry) return { ok: false, error: 'Library entry not found.' };
     const updated: KnowledgeEntry = { ...entry, updatedAt: Date.now() };
     delete updated.trashedAt;
-    await saveEntry(updated);
+    await changeLibraryTrash(updated, () => saveEntry(updated, undefined, entry));
     await broadcastQueueUpdated();
     return { ok: true, entry: updated };
   },
@@ -361,7 +379,7 @@ export const libraryHandlers = {
     const trashed = getTrashedEntries(await getAllEntries());
     const settings = await loadSettings();
     for (const item of trashed) {
-      await removeEntry(item.videoId, settings);
+      await removeEntry(item.videoId, settings, item);
     }
     await broadcastQueueUpdated();
     return { ok: true, deletedCount: trashed.length };
@@ -382,15 +400,15 @@ export const libraryHandlers = {
       timestampSec: Math.max(0, Math.round(msg.timestampSec)),
     };
     if (existing) {
-      const already = existing.keyTakeaways.some(
+      const already = existing.keyTakeaways.find(
         (t) => Math.abs(t.timestampSec - takeaway.timestampSec) <= 3 && t.text === takeaway.text
       );
-      if (!already) {
+      if (!already || already.source === 'analysis') {
         await saveEntry({
           ...existing,
-          keyTakeaways: [...existing.keyTakeaways, takeaway],
+          keyTakeaways: already ? existing.keyTakeaways.map(t => t === already ? takeaway : t) : [...existing.keyTakeaways, takeaway],
           updatedAt: now,
-        });
+        }, undefined, existing);
       }
     } else {
       await saveEntry({
@@ -412,7 +430,7 @@ export const libraryHandlers = {
         entities: [],
         tags: ['clip-highlight'],
         cleanedTranscript: [],
-      });
+      }, undefined, null);
     }
     addActivityLog('system', 'success', `Saved clip highlight @ ${Math.round(msg.timestampSec)}s`, msg.meta.videoId);
     return { ok: true };

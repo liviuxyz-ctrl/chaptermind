@@ -215,6 +215,20 @@ export const cloudSyncPushExecutor: JobExecutor = {
 
 export const AUTO_AI_BATCH_SIZE = 20;
 
+// A sync or manual edit can land while the AI batch is in flight. Report just the affected
+// videos for retry so the rest of the batch can still finish.
+async function saveAiEdit(entry: KnowledgeEntry, edit: Pick<KnowledgeEntry, 'category'> | Pick<KnowledgeEntry, 'tags'>,
+    settings: ExtensionSettings, failed: JobFailedItem[]): Promise<boolean> {
+  try {
+    await saveEntry({ ...entry, ...edit, updatedAt: Date.now() }, settings, entry);
+    return true;
+  } catch (error) {
+    if (!(error instanceof Error && error.message === 'conflict')) throw error;
+    failed.push({ id: entry.videoId, error: 'Video changed during analysis. Retry with the updated video.' });
+    return false;
+  }
+}
+
 export const autoTagAllExecutor: JobExecutor = {
   kind: 'kb-auto-tag-all',
   label: 'Auto-tagging',
@@ -270,7 +284,7 @@ export const autoTagAllExecutor: JobExecutor = {
     const parsed = parseJsonObject(raw);
     if (!parsed) return { failed: items.map((id) => ({ id, error: NO_JSON })) };
     const tagMap = (parsed.tags && typeof parsed.tags === 'object' ? parsed.tags : parsed) as Record<string, unknown>;
-    const now = Date.now();
+    const failed: JobFailedItem[] = [];
     let updated = 0;
     for (const entry of batch) {
       if (signal.aborted) break;
@@ -281,10 +295,9 @@ export const autoTagAllExecutor: JobExecutor = {
       const prevKey = [...(entry.tags ?? [])].sort().join(',');
       const nextKey = [...cleanTags].sort().join(',');
       if (prevKey === nextKey) continue;
-      await saveEntry({ ...entry, tags: cleanTags, updatedAt: now }, settings);
-      updated += 1;
+      if (await saveAiEdit(entry, { tags: cleanTags }, settings, failed)) updated += 1;
     }
-    return { stats: { updated, missing: items.length - batch.length } };
+    return { failed, stats: { updated, missing: items.length - batch.length } };
   },
   async onSettled(job) {
     const updated = job.stats.updated ?? 0;
@@ -347,7 +360,7 @@ export const autoCategorizeAllExecutor: JobExecutor = {
     const assignments = (
       parsed.assignments && typeof parsed.assignments === 'object' ? parsed.assignments : parsed
     ) as Record<string, unknown>;
-    const now = Date.now();
+    const failed: JobFailedItem[] = [];
     let categorized = 0;
     for (const entry of batch) {
       if (signal.aborted) break;
@@ -356,10 +369,9 @@ export const autoCategorizeAllExecutor: JobExecutor = {
       const norm = normalizeCategoryPath(rawCat);
       const matched = categoryMap.get(norm.toLowerCase()) ?? norm;
       if (!matched || matched === entry.category) continue;
-      await saveEntry({ ...entry, category: matched, updatedAt: now }, settings);
-      categorized += 1;
+      if (await saveAiEdit(entry, { category: matched }, settings, failed)) categorized += 1;
     }
-    return { stats: { categorized, missing: items.length - batch.length } };
+    return { failed, stats: { categorized, missing: items.length - batch.length } };
   },
   async onSettled(job) {
     const categorized = job.stats.categorized ?? 0;

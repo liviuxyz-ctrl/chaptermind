@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { S } from '../src/sidepanel/strings';
 import {
   TRANSCRIPT_RENDER_LIMIT,
   analyzeButtonState,
@@ -30,6 +31,16 @@ function cssToken(css: string, name: string): string {
   if (!m) throw new Error(`token --${name} not found`);
   return m[1]!;
 }
+
+describe('saved video time', () => {
+  it.each([
+    [-1, ''], [NaN, ''], [Infinity, ''], [0, 'saved just now'], [59_999, 'saved just now'],
+    [60_000, 'saved 1m ago'], [54 * 60_000, 'saved 54m ago'], [3_599_999, 'saved 59m ago'],
+    [3_600_000, 'saved 1h ago'], [86_399_999, 'saved 23h ago'], [86_400_000, 'saved 1d ago'],
+  ] as const)('shows elapsed time at %d ms', (age, label) => {
+    expect(S.savedAgo(age)).toBe(label);
+  });
+});
 
 describe('contrast helper', () => {
   it('matches known WCAG reference values', () => {

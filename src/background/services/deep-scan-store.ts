@@ -25,6 +25,8 @@ const VALID_CATEGORIES = new Set<SponsorCategory>([
 export interface SavedDeepScanRecord {
   savedAt: number;
   segments: SponsorSegment[];
+  /** Restore the original ranges on Clear only while the Library still matches our own write. */
+  original?: SponsorSegment[];
 }
 
 export type DeepScanStore = Record<string, SavedDeepScanRecord>;
@@ -73,6 +75,7 @@ function sanitizeStore(raw: unknown): DeepScanStore {
     const segments = sanitizeDeepScanSegments(r.segments);
     const savedAt = typeof r.savedAt === 'number' && Number.isFinite(r.savedAt) ? r.savedAt : Date.now();
     out[vid] = { savedAt, segments };
+    if (Array.isArray(r.original)) out[vid]!.original = sanitizeDeepScanSegments(r.original);
   }
   return out;
 }
@@ -110,17 +113,34 @@ export async function getSavedDeepScan(
   return { saved: true, segments: rec.segments };
 }
 
+function sameRanges(a: SponsorSegment[], b: SponsorSegment[]): boolean {
+  return a.length === b.length && a.every((r, i) => {
+    const s = b[i]!;
+    return r.uuid === s.uuid && r.startTime === s.startTime && r.endTime === s.endTime &&
+      r.actionType === s.actionType && r.source === s.source && r.category === s.category &&
+      r.description === s.description && Boolean(r.disabled) === Boolean(s.disabled) && r.votes === s.votes;
+  });
+}
+
+/** Older releases wrote through to the Library without a snapshot. Preserve unrelated analysis. */
+function beforeScan(current: SponsorSegment[], record?: SavedDeepScanRecord): SponsorSegment[] {
+  if (!record || !sameRanges(current, record.segments)) return current;
+  return record.original ?? current.filter(s => !/^ai-deep-\d+-\d+$/.test(s.uuid));
+}
+
 export function saveDeepScan(videoId: string, rawSegments: SponsorSegment[]): Promise<SponsorSegment[]> {
   const run = writeQueue.then(async () => {
     const segments = sanitizeDeepScanSegments(rawSegments);
     const store = await loadStore();
-    store[videoId] = { savedAt: Date.now(), segments };
+    const existing = await getEntry(videoId).catch(() => null);
+    const original = beforeScan(existing?.aiSponsors ?? [], store[videoId]);
+    // Never replace an analysis if its original data could not be restored losslessly.
+    const canMirror = Boolean(existing) && sameRanges(original, sanitizeDeepScanSegments(original));
+    store[videoId] = { savedAt: Date.now(), segments, ...(canMirror ? { original } : {}) };
     await chrome.storage.local.set({ [DEEP_SCAN_STORAGE_KEY]: pruneStore(store) });
 
-    // Keep Library entry in sync if this video is already saved there.
-    const existing = await getEntry(videoId).catch(() => null);
-    if (existing) {
-      await putEntry({ ...existing, aiSponsors: segments, updatedAt: Date.now() }).catch(() => {});
+    if (existing && canMirror) {
+      await putEntry({ ...existing, aiSponsors: segments, updatedAt: Date.now() }, existing).catch(() => {});
     }
 
     await pushToYouTubeTabs(videoId, segments, true);
@@ -130,15 +150,22 @@ export function saveDeepScan(videoId: string, rawSegments: SponsorSegment[]): Pr
   return run;
 }
 
-export function clearSavedDeepScan(videoId: string): Promise<void> {
+export function clearSavedDeepScan(videoId: string): Promise<SponsorSegment[]> {
   const run = writeQueue.then(async () => {
     const store = await loadStore();
+    const existing = await getEntry(videoId);
+    const current = existing?.aiSponsors ?? [];
+    const segments = beforeScan(current, store[videoId]);
+    if (existing && !sameRanges(segments, current)) {
+      // A simultaneous edit rejects this write. Leave the kept scan available for retry.
+      await putEntry({ ...existing, aiSponsors: segments, updatedAt: Date.now() }, existing);
+    }
     if (videoId in store) {
       delete store[videoId];
       await chrome.storage.local.set({ [DEEP_SCAN_STORAGE_KEY]: store });
     }
-    const existing = await getEntry(videoId).catch(() => null);
-    await pushToYouTubeTabs(videoId, existing?.aiSponsors ?? [], false);
+    await pushToYouTubeTabs(videoId, segments, false);
+    return segments;
   });
   writeQueue = run.catch(() => {});
   return run;

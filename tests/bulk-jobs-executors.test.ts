@@ -26,6 +26,10 @@ vi.mock('../src/shared/kb-storage', async (importOriginal) => {
     ...actual,
     getEntry: async (id: string) => h.entries.get(id) ?? null,
     getAllEntries: async () => [...h.entries.values()],
+    putEntry: async (entry: KnowledgeEntry, original?: KnowledgeEntry) => {
+      if (original && original !== h.entries.get(entry.videoId)) throw new Error('conflict');
+      h.entries.set(entry.videoId, entry);
+    },
   };
 });
 
@@ -67,6 +71,28 @@ describe('hasAiEngineForJob', () => {
     expect(hasAiEngineForJob(settings({ apiProvider: 'gemini', apiKey: '', providerKeys: { gemini: 'k' } }))).toBe(true);
     expect(hasAiEngineForJob(settings({ apiProvider: 'custom', customBaseUrl: '' }))).toBe(false);
     expect(hasAiEngineForJob(settings({ apiProvider: 'custom', customBaseUrl: 'http://localhost:11434/v1' }))).toBe(true);
+  });
+});
+
+describe('account changes during AI bulk jobs', () => {
+  it.each([
+    { executor: autoTagAllExecutor, field: 'tags', result: ['new'], stat: 'updated' },
+    { executor: autoCategorizeAllExecutor, field: 'category', result: 'Work', stat: 'categorized' },
+  ])('keeps phone changes and finishes unaffected $field edits', async ({ executor, field, result, stat }) => {
+    h.settings = settings({ apiProvider: 'openai', apiKey: 'k', kbCategories: ['Work'], ragEnabled: false });
+    const first = 'vid00000001', second = 'vid00000002';
+    h.entries.set(second, { videoId: second, title: 'Another video', tags: [] });
+    h.runAi.mockImplementationOnce(async () => {
+      h.entries.set(first, { videoId: first, myTake: 'Phone' });
+      return { text: JSON.stringify({ [first]: result, [second]: result }), label: 'test' };
+    });
+    const out = await executor.runBatch({
+      job: jobView(executor.kind), items: [first, second], signal: new AbortController().signal,
+    });
+    expect(out.failed).toEqual([{ id: first, error: expect.stringContaining('changed') }]);
+    expect(out.stats?.[stat]).toBe(1);
+    expect(h.entries.get(first)).toEqual({ videoId: first, myTake: 'Phone' });
+    expect(h.entries.get(second)).toMatchObject({ [field]: result });
   });
 });
 

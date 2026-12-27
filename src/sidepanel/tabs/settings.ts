@@ -18,6 +18,7 @@ import {
 import { addUniqueTopic, removeTopic } from '../../shared/interests';
 import { parseImportedSettingsJson } from '../../shared/settings-export';
 import { parseGithubRepo } from '../../shared/github-sync';
+import { connectionVersion, localProviders } from '../../shared/account-providers';
 import { applyOriginSecretPolicy } from '../../shared/settings-security';
 import {
   buildSettingsExport,
@@ -32,6 +33,10 @@ import { bindAccount, accountMoments, sendBookmark, type Account } from '../acco
 import { getEntry as syncedVideo } from '../../shared/kb-storage';
 import { bindSync, refreshAccountLibrary } from '../account-sync';
 import { bindBackup } from '../backup-controls';
+import { bindRepository } from '../repository-controls';
+import { bindGitHubBackup } from '../github-backup';
+import { bindBackupImport } from '../backup-import-panel';
+import { bindManualSetup, showLibrarySync, showManualSettings } from '../library-settings';
 import {
   FREE_TIER_DAILY_LIMIT,
   OPENROUTER_FREE_ROUTER,
@@ -61,6 +66,7 @@ import {
 import { renderSetupCard, resetSetupCard } from '../components/setup-card';
 import {
   updateAnalyzeButtonState,
+  renderWatchingTab,
   saveInterestUpdate,
   renderTopicChips,
   renderInterestFilterBar,
@@ -147,15 +153,131 @@ export function renderSettingsInterestChips() {
   });
 }
 
-export function renderSettingsTab() {
+/** Only update provider fields after an account import. Preserve other in-progress form edits. */
+function hasProviderDraft() {
+  const provider = settings.apiProvider;
+  return formProvider !== provider ||
+    currentFormKey() !== (settings.providerKeys?.[provider] ?? settings.apiKey) ||
+    (document.getElementById('set-api-model') as HTMLInputElement).value !== settings.apiModel ||
+    (document.getElementById('set-or-autofree') as HTMLInputElement).checked !== settings.openrouterAutoFree ||
+    (Object.keys(keyDrafts) as AiProviderId[]).some(p => keyDrafts[p] !== (settings.providerKeys?.[p] ?? ''));
+}
+
+function renderProviderFields() {
   (document.getElementById('set-api-provider') as HTMLSelectElement).value = settings.apiProvider;
   setFormProvider(settings.apiProvider);
   for (const k of Object.keys(keyDrafts)) delete keyDrafts[k as AiProviderId];
   (document.getElementById('set-api-key') as HTMLInputElement).value =
     settings.providerKeys?.[settings.apiProvider] ?? settings.apiKey;
   (document.getElementById('set-api-model') as HTMLInputElement).value = settings.apiModel;
-  (document.getElementById('set-custom-url') as HTMLInputElement).value = settings.customBaseUrl;
   (document.getElementById('set-or-autofree') as HTMLInputElement).checked = settings.openrouterAutoFree;
+}
+
+/** Keep the form in step with saves from other panels unless this one has unsaved edits. */
+export function applyIncomingSettings(next: ExtensionSettings) {
+  const changed = settings.apiProvider !== next.apiProvider || settings.apiModel !== next.apiModel ||
+    settings.apiKey !== next.apiKey || settings.openrouterAutoFree !== next.openrouterAutoFree ||
+    JSON.stringify(settings.providerKeys) !== JSON.stringify(next.providerKeys);
+  const updateForm = changed && !hasProviderDraft();
+  setSettings(next);
+  renderPlanSwitch();
+  if (changed) {
+    const status = document.getElementById('account-test-result');
+    if (status) status.textContent = '';
+  }
+  if (updateForm) {
+    renderProviderFields();
+    applyProviderUi(next.apiProvider);
+  }
+}
+
+function renderDirectProvider() {
+  const label = document.getElementById('account-model');
+  const test = document.getElementById('account-test') as HTMLButtonElement | null;
+  if (!label || !test) return;
+  const saved = document.getElementById('account-saved');
+  saved?.replaceChildren();
+  for (const id of ['openai', 'openrouter', 'anthropic', 'gemini', 'deepseek'] as const) {
+    if (!saved || !settings.providerKeys[id] || settings.apiProvider === id) continue;
+    const select = document.createElement('button');
+    select.type = 'button';
+    select.className = 'btn btn-secondary btn-sm';
+    select.textContent = 'Configure ' + PROVIDER_META[id].label;
+    select.onclick = () => {
+      switchFormProvider(id);
+      openAiEngineSettings();
+    };
+    saved.append(select);
+  }
+  test.hidden = true;
+  try {
+    const { selection: selected, repair } = localProviders(settings);
+    if (repair) {
+      label.textContent = 'Choose an OpenRouter model such as openrouter/free, then save. Your key is already here.';
+      return;
+    }
+    if (!selected) {
+      label.textContent = 'Choose OpenAI, OpenRouter or another built-in provider to use a saved key. Provider charges may apply.';
+      return;
+    }
+    const { provider, model } = selected;
+    const blocked = provider === 'openrouter' && settings.openrouterFreeOnly && !isFreeModelId(model);
+    if (!settings.apiKey) {
+      label.textContent = 'A saved key is ready. Confirm the provider and model before testing. Provider charges may apply.';
+      return;
+    }
+    test.hidden = blocked;
+    label.textContent = PROVIDER_META[provider].label + ' · ' + model + '. ' + (blocked
+      ? 'Free models only is enabled on this device. Choose a free model or change that setting to allow charges.'
+      : 'Test sends a short check without Library content. Provider charges may apply.');
+  } catch {
+    label.textContent = 'Check the saved provider key and model ID in AI settings.';
+  }
+}
+
+function bindDirectProvider() {
+  document.getElementById('account-provider')?.addEventListener('click', () => openAiEngineSettings());
+  const button = document.querySelector<HTMLButtonElement>('#account-test');
+  const status = document.getElementById('account-test-result');
+  let generation = 0;
+  return (account: Account | null) => {
+    const current = ++generation;
+    if (!button || !status) return;
+    button.disabled = !account;
+    status.textContent = '';
+    button.onclick = !account ? null : async () => {
+      if (settings.apiProvider === 'custom' || !settings.apiKey) return;
+      const snapshot = settings;
+      const name = PROVIDER_META[snapshot.apiProvider].label;
+      button.disabled = true;
+      status.textContent = 'Testing ' + name + '…';
+      try {
+        const res = await sendMessage<{ reply: string }>({
+          type: 'TEST_API_CONNECTION', expectedConnections: await connectionVersion(snapshot),
+        });
+        if (generation !== current) return;
+        status.textContent = settings.apiKey !== snapshot.apiKey || settings.apiProvider !== snapshot.apiProvider ||
+          settings.apiModel !== snapshot.apiModel || settings.openrouterAutoFree !== snapshot.openrouterAutoFree
+          ? 'Connection changed. Test again.'
+          : res.reply.trim().toUpperCase() === 'OK' ? name + ' connection verified.' : 'Unexpected provider reply.';
+      } catch {
+        if (generation === current) status.textContent = 'Could not verify ' + name + '. Check the key, model and provider limits.';
+      } finally {
+        if (generation === current) button.disabled = false;
+      }
+    };
+  };
+}
+
+function renderPlanSwitch() {
+  const control = document.getElementById('set-watch-plan') as HTMLInputElement | null;
+  if (control) control.checked = settings.watchPlanEnabled === true;
+}
+
+export function renderSettingsTab() {
+  renderPlanSwitch();
+  renderProviderFields();
+  (document.getElementById('set-custom-url') as HTMLInputElement).value = settings.customBaseUrl;
   (document.getElementById('set-or-freeonly') as HTMLInputElement).checked = settings.openrouterFreeOnly;
   (document.getElementById('set-or-daily-cap') as HTMLInputElement).value = String(
     settings.openrouterDailyCap ?? 0
@@ -337,7 +459,7 @@ function refillSecretFields() {
   }
 }
 
-function collectSettingsFromForm(): Partial<ExtensionSettings> {
+function collectSettingsFromForm(group?: 'github'): Partial<ExtensionSettings> {
   const categoryRules = { ...settings.categoryRules };
   document.querySelectorAll('#category-rules-grid select').forEach((el) => {
     const sel = el as HTMLSelectElement;
@@ -356,7 +478,7 @@ function collectSettingsFromForm(): Partial<ExtensionSettings> {
   for (const [p, v] of Object.entries(keyDrafts)) providerKeys[p as AiProviderId] = (v ?? '').trim();
   providerKeys[provider] = apiKey;
 
-  return {
+  const fields = {
     apiProvider: provider,
     apiKey,
     providerKeys,
@@ -409,6 +531,9 @@ function collectSettingsFromForm(): Partial<ExtensionSettings> {
     ).value.trim(),
     categoryRules,
   };
+  // Keep the manual destination and token independent of ordinary settings saves.
+  const { githubRepo, githubToken, githubFolder, githubBranch, githubAutoPush, ...other } = fields;
+  return group === 'github' ? { githubRepo, githubToken, githubFolder, githubBranch, githubAutoPush } : other;
 }
 
 // ---------------------------------------------------------------------------
@@ -481,7 +606,7 @@ function updateKeyHint() {
   hint.textContent =
     formProvider === 'custom'
       ? 'Only needed if your server requires one.'
-      : `Stored in this browser and only sent to ${PROVIDER_META[formProvider].keyHost}.`;
+      : `Used with ${PROVIDER_META[formProvider].keyHost}. Account sync also shares this key when enabled.`;
 }
 
 function switchFormProvider(next: AiProviderId) {
@@ -815,6 +940,7 @@ function engineLabel(): { text: string; ready: boolean } {
 }
 
 export function renderEngineChip() {
+  renderDirectProvider();
   const { text, ready } = engineLabel();
   const chip = document.getElementById('engine-chip');
   const label = document.getElementById('engine-chip-label');
@@ -856,11 +982,12 @@ export async function connectOpenRouterOAuth() {
     });
     setSettings(res.settings);
     orStatus = res.status;
-    for (const k of Object.keys(keyDrafts)) delete keyDrafts[k as AiProviderId];
-    (document.getElementById('set-api-key') as HTMLInputElement).value = settings.apiKey;
+    renderProviderFields();
+    applyProviderUi('openrouter');
     updateKeyHint();
     renderOpenRouterPanel();
     renderEngineChip();
+    void refreshAccountLibrary();
     showBanner('Connected to OpenRouter.', 'success');
   } catch (err) {
     showErrorBanner(err, 'OpenRouter sign-in failed', { retry: () => void connectOpenRouterOAuth() });
@@ -1007,22 +1134,34 @@ export function bindSettingsEvents() {
   const moments = bindMoments();
   document.getElementById('refresh-btn')?.addEventListener('click', () => {
     const saves = document.querySelector<HTMLButtonElement>('#load-moments');
-    if (!document.getElementById('account-moments')?.hidden && saves) saves.click();
+    if (!document.getElementById('account-moments')?.hidden && saves && !saves.disabled) saves.click();
     else void loadKb();
   });
-  const applyAccountPatch = async (patch: Partial<ExtensionSettings>) => {
+  document.getElementById('library-sync-settings')?.addEventListener('click', () => openSettingsSection('account-card'));
+  const direct = bindDirectProvider();
+  const applyAccountPatch = async (patch: Partial<ExtensionSettings>, expectedConnections?: string) => {
+    if (expectedConnections && hasProviderDraft()) throw new Error('unsaved');
     const { settings: updated } = await sendMessage<{ settings: ExtensionSettings }>({
-      type: 'SETTINGS_SAVE', settings: patch,
+      type: 'SETTINGS_SAVE', settings: patch, expectedConnections,
     });
-    setSettings(updated);
-    renderSettingsTab();
+    applyIncomingSettings(updated);
+    if (!expectedConnections) renderSettingsTab();
+    else renderEngineChip();
   };
   const backup = bindBackup(applyAccountPatch);
-  const sync = bindSync(applyAccountPatch, loadKb);
+  const repository = bindRepository(refreshAccountLibrary);
+  bindManualSetup();
+  const importer = bindBackupImport(() => openSettingsSection('account-card'), refreshAccountLibrary);
+  const github = bindGitHubBackup(() => openSettingsSection('account-card'), importer.linked);
+  const sync = bindSync(applyAccountPatch, loadKb, showLibrarySync);
   bindAccount(() => openSettingsSection('account-card'), account => {
     sync(account);
+    direct(account);
     moments(account);
     backup(account);
+    repository(account);
+    importer.account(account);
+    github(account);
   });
   document.querySelectorAll<HTMLButtonElement>('[data-preferences]').forEach((link) => {
     link.addEventListener('click', () => openSettingsSection(link.dataset.preferences!));
@@ -1177,6 +1316,16 @@ export function bindSettingsEvents() {
     if (await startBulkJob('rag-index-all')) showBanner(S.jobStartedElsewhere(jobLabel('rag-index-all')), 'info');
   });
   document.getElementById('open-gh-repo-btn')?.addEventListener('click', openConfiguredGithubRepo);
+  document.getElementById('manual-gh-import')?.addEventListener('click', () => {
+    const fields = collectSettingsFromForm('github');
+    if (!settings.githubRepo || Object.entries(fields).some(([key, value]) => settings[key as keyof ExtensionSettings] !== value)) {
+      showBanner('Save your manual GitHub settings before importing.', 'error');
+      return;
+    }
+    if (confirm('Import from ' + settings.githubRepo + '? Newer remote versions can change local videos and Trash. Topics and categories can also merge.')) {
+      document.getElementById('git-fetch-btn')?.click();
+    }
+  });
 
   // Settings tab — AI engine
   document.querySelectorAll<HTMLElement>('.provider-card').forEach((card) => {
@@ -1240,7 +1389,7 @@ export function bindSettingsEvents() {
     const ok = await confirmAction({
       title: 'Disconnect OpenRouter?',
       message:
-        'The stored OpenRouter key will be removed from this browser. You will need to reconnect or paste a key again to use the API.',
+        'This removes the OpenRouter key from this browser. With account sync enabled, the removal also syncs to your other devices.',
       confirmLabel: 'Disconnect',
     });
     if (!ok) return;
@@ -1254,6 +1403,7 @@ export function bindSettingsEvents() {
       (document.getElementById('set-api-key') as HTMLInputElement).value = '';
       updateKeyHint();
       await loadOpenRouterStatus(true);
+      void refreshAccountLibrary();
       showBanner('Disconnected OpenRouter key from this browser.', 'info');
     } catch (err) {
       showErrorBanner(err, 'Disconnect failed');
@@ -1291,6 +1441,7 @@ export function bindSettingsEvents() {
     if (settings.apiProvider === 'openrouter') void loadOpenRouterStatus(true);
     void refreshPermissionBanner();
     flashSaved('ai-save-status');
+    void refreshAccountLibrary();
     if (saved.clearedSecrets.length > 0) showBanner(settingsSavedMessage('AI engine saved.', saved.clearedSecrets), 'success');
   });
 
@@ -1390,7 +1541,7 @@ export function bindSettingsEvents() {
   });
 
   document.getElementById('save-gh-settings-btn')?.addEventListener('click', async () => {
-    const partial = collectSettingsFromForm();
+    const partial = collectSettingsFromForm('github');
     if (!validateRepoField()) return;
     const keepSecrets = await askKeepSecretsForNewServer(partial);
     const saved = await saveSettingsForm(partial, keepSecrets);
@@ -1410,14 +1561,11 @@ export function bindSettingsEvents() {
   });
 
   document.getElementById('test-gh-btn')?.addEventListener('click', async () => {
-    const partial = collectSettingsFromForm();
+    const partial = collectSettingsFromForm('github');
     if (!validateRepoField()) return;
     // Ask before the test: a token the viewer clears is not tried against the new repository.
     const keepSecrets = await askKeepSecretsForNewServer(partial);
-    const candidate = {
-      ...settings,
-      ...applyOriginSecretPolicy(settings, partial, secretSaveFlags(keepSecrets)).patch,
-    };
+    const candidate = applyOriginSecretPolicy(settings, partial, secretSaveFlags(keepSecrets)).patch;
     showBanner('Testing GitHub repository access…', 'info');
     try {
       const res = await sendMessage<{
@@ -1427,6 +1575,7 @@ export function bindSettingsEvents() {
         settings: candidate,
       });
       const saved = await saveSettingsForm(partial, keepSecrets);
+      renderSectionSummaries();
       const access = res.info.canPush ? 'read and write' : 'read only';
       showBanner(
         settingsSavedMessage(
@@ -1532,6 +1681,7 @@ function validateRepoField(): boolean {
 }
 
 function statusIdFor(el: Element): string | null {
+  if (el.closest('.library-preferences')) return 'library-save-status';
   return el.closest('.settings-section')?.querySelector('.save-status')?.id ?? null;
 }
 
@@ -1541,10 +1691,13 @@ async function autosave(partial: Partial<ExtensionSettings>, source: Element) {
   try {
     const res = await sendMessage<{ settings: ExtensionSettings }>({ type: 'SETTINGS_SAVE', settings: partial });
     setSettings(res.settings);
+    if ('watchPlanEnabled' in partial || 'categoryRules' in partial || 'sponsorBlockEnabled' in partial) renderWatchingTab();
     if (statusId) flashSaved(statusId);
     renderSectionSummaries();
     renderInterestFilterBar();
   } catch (err) {
+    if ('watchPlanEnabled' in partial) renderPlanSwitch();
+    if ('categoryRules' in partial || 'sponsorBlockEnabled' in partial) renderWatchingTab();
     if (statusId) flashSaved(statusId, false);
     showErrorBanner(err, S.saveFailed);
   }
@@ -1568,7 +1721,7 @@ export function renderSectionSummaries() {
   set('sum-ai', eng.text === 'Set up AI' ? S.sumAiNone : eng.text);
   set('sum-interests', S.sumInterests(settings.topicsIgnore.length, settings.topicsCare.length));
   set('sum-playback', S.sumPlayback(settings.sponsorBlockEnabled, settings.targetWpm ?? 185));
-  set('sum-library', S.sumLibrary(settings.githubRepo));
+  showManualSettings(settings.githubRepo, settings.githubAutoPush);
   set('sum-search', S.sumSearch(Boolean(settings.ragEnabled), hostOf(settings.ragEndpointUrl)));
   set('sum-privacy', S.sumPrivacy(settings.usePrivacyPrefix));
   set('sum-advanced', S.sumAdvanced(settings.aiFallbackSponsorDetection));

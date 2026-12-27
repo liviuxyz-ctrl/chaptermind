@@ -2,26 +2,21 @@
  * F5 Clip collections view, mounted on demand in the Library's collections panel
  * (#collections-mount). Plain DOM; saved text is only ever set via textContent. Buttons, menus and
  * inputs use the panel's design-system components; layout lives in
- * src/sidepanel/features-library.css (`.cm-clips*`). The host forwards CLIP_COLLECTIONS_UPDATED
- * broadcasts to `handle.update(collections)`; while a rename editor is open the re-render waits
+ * src/sidepanel/features-library.css (`.cm-clips*`). The host forwards local storage changes
+ * to `handle.update(collections)`; while a rename editor is open the re-render waits
  * until the editor closes, so an update never throws the edit away.
  */
 import type { ClipCollection, ClipItemInput } from '../../shared/clip-collections';
-import type { KnowledgeTakeaway } from '../../shared/types';
+import { reviewedClipVersion } from '../../shared/account-clips';
+import type { KnowledgeTakeaway, RuntimeMessage } from '../../shared/types';
 import { formatTimestampLabel } from '../../shared/youtube-url';
 import { S } from '../strings';
 import { button, iconButton } from './button';
 import { createMenu, type MenuEntry } from './menu';
 import { emptyState } from './empty-state';
 
-type Msg =
-  | { type: 'CLIP_COLLECTIONS_GET' }
-  | { type: 'CLIP_COLLECTION_SAVE'; id?: string; name: string }
-  | { type: 'CLIP_COLLECTION_DELETE'; id: string }
-  | { type: 'CLIP_COLLECTION_ITEM_ADD'; collectionId: string; item: ClipItemInput }
-  | { type: 'CLIP_COLLECTION_ITEM_REMOVE'; collectionId: string; itemId: string }
-  | { type: 'CLIP_COLLECTION_REORDER'; collectionId: string; itemId: string; toIndex: number }
-  | { type: 'CLIP_COLLECTION_EXPORT'; id: string };
+type Msg = Extract<RuntimeMessage, { type: 'CLIP_COLLECTIONS_GET' | 'CLIP_COLLECTION_SAVE' | 'CLIP_COLLECTION_DELETE' |
+  'CLIP_COLLECTION_ITEM_ADD' | 'CLIP_COLLECTION_ITEM_REMOVE' | 'CLIP_COLLECTION_REORDER' | 'CLIP_COLLECTION_EXPORT' }>;
 
 export interface ClipCollectionsDeps {
   sendMessage: (msg: Msg) => Promise<unknown>;
@@ -130,6 +125,18 @@ export function createRenderGate(render: () => void) {
   };
 }
 
+/** Keep the exact copy described in the confirmation even if a sync completes while it is open. */
+export async function confirmClipDeletion(c: ClipCollection, confirm: ClipCollectionsDeps['confirm']) {
+  const expected = await reviewedClipVersion(c);
+  const yes = await confirm({
+    title: S.collectionDeleteTitle,
+    message: S.collectionDeleteBody(c.name, c.items.length),
+    confirmLabel: S.collectionDeleteConfirm,
+    danger: true,
+  });
+  return yes ? { type: 'CLIP_COLLECTION_DELETE' as const, id: c.id, expected } : null;
+}
+
 // ---- View ---------------------------------------------------------------------------------
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
@@ -179,8 +186,10 @@ export function mountClipCollections(container: HTMLElement, deps: ClipCollectio
   const headers = new Map<string, HTMLElement>();
   const gate = createRenderGate(() => render());
 
-  async function call(msg: Msg): Promise<Reply | null> {
+  async function call(msg: Msg, reviewed?: ClipCollection): Promise<Reply | null> {
     try {
+      if (reviewed && msg.type !== 'CLIP_COLLECTIONS_GET')
+        msg.expected = await reviewedClipVersion(reviewed, msg.type === 'CLIP_COLLECTION_SAVE');
       const r = (await deps.sendMessage(msg)) as Reply | undefined;
       if (!r || r.ok !== true) {
         status.textContent = r?.error || S.somethingWrong;
@@ -230,7 +239,7 @@ export function mountClipCollections(container: HTMLElement, deps: ClipCollectio
     });
     editor.addEventListener('submit', (ev) => {
       ev.preventDefault();
-      void call({ type: 'CLIP_COLLECTION_SAVE', id: c.id, name: input.value }).then((r) => {
+      void call({ type: 'CLIP_COLLECTION_SAVE', id: c.id, name: input.value }, c).then((r) => {
         if (!r) {
           input.focus();
           return;
@@ -242,7 +251,7 @@ export function mountClipCollections(container: HTMLElement, deps: ClipCollectio
   }
 
   async function exportCollection(c: ClipCollection, how: 'download' | 'copy') {
-    const r = await call({ type: 'CLIP_COLLECTION_EXPORT', id: c.id });
+    const r = await call({ type: 'CLIP_COLLECTION_EXPORT', id: c.id }, c);
     if (!r?.markdown) return;
     if (how === 'download') {
       if (r.filename) deps.download(r.filename, r.markdown);
@@ -257,14 +266,12 @@ export function mountClipCollections(container: HTMLElement, deps: ClipCollectio
   }
 
   async function deleteCollection(c: ClipCollection) {
-    const yes = await deps.confirm({
-      title: S.collectionDeleteTitle,
-      message: S.collectionDeleteBody(c.name, c.items.length),
-      confirmLabel: S.collectionDeleteConfirm,
-      danger: true,
+    const message = await confirmClipDeletion(c, deps.confirm).catch(() => {
+      status.textContent = S.somethingWrong;
+      return null;
     });
-    if (!yes) return;
-    const r = await call({ type: 'CLIP_COLLECTION_DELETE', id: c.id });
+    if (!message) return;
+    const r = await call(message);
     if (r) {
       status.textContent = S.collectionDeleted;
       nameInput.focus();
@@ -334,15 +341,15 @@ export function mountClipCollections(container: HTMLElement, deps: ClipCollectio
         const remove = iconButton({ icon: 'close', label: S.clipRemove(label, c.name) });
         up.addEventListener('click', () => {
           focusKey = index - 1 > 0 ? `${c.id}:${item.id}:up` : `${c.id}:${item.id}:down`;
-          void call({ type: 'CLIP_COLLECTION_REORDER', collectionId: c.id, itemId: item.id, toIndex: index - 1 });
+          void call({ type: 'CLIP_COLLECTION_REORDER', collectionId: c.id, itemId: item.id, toIndex: index - 1 }, c);
         });
         down.addEventListener('click', () => {
           focusKey = index + 1 < c.items.length - 1 ? `${c.id}:${item.id}:down` : `${c.id}:${item.id}:up`;
-          void call({ type: 'CLIP_COLLECTION_REORDER', collectionId: c.id, itemId: item.id, toIndex: index + 1 });
+          void call({ type: 'CLIP_COLLECTION_REORDER', collectionId: c.id, itemId: item.id, toIndex: index + 1 }, c);
         });
         remove.addEventListener('click', () => {
           focusKey = `${c.id}:menu`;
-          void call({ type: 'CLIP_COLLECTION_ITEM_REMOVE', collectionId: c.id, itemId: item.id }).then((r) => {
+          void call({ type: 'CLIP_COLLECTION_ITEM_REMOVE', collectionId: c.id, itemId: item.id }, c).then((r) => {
             if (r) status.textContent = S.clipRemoved;
           });
         });
@@ -395,7 +402,10 @@ export function mountClipCollections(container: HTMLElement, deps: ClipCollectio
   return {
     refresh,
     update,
-    addItem: async (collectionId, item) => Boolean(await call({ type: 'CLIP_COLLECTION_ITEM_ADD', collectionId, item })),
+    addItem: async (collectionId, item) => {
+      const current = collections.find(c => c.id === collectionId);
+      return !!current && Boolean(await call({ type: 'CLIP_COLLECTION_ITEM_ADD', collectionId, item }, current));
+    },
     focusCreate: () => nameInput.focus(),
     destroy: () => {
       destroyed = true;

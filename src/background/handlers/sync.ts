@@ -8,6 +8,7 @@ import {
   testGithubConnection,
 } from '../../shared/github-sync';
 import { computeEntryContentHash } from '../../shared/chunker';
+import { externalEntry } from '../../shared/saved-sponsor-ranges';
 import { pullCloudSync } from '../../shared/rag-client';
 import { runJobAndWait } from '../services/bulk-jobs';
 import { addActivityLog } from '../services/logs';
@@ -170,9 +171,10 @@ export const syncHandlers = {
       .map((entry) => {
         // A copy pushed by a build without Snap frame has no frameArtifacts: keep the local ones.
         const local = localById.get(entry.videoId);
-        return !entry.frameArtifacts && local?.frameArtifacts?.length
+        const merged = !entry.frameArtifacts && local?.frameArtifacts?.length
           ? { ...entry, frameArtifacts: local.frameArtifacts }
           : entry;
+        return externalEntry(merged);
       });
     // #17: persist entries and their outbox ops first, then drain.
     const { saved } = await kbSync.saveEntries(newer, settings);

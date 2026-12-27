@@ -30,6 +30,9 @@ export interface SponsorSegment {
   disabled?: boolean;
 }
 
+/** Saved for review only. No playback action, provider text or service identifier. */
+export type SponsorBlockRange = Pick<SponsorSegment, 'category' | 'startTime' | 'endTime'>;
+
 export type ChapterSource = 'youtube' | 'sponsorblock' | 'ai';
 export type ChapterRelevance = 'must_watch' | 'normal' | 'skip';
 
@@ -49,6 +52,7 @@ export interface TranscriptCue {
   startSec: number;
   durationSec: number;
   text: string;
+  translation?: string;
 }
 
 export interface CaptionTrackInfo {
@@ -80,6 +84,8 @@ export interface KnowledgeEntity {
 export interface KnowledgeTakeaway {
   text: string;
   timestampSec: number;
+  /** Only marked analysis output can be replaced automatically on re-analysis. */
+  source?: 'analysis' | 'bookmark';
 }
 
 export interface DetectedSponsor {
@@ -136,10 +142,13 @@ export interface KnowledgeEntry {
   aiSponsors: SponsorSegment[];
   sponsorBlockCount: number;
   sponsorTimeStrippedSec: number;
+  sponsorBlockRanges?: SponsorBlockRange[];
   keyTakeaways: KnowledgeTakeaway[];
   entities: KnowledgeEntity[];
   tags: string[];
   cleanedTranscript: TranscriptCue[];
+  /** A bounded numeric snapshot of YouTube replay peaks available when analysis was saved. */
+  heatmapPeaks?: HeatmapPeak[];
   /** Preview (v0.4 Phase 5): text read from snapped video frames. Only the text is stored. */
   frameArtifacts?: import('./frame-artifact').FrameArtifact[];
   /** Compartmentalized Space id (e.g. 'dev', 'finance', 'mindset'). Legacy entries default cleanly. */
@@ -148,7 +157,7 @@ export interface KnowledgeEntry {
   stance?: import('./spaces').VideoStance;
   /** Optional 1-line user opinion note explaining why they agree or disagree. */
   myTake?: string;
-  phoneAnalysis?: { summary: string; language: string; lines: (TranscriptCue & { translation?: string })[]; chapters: Chapter[] };
+  phoneAnalysis?: { summary: string; language: string; lines: TranscriptCue[]; chapters: Chapter[] };
   /** Structured knowledge cards (rules, notes, snippets, Mermaid) distilled from this video. */
   knowledgeCards?: import('./spaces').KnowledgeCard[];
 }
@@ -226,6 +235,8 @@ export interface ExtensionSettings {
   crispVoiceEnabled: boolean;
   /** Automatically switch YouTube watch pages into Theater Mode by default. */
   defaultTheaterMode: boolean;
+  /** Show the optional goal and time budget in Now and allow plans to control playback. */
+  watchPlanEnabled: boolean;
   /**
    * Speed inside a plan's Focus spans (v0.4 Phase 2). Fixed at 1.0 for this release (no UI);
    * never applied when the viewer's own speed is already slower.
@@ -266,10 +277,10 @@ export interface ExtensionSettings {
 }
 
 export const DEFAULT_CATEGORY_RULES: Record<SponsorCategory, CategoryRule> = {
-  sponsor: 'skip',
-  selfpromo: 'skip',
-  interaction: 'skip',
-  intro: 'skip',
+  sponsor: 'show',
+  selfpromo: 'show',
+  interaction: 'show',
+  intro: 'show',
   outro: 'show',
   preview: 'show',
   hook: 'show',
@@ -315,7 +326,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
     'developer tools',
   ],
   topicsAllow: [],
-  autoSkipIgnoredChapters: true,
+  autoSkipIgnoredChapters: false,
   hideIgnoredChapters: false,
   autoReturnAfterBridgeCapture: true,
   githubRepo: '',
@@ -347,6 +358,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   silenceThresholdDb: -38,
   crispVoiceEnabled: false,
   defaultTheaterMode: true,
+  watchPlanEnabled: false,
   focusPlaybackRate: 1.0,
   analyzeSavesByDefault: true,
   watchlistBadges: true,
@@ -446,8 +458,16 @@ export interface KbSearchResult {
 export type RuntimeMessage =
   | { type: 'SETTINGS_GET' }
   | {
+      type: 'SETTINGS_APPLY_TOPICS';
+      owner: string;
+      previous: string;
+      topics: import('./account-watch').Topics;
+    }
+  | {
       type: 'SETTINGS_SAVE';
       settings: Partial<ExtensionSettings>;
+      /** Apply an account import only if the built-in provider settings are still current. */
+      expectedConnections?: string;
       /** S-3: the secrets in this save are for the new endpoint origin even if unchanged. Default false. */
       secretsConfirmedForNewOrigin?: boolean;
     }
@@ -542,6 +562,13 @@ export type RuntimeMessage =
   | { type: 'JOB_UPDATED'; job: import('./job-store').JobView }
   | { type: 'PROTECTED_SPANS_GET'; videoId: string }
   | {
+      type: 'PROTECTED_SPANS_REPLACE';
+      owner: string;
+      videoId: string;
+      previous: string;
+      spans: import('./protected-spans').ProtectedSpan[];
+    }
+  | {
       type: 'PROTECTED_SPAN_SET';
       videoId: string;
       span: import('./protected-spans').ProtectedSpan;
@@ -600,11 +627,11 @@ export type RuntimeMessage =
       /** Optional isolated Space id ('all' or omitted searches all spaces). */
       spaceId?: string;
     }
-  | { type: 'TEST_API_CONNECTION'; settings?: ExtensionSettings }
+  | { type: 'TEST_API_CONNECTION'; settings?: ExtensionSettings; expectedConnections?: string }
   | { type: 'OPENROUTER_MODELS'; forceRefresh?: boolean }
   | { type: 'OPENROUTER_STATUS'; apiKey?: string; forceRefresh?: boolean }
   | { type: 'OPENROUTER_OAUTH_CONNECT' }
-  | { type: 'GITHUB_TEST_CONNECTION'; settings?: ExtensionSettings }
+  | { type: 'GITHUB_TEST_CONNECTION'; settings?: Partial<ExtensionSettings> }
   | { type: 'GITHUB_PUSH_ALL'; forceFull?: boolean }
   | { type: 'GITHUB_FETCH_ALL' }
   | { type: 'GITHUB_SYNC_STATUS' }
@@ -648,7 +675,7 @@ export type RuntimeMessage =
   | { type: 'KB_DELETE_CARD'; videoId: string; cardId: string }
   | { type: 'SPACES_GET' }
   | { type: 'SPACES_SAVE'; spaces: import('./spaces').Space[]; activeSpaceId?: string }
-  | { type: 'KB_SET_TAGS'; videoId: string; tags: string[] }
+  | { type: 'KB_SET_TAGS'; videoId: string; tags: string[]; previousTags?: string[] }
   | { type: 'KB_BULK_SET_CATEGORY'; videoIds: string[]; category: string }
   | { type: 'KB_TRASH'; videoId: string }
   | { type: 'KB_RESTORE'; videoId: string }
@@ -657,11 +684,20 @@ export type RuntimeMessage =
   | { type: 'LOGS_CLEAR' }
   // Tab-targeted messages
   | { type: 'GET_ACTIVE_VIDEO_STATE' }
-  | { type: 'SEEK_TO'; seconds: number; /** Set for skips (e.g. "Jump past") so they are undoable via Alt+Z. */ skipReason?: string; skipSegmentUuid?: string }
+  | {
+      type: 'SEEK_TO';
+      seconds: number;
+      videoId?: string;
+      /** Forward skips carry an undo key. A preview is an ordinary seek without a skip. */
+      skipReason?: string;
+      skipSegmentUuid?: string;
+      skipChapterId?: string;
+      previewSegmentUuid?: string;
+    }
   | { type: 'SET_PLAYBACK_RATE'; rate: number }
   | { type: 'REFRESH_VIDEO' }
   | { type: 'APPLY_ANALYSIS'; entry: KnowledgeEntry }
-  | { type: 'TOGGLE_SEGMENT_DISABLED'; uuid: string; disabled: boolean }
+  | { type: 'TOGGLE_SEGMENT_DISABLED'; videoId?: string; uuid: string; disabled: boolean }
   | { type: 'SETTINGS_UPDATED'; settings: ExtensionSettings }
   // Broadcast to side panel
   | { type: 'VIDEO_STATE_CHANGED'; state: ActiveVideoState }
@@ -683,12 +719,12 @@ export type RuntimeMessage =
       weekStartsOn?: number;
     }
   | { type: 'CLIP_COLLECTIONS_GET' }
-  | { type: 'CLIP_COLLECTION_SAVE'; /** Omit to create. */ id?: string; name: string }
-  | { type: 'CLIP_COLLECTION_DELETE'; id: string }
-  | { type: 'CLIP_COLLECTION_ITEM_ADD'; collectionId: string; item: import('./clip-collections').ClipItemInput }
-  | { type: 'CLIP_COLLECTION_ITEM_REMOVE'; collectionId: string; itemId: string }
-  | { type: 'CLIP_COLLECTION_REORDER'; collectionId: string; itemId: string; toIndex: number }
-  | { type: 'CLIP_COLLECTION_EXPORT'; id: string }
+  | { type: 'CLIP_COLLECTION_SAVE'; /** Omit to create. */ id?: string; name: string; expected?: string }
+  | { type: 'CLIP_COLLECTION_DELETE'; id: string; expected?: string }
+  | { type: 'CLIP_COLLECTION_ITEM_ADD'; collectionId: string; item: import('./clip-collections').ClipItemInput; expected?: string }
+  | { type: 'CLIP_COLLECTION_ITEM_REMOVE'; collectionId: string; itemId: string; expected?: string }
+  | { type: 'CLIP_COLLECTION_REORDER'; collectionId: string; itemId: string; toIndex: number; expected?: string }
+  | { type: 'CLIP_COLLECTION_EXPORT'; id: string; expected?: string }
   | { type: 'CLIP_COLLECTIONS_UPDATED'; collections: import('./clip-collections').ClipCollection[] }
   /** Panel -> YouTube tab (content script): capture the current frame. Never handled by the service worker. */
   | { type: 'CAPTURE_FRAME' }

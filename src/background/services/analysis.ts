@@ -5,6 +5,7 @@ import type {
   ExtensionSettings,
   HeatmapPeak,
   KnowledgeEntry,
+  SponsorBlockRange,
   SponsorSegment,
   TranscriptCue,
   VideoMetadata,
@@ -14,6 +15,9 @@ import { stripSponsorSegmentsFromTranscript } from '../../shared/sponsorblock';
 import { formatTranscriptForPrompt } from '../../shared/transcript';
 import { buildVideoAnalysisPrompt, parseAiAnalysisResponse } from '../../shared/prompts';
 import { formatHeatmapForPrompt } from '../../shared/heatmap';
+import { savedHeatmap } from '../../shared/saved-heatmap';
+import { projectSponsorBlockRanges, retainSponsorBlockRanges, validSponsorBlockRanges } from '../../shared/saved-sponsor-ranges';
+import { getSponsorCache } from '../state';
 import { getEntry, normalizeCategoryPath } from '../../shared/kb-storage';
 import { getActiveSpaceId, loadSpaces, type Space } from '../../shared/spaces';
 import { addActivityLog } from './logs';
@@ -75,12 +79,13 @@ export function buildKnowledgeEntryFromAnalysis(
     aiSponsors,
     sponsorBlockCount,
     sponsorTimeStrippedSec,
-    keyTakeaways: parsed.keyTakeaways,
+    keyTakeaways: parsed.keyTakeaways.map(item => ({ ...item, source: 'analysis' as const })),
     entities: parsed.entities,
     tags: parsed.tags,
     cleanedTranscript,
     ...(resolvedSpaceId ? { spaceId: resolvedSpaceId } : {}),
-    ...(parsed.knowledgeCards?.length ? { knowledgeCards: parsed.knowledgeCards } : {}),
+    ...(parsed.knowledgeCards?.length
+      ? { knowledgeCards: parsed.knowledgeCards.map(card => ({ ...card, source: 'analysis' as const })) } : {}),
   };
 }
 
@@ -94,6 +99,10 @@ export interface AnalyzeInput {
 
 export interface AnalysisReplyInput {
   meta: VideoMetadata;
+  /** Existing SponsorBlock evidence from this video, separate from the model's reply. */
+  sponsorBlockRanges?: SponsorBlockRange[];
+  /** Sourced from the current video, never from the generated answer. */
+  heatmapPeaks?: HeatmapPeak[];
   /** The transcript the prompt was built from (after any sponsor strip). */
   cleanedCues: TranscriptCue[];
   sponsorBlockCount: number;
@@ -108,6 +117,8 @@ export interface AnalysisReplyInput {
 export interface SaveAnalysisOptions {
   logScope: LogScope;
   startedAt?: number;
+  /** Do not re-create a video purged while the provider was working. */
+  startedWithEntry?: boolean;
   /** Cancelled jobs stop here, before anything is saved. */
   signal?: AbortSignal;
   /** Panel broadcast after the save (the bridge path has its own). Default ANALYSIS_COMPLETED. */
@@ -150,30 +161,72 @@ export function buildValidatedEntry(settings: ExtensionSettings, input: Analysis
     input.spaces,
     input.activeSpaceId
   );
+  const peaks = savedHeatmap(input.heatmapPeaks, entry.durationSec);
+  if (peaks) entry.heatmapPeaks = peaks;
+  if (validSponsorBlockRanges(input.sponsorBlockRanges, entry.durationSec))
+    entry.sponsorBlockRanges = input.sponsorBlockRanges;
   if (!settings.aiFallbackSponsorDetection) {
     entry.aiSponsors = [];
   }
   return entry;
 }
 
-/**
- * A re-analysis rebuilds the entry from the AI reply; snapped-frame text and viewer opinion/stance
- * are not part of that reply, so keep the Library's existing user metadata for this video.
- */
-async function carryOverFrameArtifacts(entry: KnowledgeEntry): Promise<void> {
-  let existing: KnowledgeEntry | null = null;
-  try {
-    existing = await getEntry(entry.videoId);
-  } catch {
-    return;
+/** Refresh generated content without losing work done in the Library or on a phone. */
+export function retainViewerData(entry: KnowledgeEntry, existing: KnowledgeEntry): void {
+  if (entry.videoId !== existing.videoId) throw new Error('Cannot combine different videos.');
+  if (existing.trashedAt) throw new Error('Restore this video from Trash before re-analyzing it.');
+  if (!entry.title?.trim() || entry.title === entry.videoId || entry.title === 'Saved YouTube video') {
+    entry.title = existing.title || entry.title;
   }
-  if (!existing) return;
-  if (!entry.frameArtifacts?.length && existing.frameArtifacts?.length) {
-    entry.frameArtifacts = existing.frameArtifacts;
+  entry.channelName ||= existing.channelName;
+  entry.channelUrl ||= existing.channelUrl;
+  if (!entry.durationSec) entry.durationSec = existing.durationSec;
+  // A queue or reanalysis may have no live page. Retain the previous measurement
+  // only for the same cut, allowing one second for duration rounding.
+  if (!entry.heatmapPeaks && Math.abs(entry.durationSec - existing.durationSec) <= 1) {
+    const saved = savedHeatmap(existing.heatmapPeaks, entry.durationSec);
+    if (saved) entry.heatmapPeaks = saved;
   }
-  if (!entry.stance && existing.stance) entry.stance = existing.stance;
-  if (!entry.myTake && existing.myTake) entry.myTake = existing.myTake;
-  if (!entry.spaceId && existing.spaceId) entry.spaceId = existing.spaceId;
+  const ranges = retainSponsorBlockRanges(entry, existing).sponsorBlockRanges;
+  if (ranges) entry.sponsorBlockRanges = ranges;
+  entry.savedAt = existing.savedAt ?? entry.savedAt;
+  entry.updatedAt = Math.max(entry.updatedAt, (existing.updatedAt ?? 0) + 1);
+  if (existing.phoneAnalysis) entry.phoneAnalysis = existing.phoneAnalysis;
+  // Retain the complete phone selection separately, even if the new transcript is shorter or
+  // a different language. Never attach a translation to a different cue at the same second.
+  if (!entry.cleanedTranscript.length && existing.cleanedTranscript?.length) entry.cleanedTranscript = existing.cleanedTranscript;
+  const translations = new Map<string, string>();
+  for (const lines of [existing.cleanedTranscript ?? [], existing.phoneAnalysis?.lines ?? []]) {
+    for (const cue of lines) if (cue.translation) translations.set(JSON.stringify([cue.startSec, cue.text]), cue.translation);
+  }
+  if (translations.size) entry.cleanedTranscript = entry.cleanedTranscript.map(cue => {
+    const translation = translations.get(JSON.stringify([cue.startSec, cue.text]));
+    return translation && !cue.translation ? { ...cue, translation } : cue;
+  });
+  if (existing.frameArtifacts?.length) entry.frameArtifacts = existing.frameArtifacts;
+  if (existing.stance) entry.stance = existing.stance;
+  if (existing.myTake) entry.myTake = existing.myTake;
+  if (existing.spaceId) entry.spaceId = existing.spaceId;
+  if (existing.category) entry.category = existing.category;
+  if (existing.watchStatus) entry.watchStatus = existing.watchStatus;
+  if (existing.watchedSec != null) entry.watchedSec = existing.watchedSec;
+  if (existing.watchedPercent != null) entry.watchedPercent = existing.watchedPercent;
+  entry.tags = [...new Set([...(existing.tags ?? []), ...entry.tags])];
+  // Older saves did not distinguish bookmarks from generated takeaways. Keep unmarked text.
+  const kept = (existing.keyTakeaways ?? []).filter(item => item.source !== 'analysis');
+  const seen = new Set(kept.map(item => JSON.stringify([item.timestampSec, item.text])));
+  for (const item of entry.keyTakeaways) {
+    const key = JSON.stringify([item.timestampSec, item.text]);
+    if (seen.has(key)) continue;
+    kept.push(item);
+    seen.add(key);
+  }
+  entry.keyTakeaways = kept;
+  const cards = (existing.knowledgeCards ?? []).filter(card => card.source !== 'analysis');
+  if (cards.length) {
+    const ids = new Set(cards.map(card => card.id));
+    entry.knowledgeCards = [...cards, ...(entry.knowledgeCards ?? []).filter(card => !ids.has(card.id))];
+  }
 }
 
 /** The normal save path: Library save (+ index outbox), push to YouTube tabs, broadcast, log, GitHub auto-push. */
@@ -183,8 +236,12 @@ export async function persistAnalyzedEntry(
   opts: SaveAnalysisOptions
 ): Promise<void> {
   const startedAt = opts.startedAt ?? Date.now();
-  await carryOverFrameArtifacts(entry);
-  await saveEntry(entry, settings);
+  // A read failure, concurrent edit or purge must stop the write before any success notification.
+  const original = await getEntry(entry.videoId);
+  if (!original && opts.startedWithEntry) throw new Error('This video was deleted during analysis. Nothing was saved.');
+  if (original) retainViewerData(entry, original);
+  throwIfCancelled(opts.signal);
+  await saveEntry(entry, settings, original ?? null);
   await pushAnalysisToYouTubeTabs(entry, opts.preferredTabId);
   chrome.runtime
     .sendMessage({ type: opts.completedMessage ?? 'ANALYSIS_COMPLETED', entry })
@@ -208,11 +265,15 @@ export async function persistAnalyzedEntry(
 export async function analyzeAndSave(
   settings: ExtensionSettings,
   input: AnalyzeInput,
-  opts: { logScope: LogScope; startedAt?: number; signal?: AbortSignal }
+  opts: { logScope: LogScope; startedAt?: number; signal?: AbortSignal; queueSponsorVideo?: string }
 ): Promise<KnowledgeEntry> {
   const startedAt = opts.startedAt ?? Date.now();
-  const reply = await requestAnalysisReply(settings, input, opts.signal);
-  return saveValidatedAnalysis(settings, reply, { logScope: opts.logScope, startedAt, signal: opts.signal });
+  const before = await getEntry(input.meta.videoId);
+  if (before?.trashedAt) throw new Error('Restore this video from Trash before re-analyzing it.');
+  const reply = await requestAnalysisReply(settings, input, opts.signal, opts.queueSponsorVideo);
+  return saveValidatedAnalysis(settings, reply, {
+    logScope: opts.logScope, startedAt, signal: opts.signal, startedWithEntry: !!before,
+  });
 }
 
 /**
@@ -227,13 +288,34 @@ export async function buildAnalyzedEntry(
   return buildValidatedEntry(settings, await requestAnalysisReply(settings, input, signal));
 }
 
+/** The queue fetched its rows under this exact id. For a tab use only matches in the worker's
+ * existing, unexpired FETCH_SPONSORBLOCK cache. Never fetch to fill in missing timings. */
+export function analysisSponsorRanges(
+  input: Pick<AnalyzeInput, 'meta' | 'sponsorSegments'>, queueSponsorVideo?: string
+): SponsorBlockRange[] | undefined {
+  const { videoId, durationSec } = input.meta;
+  if (typeof videoId !== 'string' || !/^[\w-]{11}$/.test(videoId)) return;
+  if (queueSponsorVideo !== undefined) {
+    if (queueSponsorVideo !== videoId) return;
+    return projectSponsorBlockRanges(input.sponsorSegments, input.sponsorSegments, durationSec);
+  }
+  const cached = getSponsorCache().get(videoId);
+  if (!cached) return;
+  const age = Date.now() - cached.fetchedAt;
+  if (!(age >= 0 && age < 10 * 60 * 1000)) return;
+  return projectSponsorBlockRanges(input.sponsorSegments, cached.segments, durationSec);
+}
+
 /** Sponsor strip (per settings) -> prompt -> AI call with the strict 'analysis' schema. */
 async function requestAnalysisReply(
   settings: ExtensionSettings,
   input: AnalyzeInput,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  queueSponsorVideo?: string
 ): Promise<AnalysisReplyInput> {
   const videoId = input.meta.videoId;
+  const sponsorBlockRanges = settings.sponsorBlockEnabled === true
+    ? analysisSponsorRanges(input, queueSponsorVideo) : undefined;
   const stripped = settings.stripSponsorsFromAi
     ? stripSponsorSegmentsFromTranscript(input.transcript, input.sponsorSegments)
     : { cleanedCues: input.transcript, removedCueCount: 0, removedDurationSec: 0 };
@@ -280,6 +362,8 @@ async function requestAnalysisReply(
   // runAi validates OpenRouter replies; buildValidatedEntry validates every provider the same way.
   return {
     meta: input.meta,
+    heatmapPeaks: input.heatmapPeaks,
+    sponsorBlockRanges,
     cleanedCues: stripped.cleanedCues,
     sponsorBlockCount: sbCount,
     sponsorTimeStrippedSec: stripped.removedDurationSec,

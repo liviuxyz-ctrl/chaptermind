@@ -1,6 +1,7 @@
 /** OpenRouter usage/models/key-info caches and runAi, the single entry point for AI calls. */
 
 import type { ExtensionSettings } from '../../shared/types';
+import { isModel } from '../../shared/account-providers';
 import { resolveTaskSettings, type AiTaskSlot } from '../../shared/ai-routing';
 import { parseAiAnalysisResponse } from '../../shared/prompts';
 import { AiProviderError, callAiProviderDetailed } from '../../shared/ai-client';
@@ -152,6 +153,9 @@ export async function runAi(
     addActivityLog('ai', 'warn', resolved.fallbackReason);
   }
   const settings = resolved.settings;
+  if (settings.apiProvider === 'openrouter' && !settings.openrouterAutoFree && !isModel('openrouter', settings.apiModel)) {
+    throw new Error('Choose a valid OpenRouter model in AI settings before using this key.');
+  }
 
   if (settings.apiProvider !== 'openrouter') {
     const res = await callAiProviderDetailed(settings, prompt, expectJson, fetch, { signal });

@@ -18,7 +18,8 @@ import { renderInPageStrip } from '../hud/strip';
 import { showPlanSuggestionToast } from '../hud/toasts';
 
 export function planDrivesPlayback(): WatchPlan | null {
-  return activeWatchPlan &&
+  return settings.watchPlanEnabled === true &&
+    activeWatchPlan &&
     activeWatchPlan.videoId === currentVideoId &&
     state.transcriptVerification?.ok !== false
     ? activeWatchPlan

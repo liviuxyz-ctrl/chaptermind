@@ -304,6 +304,18 @@ describe('FRAME_ARTIFACT_CREATE', () => {
     expect(stored()!.frameArtifacts).toHaveLength(1);
   });
 
+  it.each(['removed', 'trashed'])('never recreates a video %s before the frame response', async (mode) => {
+    h.frameReply = () => {
+      if (mode === 'removed') h.db.delete(VIDEO_ID);
+      else h.db.set(VIDEO_ID, makeEntry({ trashedAt: 123 }));
+      return json({ ok: true, kind: 'code', text: 'frame', summary: 'new' });
+    };
+    const meta = { videoId: VIDEO_ID, url: 'u', title: 'Video', channelName: 'C', durationSec: 60 };
+    expect(await create({ meta })).toMatchObject({ ok: false, code: 'not-in-library' });
+    if (mode === 'removed') expect(stored()).toBeUndefined();
+    else expect(stored()).toEqual(makeEntry({ trashedAt: 123 }));
+  });
+
   it('refuses a trashed video', async () => {
     h.db.set(VIDEO_ID, makeEntry({ trashedAt: Date.now() }));
     expect(await create()).toMatchObject({ ok: false, code: 'not-in-library' });

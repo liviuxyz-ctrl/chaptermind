@@ -305,8 +305,12 @@ export async function callAiProviderDetailed(
 
     const sleep = options.sleep ?? defaultSleep;
     const maxWait = options.maxRateLimitWaitMs ?? 20_000;
-    let allowTemp = !modelDisallowsCustomTemperature(primaryModel);
-    let useJsonFormat = Boolean(expectJson) && !modelDisallowsCustomTemperature(primaryModel);
+    // Terra supports JSON responses, but rejects a custom temperature on the default route.
+    // Send the requested format on the first attempt without a known HTTP 400 round trip.
+    const omitSampling = modelDisallowsCustomTemperature(primaryModel);
+    const terra = /^(?:openai\/)?gpt-6\.1-terra(?:-\d{4}-\d{2}-\d{2})?$/i.test(primaryModel);
+    let allowTemp = !omitSampling && !terra;
+    let useJsonFormat = Boolean(expectJson) && !omitSampling;
     let res: Response | null = null;
     let lastErrText = '';
 

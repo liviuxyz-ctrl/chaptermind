@@ -72,7 +72,9 @@ export async function getEntry(videoId: string): Promise<KnowledgeEntry | null> 
   });
 }
 
-export async function putEntry(entry: KnowledgeEntry): Promise<void> {
+export async function putEntry(entry: KnowledgeEntry, original?: KnowledgeEntry | null): Promise<void> {
+  // null means insert only. Omitting the second argument retains the ordinary write path.
+  if (original !== undefined) return putSyncedEntry(entry, original ?? undefined, () => {});
   const db = await openKbDatabase();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');
@@ -83,7 +85,41 @@ export async function putEntry(entry: KnowledgeEntry): Promise<void> {
   });
 }
 
-export async function deleteEntry(videoId: string): Promise<void> {
+/** Compare and replace in a single transaction. An intervening edit or deletion wins. */
+export async function putSyncedEntry(
+  entry: KnowledgeEntry, original: KnowledgeEntry | undefined, active: () => void
+): Promise<void> {
+  return changeEntry(entry.videoId, entry, original, active);
+}
+
+async function changeEntry(
+  videoId: string, entry: KnowledgeEntry | null, original: KnowledgeEntry | undefined, active: () => void
+): Promise<void> {
+  const db = await openKbDatabase();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      const req = store.get(videoId);
+      req.onsuccess = () => {
+        try {
+          active();
+          if (JSON.stringify(req.result) !== JSON.stringify(original)) throw new Error('conflict');
+          if (entry) store.put(entry);
+          else store.delete(videoId);
+        } catch (error) {
+          tx.abort();
+          reject(error);
+        }
+      };
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error ?? new Error('sync aborted'));
+    });
+  } finally { db.close(); }
+}
+
+export async function deleteEntry(videoId: string, original?: KnowledgeEntry): Promise<void> {
+  if (original) return changeEntry(videoId, null, original, () => {});
   const db = await openKbDatabase();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');
@@ -151,6 +187,29 @@ export function matchesCategoryFilter(entryCategory: string | undefined, filter:
   if (filter === 'uncategorized') return !entryNorm;
   const filterNorm = normalizeCategoryPath(filter).toLowerCase();
   return entryNorm === filterNorm || entryNorm.startsWith(`${filterNorm} / `);
+}
+
+/**
+ * Retained tags may be phrases, have accents or come from a different client.
+ * Normalize only additions. Never let a new name replace a retained spelling.
+ */
+export function editedTags(previous: readonly string[], requested: readonly string[]): string[] {
+  const prior = new Set(previous);
+  const kept = requested.filter(tag => prior.has(tag));
+  const names = new Set(kept.map(normalizeTag));
+  const tags = new Set<string>();
+  for (const raw of requested) {
+    if (prior.has(raw)) {
+      tags.add(raw);
+    } else {
+      const tag = normalizeTag(raw);
+      if (tag && !names.has(tag)) {
+        tags.add(tag);
+        names.add(tag);
+      }
+    }
+  }
+  return [...tags];
 }
 
 export function normalizeTag(raw: string): string {
@@ -239,6 +298,10 @@ export function searchKnowledgeBase(
       }
     }
 
+    if (entry.channelName?.toLowerCase().includes(trimmed)) {
+      considerMatch(9, 0, entry.channelName);
+    }
+
     for (const tag of entry.tags) {
       if (tag.toLowerCase().includes(trimmed) || tokens.some((t) => tag.toLowerCase().includes(t))) {
         considerMatch(4, 0, `#${tag}`);
@@ -257,7 +320,10 @@ export function searchKnowledgeBase(
       }
     }
 
-    for (const ch of entry.chapters) {
+    const phone = entry.phoneAnalysis;
+    const extraChapters = (phone?.chapters ?? []).filter(c =>
+      !entry.chapters.some(ch => ch.startTime === c.startTime && ch.title === c.title && ch.summary === c.summary));
+    for (const ch of [...entry.chapters, ...extraChapters]) {
       const hay = `${ch.title} ${ch.summary ?? ''}`.toLowerCase();
       if (hay.includes(trimmed)) {
         considerMatch(12, ch.startTime, ch.title);
@@ -299,16 +365,20 @@ export function searchKnowledgeBase(
       considerMatch(8, 0, entry.tldr);
     }
 
-    for (const cue of entry.cleanedTranscript) {
-      const hay = cue.text.toLowerCase();
-      if (hay.includes(trimmed)) {
-        considerMatch(6, cue.startSec, cue.text);
-        break;
-      }
-      if (tokens.length > 0 && tokens.every((t) => hay.includes(t))) {
-        considerMatch(5, cue.startSec, cue.text);
-        break;
-      }
+    if (phone?.summary && phone.summary !== entry.tldr && phone.summary.toLowerCase().includes(trimmed)) {
+      considerMatch(8, 0, phone.summary);
+    }
+
+    // Phone selections may contain subtitles in a different language from the full transcript.
+    // Score one matching line per video, even when both devices stored the same cue.
+    const matchLine = (text: string, seconds: number) => {
+      const hay = text.toLowerCase();
+      const rank = hay.includes(trimmed) ? 6 : tokens.length && tokens.every(t => hay.includes(t)) ? 5 : 0;
+      if (rank) considerMatch(rank, seconds, text);
+      return Boolean(rank);
+    };
+    if (!entry.cleanedTranscript.some(c => matchLine(c.text, c.startSec))) {
+      phone?.lines.some(c => matchLine(c.text, c.startSec) || (c.translation && matchLine(c.translation, c.startSec)));
     }
 
     if (score > 0) {

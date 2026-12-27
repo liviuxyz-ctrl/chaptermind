@@ -224,6 +224,8 @@ describe('Ask this video replies (F1)', () => {
 describe('novelty method line and "known from" link text', () => {
   it('names the search index, or says why the check ran on this device', () => {
     expect(S.noveltyMethod('search-index', undefined)).toMatch(/search index/);
+    expect(S.noveltyMethod('provider', 'rag-disabled')).toMatch(/selected AI provider/);
+    expect(S.noveltyMethod('local', 'provider-unverified')).toMatch(/No verified AI result/);
     expect(S.noveltyMethod('local', 'rag-disabled')).toBe(
       'Checked on this device, because the search index is turned off in Settings.'
     );

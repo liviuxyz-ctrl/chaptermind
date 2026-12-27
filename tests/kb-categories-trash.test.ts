@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   collectTagCounts,
+  editedTags,
   exportEntryToMarkdown,
   getActiveEntries,
   getExpiredTrashIds,
@@ -11,7 +12,8 @@ import {
   searchKnowledgeBase,
 } from '../src/shared/kb-storage';
 import { parseAiAnalysisResponse } from '../src/shared/prompts';
-import type { KnowledgeEntry } from '../src/shared/types';
+import type { EntityType, KnowledgeEntry } from '../src/shared/types';
+import { S } from '../src/sidepanel/strings';
 
 function makeEntry(overrides: Partial<KnowledgeEntry> = {}): KnowledgeEntry {
   return {
@@ -38,6 +40,23 @@ function makeEntry(overrides: Partial<KnowledgeEntry> = {}): KnowledgeEntry {
 }
 
 describe('Library Categories and 30-day Recycle Bin', () => {
+  it('offers every analysis type in the filter menu and scopes companies by category and tag', () => {
+    const types: EntityType[] = ['model', 'tool', 'repo', 'paper', 'company', 'concept'];
+    expect(Object.keys(S.entityLabels)).toEqual(['all', ...types]);
+    expect(S.entityLabels.company).toBe('Companies');
+    const entries = types.map(type => makeEntry({
+      videoId: type, category: 'Research', tags: ['language'],
+      entities: [{ name: 'Topic', type, note: 'Mentioned in the talk', timestampSec: 26 }],
+    }));
+    for (const type of types) {
+      expect(searchKnowledgeBase(entries, '', type).map(match => match.entry.videoId)).toEqual([type]);
+    }
+    expect(searchKnowledgeBase(entries, 'topic', 'company', 'Research', 'language')).toHaveLength(1);
+    expect(searchKnowledgeBase(entries, '', 'company', 'Elsewhere')).toHaveLength(0);
+    expect(searchKnowledgeBase(entries, '', 'company', 'Research', 'other')).toHaveLength(0);
+    expect(searchKnowledgeBase(entries, '', 'all')).toHaveLength(entries.length);
+  });
+
   it('separates active vs trashed entries and detects expired >30d trash items', () => {
     const now = 100 * 86_400_000;
     const active = makeEntry({ videoId: 'a1', category: 'Work' });
@@ -64,6 +83,14 @@ describe('Library Categories and 30-day Recycle Bin', () => {
 
     const md = exportEntryToMarkdown(workEntry);
     expect(md).toContain('category: "Work"');
+  });
+
+  it('preserves imported and generated names when adding or removing unrelated tags', () => {
+    const tags = ['large language models', 'AI & Tech', 'învățare', '学習', 'first, second', 'x'.repeat(60)];
+    expect(editedTags(tags, [...tags, '#New Topic', 'new-topic'])).toEqual([...tags, 'new-topic']);
+    expect(editedTags(tags, tags.slice(1))).toEqual(tags.slice(1));
+    expect(editedTags(tags, ['large-language-models', ...tags])).toEqual(tags);
+    expect(editedTags(tags, [])).toEqual([]);
   });
 
   it('supports hierarchical categories, tag filtering, tag counts, and AI auto-categorization', () => {

@@ -17,6 +17,29 @@ export class JobCancelledError extends Error {
 
 const running = new Map<string, AbortController>();
 
+// Keep a handle while a plan is running, even if its side panel has been closed.
+// A settings change must not interrupt a concurrent analysis, scan or queue job.
+const planning = new Set<AbortSignal>();
+
+export function runPlanJob<T>(jobId: string | undefined, fn: (signal: AbortSignal) => Promise<T>) {
+  const id = typeof jobId === 'string' && jobId && jobId.length <= 128 ? jobId : crypto.randomUUID();
+  return runCancellable(id, async (signal) => {
+    if (!signal) throw new JobCancelledError();
+    planning.add(signal);
+    try {
+      return await fn(signal);
+    } finally {
+      planning.delete(signal);
+    }
+  });
+}
+
+export function cancelPlanJobs() {
+  for (const [key, controller] of running) {
+    if (planning.has(controller.signal)) cancelJob(key);
+  }
+}
+
 export function queueJobKey(videoId: string): string {
   return `queue:${videoId}`;
 }

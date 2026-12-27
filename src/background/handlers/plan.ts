@@ -15,23 +15,26 @@ import {
 } from '../../shared/protected-spans';
 import { addActivityLog } from '../services/logs';
 import { loadSettings } from '../services/settings-store';
-import { loadProtectedStore, updateProtectedSpan } from '../services/protected-spans-store';
+import { loadProtectedStore, replaceProtectedSpans, updateProtectedSpan } from '../services/protected-spans-store';
 import { runAi } from '../services/ai';
-import { runCancellable, throwIfCancelled } from '../services/jobs';
+import { runPlanJob, throwIfCancelled } from '../services/jobs';
 import { getSeenTranscriptFingerprints } from '../state';
 import type { PartialHandlerRegistry } from '../router';
 
 const seenTranscriptFingerprints = getSeenTranscriptFingerprints();
 
 export const planHandlers = {
-  PLAN_WATCH_CUT: (msg) => runCancellable(msg.jobId, async (signal) => {
+  PLAN_WATCH_CUT: (msg) => runPlanJob(msg.jobId, async (signal) => {
     const settings = await loadSettings();
+    throwIfCancelled(signal);
+    if (!settings.watchPlanEnabled) throw new Error('Turn on Show Plan in Settings → Playback first.');
     const verification = verifyTranscriptOwnership(msg.meta, msg.transcript, seenTranscriptFingerprints);
     if (!verification.ok && verification.confidence === 'mismatch') {
       throw new Error(`Refused to build cut: ${verification.reason || 'Transcript does not match video.'}`);
     }
     // Pinned spans come from storage (authoritative) plus whatever the panel sent.
     const storedSpans = getVideoProtectedSpans(await loadProtectedStore(), msg.meta.videoId);
+    throwIfCancelled(signal);
     const sentSpans = (Array.isArray(msg.protectedSpans) ? msg.protectedSpans : [])
       .map(normalizeProtectedSpan)
       .filter((s): s is ProtectedSpan => s !== null);
@@ -103,6 +106,12 @@ export const planHandlers = {
   PROTECTED_SPANS_GET: async (msg) => {
     if (typeof msg.videoId !== 'string' || !msg.videoId) return { spans: [] };
     return { spans: getVideoProtectedSpans(await loadProtectedStore(), msg.videoId) };
+  },
+
+  PROTECTED_SPANS_REPLACE: async (msg, { fromExtensionPage }) => {
+    if (!fromExtensionPage) throw new Error('Extension page only');
+    const spans = await replaceProtectedSpans(msg.owner, msg.videoId, msg.previous, msg.spans);
+    return { spans };
   },
 
   PROTECTED_SPAN_SET: async (msg) => {
