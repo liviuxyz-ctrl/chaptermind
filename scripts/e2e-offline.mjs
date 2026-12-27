@@ -1253,6 +1253,46 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
     await panel.click('.tab[data-tab="watching"]');
   });
 
+  await step('Library sync settings keep manual GitHub controls separate and private', async () => {
+    await panel.click('.tab[data-tab="kb"]');
+    await panel.click('#lib-sync-btn');
+    await panel.click('#lib-sync-menu [data-preferences="library-sync-card"]');
+    assert.equal(await selectedTab(), 'settings');
+    const advanced = panel.locator('#managed-gh-advanced');
+    const token = panel.locator('#set-gh-token');
+    assert.equal(await advanced.getAttribute('aria-expanded'), 'false');
+    assert.equal(await token.isVisible(), false);
+    assert.equal(await panel.locator('#managed-gh-receipt').isVisible(), false);
+    assert.match(await panel.locator('#managed-gh-description').innerText(), /videos, notes and topic rules/);
+    assert.match(await panel.locator('#managed-gh-description').innerText(), /Photos and API keys stay out/);
+    assert.match(await panel.locator('#managed-gh-connect').getAttribute('aria-describedby'), /managed-gh-description/);
+    assert.equal(await panel.locator('#account-repository').isVisible(), false);
+    await advanced.click();
+    assert.equal(await token.isVisible(), true);
+    await panel.click('#toggle-gh-token-btn');
+    assert.equal(await token.getAttribute('type'), 'text');
+    await advanced.click();
+    assert.equal(await token.getAttribute('type'), 'password');
+    assert.equal(await panel.locator('#set-analyze-saves').isVisible(), true);
+    await panel.click('#library-sync-card > summary');
+  });
+
+  await step('Backup import requires a destination and never exposes a file or manual token to a guest', async () => {
+    await panel.click('#library-sync-card > summary');
+    await panel.click('#legacy-import-toggle');
+    assert.match(await panel.locator('#legacy-import-destination').innerText(), /Sign in/);
+    assert.equal(await panel.locator('#legacy-import-zip').isVisible(), false);
+    assert.equal(await panel.locator('#legacy-import-github').isVisible(), false);
+    assert.equal(await panel.locator('#legacy-import-confirm').isVisible(), false);
+    assert.equal(await panel.locator('#set-gh-token').isVisible(), false);
+    await panel.locator('#legacy-import').scrollIntoViewIfNeeded();
+    await shot(panel, '19-backup-import-guest.png');
+    await panel.click('#legacy-import-login');
+    assert.equal(await panel.locator('#account-card').evaluate(el => el.open), true);
+    assert.equal(await panel.locator('#account-enable-sync, #welcome-enable-sync').count(), 0);
+    await panel.click('#account-card > summary');
+  });
+
   await step('Library: trash shows Undo, permanent delete asks first (U-3, R-1)', async () => {
     await panel.bringToFront();
     await panel.click('.tab[data-tab="kb"]');

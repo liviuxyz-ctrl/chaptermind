@@ -4,7 +4,8 @@ import { bindSync, refreshAccountClips, refreshAccountLibrary } from '../src/sid
 import { bindLibrarySession, syncStateKey } from '../src/shared/account-trash';
 import { CLIP_COLLECTIONS_STORAGE_KEY } from '../src/shared/clip-collections';
 
-const events = vi.hoisted(() => ({ sessions: vi.fn(), operations: vi.fn() }));
+const events = vi.hoisted(() => ({ sessions: vi.fn(), operations: vi.fn(), confirm: vi.fn() }));
+vi.mock('../src/sidepanel/components/confirm-dialog', () => ({ confirmAction: events.confirm }));
 vi.mock('../src/sidepanel/account', () => ({ librarySession: events.sessions }));
 vi.mock('../src/sidepanel/messaging', () => ({ sendMessage: async () => ({ settings: DEFAULT_SETTINGS }) }));
 vi.mock('../src/shared/kb-storage', () => ({ getAllEntries: async () => [] }));
@@ -16,7 +17,15 @@ const elements = Object.fromEntries(['account-sync', 'account-enable', 'account-
   }]));
 let saved: Record<string, unknown>;
 let bind: ReturnType<typeof bindSync>;
+function resumeSharedProfile() {
+  saved['cm.sync.active-owner'] = account.id;
+  saved[syncStateKey(account.id)] = { enabled: true, accountLibrary: 'active', shareAI: true, items: {},
+    watch: { pins: {} }, ...(!saved[CLIP_COLLECTIONS_STORAGE_KEY] ? { clips: { enabled: true, stamps: [] } } : {}) };
+  bind(account);
+}
+
 beforeEach(() => {
+  events.confirm.mockReset().mockResolvedValue(true);
   vi.useFakeTimers();
   saved = {};
   vi.stubGlobal('document', {
@@ -61,7 +70,7 @@ afterEach(() => {
 it('opens the account Library automatically without enabling providers or sharing profile data', async () => {
   bind(account);
   await refreshAccountLibrary();
-  expect(events.sessions).toHaveBeenCalledWith(account.id);
+  expect(events.sessions).toHaveBeenCalledWith(account.id, expect.objectContaining({ check: expect.any(Function) }));
   const refresh = ['index', 'moments', 'watchIndex', 'clipIndex'];
   expect(events.operations.mock.calls.map(([op]) => op)).toEqual([...refresh, ...refresh]);
   expect(elements['account-progress']!.textContent).toContain('Topics & pins');
@@ -85,7 +94,7 @@ it('opens the account Library automatically without enabling providers or sharin
   expect(elements['library-account-action']!.textContent).toBe('Resume Library');
   elements['library-account-action']!.onclick();
   await refreshAccountLibrary();
-  expect(events.sessions).toHaveBeenCalledWith(account.id);
+  expect(events.sessions).toHaveBeenCalledWith(account.id, expect.objectContaining({ check: expect.any(Function) }));
   expect(events.operations.mock.calls.every(([op]) => refresh.includes(op))).toBe(true);
 });
 
@@ -94,14 +103,14 @@ it('allows just the signed-in Library and AI without activating local profile sh
   await refreshAccountLibrary();
   expect(elements['account-ai-toggle']!.textContent).toBe('Sync AI connections');
   events.operations.mockClear();
-  elements['account-ai-toggle']!.onclick();
+  await elements['account-ai-toggle']!.onclick();
   await refreshAccountLibrary();
   expect([...new Set(events.operations.mock.calls.map(([op]) => op))]).toEqual(['providers','index','moments','watchIndex','clipIndex']);
   // A transient vault failure must not lose the enrollment intent or enable other sync.
   expect(saved[syncStateKey(account.id)]).toMatchObject({ enabled: false, shareAI: true, enrollingAI: true });
   expect(elements['account-ai-toggle']!.textContent).toBe('Pause AI sync');
   events.operations.mockClear();
-  elements['account-ai-toggle']!.onclick();
+  await elements['account-ai-toggle']!.onclick();
   await refreshAccountLibrary();
   expect(new Set(events.operations.mock.calls.map(([op]) => op))).toEqual(new Set(['index','moments','watchIndex','clipIndex']));
   expect(saved[syncStateKey(account.id)]).toMatchObject({ enabled: false, shareAI: false, enrollingAI: false });
@@ -136,7 +145,7 @@ it('does not look up private clip or pin identifiers on a new account and honors
 it('does not resume provider sharing on a Library-only resume or with another owner', async () => {
   bind(account);
   await refreshAccountLibrary();
-  elements['account-ai-toggle']!.onclick();
+  await elements['account-ai-toggle']!.onclick();
   await refreshAccountLibrary();
   elements['account-library-toggle']!.onclick();
   await refreshAccountLibrary();
@@ -164,19 +173,18 @@ it('honors an older pause and does not restart providers on Library-only resume'
 });
 
 it('resumes opt-in profile sync only for the same owner and honors Pause', async () => {
-  bind(account, true);
+  resumeSharedProfile();
   await refreshAccountLibrary();
-  expect(events.sessions).toHaveBeenCalledWith(account.id);
+  expect(events.sessions).toHaveBeenCalledWith(account.id, expect.objectContaining({ check: expect.any(Function) }));
   expect(elements['account-enable']!.textContent).toBe('Pause sync');
   bind(null);
   events.sessions.mockClear();
-  saved['cm.sync.1.bob'] = { enabled: true, items: {} };
   bind({ ...account, id: 'bob' });
   await refreshAccountLibrary();
   expect(events.sessions).not.toHaveBeenCalled();
   bind(account);
   await refreshAccountLibrary();
-  expect(events.sessions).toHaveBeenCalledWith(account.id);
+  expect(events.sessions).toHaveBeenCalledWith(account.id, expect.objectContaining({ check: expect.any(Function) }));
   elements['account-enable']!.onclick();
   await refreshAccountLibrary();
   events.sessions.mockClear();
@@ -185,7 +193,7 @@ it('resumes opt-in profile sync only for the same owner and honors Pause', async
 });
 
 it('reports a partial state and keeps the Library moving while AI is unavailable', async () => {
-  bind(account, true);
+  resumeSharedProfile();
   await refreshAccountLibrary();
   expect(events.operations.mock.calls.map(([op]) => op)).toEqual([
     'providers', 'index', 'moments', 'watchIndex', 'clipIndex',
@@ -203,7 +211,7 @@ it('reports a partial state and keeps the Library moving while AI is unavailable
 });
 
 it('coalesces repeated manual refreshes during a slow request, then refreshes on its own', async () => {
-  bind(account, true);
+  resumeSharedProfile();
   await Promise.all([refreshAccountLibrary(), refreshAccountLibrary(), refreshAccountLibrary()]);
   expect(events.sessions).toHaveBeenCalledTimes(2);
   await vi.advanceTimersByTimeAsync(45000);
@@ -214,7 +222,7 @@ it('keeps pre-existing lists local until expressly included and stops refreshing
   saved[CLIP_COLLECTIONS_STORAGE_KEY] = { version: 1, collections: [
     { id: 'existing', name: 'Existing', createdAt: 1, updatedAt: 2, items: [] },
   ] };
-  bind(account, true);
+  resumeSharedProfile();
   await refreshAccountLibrary();
   expect(events.operations.mock.calls.some(([op]) => op === 'clipIndex')).toBe(false);
   expect(elements['account-collections']!.textContent).toBe('Include clip collections');
@@ -245,14 +253,48 @@ it('does not silently enable collections on a previously opted-in Library profil
   expect(elements['account-collections']!.textContent).toBe('Include clip collections');
 });
 
-it('resets prior collection consent when the same profile changes accounts', async () => {
-  bind(account, true);
+it('blocks all sharing when the same profile has multiple owner stamps', async () => {
+  resumeSharedProfile();
   await refreshAccountLibrary();
   bind(null);
   events.operations.mockClear();
   saved[syncStateKey('bob')] = { enabled: true, items: {}, watch: { pins: {} }, clips: { enabled: true, stamps: [] } };
-  bind({ ...account, id: 'bob' }, true);
+  bind({ ...account, id: 'bob' });
   await refreshAccountLibrary();
   expect(events.operations.mock.calls.some(([op]) => op === 'clipIndex')).toBe(false);
-  expect(elements['account-collections']!.textContent).toBe('Include clip collections');
+  expect(events.operations).not.toHaveBeenCalled();
+  expect(elements['account-enable']!.hidden).toBe(true);
+  expect(elements['account-collections']!.hidden).toBe(true);
+  expect(saved['cm.sync.active-owner']).toBe(account.id);
+  bind(account);
+  await refreshAccountLibrary();
+  expect(events.operations).not.toHaveBeenCalled();
+  expect(elements['account-progress']!.textContent).toContain('separate browser profile');
+});
+
+it('asks for confirmation with the signed-in destination before including any local data', async () => {
+  bind(account);
+  await refreshAccountLibrary();
+  events.confirm.mockResolvedValueOnce(false);
+  await elements['account-enable']!.onclick();
+  await refreshAccountLibrary();
+  expect(events.confirm).toHaveBeenCalledWith(expect.objectContaining({ title: expect.stringContaining(account.email) }));
+  expect(saved[syncStateKey(account.id)]).toMatchObject({ enabled: false });
+  expect(events.operations.mock.calls.some(([op]) => op === 'providers')).toBe(false);
+  await elements['account-enable']!.onclick();
+  await refreshAccountLibrary();
+  expect(saved[syncStateKey(account.id)]).toMatchObject({ enabled: true, shareAI: true });
+});
+
+it('discards a pending opt-in when an account changes mid-dialog', async () => {
+  bind(account);
+  await refreshAccountLibrary();
+  events.operations.mockClear();
+  events.confirm.mockImplementationOnce(async () => { bind({ ...account, id: 'other' }); return true; });
+  await elements['account-enable']!.onclick();
+  await refreshAccountLibrary();
+  expect(saved['cm.sync.active-owner']).toBe(account.id);
+  expect(saved[syncStateKey('other')]).toBeUndefined();
+  expect(saved[syncStateKey(account.id)]).toMatchObject({ enabled: false });
+  expect(events.operations).not.toHaveBeenCalled();
 });

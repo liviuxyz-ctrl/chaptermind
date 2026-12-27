@@ -1258,7 +1258,6 @@ select.input {
 }
 
 .setup-card:not(.hidden) ~ #no-video-card,
-.setup-card:not([data-account='guest']) #welcome-sync,
 .setup-card:not([data-account='guest']) #welcome-sign-in,
 .setup-card[data-account='guest'] #welcome-watch,
 .setup-card[data-account='session'] #setup-dismiss-btn,
@@ -3502,24 +3501,14 @@ html:has(#tab-kb.active .phone-analysis[open]) {
   text-align: right;
 }
 
-.sync-choice:not([hidden]) {
-  display: flex;
-  align-items: flex-start;
-  text-align: left;
-  font-size: 13px;
-  line-height: 1.5;
-  gap: var(--sp-2);
-  margin: 0 0 12px;
-}
-.sync-choice input { flex: none; margin: 3px 0 0; accent-color: var(--accent); }
-#account-sync[hidden], #account-sync [hidden], #guest-sync[hidden] { display: none; }
+#account-sync[hidden], #account-sync [hidden] { display: none; }
 #account-sync p, #library-progress { line-height: 1.5; margin: 8px 0; }
 #account-sync p:not(.save-status), #library-progress { color: var(--muted); font-size: 12px; }
 #account-sync .direct-provider { border-top: 1px solid var(--border); margin-top: 8px; padding-top: 10px; }
 #account-sync .sync-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
 #account-sync .btn, #account-moments .btn, #account-moments .account-link { min-height: 40px; white-space: normal; }
 #account-moments .lib-panel-head { flex-wrap: wrap; }
-#account-moments [hidden], #account-card:has(#guest-sync[hidden]) #account-signin-info { display: none; }
+#account-moments [hidden], #account-signin-info[hidden] { display: none; }
 #account-progress { overflow-wrap: anywhere; }
 #account-sync .sync-actions:has(> button:only-child[hidden]) { display: none; }
 #account-saved:empty { display: none; }
@@ -4038,6 +4027,164 @@ html:has(#tab-kb.active .phone-analysis[open]) {
   color: var(--subtle);
   font-size: var(--fs-sm);
   overflow-wrap: anywhere;
+}
+
+/* Account sync, optional private backup and local appearance are independent. */
+#library-sync-card [hidden], #lib-sync-menu [hidden] { display: none; }
+#library-sync-card .section-body { gap: var(--sp-2); }
+#library-sync-card p, #library-sync-card h3 { margin: 0; }
+#library-sync-card p, .library-sync-state, .github-advanced-toggle {
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.library-sync-state, .github-advanced-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  min-height: 42px;
+  padding: var(--sp-2) var(--sp-1);
+  border: none;
+  border-radius: var(--r-md);
+  text-align: left;
+  font: inherit;
+  color: var(--text);
+  background: transparent;
+  cursor: pointer;
+}
+.library-sync-state:hover, .github-advanced-toggle:hover { background: var(--surface-hover); }
+.library-sync-state > [data-icon], .github-advanced-toggle > [data-icon] {
+  flex: none;
+  color: var(--muted);
+}
+.library-sync-state > :last-child { margin-left: auto; }
+.library-sync-state strong, #library-sync-copy, #manual-gh-summary { display: block; }
+#library-sync-copy, #manual-gh-summary, #managed-github p, #account-repository p {
+  font-size: var(--fs-sm);
+  color: var(--muted);
+  line-height: 1.5;
+}
+#library-sync-copy { margin-top: 2px; }
+.library-sync-state:is([data-sync="synced"], [data-sync="account"]) > :first-child { color: var(--accent-text); }
+#sum-library:is([data-sync="synced"], [data-sync="account"]),
+#managed-github[data-state="saved"] #managed-gh-badge {
+  color: var(--ok-fg);
+  background: var(--ok-bg);
+}
+#sum-library:is([data-sync="synced"], [data-sync="account"]), #managed-gh-badge {
+  border-radius: var(--r-pill);
+  padding: 3px 9px;
+  font-size: var(--fs-xs);
+  font-weight: 650;
+}
+#managed-github {
+  display: grid;
+  gap: var(--sp-2);
+  min-width: 0;
+  padding: var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--surface-raised);
+}
+.library-heading, .library-heading h3, .managed-actions, #account-repository .sync-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+.library-heading { justify-content: space-between; }
+.library-heading h3 { font-size: var(--fs-md); font-weight: 650; }
+#managed-gh-badge { color: var(--neutral-fg); background: var(--neutral-bg); }
+#managed-github[data-state="error"] :is(#managed-gh-badge, #managed-gh-status),
+#account-repository .is-error,
+#sum-library:is([data-sync="partial"], [data-sync="offline"], [data-sync="switched"]) { color: var(--warn-fg); }
+#managed-github[data-state="error"] #managed-gh-badge { background: var(--warn-bg); }
+#managed-github #managed-gh-description { color: var(--text); font-size: var(--fs-md); }
+#managed-github[data-state="saved"] #managed-gh-count { color: var(--ok-fg); }
+#managed-gh-connect:not(:has(~ :not([hidden]))) { width: 100%; }
+#managed-gh-connect.btn-secondary > [data-icon] { display: none; }
+#managed-gh-open { text-decoration: none; }
+.managed-actions:not(:has(> :not([hidden]))) { display: none; }
+#library-sync-card .btn { white-space: normal; min-width: 0; }
+#legacy-import { min-width: 0; border-bottom: 1px solid var(--border); }
+#legacy-import [hidden], #legacy-import-status:empty { display: none; }
+#legacy-import label {
+  display: flex;
+  align-items: center;
+  min-height: 42px;
+  cursor: pointer;
+  gap: var(--sp-2);
+  padding: var(--sp-1);
+  overflow-wrap: anywhere;
+}
+#legacy-import-toggle { color: var(--text); }
+#legacy-import label:hover { background: var(--surface-hover); }
+.legacy-body, #legacy-import-source, #legacy-import-review {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sp-2);
+}
+.legacy-body { padding: 0 var(--sp-2) var(--sp-3); }
+#legacy-import p { line-height: 1.5; font-size: var(--fs-sm); overflow-wrap: anywhere; color: var(--muted); }
+#legacy-import #legacy-import-destination { font-weight: 600; color: var(--text); font-size: var(--fs-md); }
+#legacy-import #legacy-import-status:not(:empty) {
+  padding: var(--sp-2);
+  background: var(--surface-raised);
+  border-radius: var(--r-md);
+  color: var(--text);
+  font-weight: 550;
+}
+#legacy-import #legacy-import-status[data-result="error"] { color: var(--danger-fg); background: var(--danger-bg); }
+#legacy-import #legacy-import-status[data-result="saved"] { color: var(--ok-fg); background: var(--ok-bg); }
+#legacy-linked-source { border-top: 1px solid var(--border); }
+#legacy-linked-source .btn { width: 100%; }
+#legacy-import-items { overflow: auto; max-height: min(38vh, 300px); border-block: 1px solid var(--border); }
+#legacy-import input[type="checkbox"] { flex: 0 0 auto; width: 16px; height: 16px; accent-color: var(--accent); }
+#legacy-import label { line-height: 1.45; }
+#legacy-import-items label { font-size: var(--fs-sm); }
+#legacy-import-items label + label { border-top: 1px solid var(--border); }
+#legacy-import .btn { min-height: 40px; }
+.github-advanced-toggle { color: var(--muted); font-weight: 600; }
+.github-advanced-toggle[aria-expanded="true"] > [data-icon] { transform: rotate(90deg); }
+#manual-gh-summary { font-weight: 400; }
+#manual-github, #account-repository { display: grid; gap: var(--sp-2); min-width: 0; }
+#manual-github { padding: 0 var(--sp-1) var(--sp-2); }
+#manual-github .field, #manual-github .grid-2 > * { min-width: 0; }
+#account-repository { padding-bottom: var(--sp-3); border-bottom: 1px solid var(--border); }
+#account-repository + h3 { margin-top: var(--sp-1); }
+.library-preferences { padding: var(--sp-3) var(--sp-1) 0; border-top: 1px solid var(--border); }
+.library-preferences > .library-heading { min-height: 28px; }
+.library-preferences .save-status { margin-right: 0; }
+.library-preferences .switch-row { align-items: center; justify-content: space-between; min-height: 39px; }
+.library-preferences .switch-text b { font-weight: 500; }
+.library-preferences .switch-row + .switch-row { border-top: 1px solid var(--border); }
+.library-preferences .switch-row input[type="checkbox"] { order: 1; }
+#set-analyze-saves:checked + .switch-text small { display: none; }
+.library-preferences .section-desc { padding-top: var(--sp-2); }
+@media (forced-colors: none) {
+  .library-preferences .switch-row input[type="checkbox"] {
+    appearance: none;
+    width: 34px;
+    height: 20px;
+    padding: 3px;
+    border-radius: var(--r-pill);
+    background: var(--border-strong);
+    cursor: pointer;
+  }
+  .library-preferences .switch-row input[type="checkbox"]::before {
+    content: "";
+    display: block;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: var(--text);
+  }
+  .library-preferences .switch-row input[type="checkbox"]:checked { background: var(--accent); }
+  .library-preferences .switch-row input[type="checkbox"]:checked::before {
+    transform: translateX(14px);
+    background: var(--on-accent);
+  }
 }
 
 #send-bookmark { margin-top: 12px; overflow-wrap: anywhere; }

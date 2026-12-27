@@ -1,9 +1,10 @@
 import type { KnowledgeEntry } from './types';
 import { fingerprint } from './account-providers';
 
-export const syncOwnerKey = 'cm.sync.active-owner';
+import { belongsToAccount, syncOwnerKey, syncStateKey } from './profile-boundary';
+
+export { syncOwnerKey, syncStateKey };
 export const syncLock = 'cm-library-sync';
-export const syncStateKey = (owner: string) => 'cm.sync.1.' + owner;
 const sessionKey = 'cm.sync.verified-session';
 
 export type LibraryStamp = {
@@ -49,7 +50,8 @@ export async function currentOwner(): Promise<string | undefined> {
   if (!binding?.owner || binding.expires <= Date.now() || !binding.accountKey.startsWith('chaptermind.account.v1:')) return;
   const token = (await chrome.storage.session.get(binding.accountKey))[binding.accountKey];
   if (!token || await fingerprint([token]) !== binding.version) return;
-  if ((await chrome.storage.local.get(syncOwnerKey))[syncOwnerKey] === binding.owner) return binding.owner;
+  if ((await chrome.storage.local.get(syncOwnerKey))[syncOwnerKey] === binding.owner &&
+      await belongsToAccount(binding.owner)) return binding.owner;
 }
 
 // Bind newly created videos to this signed-in account. Do not infer consent from dates or
