@@ -1579,6 +1579,40 @@ async function runPanelAndPlaybackChecks({ yt, panel, sw, requestedHosts, contex
     );
   });
 
+  await step('Library: saved browser captions remain readable without a second analysis', async () => {
+    const clean = noNewPanelProblems();
+    const cues = pastedEntry.cleanedTranscript;
+    assert.ok(cues.length > 40 && !pastedEntry.phoneAnalysis);
+    await openLibrary();
+    const card = panel.locator(`#kb-list .lib-card[data-video-id="${VIDEO_ID}"]`);
+    const toggle = card.locator('.lib-card-toggle');
+    await toggle.waitFor({ timeout: 5000 });
+    const wasOpen = await toggle.getAttribute('aria-expanded') === 'true';
+    if (!wasOpen) await toggle.click();
+    const reader = card.locator('details.phone-analysis');
+    const show = reader.locator('summary');
+    await show.waitFor({ timeout: 3000 });
+    assert.match(await show.innerText(), /^Saved transcript/);
+    await show.click();
+    const rows = reader.getByRole('group', { name: 'Saved transcript' }).locator('button');
+    await rows.first().waitFor({ timeout: 3000 });
+    assert.equal(await rows.count(), 40);
+    assert.ok((await rows.first().textContent()).includes(cues[0].text));
+    await reader.getByRole('button', { name: 'Next caption page' }).click();
+    assert.ok((await rows.first().textContent()).includes(cues[40].text));
+    const search = reader.getByRole('searchbox');
+    await search.fill('a phrase absent from this saved talk');
+    assert.equal(await rows.count(), 0);
+    assert.ok(await reader.getByRole('button', { name: 'Download all captions as TXT' }).isEnabled());
+    await search.fill(cues.at(-1).text);
+    assert.ok((await rows.allTextContents()).some(t => t.includes(cues.at(-1).text)));
+    await search.fill('');
+    assert.ok(await reader.getByRole('button', { name: 'Download all captions as SRT' }).isEnabled());
+    await show.click();
+    if (!wasOpen) await toggle.click();
+    clean();
+  });
+
   const DAY_MS = 24 * 3600 * 1000;
 
   await step('Library: the weekly digest counts saved videos, follows the period and exports Markdown (F3)', async () => {
