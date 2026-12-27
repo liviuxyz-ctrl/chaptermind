@@ -1310,6 +1310,8 @@ export function getWatchingRenderSignature(): string {
     getPeakReturnSec() ?? -1,
     (videoState.kbEntry?.frameArtifacts ?? []).length,
     videoState.deepScanSaved ? 1 : 0,
+    videoState.deepScanDraft?.id ?? '',
+    videoState.deepScanDraft?.segments.map(s => s.disabled ? 1 : 0).join('') ?? '',
     videoState.sponsorSegments.map((s) => `${s.uuid}:${s.disabled ? 1 : 0}`).join(','),
     videoState.aiSponsors.map((s) => `${s.uuid}:${s.disabled ? 1 : 0}`).join(','),
     videoState.kbEntry?.updatedAt ?? 0,
@@ -1975,6 +1977,13 @@ export function renderWatchingTab() {
 
   const meta = videoState.meta;
   const hints = settings.heatmapSponsorHintsEnabled === false ? [] : videoState.heatmapSponsorHints ?? [];
+  const reviewBtn = document.getElementById('deep-scan-inline-btn') as HTMLButtonElement | null;
+  if (reviewBtn) {
+    const reviewing = Boolean(videoState.deepScanDraft);
+    setButtonLabel(reviewBtn, reviewing ? 'Review scan' : scanningVideos.has(meta.videoId) ? S.deepScanBusy : 'Deep Scan');
+    reviewBtn.title = reviewing ? 'Finish this review before starting a new scan'
+      : 'Ask your AI provider to find filler and promotions in this transcript';
+  }
   const nonChapterSegs = [...videoState.sponsorSegments, ...videoState.aiSponsors, ...hints]
     .filter((seg) => seg.category !== 'chapter' && seg.actionType !== 'chapter')
     .sort((a, b) => a.startTime - b.startTime);
@@ -2505,6 +2514,16 @@ export function bindNowEvents() {
   const deepScanInline = document.getElementById('deep-scan-inline-btn') as HTMLButtonElement | null;
   const runDeepScan = async (btn: HTMLButtonElement) => {
     if (!videoState?.meta) return;
+    if (videoState.deepScanDraft) {
+      selectNowSection('skips', true);
+      document.querySelector<HTMLButtonElement>('#scan-review [data-focus-key="deepscan:persist"]')?.focus();
+      return;
+    }
+    const tabId = activeTabId;
+    if (!tabId) {
+      showBanner(S.reconnect, 'error');
+      return;
+    }
     if (videoState.transcript.length === 0) {
       showErrorBanner(new Error('No transcript loaded yet for this video.'), S.noTranscriptYet);
       return;
@@ -2521,11 +2540,18 @@ export function bindNowEvents() {
       const res = await runLongJob(
         { label: S.deepScanLabel, trigger: btn, timeoutMs: JOB_WAIT_MS.ai, onCancel: () => cancelPanelJob(jobId) },
         () =>
-          sendMessage<{ segments: SponsorSegment[] }>({ type: 'DEEP_SKIP_SCAN', meta, transcript, sponsorSegments, jobId })
+          sendMessage<{ segments: SponsorSegment[]; delivered: boolean }>({
+            type: 'DEEP_SKIP_SCAN', meta, transcript, sponsorSegments, jobId, tabId,
+          })
       );
-      if (!videoState || videoState.meta?.videoId !== meta.videoId) return;
-      videoState.aiSponsors = res.segments ?? [];
-      videoState.deepScanSaved = false;
+      if (activeTabId !== tabId || videoState?.meta?.videoId !== meta.videoId) return;
+      if (res.segments.length && !res.delivered) {
+        showBanner('The video changed before the scan could be reviewed. Your saved ranges are unchanged.', 'error');
+        return;
+      }
+      if (res.delivered && !videoState.deepScanDraft) {
+        videoState.deepScanDraft = { id: jobId, segments: res.segments };
+      }
       renderWatchingTab();
       selectNowSection('skips', true);
       showBanner(res.segments.length > 0 ? S.deepScanFound(res.segments.length) : S.deepScanNone, 'success');
@@ -2534,7 +2560,7 @@ export function bindNowEvents() {
     } finally {
       scanningVideos.delete(meta.videoId);
       if (deepScanInline && !scanningVideos.has(videoState?.meta?.videoId ?? '')) {
-        setButtonLabel(deepScanInline, 'Deep Scan');
+        setButtonLabel(deepScanInline, videoState?.deepScanDraft ? 'Review scan' : 'Deep Scan');
       }
     }
   };
@@ -2900,6 +2926,7 @@ export function bindNowEvents() {
       if (signal.aborted || videoState?.meta?.videoId !== res.entry.videoId) return;
       videoState.kbEntry = res.entry;
       videoState.aiSponsors = res.entry.aiSponsors;
+      videoState.deepScanSaved = false;
       document.getElementById('manual-paste-box')?.classList.add('hidden');
       renderWatchingTab();
       await loadKb();

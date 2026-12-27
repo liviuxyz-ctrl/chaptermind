@@ -165,12 +165,14 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, sender) => {
           ...st,
           kbEntry: msg.entry,
           aiSponsors: msg.entry.aiSponsors,
+          deepScanSaved: false,
         });
       }
     }
     if (videoState?.meta?.videoId === msg.entry.videoId) {
       videoState.kbEntry = msg.entry;
       videoState.aiSponsors = msg.entry.aiSponsors;
+      videoState.deepScanSaved = false;
       renderWatchingTab();
     }
     void loadKb();
@@ -182,12 +184,14 @@ chrome.runtime.onMessage.addListener((msg: RuntimeMessage, sender) => {
           ...st,
           kbEntry: msg.entry,
           aiSponsors: msg.entry.aiSponsors,
+          deepScanSaved: false,
         });
       }
     }
     if (videoState?.meta?.videoId === msg.entry.videoId) {
       videoState.kbEntry = msg.entry;
       videoState.aiSponsors = msg.entry.aiSponsors;
+      videoState.deepScanSaved = false;
       renderWatchingTab();
     }
     void loadKb();

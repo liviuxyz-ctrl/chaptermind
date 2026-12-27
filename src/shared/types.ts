@@ -433,6 +433,8 @@ export interface ActiveVideoState {
   aiSponsors: SponsorSegment[];
   /** True when `aiSponsors` came from an explicit saved Deep Scan for this video. */
   deepScanSaved?: boolean;
+  /** One tab's uncommitted review. Never included in playback rules or Library data. */
+  deepScanDraft?: { id: string; segments: SponsorSegment[] };
   transcript: TranscriptCue[];
   transcriptStatus: 'idle' | 'loading' | 'ready' | 'unavailable' | 'error';
   transcriptError?: string;
@@ -530,6 +532,7 @@ export type RuntimeMessage =
       meta: VideoMetadata;
       transcript: TranscriptCue[];
       sponsorSegments: SponsorSegment[];
+      tabId?: number;
       /** Optional client-chosen id; CANCEL_JOB { jobId } cancels the run. */
       jobId?: string;
     }
@@ -594,10 +597,13 @@ export type RuntimeMessage =
       timestampSec: number;
       text: string;
     }
-  | { type: 'APPLY_AI_SPONSORS'; videoId: string; segments: SponsorSegment[]; saved?: boolean }
+  | { type: 'APPLY_AI_SPONSORS'; videoId: string; segments: SponsorSegment[]; saved?: boolean; draftId?: string }
+  | { type: 'DEEP_SCAN_READY'; videoId: string }
+  | { type: 'REVIEW_DEEP_SCAN'; videoId: string; draftId: string; segments: SponsorSegment[] }
+  | { type: 'EDIT_DEEP_SCAN'; videoId: string; draftId: string; action: 'dismiss' | { uuid: string; disabled: boolean } }
   | { type: 'DEEP_SCAN_GET'; videoId: string }
-  | { type: 'DEEP_SCAN_SAVE'; videoId: string; segments: SponsorSegment[] }
-  | { type: 'DEEP_SCAN_CLEAR'; videoId: string }
+  | { type: 'DEEP_SCAN_SAVE'; videoId: string; segments: SponsorSegment[]; draftId?: string; expected?: SponsorSegment[] }
+  | { type: 'DEEP_SCAN_CLEAR'; videoId: string; expected?: SponsorSegment[] }
   | {
       type: 'START_SUBSCRIPTION_BRIDGE';
       provider: SubscriptionProvider;

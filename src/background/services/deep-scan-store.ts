@@ -2,6 +2,7 @@
 
 import type { SponsorCategory, SponsorSegment } from '../../shared/types';
 import { getEntry, putEntry } from '../../shared/kb-storage';
+import { sameRanges, type SavedScan } from '../../shared/deep-scan';
 
 export const DEEP_SCAN_STORAGE_KEY = 'chaptermind_deep_scans';
 const MAX_SAVED_VIDEOS = 150;
@@ -92,34 +93,23 @@ async function loadStore(): Promise<DeepScanStore> {
   return sanitizeStore(stored[DEEP_SCAN_STORAGE_KEY]);
 }
 
-async function pushToYouTubeTabs(videoId: string, segments: SponsorSegment[], saved: boolean) {
+async function pushToYouTubeTabs(videoId: string, segments: SponsorSegment[], saved: boolean, draftId?: string) {
   const tabs = await chrome.tabs.query({ url: 'https://www.youtube.com/*' }).catch(() => []);
   for (const tab of tabs) {
     if (tab.id) {
       chrome.tabs
-        .sendMessage(tab.id, { type: 'APPLY_AI_SPONSORS', videoId, segments, saved })
+        .sendMessage(tab.id, { type: 'APPLY_AI_SPONSORS', videoId, segments, saved, draftId })
         .catch(() => {});
     }
   }
 }
 
-export async function getSavedDeepScan(
-  videoId: string
-): Promise<{ saved: boolean; segments: SponsorSegment[] }> {
+export async function getSavedDeepScan(videoId: string): Promise<SavedScan> {
   if (!videoId || videoId.length > 32) return { saved: false, segments: [] };
   const store = await loadStore();
   const rec = store[videoId];
   if (!rec) return { saved: false, segments: [] };
-  return { saved: true, segments: rec.segments };
-}
-
-function sameRanges(a: SponsorSegment[], b: SponsorSegment[]): boolean {
-  return a.length === b.length && a.every((r, i) => {
-    const s = b[i]!;
-    return r.uuid === s.uuid && r.startTime === s.startTime && r.endTime === s.endTime &&
-      r.actionType === s.actionType && r.source === s.source && r.category === s.category &&
-      r.description === s.description && Boolean(r.disabled) === Boolean(s.disabled) && r.votes === s.votes;
-  });
+  return { saved: true, segments: rec.segments, mirrored: rec.original !== undefined };
 }
 
 /** Older releases wrote through to the Library without a snapshot. Preserve unrelated analysis. */
@@ -128,33 +118,56 @@ function beforeScan(current: SponsorSegment[], record?: SavedDeepScanRecord): Sp
   return record.original ?? current.filter(s => !/^ai-deep-\d+-\d+$/.test(s.uuid));
 }
 
-export function saveDeepScan(videoId: string, rawSegments: SponsorSegment[]): Promise<SponsorSegment[]> {
+const changed = 'The analysis changed. Refresh this video before editing the scan.';
+
+export function saveDeepScan(
+  videoId: string, rawSegments: SponsorSegment[], draftId?: string, expected?: SponsorSegment[]
+): Promise<SponsorSegment[]> {
   const run = writeQueue.then(async () => {
     const segments = sanitizeDeepScanSegments(rawSegments);
     const store = await loadStore();
-    const existing = await getEntry(videoId).catch(() => null);
-    const original = beforeScan(existing?.aiSponsors ?? [], store[videoId]);
+    const existing = await getEntry(videoId);
+    const prior = store[videoId];
+    const current = existing?.aiSponsors ?? [];
+    // A profile-only scan may not have a Library mirror. Otherwise the most
+    // recent Library ranges are authoritative, including a change on the phone.
+    const active = prior && !prior.original ? prior.segments : current;
+    if (existing?.trashedAt || (expected && !sameRanges(expected, active))) throw new Error(changed);
+    const original = beforeScan(current, prior);
     // Never replace an analysis if its original data could not be restored losslessly.
     const canMirror = Boolean(existing) && sameRanges(original, sanitizeDeepScanSegments(original));
-    store[videoId] = { savedAt: Date.now(), segments, ...(canMirror ? { original } : {}) };
-    await chrome.storage.local.set({ [DEEP_SCAN_STORAGE_KEY]: pruneStore(store) });
+    const record = { savedAt: Date.now(), segments, ...(canMirror ? { original } : {}) };
+    await chrome.storage.local.set({ [DEEP_SCAN_STORAGE_KEY]: pruneStore({ ...store, [videoId]: record }) });
 
     if (existing && canMirror) {
-      await putEntry({ ...existing, aiSponsors: segments, updatedAt: Date.now() }, existing).catch(() => {});
+      try {
+        await putEntry({ ...existing, aiSponsors: segments, updatedAt: Date.now() }, existing);
+      } catch (error) {
+        if (expected) {
+          // Revert the local undo snapshot as well. The pending tab review is
+          // still open, so a failed Keep can be retried without another AI call.
+          await chrome.storage.local.set({ [DEEP_SCAN_STORAGE_KEY]: store });
+          throw error;
+        }
+      }
     }
 
-    await pushToYouTubeTabs(videoId, segments, true);
+    await pushToYouTubeTabs(videoId, segments, true, draftId);
     return segments;
   });
   writeQueue = run.catch(() => {});
   return run;
 }
 
-export function clearSavedDeepScan(videoId: string): Promise<SponsorSegment[]> {
+export function clearSavedDeepScan(videoId: string, expected?: SponsorSegment[]): Promise<SponsorSegment[]> {
   const run = writeQueue.then(async () => {
     const store = await loadStore();
     const existing = await getEntry(videoId);
     const current = existing?.aiSponsors ?? [];
+    const prior = store[videoId];
+    if (existing?.trashedAt || (expected && (!prior || !sameRanges(expected, prior.segments)))) {
+      throw new Error(changed);
+    }
     const segments = beforeScan(current, store[videoId]);
     if (existing && !sameRanges(segments, current)) {
       // A simultaneous edit rejects this write. Leave the kept scan available for retry.

@@ -1,4 +1,5 @@
 import type { KnowledgeEntry, SponsorSegment } from '../../shared/types';
+import { scanForPlayback, type SavedScan } from '../../shared/deep-scan';
 import { resetPlanSuggestions } from '../../shared/plan-playback';
 import type { ProtectedSpan } from '../../shared/protected-spans';
 import {
@@ -64,6 +65,7 @@ export async function loadVideoContext(videoId: string, forceRefresh = false) {
   setPlanState(resetPlanSuggestions(planState));
   setProtectedSpans([]);
   state.protectedSpans = [];
+  if (currentVideoId !== videoId) delete state.deepScanDraft;
   setCurrentVideoId(videoId);
   setHeadlessReportedVideoId(null);
   skippedOrHandledUuids.clear();
@@ -117,10 +119,10 @@ export async function loadVideoContext(videoId: string, forceRefresh = false) {
       type: 'PROTECTED_SPANS_GET',
       videoId,
     }).catch(() => ({ spans: [] as ProtectedSpan[] })),
-    sendRuntimeMessage<{ saved?: boolean; segments?: SponsorSegment[] }>({
+    sendRuntimeMessage<SavedScan>({
       type: 'DEEP_SCAN_GET',
       videoId,
-    }).catch(() => ({ saved: false, segments: [] as SponsorSegment[] })),
+    }).catch(() => null),
   ]);
 
   if (currentVideoId !== videoId) return;
@@ -130,13 +132,9 @@ export async function loadVideoContext(videoId: string, forceRefresh = false) {
 
   state.sponsorSegments = sbRes.segments ?? [];
   state.kbEntry = kbRes.entry ?? null;
-  if (deepScanRes?.saved && Array.isArray(deepScanRes.segments)) {
-    state.aiSponsors = deepScanRes.segments;
-    state.deepScanSaved = true;
-  } else {
-    state.aiSponsors = kbRes.entry?.aiSponsors ?? [];
-    state.deepScanSaved = false;
-  }
+  const kept = scanForPlayback(deepScanRes, state.kbEntry);
+  state.aiSponsors = kept ?? (state.kbEntry?.trashedAt ? [] : state.kbEntry?.aiSponsors ?? []);
+  state.deepScanSaved = kept !== undefined;
 
   renderTimelineOverlay();
   renderInPageStrip();
