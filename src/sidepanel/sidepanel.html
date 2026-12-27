@@ -948,6 +948,12 @@
                 <p id="managed-gh-last"></p>
               </div>
               <p role="status" id="managed-gh-status">Account backup is unavailable in this build. You can still set up a manual repository below.</p>
+              <div id="managed-gh-pair" hidden>
+                <p>Enter this code at <a href="https://github.com/login/device" target="_blank" rel="noopener noreferrer">github.com/login/device</a>. Approve only the ChapterMind Library request you started.</p>
+                <output id="managed-gh-code" aria-label="One-time GitHub code"></output>
+                <p id="managed-gh-expires"></p>
+                <button type="button" class="btn btn-secondary btn-md" id="managed-gh-stop">Stop waiting</button>
+              </div>
               <div class="managed-actions">
                 <button type="button" class="btn btn-primary btn-md" id="managed-gh-connect" aria-describedby="managed-gh-owner managed-gh-description managed-gh-status" hidden>
                   <span data-icon="git" data-icon-size="16"></span><span id="managed-gh-label">Connect GitHub</span>
@@ -955,6 +961,10 @@
                 <button type="button" class="btn btn-secondary btn-md" id="managed-gh-cancel" hidden>Cancel</button>
                 <a class="btn btn-secondary btn-md" id="managed-gh-open" target="_blank" rel="noopener noreferrer" hidden>Open repository</a>
                 <button type="button" class="btn btn-ghost btn-md" id="managed-gh-disconnect" aria-describedby="managed-gh-owner managed-gh-last" hidden>Disconnect</button>
+              </div>
+              <div id="managed-gh-other" hidden>
+                <button type="button" id="managed-gh-device" class="btn btn-ghost btn-md" aria-describedby="managed-gh-owner managed-gh-description managed-gh-destination">Use a code in another browser</button>
+                <p id="managed-gh-destination">The first backup creates a new, uniquely named private repository. Reconnecting uses your existing backup.</p>
               </div>
             </section>
             <div id="legacy-import">

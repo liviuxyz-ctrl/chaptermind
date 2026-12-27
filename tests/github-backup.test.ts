@@ -109,10 +109,10 @@ const saved = { status:'saved', repository:'sample/chaptermind-library', count:8
 function panel() {
   vi.useFakeTimers();
   const ids = ['connect','label','disconnect','cancel','open','status','badge','owner','email',
-    'description','receipt','count','last'] as const;
+    'description','receipt','count','last','other','device','pair','code','expires','stop'] as const;
   const element = () => ({
     textContent:'', hidden:false, disabled:false, onclick:()=>{}, href:'',
-    removeAttribute(key: string) { if (key === 'href') this.href = ''; },
+    focus:vi.fn(), removeAttribute(key: string) { if (key === 'href') this.href = ''; },
     classList:{toggle() {}},
   });
   const elements = Object.fromEntries(ids.map(k => [k,element()])) as Record<typeof ids[number], ReturnType<typeof element>>;
@@ -123,6 +123,146 @@ function panel() {
   const update = bindGitHubBackup(signIn, linked);
   return {update, linked, signIn, ...elements};
 }
+
+const deviceCode = () => ({state,userCode:'TEST-ONLY', expires:Date.now()+150_000,
+  interval:5,includeTopics:true,allowUniqueName:true});
+const offered = {status:'available',deviceFlow:true};
+
+it('only offers the other browser after a server confirms eligibility',async()=>{
+  const ui=panel();
+  send.mockResolvedValueOnce({status:'available'}).mockResolvedValueOnce(offered);
+  ui.update(work);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(ui.other.hidden).toBe(true);
+  ui.device.onclick();
+  expect(send).toHaveBeenCalledTimes(1);
+  ui.update(other);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(ui.other.hidden).toBe(false);
+  ui.update(null);
+  expect(ui.other.hidden).toBe(true);
+  expect(ui.pair.hidden).toBe(true);
+  expect(ui.code.textContent).toBe('');
+});
+
+it('shows only a short code, respects GitHub pacing and waits for a verified receipt',async()=>{
+  const ui=panel();
+  send.mockResolvedValueOnce(offered).mockResolvedValueOnce(deviceCode())
+    .mockResolvedValueOnce({waiting:true,interval:10})
+    .mockResolvedValueOnce({status:'pending',repository:saved.repository,includeTopics:true})
+    .mockResolvedValueOnce(saved);
+  ui.update(work);
+  await vi.advanceTimersByTimeAsync(0);
+  ui.device.onclick();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(send).toHaveBeenLastCalledWith('alice',{op:'device-start',includeTopics:true,allowUniqueName:true});
+  expect(ui.badge.textContent).toBe('Waiting for GitHub');
+  expect(ui.code.textContent).toBe('TEST-ONLY');
+  expect(ui.pair.hidden).toBe(false);
+  expect(ui.connect.hidden).toBe(true);
+  await vi.advanceTimersByTimeAsync(4999);
+  expect(send).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(send).toHaveBeenLastCalledWith('alice',{op:'device-poll',state});
+  await vi.advanceTimersByTimeAsync(9999);
+  expect(send).toHaveBeenCalledTimes(3);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(ui.code.textContent).toBe('');
+  expect(ui.pair.hidden).toBe(true);
+  expect(ui.badge.textContent).toBe('Queued');
+  expect(ui.other.hidden).toBe(true);
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(ui.badge.textContent).toBe('Backed up');
+  expect(ui.count.textContent).toBe('8 videos backed up');
+});
+
+it('clears the code on stop and cancels just that outstanding work request',async()=>{
+  const ui=panel();
+  send.mockResolvedValueOnce(offered).mockResolvedValueOnce(deviceCode()).mockResolvedValueOnce({cancelled:true});
+  ui.update(work);
+  await vi.advanceTimersByTimeAsync(0);
+  ui.device.onclick();
+  await vi.advanceTimersByTimeAsync(0);
+  ui.stop.onclick();
+  expect(ui.code.textContent).toBe('');
+  expect(ui.pair.hidden).toBe(true);
+  await vi.advanceTimersByTimeAsync(200_000);
+  expect(send).toHaveBeenLastCalledWith('alice',{op:'device-cancel',state});
+  expect(send).toHaveBeenCalledTimes(3);
+  expect(ui.label.textContent).toBe('Check backup');
+  expect(ui.badge.textContent).toBe('Waiting stopped');
+  expect(ui.open.href).toBe('');
+});
+
+it('hides an expired code even while the final request is in flight',async()=>{
+  const ui=panel();
+  let finish!: (value:Record<string,unknown>)=>void;
+  send.mockResolvedValueOnce(offered)
+    .mockResolvedValueOnce({...deviceCode(),expires:Date.now()+9_000})
+    .mockImplementationOnce(()=>new Promise(r=>{finish=r;}));
+  ui.update(work);
+  await vi.advanceTimersByTimeAsync(0);
+  ui.device.onclick();
+  await vi.advanceTimersByTimeAsync(5_001);
+  expect(ui.pair.hidden).toBe(false);
+  await vi.advanceTimersByTimeAsync(4_000);
+  expect(ui.pair.hidden).toBe(true);
+  expect(ui.code.textContent).toBe('');
+  finish(saved);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(ui.badge.textContent).toBe('Backed up');
+});
+
+it('neither displays a stale pairing code nor binds it to another account',async()=>{
+  const ui=panel();
+  let resolve!: (value:Record<string,unknown>)=>void;
+  send.mockResolvedValueOnce(offered).mockImplementationOnce(()=>new Promise(r=>{resolve=r;}))
+    .mockResolvedValueOnce({status:'available'}).mockResolvedValueOnce({cancelled:true});
+  ui.update(work);
+  await vi.advanceTimersByTimeAsync(0);
+  ui.device.onclick();
+  ui.update(other);
+  resolve(deviceCode());
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(ui.email.textContent).toBe(other.email);
+  expect(ui.code.textContent).toBe('');
+  expect(ui.badge.textContent).toBe('Not linked');
+  expect(send).toHaveBeenLastCalledWith('alice',{op:'device-cancel',state});
+  expect(ui.other.hidden).toBe(true);
+});
+
+it.each([{userCode:'https://example.invalid'},{userCode:'abcd-1234'}, {interval:0},
+  {interval:800}, {expires:-1},{allowUniqueName:false},{includeTopics:false},{unexpected:'secret'}])(
+  'rejects malformed or overscoped device messages without displaying a code',async patch=>{
+    const ui=panel();
+    send.mockResolvedValueOnce(offered).mockResolvedValueOnce({...deviceCode(),...patch}).mockResolvedValueOnce({});
+    ui.update(work);
+    await vi.advanceTimersByTimeAsync(0);
+    ui.device.onclick();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ui.code.textContent).toBe('');
+    expect(ui.status.textContent).not.toContain('TEST-ONLY');
+    expect(ui.badge.textContent).toBe('Check backup');
+    expect(send).toHaveBeenLastCalledWith(work.id,{op:'device-cancel',state});
+  });
+
+it('does not continue polling after a denial or a timed out approval',async()=>{
+  const ui=panel();
+  send.mockResolvedValueOnce(offered).mockResolvedValueOnce(deviceCode())
+    .mockRejectedValueOnce(new Error('denied')).mockResolvedValueOnce({})
+    .mockResolvedValueOnce({...deviceCode(),expires:Date.now()+9_000}).mockResolvedValueOnce({});
+  ui.update(work);
+  await vi.advanceTimersByTimeAsync(0);
+  ui.device.onclick();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(ui.status.textContent).toContain('declined');
+  expect(ui.code.textContent).toBe('');
+  expect(ui.other.hidden).toBe(false);
+  ui.device.onclick();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(ui.status.textContent).toContain('expired');
+  expect(send.mock.calls.filter(([,op])=>op.op==='device-poll')).toHaveLength(1);
+});
 
 it('distinguishes the account, GitHub link and completed backup and clears every detail at sign-out',async()=>{
   const ui=panel();
