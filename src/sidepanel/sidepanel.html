@@ -276,19 +276,22 @@
             <div id="watch-plan-preview" class="watch-plan-preview hidden"></div>
           </section>
 
-          <section class="chapters-stage" aria-label="Chapters">
+          <div class="now-sections" role="tablist" aria-label="Video details">
+            <button type="button" id="now-chapters-tab" role="tab" aria-selected="true" aria-controls="now-chapters">
+              Chapters <span id="chapters-count" class="now-count">0</span>
+            </button>
+            <button type="button" id="now-skips-tab" role="tab" aria-selected="false" tabindex="-1" aria-controls="now-skips">
+              Sponsor &amp; fluff <span id="sb-summary-text" class="now-count">0</span>
+            </button>
+          </div>
+
+          <section id="now-chapters" class="chapters-stage" role="tabpanel" aria-labelledby="now-chapters-tab">
             <div class="chapters-head">
-              <p id="chapters-summary" class="chapters-summary">
-                <span id="chapters-summary-text">0 chapters</span>
-                <button id="skip-topics-edit-btn" type="button" class="link-btn link-strong" aria-expanded="false" aria-controls="skip-topics-editor">edit</button>
-              </p>
               <div class="chapters-tools">
-                <button id="chapter-search-toggle" type="button" class="icon-btn icon-btn-sm" aria-label="Filter chapters" title="Filter chapters" aria-expanded="false" aria-controls="chapter-search-row">
-                  <span data-icon="search"></span>
-                </button>
                 <span class="menu-wrap">
-                  <button id="chapters-view-btn" type="button" class="icon-btn icon-btn-sm menu-trigger" aria-label="Chapter source and navigation" title="Chapter source and navigation" aria-controls="chapters-view-menu">
-                    <span data-icon="sliders"></span>
+                  <button id="chapters-view-btn" type="button" class="btn btn-secondary btn-sm menu-trigger" title="Chapter source and navigation" aria-controls="chapters-view-menu">
+                    <span id="chapter-source-label" class="btn-label">Best available</span>
+                    <span data-icon="chevron-down" data-icon-size="14"></span>
                   </button>
                   <div id="chapters-view-menu" class="menu" role="menu" aria-label="Chapter source and navigation" hidden>
                     <div class="menu-group" role="presentation">Chapter source</div>
@@ -303,6 +306,13 @@
                     <button type="button" role="menuitem" class="menu-item" id="next-ch-btn"><span data-icon="chevron-right"></span><span class="menu-label">Next chapter</span><span class="menu-hint">]</span></button>
                   </div>
                 </span>
+              </div>
+              <div class="chapter-nav">
+                <button id="chapter-search-toggle" type="button" class="icon-btn icon-btn-sm" aria-label="Filter chapters" title="Filter chapters" aria-expanded="false" aria-controls="chapter-search-row">
+                  <span data-icon="search"></span>
+                </button>
+                <button id="chapter-prev" type="button" class="icon-btn icon-btn-sm" aria-label="Previous chapter" title="Previous chapter ([)"><span data-icon="chevron-left"></span></button>
+                <button id="chapter-next" type="button" class="icon-btn icon-btn-sm" aria-label="Next chapter" title="Next chapter (])"><span data-icon="chevron-right"></span></button>
               </div>
             </div>
 
@@ -330,23 +340,32 @@
             </div>
 
             <div id="chapters-list" class="flat-list"></div>
+            <button type="button" id="chapters-expand" class="btn btn-secondary btn-md" aria-expanded="false" aria-controls="chapters-list" hidden>Show all chapters</button>
+            <p id="chapters-summary" class="chapters-summary">
+              <span id="chapters-summary-text"></span>
+              <button id="skip-topics-edit-btn" type="button" class="link-btn link-strong" aria-expanded="false" aria-controls="skip-topics-editor">Edit skip topics</button>
+            </p>
           </section>
 
-          <section id="sb-drawer" class="disclosure">
-            <button id="sb-drawer-toggle" type="button" class="disclosure-trigger" aria-expanded="false" aria-controls="sb-drawer-body">
-              <span data-icon="chevron-right" data-icon-size="14"></span>
-              <span class="disclosure-label">Sponsor and fluff segments</span>
-              <span id="sb-summary-text" class="disclosure-count">0</span>
-            </button>
-            <div id="sb-drawer-body" class="disclosure-body hidden">
+          <section id="now-skips" class="chapters-stage" role="tabpanel" aria-labelledby="now-skips-tab" hidden>
+            <div class="row-between skips-heading">
+              <h3 class="section-title">Sponsor &amp; fluff</h3>
+              <span class="muted-small" id="skips-breakdown"></span>
+            </div>
+            <div class="scan-controls">
               <div class="row-between">
-                <label class="switch-row"><input type="checkbox" id="quick-autoskip-fluff-toggle" /><span>Skip AI-found fluff automatically</span></label>
-                <button id="deep-scan-inline-btn" type="button" class="btn btn-secondary btn-sm" title="AI scan for rambling, self-promo and YouTube meta-talk (not saved to the Library)">
+                <label class="fluff-switch" for="quick-autoskip-fluff-toggle">
+                  <span>Auto-skip AI filler</span>
+                  <input type="checkbox" class="now-switch" role="switch" id="quick-autoskip-fluff-toggle" aria-describedby="scan-hint" />
+                </label>
+                <button id="deep-scan-inline-btn" type="button" class="btn btn-secondary btn-sm" title="Ask your AI provider to find filler and promotions in this transcript">
                   <span data-icon="scissors" data-icon-size="14"></span><span class="btn-label">Deep Scan</span>
                 </button>
               </div>
-              <div id="segments-list" class="flat-list"></div>
+              <p id="scan-hint" class="muted-small"></p>
+              <div id="scan-review"></div>
             </div>
+            <div id="segments-list" class="flat-list"></div>
           </section>
 
           <footer id="now-footer" class="now-footer">
@@ -354,6 +373,7 @@
               <span data-icon="undo" data-icon-size="14"></span><span class="btn-label">Undo skip</span><kbd>Alt+Z</kbd>
             </button>
             <span id="now-footer-status" class="now-footer-status"></span>
+            <button id="now-settings-btn" type="button" class="btn btn-secondary btn-sm"><span data-icon="sliders" data-icon-size="14"></span><span class="btn-label">Now settings</span></button>
             <button id="plan-clear-btn" type="button" class="btn btn-ghost btn-sm hidden" title="Stop and discard this plan (your speed is restored)">Clear plan</button>
           </footer>
         </div>
@@ -852,11 +872,22 @@
           </summary>
           <div class="section-body">
             <p class="section-desc">Sponsor skipping, the strip under the player, speed and keyboard shortcuts. Changes save at once.</p>
-            <label class="switch-row">
-              <input type="checkbox" id="set-watch-plan" data-autosave="watchPlanEnabled" />
-              <span class="switch-text"><b>Show Plan in Now</b><small>Set a goal and time budget for a video. Turning this off stops active plans.</small></span>
-            </label>
-            <label class="switch-row"><input type="checkbox" id="set-sb-enabled" data-autosave="sponsorBlockEnabled" /><span>SponsorBlock: skip sponsors and show their bars</span></label>
+            <div class="now-settings">
+              <h4 class="sub-head">Now</h4>
+              <label class="switch-row">
+                <span class="switch-text"><b>Show Plan in Now</b><small>Set a goal and time budget for a video. Turning this off stops active plans.</small></span>
+                <input type="checkbox" class="now-switch" id="set-watch-plan" data-autosave="watchPlanEnabled" />
+              </label>
+              <label class="switch-row">
+                <span class="switch-text"><b>Auto-skip AI filler</b><small>Skip eligible AI segments. Suggestions and pinned passages stay visible.</small></span>
+                <input type="checkbox" class="now-switch" id="set-ai-skip" role="switch" />
+              </label>
+              <div class="row-between" id="now-return-actions" hidden>
+                <button id="settings-chapters-btn" type="button" class="btn btn-primary btn-sm">View chapters</button>
+                <button id="settings-skips-btn" type="button" class="btn btn-secondary btn-sm">Sponsor &amp; fluff</button>
+              </div>
+            </div>
+            <label class="switch-row"><input type="checkbox" id="set-sb-enabled" data-autosave="sponsorBlockEnabled" /><span>SponsorBlock and segment suggestions</span></label>
             <h4 class="sub-head" id="rules-head">What to do with each segment type</h4>
             <div id="category-rules-grid" class="rules-grid" role="group" aria-labelledby="rules-head"></div>
             <label class="switch-row"><input type="checkbox" id="set-inpage-hud" data-autosave="inPageHudEnabled" /><span>Show the chapter strip below the YouTube player</span></label>

@@ -386,6 +386,40 @@ describe('Library edits racing account sync', () => {
     expect(h.db.get('v1')).toEqual(previous);
   });
 
+  it('clears only the saved scan after multiple per-range edits, restoring the original analysis', async () => {
+    const original = { uuid: 'analysis', source: 'ai', category: 'intro', actionType: 'skip', startTime: 1, endTime: 8 } as const;
+    const suggestion = { ...original, uuid: 'ai-deep-1-30', startTime: 30, endTime: 50 };
+    h.db.set('v1', makeEntry({ aiSponsors: [original], myTake: 'My note' }));
+    for (const disabled of [false, true]) {
+      const result = await send({ type: 'DEEP_SCAN_SAVE', videoId: 'v1', segments: [{ ...suggestion, disabled }] });
+      expect(result.ok).toBe(true);
+    }
+    expect(h.db.get('v1')).toMatchObject({ aiSponsors: [{ ...suggestion, disabled: true }] });
+    expect(await send({ type: 'DEEP_SCAN_CLEAR', videoId: 'v1' })).toEqual({ ok: true, segments: [original] });
+    expect(h.db.get('v1')).toMatchObject({ aiSponsors: [original], myTake: 'My note' });
+    expect((await send({ type: 'DEEP_SCAN_GET', videoId: 'v1' })).saved).toBe(false);
+  });
+
+  it('preserves a newer analysis from another device on Clear', async () => {
+    const suggestion = { uuid: 'deep', source: 'ai', category: 'intro', actionType: 'skip', startTime: 1, endTime: 8 } as const;
+    h.db.set('v1', makeEntry({ aiSponsors: [] }));
+    await send({ type: 'DEEP_SCAN_SAVE', videoId: 'v1', segments: [suggestion] });
+    const newer = makeEntry({ aiSponsors: [{ ...suggestion, uuid: 'newer' }], myTake: 'From phone' });
+    h.db.set('v1', newer);
+    expect((await send({ type: 'DEEP_SCAN_CLEAR', videoId: 'v1' })).segments).toEqual(newer.aiSponsors);
+    expect(h.db.get('v1')).toEqual(newer);
+  });
+
+  it('keeps Clear retryable when an edit races the restore', async () => {
+    const suggestion = { uuid: 'deep', source: 'ai', category: 'intro', actionType: 'skip', startTime: 1, endTime: 8 } as const;
+    h.db.set('v1', makeEntry({ aiSponsors: [] }));
+    await send({ type: 'DEEP_SCAN_SAVE', videoId: 'v1', segments: [suggestion] });
+    h.beforeWrite.mockImplementationOnce(() => h.db.set('v1', makeEntry({ myTake: 'Someone edited' })));
+    expect((await send({ type: 'DEEP_SCAN_CLEAR', videoId: 'v1' })).ok).toBe(false);
+    expect((await send({ type: 'DEEP_SCAN_GET', videoId: 'v1' })).saved).toBe(true);
+    expect(h.db.get('v1')).toMatchObject({ myTake: 'Someone edited' });
+  });
+
   it('keeps a deep scan in its own store without clobbering a concurrent Library edit', async () => {
     const latest = makeEntry({ myTake: 'Just arrived from phone' });
     h.beforeWrite.mockImplementationOnce(() => h.db.set('v1', latest));

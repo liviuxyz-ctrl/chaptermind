@@ -1671,12 +1671,13 @@ async function autosave(partial: Partial<ExtensionSettings>, source: Element) {
   try {
     const res = await sendMessage<{ settings: ExtensionSettings }>({ type: 'SETTINGS_SAVE', settings: partial });
     setSettings(res.settings);
-    if ('watchPlanEnabled' in partial) renderWatchingTab();
+    if ('watchPlanEnabled' in partial || 'categoryRules' in partial || 'sponsorBlockEnabled' in partial) renderWatchingTab();
     if (statusId) flashSaved(statusId);
     renderSectionSummaries();
     renderInterestFilterBar();
   } catch (err) {
     if ('watchPlanEnabled' in partial) renderPlanSwitch();
+    if ('categoryRules' in partial || 'sponsorBlockEnabled' in partial) renderWatchingTab();
     if (statusId) flashSaved(statusId, false);
     showErrorBanner(err, S.saveFailed);
   }
