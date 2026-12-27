@@ -48,6 +48,7 @@ Use a current version of Chrome. The [manifest](manifest.json) requires Chrome 1
 
 | Goal | Required setup | What leaves the browser |
 | --- | --- | --- |
+| Find saved captions by meaning | A signed-in account Library with a synced OpenAI connection in API mode | After review, your question and selected uncached captions go directly to OpenAI |
 | Search and skip | None | YouTube requests and a video ID hash prefix to SponsorBlock by default |
 | Use a chat tab | Sign in to ChatGPT, Claude or Gemini | The prompt you send, including captions or Library context |
 | Analyze or ask by API | **Settings → AI engine** and a provider key | Video details, captions or your question and selected context go to the provider |
@@ -56,6 +57,14 @@ Use a current version of Chrome. The [manifest](manifest.json) requires Chrome 1
 | Back up videos | GitHub repository and token | Library JSON, Markdown and optional photos go to GitHub |
 
 **Check the default engine before choosing a local override.** If the node is missing, disabled or fails its health check, ChapterMind can send the prompt to your default provider without another confirmation. Provider quotas and charges may apply.
+
+### Find a passage by meaning
+
+In **Library → Account Library → Find by meaning**, enter a question and select original caption passages from synced videos in the active Space. Trash, excluded videos and unsynced edits stay out of the picker. You can review up to 31 passages from 12 videos in one request. Check the text and estimated maximum charge before choosing **Send one paid request**.
+
+Choose OpenAI in API mode and sync that connection to your account. After approval, ChapterMind sends your question and the selected uncached captions to `text-embedding-3-small`. It leaves out saved notes, translations and titles. Matches are ranked by similarity. Open a timestamp to check the source.
+
+Each question uses one request. The panel reuses vectors until you close it. Reopening it or searching on another device can incur new charges. Stopping a sent request may still cost money. The optional Worker index for Ask is configured separately.
 
 ### Ask about two saved talks
 
