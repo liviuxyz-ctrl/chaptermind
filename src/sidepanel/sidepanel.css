@@ -3378,6 +3378,24 @@ html:has(#tab-kb.active .phone-analysis[open]) {
   overflow-wrap: anywhere;
 }
 .phone-analysis summary::marker { color: var(--accent-text); }
+.saved-caption-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--sp-3);
+  margin-top: var(--sp-2);
+}
+.saved-caption-filters label {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-height: 36px;
+  cursor: pointer;
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+.saved-caption-filters input { accent-color: var(--accent); margin: 0; }
+.saved-caption-filters .muted-small { flex-basis: 100%; }
+.phone-analysis .takeaways.saved-chapters { max-height: 26vh; }
 .saved-caption-coverage, .saved-caption-match {
   display: block;
   font-weight: 500;

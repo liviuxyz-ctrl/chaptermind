@@ -48,6 +48,7 @@ import { reviewedClipVersion } from '../../shared/account-clips';
 import { downloadTextFile, preserveFocus, sanitizeFilename } from '../dom-utils';
 import { stickyScrollMargin } from '../ui-logic';
 import { mountSavedLines, previewRange, savedRange } from '../components/saved-lines';
+import { captionTracks } from '../components/saved-captions';
 import { S } from '../strings';
 import { icon } from '../icons';
 import { type BannerAction, showBanner, showErrorBanner, friendlyActionHandler } from '../components/banner';
@@ -680,15 +681,17 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
   tldr.className = 'tldr';
   tldr.textContent = entry.tldr || S.noSummary;
   detail.appendChild(tldr);
-  const analysis = entry.phoneAnalysis;
-  if (analysis && Array.isArray(analysis.lines)) {
+  for (const analysis of captionTracks(entry)) {
     const phone = document.createElement('details');
     phone.className = 'phone-analysis';
     const title = document.createElement('summary');
     const range = savedRange(analysis.lines, entry.durationSec);
     const translated = analysis.lines.some(line => typeof line?.translation === 'string' && line.translation.trim());
-    const heading = analysis.lines.length ? 'Saved transcript' : 'Saved analysis';
-    title.textContent = heading + (translated ? ' · Original & ' + (analysis.language || 'translation') : '');
+    const heading = analysis.alternative === 'earlier' ? 'Earlier transcript'
+      : analysis.alternative === 'translation' ? 'Other saved translation'
+      : analysis.lines.length ? 'Saved transcript' : analysis.chapters.length ? 'Saved chapters' : 'Saved summary';
+    title.textContent = heading + (translated && analysis.alternative !== 'translation'
+      ? ' · Original & ' + (analysis.language || 'translation') : '');
     if (range) {
       const coverage = document.createElement('span');
       coverage.className = 'saved-caption-coverage';
@@ -715,7 +718,7 @@ function buildCardDetail(entry: KnowledgeEntry, categories: string[]): HTMLEleme
         list.setAttribute('aria-label', 'Saved chapters');
         phone.append(list);
       }
-      mountSavedLines(phone, entry, timedLink);
+      mountSavedLines(phone, entry, analysis, timedLink);
     });
     detail.append(phone);
   }

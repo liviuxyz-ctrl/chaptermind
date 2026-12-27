@@ -1,5 +1,5 @@
 import type { KnowledgeEntry } from '../../shared/types';
-import { captionMatch, captionParts, savedFile, type SavedLine as Line, type SavedView } from './saved-captions';
+import { captionMatch, captionParts, hiddenCaptionLines, savedFile, type SavedLine as Line, type SavedTrack, type SavedView } from './saved-captions';
 import { downloadTextFile, sanitizeFilename } from '../dom-utils';
 import { formatTimestamp } from '../../shared/chapters';
 
@@ -40,11 +40,15 @@ export function linePage(lines: readonly Line[], filter: string, page: number) {
   return { current, start, end, total: matches.length, rows: matches.slice(start, end) };
 }
 
-/** Keep long phone imports usable with the keyboard. Only mount one page of cue buttons. */
-export function mountSavedLines(parent: HTMLElement, entry: KnowledgeEntry,
+/** Keep long transcripts usable with the keyboard. Only mount one page of cue buttons. */
+export function mountSavedLines(parent: HTMLElement, entry: KnowledgeEntry, track: SavedTrack,
     jump: (video: string, seconds: number, text: string, secondary?: string) => HTMLButtonElement) {
-  const lines = entry.phoneAnalysis?.lines ?? [];
+  const { lines } = track;
   if (!lines.length) return;
+  const masks = hiddenCaptionLines(entry, track);
+  const hidden = new Set<number>();
+  const downloads = new Map<'txt' | 'srt', HTMLButtonElement>();
+  let visible = lines;
   const hasTranslation = lines.some(line => typeof line?.translation === 'string' && line.translation.trim());
   let view: SavedView = 'Original';
   let current = 0;
@@ -57,7 +61,7 @@ export function mountSavedLines(parent: HTMLElement, entry: KnowledgeEntry,
   search.type = 'search';
   search.className = 'input input-sm';
   search.placeholder = hasTranslation ? 'Search either language' : 'Search saved captions';
-  search.setAttribute('aria-label', 'Search original and translated captions');
+  search.setAttribute('aria-label', hasTranslation ? 'Search original and translated captions' : 'Search saved captions');
   const menu = document.createElement('div');
   menu.className = 'saved-caption-pages';
   const notice = document.createElement('span');
@@ -77,7 +81,7 @@ export function mountSavedLines(parent: HTMLElement, entry: KnowledgeEntry,
     const anchor = keepLine ? Array.from(list.children).findIndex(el => el.getBoundingClientRect().bottom > top + 1) : -1;
     const offset = anchor < 0 ? 0 : (list.children.item(anchor)?.getBoundingClientRect().top ?? top) - top;
     for (const [mode, button] of buttons) button.setAttribute('aria-pressed', String(mode === view));
-    const result = linePage(lines, search.value, page);
+    const result = linePage(visible, search.value, page);
     current = result.current;
     previous.hidden = result.total <= size;
     next.hidden = result.total <= size;
@@ -85,11 +89,17 @@ export function mountSavedLines(parent: HTMLElement, entry: KnowledgeEntry,
     next.disabled = result.end >= result.total;
     previous.onclick = () => render(result.current - 1, true);
     next.onclick = () => render(result.current + 1, true);
-    notice.textContent = !result.total ? 'No matching lines'
+    notice.textContent = !visible.length ? 'All lines hidden. Turn off a filter to see them.'
+      : !result.total ? 'No matching lines'
       : result.total === 1 ? (search.value.trim() ? '1 match' : '1 line')
       : (result.start + 1) + '–' + result.end + ' of ' + result.total;
-    const description = 'All ' + lines.length + (lines.length === 1 ? ' line · ' : ' lines · ') + view;
+    const description = (hidden.size ? visible.length + ' of ' : 'All ') + lines.length +
+      (lines.length === 1 ? ' line · ' : ' lines · ') + view;
     if (fileNote.textContent !== description) fileNote.textContent = description;
+    for (const [type, button] of downloads) {
+      button.disabled = !visible.length;
+      button.setAttribute('aria-label', 'Download ' + (hidden.size ? 'filtered' : 'all') + ' captions as ' + type.toUpperCase());
+    }
     const needle = search.value.trim().toLowerCase();
     list.replaceChildren(...result.rows.map(line => {
       const [primary, secondary] = captionParts(line, view);
@@ -134,6 +144,34 @@ export function mountSavedLines(parent: HTMLElement, entry: KnowledgeEntry,
     }
     parent.append(choices);
   }
+  if (masks.community.size || masks.ai.size) {
+    const filters = document.createElement('div');
+    filters.className = 'saved-caption-filters';
+    filters.setAttribute('role', 'group');
+    filters.setAttribute('aria-label', 'Reading and download filters');
+    const selected = new Set<Set<number>>();
+    for (const [name, mask] of [['SponsorBlock', masks.community], ['AI segments', masks.ai]] as const) {
+      if (!mask.size) continue;
+      const label = document.createElement('label');
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.addEventListener('change', () => {
+        if (input.checked) selected.add(mask);
+        else selected.delete(mask);
+        hidden.clear();
+        for (const group of selected) for (const i of group) hidden.add(i);
+        visible = hidden.size ? lines.filter((_, i) => !hidden.has(i)) : lines;
+        render(0);
+      });
+      label.append(input, 'Hide ' + name + ' · ' + mask.size);
+      filters.append(label);
+    }
+    const hint = document.createElement('span');
+    hint.className = 'muted-small';
+    hint.textContent = 'Filters apply to reading and downloads. Search only changes the list.';
+    filters.append(hint);
+    parent.append(filters);
+  }
   parent.append(search, menu, list);
   const files = document.createElement('div');
   files.className = 'saved-caption-files';
@@ -143,14 +181,15 @@ export function mountSavedLines(parent: HTMLElement, entry: KnowledgeEntry,
     button.type = 'button';
     button.className = 'btn btn-secondary btn-sm';
     button.textContent = type.toUpperCase();
-    button.setAttribute('aria-label', 'Download all captions as ' + type.toUpperCase());
+    downloads.set(type, button);
     button.onclick = () => {
-      const content = savedFile(entry, view, type);
+      const content = savedFile(entry, view, type, track, hidden);
       if (!content) {
         fileNote.textContent = 'Check the saved lines and timestamps before exporting.';
         return;
       }
-      downloadTextFile(sanitizeFilename(entry.title) + '-' + view.toLowerCase() + '.' + type, content,
+      const suffix = (track.alternative ? '-' + track.alternative : '') + (hidden.size ? '-filtered' : '');
+      downloadTextFile(sanitizeFilename(entry.title) + '-' + view.toLowerCase() + suffix + '.' + type, content,
         type === 'srt' ? 'application/x-subrip;charset=utf-8' : 'text/plain;charset=utf-8');
     };
     files.append(button);
