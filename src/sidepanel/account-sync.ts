@@ -109,15 +109,25 @@ function action(parent: HTMLElement, label: string, handler: () => void) {
   parent.append(button);
 }
 
-function review(parent: HTMLElement, label: string, pick: (keep: 'local' | 'remote') => void, details?: string, purged = false) {
+function review(
+  parent: HTMLElement,
+  label: string,
+  pick: (keep: 'local' | 'remote') => void,
+  details?: string,
+  kind: 'conflict' | 'purged' | 'unconfirmed' = 'conflict'
+) {
   const section = document.createElement('details');
   const summary = document.createElement('summary');
   summary.textContent = label;
   const warning = document.createElement('p');
   warning.textContent = details ?? 'Both copies changed. Choose which copy to keep on both devices. This replaces the other copy.';
   section.append(summary, warning);
-  action(section, purged ? 'Move account copy to Trash' : 'Keep browser copy', () => pick('local'));
-  action(section, 'Keep account copy', () => pick('remote'));
+  action(
+    section,
+    kind === 'purged' ? 'Move account copy to Trash' : kind === 'unconfirmed' ? 'Sync to account' : 'Keep browser copy',
+    () => pick('local')
+  );
+  action(section, kind === 'unconfirmed' ? 'Keep on this device only' : 'Keep account copy', () => pick('remote'));
   parent.append(section);
 }
 
@@ -209,6 +219,19 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>,
     const check = () => { if (version !== generation) throw new Error('changed'); };
     let pending: Promise<void> | null = null;
     let queued: Options | undefined;
+    let lastSkipLog = '';
+    const logSkip = (level: 'warn', message: string, videoId?: string) => {
+      const signature = videoId ? `${message} (${videoId})` : message;
+      if (signature === lastSkipLog) return;
+      lastSkipLog = signature;
+      void sendMessage({
+        type: 'LOGS_APPEND',
+        scope: 'system',
+        level,
+        message,
+        ...(videoId ? { videoId } : {}),
+      }).catch(() => {});
+    };
     const run = async (options: Options = {}): Promise<void> => {
       if (version !== generation) return;
       if (pending) {
@@ -403,17 +426,29 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>,
               : 'AI sync pending');
         }
         // A provider conflict or unavailable vault must never block the Library.
-        const videos = await syncVideos(call, state, check, persist, refresh, options.video, profile ? 'profile' : 'account');
+        const videos = await syncVideos(
+          call, state, check, persist, refresh, options.video, profile ? 'profile' : 'account', logSkip
+        );
         check();
+        if (!videos.skipped) lastSkipLog = '';
         messages.unshift(videos.count + (videos.count === 1 ? ' video' : ' videos'));
-        if (videos.skipped) messages.push(videos.skipped + ' pending');
+        const unconfirmedCount = videos.conflicts.filter(c => c.unconfirmed).length;
+        const otherSkipped = Math.max(0, videos.skipped - unconfirmedCount);
+        if (otherSkipped) messages.push(otherSkipped + ' pending');
         if (videos.conflicts.length) {
           messages.push(videos.conflicts.length + ' to review in Account');
           for (const conflict of videos.conflicts) {
-            review(reviewList, conflict.title && conflict.title !== conflict.video ? conflict.title : 'Saved YouTube video',
+            review(
+              reviewList,
+              conflict.title && conflict.title !== conflict.video ? conflict.title : 'Saved YouTube video',
               keep => void run({ video: { ...conflict, keep } }),
-              conflict.purged ? 'The account video changed since you emptied local Trash. Keep the new version or move it to account Trash.' : undefined,
-              conflict.purged);
+              conflict.purged
+                ? 'The account video changed since you emptied local Trash. Keep the new version or move it to account Trash.'
+                : conflict.unconfirmed
+                  ? 'This video changed locally before its first account sync. Sync the current copy to your account, or keep it only on this device.'
+                  : undefined,
+              conflict.purged ? 'purged' : conflict.unconfirmed ? 'unconfirmed' : 'conflict'
+            );
           }
         }
         problem ||= Boolean(videos.skipped || videos.conflicts.length);

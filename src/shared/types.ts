@@ -699,6 +699,7 @@ export type RuntimeMessage =
   | { type: 'KB_EMPTY_TRASH' }
   | { type: 'LOGS_GET' }
   | { type: 'LOGS_CLEAR' }
+  | { type: 'LOGS_APPEND'; scope: LogScope; level: LogLevel; message: string; videoId?: string }
   // Tab-targeted messages
   | { type: 'GET_ACTIVE_VIDEO_STATE' }
   | {

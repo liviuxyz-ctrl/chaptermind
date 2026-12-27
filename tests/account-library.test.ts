@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { KnowledgeEntry } from '../src/shared/types';
 import { searchKnowledgeBase } from '../src/shared/kb-storage';
 import { fingerprint } from '../src/shared/account-providers';
-import { mergeMoment, syncVideos, type Decision, type LibraryState } from '../src/sidepanel/library-sync';
+import { formatSkipDiagnostic, mergeMoment, syncVideos, type Decision, type LibraryState, type SkipLogger } from '../src/sidepanel/library-sync';
 
 const store = vi.hoisted(() => new Map<string, KnowledgeEntry>());
 vi.mock('../src/shared/kb-storage', async importOriginal => ({
@@ -60,8 +60,8 @@ function replica(moments: Moment[] = []) {
     remote.set(row.video, { revision, entry: structuredClone(row.entry) });
     return { revision };
   }, { check });
-  const sync = (decision?: Decision, scope: 'account' | 'profile' = 'profile') =>
-    syncVideos(call, state, () => {}, persist, refresh, decision, scope);
+  const sync = (decision?: Decision, scope: 'account' | 'profile' = 'profile', log?: SkipLogger) =>
+    syncVideos(call, state, () => {}, persist, refresh, decision, scope, log);
   return { sync, remote, writes, reads, fail, state, refresh, persist, check, capability };
 }
 
@@ -455,5 +455,106 @@ describe('account Library', () => {
     expect(state.items[video]?.purgedTrash).toBe(true);
     expect(store.has(video)).toBe(false);
     expect(writes).toHaveLength(1);
+  });
+
+  it('surfaces an explicit review for an already-drifted newAccountVideos entry and honors both choices', async () => {
+    const { remote, sync, writes, state } = replica();
+    const initial = entry();
+    const drifted = { ...initial, myTake: 'Edited before fix' };
+    store.set(video, drifted);
+    state.newAccountVideos = { [video]: await fingerprint(initial) };
+
+    const first = await sync(undefined, 'account');
+    expect(first.skipped).toBe(1);
+    expect(first.skippedReasons).toEqual([{ reason: 'hash-mismatch', videoId: video }]);
+    expect(first.conflicts).toHaveLength(1);
+    expect(first.conflicts[0]).toMatchObject({ video, revision: 0, unconfirmed: true });
+    expect(writes).toEqual([]);
+
+    // An intervening edit invalidates the previous review decision
+    const editedAgain = { ...drifted, myTake: 'Edited again before click' };
+    store.set(video, editedAgain);
+    const stale = await sync({ ...first.conflicts[0]!, keep: 'local' }, 'account');
+    expect(writes).toEqual([]);
+    expect(stale.conflicts).toHaveLength(1);
+
+    // Approving with the current hash uploads cleanly
+    const approved = await sync({ ...stale.conflicts[0]!, keep: 'local' }, 'account');
+    expect(approved).toMatchObject({ count: 1, skipped: 0, conflicts: [] });
+    expect(writes).toEqual([video]);
+    expect(remote.get(video)?.entry).toEqual(editedAgain);
+    expect(state.newAccountVideos).toEqual({});
+
+    // Dismissing keeps the entry local-only and clears the stale newAccountVideos key
+    const secondInitial = entry(other);
+    const secondDrifted = { ...secondInitial, myTake: 'Stay local' };
+    store.set(other, secondDrifted);
+    state.newAccountVideos = { [other]: await fingerprint(secondInitial) };
+    const review = await sync(undefined, 'account');
+    expect(review.conflicts).toHaveLength(1);
+    const dismissed = await sync({ ...review.conflicts[0]!, keep: 'remote' }, 'account');
+    expect(dismissed).toMatchObject({ count: 1, skipped: 0, conflicts: [] });
+    expect(remote.has(other)).toBe(false);
+    expect(store.get(other)).toEqual(secondDrifted);
+    expect(state.newAccountVideos).toEqual({});
+  });
+
+  it('logs non-sensitive skip diagnostics for validVideo, 400, 409, 413, hash-mismatch, and revision-regression', async () => {
+    const { sync, remote, fail, state } = replica();
+    const logged: Array<{ level: string; message: string; videoId?: string }> = [];
+    const onLog: SkipLogger = (level, message, videoId) => logged.push({ level, message, videoId });
+
+    const sensitiveTitle = 'Secret Personal Title https://private.example/token=xyz123';
+    store.set(video, { ...entry(video), title: sensitiveTitle, myTake: 'Private personal note' });
+    store.set(other, { ...entry(other), title: sensitiveTitle });
+    store.set('ccccccccccc', { ...entry('ccccccccccc'), title: sensitiveTitle });
+    // Invalid local entry (bad updatedAt)
+    store.set('ddddddddddd', { ...entry('ddddddddddd'), title: sensitiveTitle, updatedAt: -5 });
+    // Invalid remote entry (mismatched videoId)
+    remote.set('eeeeeeeeeee', { revision: 1, entry: entry(video) });
+    // Revision regression
+    store.set('fffffffffff', { ...entry('fffffffffff'), title: sensitiveTitle });
+    state.items['fffffffffff'] = { revision: 3, hash: 'h' };
+    remote.set('fffffffffff', { revision: 1, entry: entry('fffffffffff') });
+    // Invalid ID key
+    store.set('../bad-secret-id', entry('../bad-secret-id'));
+
+    fail.set(video, 400);
+    fail.set(other, 409);
+    fail.set('ccccccccccc', 413);
+
+    const res = await sync(undefined, 'profile', onLog);
+    expect(res.skipped).toBe(7);
+    expect(res.skippedReasons.map(r => r.reason)).toEqual(expect.arrayContaining([
+      'sync-400',
+      'sync-409',
+      'sync-413',
+      'invalid-local',
+      'invalid-remote',
+      'revision-regression',
+      'invalid-id',
+    ]));
+    expect(logged).toHaveLength(1);
+    const msg = logged[0]!.message;
+    expect(msg).toContain('sync-400');
+    expect(msg).toContain('sync-409');
+    expect(msg).toContain('sync-413');
+    expect(msg).toContain('invalid-local');
+    expect(msg).toContain('invalid-remote');
+    expect(msg).toContain('revision-regression');
+    expect(msg).toContain('invalid-id');
+    // Must NEVER leak titles, URLs, tokens, personal notes, or raw invalid IDs
+    expect(msg).not.toContain('Secret');
+    expect(msg).not.toContain('private.example');
+    expect(msg).not.toContain('xyz123');
+    expect(msg).not.toContain('Private personal note');
+    expect(msg).not.toContain('../bad-secret-id');
+
+    // Single skip includes safe videoId directly on the log record
+    expect(formatSkipDiagnostic([{ reason: 'hash-mismatch', videoId: video }])).toEqual({
+      message: 'Library sync skipped 1 video: hash-mismatch',
+      videoId: video,
+    });
+    expect(formatSkipDiagnostic([])).toBeNull();
   });
 });

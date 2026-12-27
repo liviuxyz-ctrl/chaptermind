@@ -10,7 +10,6 @@ import {
   getTrashedEntries,
   normalizeCategoryPath,
   normalizeTag,
-  putEntry,
 } from '../../shared/kb-storage';
 import { computeWatchProgressUpdate, normalizeWatchStatus } from '../../shared/watch-status';
 import {
@@ -28,7 +27,7 @@ import { addActivityLog } from '../services/logs';
 import { runAi } from '../services/ai';
 import { loadSettings } from '../services/settings-store';
 import { maybeAutoPushGithub } from '../services/github';
-import { kbSync, saveEntry, removeEntry, purgeExpiredTrash } from '../services/kb-sync';
+import { kbSync, saveEntry, updateEntry, removeEntry, purgeExpiredTrash } from '../services/kb-sync';
 import { broadcastQueueUpdated } from '../services/queue';
 import { getActiveVideoIds } from '../services/library-ids';
 import { runJobAndWait } from '../services/bulk-jobs';
@@ -82,7 +81,7 @@ export const libraryHandlers = {
           : {}),
       updatedAt: Date.now(),
     };
-    await putEntry(updated, entry);
+    await updateEntry(updated, entry);
     return { ok: true, entry: updated };
   },
 
@@ -99,7 +98,7 @@ export const libraryHandlers = {
       watchedPercent: update.watchedPercent,
       watchStatus: update.watchStatus,
     };
-    await putEntry(updated, entry);
+    await updateEntry(updated, entry);
     return { ok: true, changed: true, entry: updated };
   },
 
@@ -360,7 +359,11 @@ export const libraryHandlers = {
       updatedAt: Date.now(),
     };
     // saveEntry removes trashed entries from the RAG index.
-    await changeLibraryTrash(updated, () => saveEntry(updated, undefined, entry));
+    await changeLibraryTrash(
+      updated,
+      () => saveEntry(updated, undefined, entry, { trackAccountVideo: false }),
+      entry
+    );
     await broadcastQueueUpdated();
     return { ok: true, entry: updated };
   },
@@ -370,7 +373,11 @@ export const libraryHandlers = {
     if (!entry) return { ok: false, error: 'Library entry not found.' };
     const updated: KnowledgeEntry = { ...entry, updatedAt: Date.now() };
     delete updated.trashedAt;
-    await changeLibraryTrash(updated, () => saveEntry(updated, undefined, entry));
+    await changeLibraryTrash(
+      updated,
+      () => saveEntry(updated, undefined, entry, { trackAccountVideo: false }),
+      entry
+    );
     await broadcastQueueUpdated();
     return { ok: true, entry: updated };
   },

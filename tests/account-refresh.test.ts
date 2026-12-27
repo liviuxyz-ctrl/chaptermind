@@ -4,17 +4,29 @@ import { bindSync, refreshAccountClips, refreshAccountLibrary } from '../src/sid
 import { bindLibrarySession, syncStateKey } from '../src/shared/account-trash';
 import { CLIP_COLLECTIONS_STORAGE_KEY } from '../src/shared/clip-collections';
 
-const events = vi.hoisted(() => ({ sessions: vi.fn(), operations: vi.fn(), confirm: vi.fn() }));
+const events = vi.hoisted(() => ({
+  sessions: vi.fn(),
+  operations: vi.fn(),
+  confirm: vi.fn(),
+  sendMessage: vi.fn(async (_msg: unknown): Promise<unknown> => ({ settings: DEFAULT_SETTINGS })),
+  entries: [] as unknown[],
+}));
 vi.mock('../src/sidepanel/components/confirm-dialog', () => ({ confirmAction: events.confirm }));
 vi.mock('../src/sidepanel/account', () => ({ librarySession: events.sessions }));
-vi.mock('../src/sidepanel/messaging', () => ({ sendMessage: async () => ({ settings: DEFAULT_SETTINGS }) }));
-vi.mock('../src/shared/kb-storage', () => ({ getAllEntries: async () => [] }));
+vi.mock('../src/sidepanel/messaging', () => ({ sendMessage: (msg: unknown) => events.sendMessage(msg) }));
+vi.mock('../src/shared/kb-storage', () => ({
+  getAllEntries: async () => structuredClone(events.entries),
+  putSyncedEntry: async () => {},
+}));
 
 const account = { id: 'alice', email: 'alice@example.org', expires: Date.now() + 60000 };
 const elements = Object.fromEntries(['library-unavailable', 'library-reconnect',
   'account-sync', 'account-enable', 'account-retry', 'account-progress', 'account-ai-toggle',
   'library-progress', 'account-library-toggle', 'library-account-action', 'account-conflicts', 'account-collections', 'account-collections-info'].map(id => [id, {
-    textContent: '', hidden: false, disabled: false, onclick: () => {}, classList: { toggle() {} }, replaceChildren() {},
+    textContent: '', hidden: false, disabled: false, onclick: () => {}, children: [] as unknown[],
+    classList: { toggle() {} },
+    replaceChildren() { this.children = []; },
+    append(...nodes: unknown[]) { this.children.push(...nodes); },
   }]));
 let saved: Record<string, unknown>;
 let bind: ReturnType<typeof bindSync>;
@@ -27,11 +39,22 @@ function resumeSharedProfile() {
 
 beforeEach(() => {
   events.confirm.mockReset().mockResolvedValue(true);
+  events.sendMessage.mockReset().mockResolvedValue({ settings: DEFAULT_SETTINGS });
+  events.entries = [];
   vi.useFakeTimers();
   saved = {};
   vi.stubGlobal('document', {
     getElementById: (id: string) => elements[id],
     querySelector: (query: string) => elements[query.slice(1)],
+    createElement: (tag: string) => ({
+      tagName: tag.toUpperCase(),
+      textContent: '',
+      className: '',
+      type: '',
+      onclick: null as null | (() => void),
+      children: [] as unknown[],
+      append(...nodes: unknown[]) { this.children.push(...nodes); },
+    }),
   });
   vi.stubGlobal('navigator', { locks: { request: async (_key: string, fn: () => Promise<void>) => fn() } });
   const sessionKey = 'chaptermind.account.v1:fixture';
@@ -315,4 +338,53 @@ it('discards a pending opt-in when an account changes mid-dialog', async () => {
   expect(saved[syncStateKey('other')]).toBeUndefined();
   expect(saved[syncStateKey(account.id)]).toMatchObject({ enabled: false });
   expect(events.operations).not.toHaveBeenCalled();
+});
+
+it('shows review actions for drifted newAccountVideos and deduplicates skip diagnostic logs across refreshes', async () => {
+  const videoId = 'drifted0001';
+  events.entries = [{
+    videoId,
+    url: `https://www.youtube.com/watch?v=${videoId}`,
+    title: 'Drifted Video',
+    channelName: 'Channel',
+    channelUrl: '',
+    durationSec: 120,
+    savedAt: 1000,
+    updatedAt: 2000,
+    aiProviderUsed: 'openai:gpt-4.1-mini',
+    tldr: 'Summary',
+    chapters: [],
+    aiSponsors: [],
+    sponsorBlockCount: 0,
+    sponsorTimeStrippedSec: 0,
+    keyTakeaways: [],
+    entities: [],
+    tags: [],
+    cleanedTranscript: [],
+  }];
+  saved['cm.sync.active-owner'] = account.id;
+  saved[syncStateKey(account.id)] = {
+    enabled: false,
+    accountLibrary: 'active',
+    items: {},
+    newAccountVideos: { [videoId]: 'stale-hash-from-before-fix' },
+  };
+  bind(account);
+  await refreshAccountLibrary();
+  // Two passes ran (initial + manual refresh), but the identical skip diagnostic was logged only once.
+  const logCalls = events.sendMessage.mock.calls.filter(
+    ([msg]) => (msg as { type?: string })?.type === 'LOGS_APPEND'
+  );
+  expect(logCalls).toHaveLength(1);
+  expect(logCalls[0]![0]).toMatchObject({
+    type: 'LOGS_APPEND',
+    scope: 'system',
+    level: 'warn',
+    message: 'Library sync skipped 1 video: hash-mismatch',
+    videoId,
+  });
+  expect(elements['account-progress']!.textContent).toContain('1 to review in Account');
+  const reviewCard = elements['account-conflicts']!.children[0] as { children: Array<{ textContent: string; onclick?: () => void }> };
+  expect(reviewCard.children.map(c => c.textContent)).toContain('Sync to account');
+  expect(reviewCard.children.map(c => c.textContent)).toContain('Keep on this device only');
 });

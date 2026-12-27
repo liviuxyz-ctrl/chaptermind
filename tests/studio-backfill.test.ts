@@ -24,6 +24,9 @@ vi.mock('../src/background/services/kb-sync', () => ({
   saveEntry: async (e: KnowledgeEntry) => {
     entryStore.set(e.videoId, e);
   },
+  updateEntry: async (e: KnowledgeEntry) => {
+    entryStore.set(e.videoId, e);
+  },
   removeEntry: async () => {},
   purgeExpiredTrash: async () => 0,
 }));
