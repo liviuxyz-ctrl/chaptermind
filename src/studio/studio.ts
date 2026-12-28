@@ -6,6 +6,7 @@
 
 import type { ExtensionSettings, KnowledgeEntry, RuntimeMessage, WatchStatus } from '../shared/types';
 import { DEFAULT_SETTINGS } from '../shared/types';
+import { replaceRetiredModel } from '../shared/claude-models';
 import { formatTimestamp } from '../shared/chapters';
 import {
   AI_TASK_SLOTS,
@@ -1252,7 +1253,7 @@ function renderRoutesView() {
     const curVal = cur?.nodeId
       ? `node::${cur.nodeId}`
       : cur?.provider
-        ? `prov::${cur.provider}::${cur.model ?? ''}::${cur.allowPaidOpenRouter ? 'paid' : 'std'}`
+        ? `prov::${cur.provider}::${replaceRetiredModel(cur.model ?? '')}::${cur.allowPaidOpenRouter ? 'paid' : 'std'}`
         : 'default';
 
     const presets: Array<{ value: string; label: string; provider?: string; model?: string; node?: CustomAiNode }> = [
@@ -1262,7 +1263,7 @@ function renderRoutesView() {
       { value: 'prov::deepseek::deepseek-reasoner::std', label: 'DeepSeek R1 (deepseek-reasoner)', provider: 'deepseek', model: 'deepseek-reasoner' },
       { value: 'prov::gemini::gemini-2.5-flash::std', label: 'Gemini 2.5 Flash (Vision + Text)', provider: 'gemini', model: 'gemini-2.5-flash' },
       { value: 'prov::gemini::gemini-2.5-pro::std', label: 'Gemini 2.5 Pro (Dense Diagrams / RAG)', provider: 'gemini', model: 'gemini-2.5-pro' },
-      { value: 'prov::openrouter::anthropic/claude-sonnet-4::paid', label: 'OpenRouter · Claude Sonnet 4 (SVG Specialist · Paid)', provider: 'openrouter', model: 'anthropic/claude-sonnet-4' },
+      { value: 'prov::openrouter::anthropic/claude-sonnet-5.6::paid', label: 'OpenRouter · Claude Sonnet 5.6 (SVG Specialist · Paid)', provider: 'openrouter', model: 'anthropic/claude-sonnet-5.6' },
       { value: 'prov::openrouter::google/gemini-2.5-pro::paid', label: 'OpenRouter · Gemini 2.5 Pro (Paid)', provider: 'openrouter', model: 'google/gemini-2.5-pro' },
       ...nodes
         .filter((n) => n.enabled !== false)

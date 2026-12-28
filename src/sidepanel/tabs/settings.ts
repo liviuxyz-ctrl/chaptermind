@@ -18,6 +18,7 @@ import {
 import { addUniqueTopic, removeTopic } from '../../shared/interests';
 import { parseImportedSettingsJson } from '../../shared/settings-export';
 import { parseGithubRepo } from '../../shared/github-sync';
+import { DEFAULT_CLAUDE_MODEL, replaceRetiredModel } from '../../shared/claude-models';
 import { connectionVersion, localProviders } from '../../shared/account-providers';
 import { applyOriginSecretPolicy } from '../../shared/settings-security';
 import {
@@ -120,7 +121,7 @@ export const PROVIDER_META: Record<
     label: 'Claude',
     keyUrl: 'https://console.anthropic.com/settings/keys',
     keyPlaceholder: 'sk-ant-...',
-    defaultModel: 'claude-sonnet-4-20250514',
+    defaultModel: DEFAULT_CLAUDE_MODEL,
     keyHost: 'api.anthropic.com',
   },
   custom: {
@@ -163,7 +164,7 @@ function hasProviderDraft() {
   const provider = settings.apiProvider;
   return formProvider !== provider ||
     currentFormKey() !== (settings.providerKeys?.[provider] ?? settings.apiKey) ||
-    (document.getElementById('set-api-model') as HTMLInputElement).value !== settings.apiModel ||
+    (document.getElementById('set-api-model') as HTMLInputElement).value !== shownModel(settings) ||
     (document.getElementById('set-or-autofree') as HTMLInputElement).checked !== settings.openrouterAutoFree ||
     (Object.keys(keyDrafts) as AiProviderId[]).some(p => keyDrafts[p] !== (settings.providerKeys?.[p] ?? ''));
 }
@@ -174,7 +175,7 @@ function renderProviderFields() {
   for (const k of Object.keys(keyDrafts)) delete keyDrafts[k as AiProviderId];
   (document.getElementById('set-api-key') as HTMLInputElement).value =
     settings.providerKeys?.[settings.apiProvider] ?? settings.apiKey;
-  (document.getElementById('set-api-model') as HTMLInputElement).value = settings.apiModel;
+  (document.getElementById('set-api-model') as HTMLInputElement).value = shownModel(settings);
   (document.getElementById('set-or-autofree') as HTMLInputElement).checked = settings.openrouterAutoFree;
 }
 
@@ -577,13 +578,18 @@ function applyProviderUi(provider: AiProviderId) {
     link.textContent = provider === 'custom' ? 'Get Ollama' : 'Get a key';
   }
   const modelInput = document.getElementById('set-api-model') as HTMLInputElement;
-  modelInput.placeholder = isOr ? 'deepseek/deepseek-chat, anthropic/claude-sonnet-4, ...' : meta.defaultModel;
+  modelInput.placeholder = isOr ? 'deepseek/deepseek-chat, anthropic/claude-sonnet-5.6, ...' : meta.defaultModel;
   updateKeyHint();
   if (isOr) {
     renderOpenRouterPanel();
     if (orModels.length === 0) void loadOpenRouterModels(false);
     void loadOpenRouterStatus(false);
   }
+}
+
+/** The saved model, or its replacement when the provider has switched it off. */
+function shownModel(s: ExtensionSettings): string {
+  return s.apiProvider === 'custom' ? s.apiModel : replaceRetiredModel(s.apiModel);
 }
 
 function syncOpenRouterModelField() {
@@ -628,7 +634,7 @@ function switchFormProvider(next: AiProviderId) {
     (next === 'openai' && (cur.startsWith('gemini') || cur.startsWith('claude') || cur.startsWith('deepseek')));
   if (belongsElsewhere) {
     modelInput.value =
-      next === settings.apiProvider && settings.apiModel ? settings.apiModel : PROVIDER_META[next].defaultModel;
+      next === settings.apiProvider && settings.apiModel ? shownModel(settings) : PROVIDER_META[next].defaultModel;
   }
   applyProviderUi(next);
 }
@@ -861,7 +867,7 @@ function renderModelsList() {
       { id: 'deepseek/deepseek-chat', title: 'DeepSeek V3 (Chat)', sub: 'deepseek/deepseek-chat' },
       { id: 'google/gemini-2.5-flash', title: 'Gemini 2.5 Flash', sub: 'google/gemini-2.5-flash' },
       { id: 'openai/gpt-4.1-mini', title: 'GPT-4.1 Mini', sub: 'openai/gpt-4.1-mini' },
-      { id: 'anthropic/claude-sonnet-4', title: 'Claude Sonnet 4', sub: 'anthropic/claude-sonnet-4' },
+      { id: 'anthropic/claude-sonnet-5.6', title: 'Claude Sonnet 5.6', sub: 'anthropic/claude-sonnet-5.6' },
     ];
     for (const p of paidPresets) {
       makeRow({
@@ -879,7 +885,7 @@ function renderModelsList() {
     'deepseek/deepseek-chat',
     'google/gemini-2.5-flash',
     'openai/gpt-4.1-mini',
-    'anthropic/claude-sonnet-4',
+    'anthropic/claude-sonnet-5.6',
   ]);
   if (
     !autoOn &&
@@ -932,10 +938,10 @@ function engineLabel(): { text: string; ready: boolean } {
   if (p === 'openrouter') {
     const used = orStatus?.usage.requests ?? 0;
     const limit = orStatus?.dailyLimit ?? FREE_TIER_DAILY_LIMIT;
-    const name = settings.openrouterAutoFree ? 'Free auto' : shortModelName(settings.apiModel);
+    const name = settings.openrouterAutoFree ? 'Free auto' : shortModelName(shownModel(settings));
     return { text: `${name} · ${used}/${limit}`, ready: used < limit };
   }
-  return { text: `${PROVIDER_META[p].label} · ${shortModelName(settings.apiModel)}`, ready: true };
+  return { text: `${PROVIDER_META[p].label} · ${shortModelName(shownModel(settings))}`, ready: true };
 }
 
 export function renderEngineChip() {
@@ -951,7 +957,7 @@ export function renderEngineChip() {
       ? `Using ${settings.apiProvider === 'openrouter' ? 'OpenRouter' : PROVIDER_META[settings.apiProvider].label} · ${
           settings.apiProvider === 'openrouter' && settings.openrouterAutoFree
             ? 'auto-picked free models'
-            : shortModelName(settings.apiModel)
+            : shortModelName(shownModel(settings))
         }`
       : 'Choose “Set up AI” to connect a provider or a local model.';
     hint.classList.toggle('warn', !ready);

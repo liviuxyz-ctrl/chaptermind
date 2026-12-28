@@ -4,6 +4,7 @@
  * they are not synced, exported or indexed.
  */
 import { isModel } from './account-providers';
+import { replaceRetiredModel } from './claude-models';
 import type { AiProvider, ExtensionSettings } from './types';
 
 export interface TokenUsage {
@@ -172,7 +173,7 @@ export function redoChoices(settings: KeySettings): AiModelChoice[] {
     .flatMap((provider) => {
       const models = provider === 'openrouter' && settings.openrouterFreeOnly !== false
         ? ['openrouter/free'] : [...CHOICES[provider]!];
-      const own = settings.apiModel;
+      const own = replaceRetiredModel(settings.apiModel);
       if (provider === settings.apiProvider && !models.includes(own) && isChoice({ provider, model: own }) &&
           !(provider === 'openrouter' && settings.openrouterFreeOnly !== false && !own.endsWith(':free'))) models.push(own);
       return models.map((model) => ({ provider, model }));
