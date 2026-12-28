@@ -122,7 +122,35 @@ describe('Claude requests', () => {
   });
 
   it('leaves older models as they were', async () => {
-    expect(await body('claude-sonnet-4-20250514')).toMatchObject({ temperature: 0.2, max_tokens: 4096 });
+    expect(await body('claude-sonnet-4-6')).toMatchObject({ temperature: 0.2, max_tokens: 4096 });
+  });
+});
+
+describe('retired Claude models', () => {
+  const sentModel = async (patch: Partial<ExtensionSettings>) => {
+    let model: unknown;
+    const res = await callAiProviderDetailed(settings({ apiKey: 'k', openrouterFreeOnly: false, ...patch }), 'x', false, async (_url, init) => {
+      model = JSON.parse(String(init?.body)).model;
+      return new Response(JSON.stringify({ content: [{ type: 'text', text: 'OK' }], choices: [{ message: { content: 'OK' } }] }));
+    });
+    expect(res.model).toBe(model);
+    return model;
+  };
+
+  it.each([
+    ['anthropic', '', 'claude-sonnet-5-6'],
+    ['anthropic', 'claude-sonnet-4-20250514', 'claude-sonnet-5-6'],
+    ['openrouter', 'anthropic/claude-sonnet-4', 'anthropic/claude-sonnet-5.6'],
+    ['anthropic', 'claude-opus-4-6', 'claude-opus-4-6'],
+    ['custom', 'claude-sonnet-4-0', 'claude-sonnet-4-0'],
+  ] as const)('%s with "%s" saved uses %s', async (apiProvider, apiModel, expected) => {
+    expect(await sentModel({ apiProvider, apiModel })).toBe(expected);
+  });
+
+  it('does not offer a retired model for a redo', () => {
+    const models = redoChoices(settings({ apiProvider: 'anthropic', apiKey: 'k', apiModel: 'claude-sonnet-4-20250514' })).map((c) => c.model);
+    expect(models).toContain('claude-sonnet-5-6');
+    expect(models).not.toContain('claude-sonnet-4-20250514');
   });
 });
 

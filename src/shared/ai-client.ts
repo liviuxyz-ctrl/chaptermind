@@ -1,4 +1,5 @@
 import type { ExtensionSettings } from './types';
+import { DEFAULT_CLAUDE_MODEL, replaceRetiredModel } from './claude-models';
 import {
   OPENROUTER_APP_TITLE,
   OPENROUTER_APP_URL,
@@ -151,7 +152,9 @@ export async function callAiProviderDetailed(
 ): Promise<AiCallResult> {
   const provider = settings.apiProvider;
   const apiKey = (settings.apiKey ?? '').trim();
-  const model = (settings.apiModel ?? '').trim();
+  const savedModel = (settings.apiModel ?? '').trim();
+  // A custom server may use any name, so its model is never replaced.
+  const model = provider === 'custom' ? savedModel : replaceRetiredModel(savedModel);
 
   if (provider !== 'custom' && !apiKey) {
     throw new Error(`No API key configured for ${provider}. Add one in Settings → AI engine.`);
@@ -208,7 +211,7 @@ export async function callAiProviderDetailed(
     }
 
     if (provider === 'anthropic') {
-      const targetModel = model || 'claude-sonnet-4-20250514';
+      const targetModel = model || DEFAULT_CLAUDE_MODEL;
       const res = await fetchFn('https://api.anthropic.com/v1/messages', {
         method: 'POST',
         headers: {

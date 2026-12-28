@@ -22,7 +22,7 @@ describe('direct providers are independent of web tabs', () => {
     ['openai', 'api.openai.com', 'gpt-4.1-mini'],
     ['openrouter', 'openrouter.ai', 'openrouter/free'],
     ['gemini', 'generativelanguage.googleapis.com', 'gemini-2.5-flash'],
-    ['anthropic', 'api.anthropic.com', 'claude-sonnet-4-20250514'],
+    ['anthropic', 'api.anthropic.com', 'claude-sonnet-5-6'],
     ['deepseek', 'api.deepseek.com', 'deepseek-chat'],
     ['custom', 'localhost', 'llama3.2'],
   ] as const)('keeps %s on its API for legacy profiles, with and without explicit opt-in', async (apiProvider, host, apiModel) => {
