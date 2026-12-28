@@ -13,7 +13,8 @@
   form { display: flex; flex-wrap: wrap; gap: 16px; margin-bottom: 24px; }
   label { display: grid; gap: 4px; }
   #panels { display: flex; gap: 24px; align-items: flex-start; overflow-x: auto; padding-bottom: 16px; }
-  iframe { height: 720px; border: 1px solid #8886; border-radius: 8px; }
+  h2 { white-space: nowrap; }
+  iframe { border: 1px solid #8886; border-radius: 8px; }
 </style>
 </head>
 <body>
@@ -23,7 +24,10 @@
   <label>Idea <select id="idea"></select></label>
   <label>Video <select id="scenario"><option value="analyzed">Analyzed</option><option value="new">Not analyzed yet</option><option value="empty">No video open</option></select></label>
   <label>Theme <select id="theme"><option value="dark">Dark</option><option value="light">Light</option></select></label>
-  <label>Details <select id="open"><option value="0">Closed</option><option value="1">Open</option></select></label>
+  <label>Details <select id="open"><option value="1">Open</option><option value="0">Closed</option></select></label>
+  <label>Changes <select id="mark"><option value="1">Highlighted</option><option value="0">As designed</option></select></label>
+  <label>Panels <select id="sync"><option value="1">Move together</option><option value="0">Separate</option></select></label>
+  <label>Size <select id="zoom"><option value="1.5">150%</option><option value="2">200%</option><option value="1">100%</option></select></label>
   <label>Width <select id="width"><option value="400">400 px</option><option value="320">320 px</option><option value="520">520 px</option></select></label>
 </form>
 <main id="panels"></main>

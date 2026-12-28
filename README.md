@@ -312,7 +312,7 @@ npm run test:e2e:offline
 
 ### Mock a UI idea
 
-`npm run mock` shows the real side panel with sample data at `http://127.0.0.1:4173`, with each version of an idea side by side. Ideas live in [`mocks/ideas`](mocks/ideas/index.ts) and never ship in the extension. Edit one and refresh the page. `npm run mock:shot -- <folder>` saves screenshots of every version in both themes.
+`npm run mock` shows the real side panel with sample data at `http://127.0.0.1:4173`, with each version of an idea side by side. Ideas live in [`mocks/ideas`](mocks/ideas/index.ts) and never ship in the extension. Additions are enlarged and marked NEW; switch **Changes** to **As designed** to see the real look. Scrolling or clicking in one panel repeats in the others. Edit an idea and refresh the page. `npm run mock:shot -- <folder>` saves screenshots of every version in both themes.
 
 <details>
 <summary>Moving a private staging gateway between Tailscale networks</summary>

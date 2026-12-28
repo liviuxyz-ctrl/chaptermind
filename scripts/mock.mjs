@@ -93,6 +93,9 @@ async function screenshots(origin, outDir) {
         const url = new URL(shot.src);
         url.searchParams.set('theme', shot.theme);
         url.searchParams.set('open', shot.open);
+        // Screenshots show the design itself, at the panel's real size.
+        url.searchParams.delete('mark');
+        url.searchParams.delete('zoom');
         await page.goto(url.href);
         await page.locator('html[data-mock-ready]').waitFor({ timeout: 10_000 });
         const file = `${shot.idea}-${shot.variant}-${shot.theme}${shot.open === '1' ? '-open' : ''}.png`;
