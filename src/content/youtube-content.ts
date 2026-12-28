@@ -22,6 +22,7 @@ import {
 } from './state';
 import { getVideoElement, getWatchVideoId } from './page';
 import { broadcastStateToPanel, sendRuntimeMessage } from './runtime';
+import { startPlaybackResume } from './playback/resume';
 import { handlePlaybackTick } from './playback/tick';
 import { initPlaybackTickPort } from './playback/tick-port';
 import { syncStripTheme } from './hud/mount';
@@ -140,6 +141,15 @@ void sendRuntimeMessage<{ settings?: ExtensionSettings }>({ type: 'SETTINGS_GET'
   .finally(() => {
     checkNavigation();
     if (!IS_HEADLESS_TAB) {
+      contentLifecycle.onStop(startPlaybackResume({
+        player: getVideoElement,
+        videoId: () => location.pathname === '/watch' && getWatchVideoId() === currentVideoId ? currentVideoId : null,
+        enabled: () => settings.autoTrackWatchProgress !== false,
+        reload: (performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined)?.type === 'reload',
+        checkpoint: async (videoId, seconds) => (await sendRuntimeMessage<{ seconds?: number | null }>({
+          type: 'PLAYBACK_CHECKPOINT', videoId, seconds,
+        }))?.seconds,
+      }));
       initFullscreenPlayerRail();
       void Promise.all([
         sendRuntimeMessage<{ jobs?: QueueJob[] }>({ type: 'QUEUE_LIST' }).catch(() => ({ jobs: [] })),

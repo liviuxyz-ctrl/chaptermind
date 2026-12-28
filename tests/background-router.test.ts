@@ -1939,3 +1939,16 @@ describe('persisted bulk jobs through the router (#23)', () => {
     expect(storedJobs()).toEqual([]);
   });
 });
+
+it('isolates reload positions by sender tab and video without Library or network writes', async () => {
+  h.fetch.mockClear();
+  const request = { type: 'PLAYBACK_CHECKPOINT', videoId: 'abcdefghijk' };
+  await send({ ...request, seconds: 123.5 }, youtubeTab);
+  expect(await send(request, youtubeTab)).toMatchObject({ seconds: 123.5 });
+  expect(await send(request, { ...youtubeTab, tab: { id: 21 } })).toMatchObject({ seconds: null });
+  expect(await send({ ...request, videoId: 'abcdefghijx' }, youtubeTab)).toMatchObject({ seconds: null });
+  await send({ ...request, seconds: null }, youtubeTab);
+  expect(await send(request, youtubeTab)).toMatchObject({ seconds: null });
+  expect(h.db.size).toBe(0);
+  expect(h.fetch).not.toHaveBeenCalled();
+});

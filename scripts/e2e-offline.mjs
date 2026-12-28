@@ -385,6 +385,23 @@ async function run() {
       assert.ok(hasShadow, 'strip must render inside a shadow root');
     });
 
+    await step('reload restores the last seek in an unsaved video', async () => {
+      await yt.waitForFunction(() => document.querySelector('video')?.readyState >= 1);
+      await yt.evaluate(() => { document.querySelector('video').currentTime = 42; });
+      await sw.evaluate(async () => {
+        for (let i = 0; i < 80; i++) {
+          const rows = await chrome.storage.session.get(null);
+          if (Object.entries(rows).some(([key, row]) =>
+            key.startsWith('cm.playback.') && Math.abs(row.seconds - 42) < 0.5)) return;
+          await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        throw new Error('Missing playback checkpoint');
+      });
+      await yt.reload({ waitUntil: 'domcontentloaded' });
+      await yt.waitForFunction(() => Math.abs(document.querySelector('video')?.currentTime - 42) < 0.5);
+      await yt.evaluate(() => { document.querySelector('video').currentTime = 0; });
+    });
+
     // ------------------------------------------------------------ side panel
     panel = await context.newPage();
     await panel.setViewportSize({ width: 400, height: 900 });

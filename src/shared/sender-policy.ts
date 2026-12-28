@@ -40,6 +40,7 @@ export const YOUTUBE_ALLOWED: ReadonlySet<MessageType> = new Set<MessageType>([
   'DEEP_SCAN_GET',
   // Silent watch-progress tracking for saved Library videos.
   'KB_UPDATE_WATCH_PROGRESS',
+  'PLAYBACK_CHECKPOINT',
   // Compartmentalized Spaces list + active Space for Work/Learning Focus Mode.
   'SPACES_GET',
   // 1-click on-player Snap button & Alt+V quick capture from YouTube watch page.

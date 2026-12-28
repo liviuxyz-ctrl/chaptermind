@@ -689,6 +689,7 @@ export type RuntimeMessage =
   | { type: 'WATCHLIST_SCORE'; videos: Array<{ videoId: string; title: string; channelName?: string }> }
   | { type: 'KB_SET_CATEGORY'; videoId: string; category: string }
   | { type: 'KB_SET_WATCH_STATUS'; videoId: string; watchStatus: WatchStatus }
+  | { type: 'PLAYBACK_CHECKPOINT'; videoId: string; seconds?: number | null }
   | { type: 'KB_UPDATE_WATCH_PROGRESS'; videoId: string; currentTimeSec: number; durationSec: number }
   | { type: 'KB_SET_STANCE'; videoId: string; stance?: import('./spaces').VideoStance; myTake?: string }
   | { type: 'KB_SET_SPACE'; videoId: string; spaceId: string }
