@@ -16,6 +16,7 @@ export type Conflict = {
   hash: string;
   purged?: boolean;
   unconfirmed?: boolean;
+  recovery?: 'missing' | 'older';
 };
 export type Decision = Conflict & { keep: 'local' | 'remote' };
 export type SkipReason =
@@ -247,8 +248,12 @@ export async function syncVideos(call: Call, state: LibraryState, check: () => v
       const { fresh, position } = pendingMoments(known, saves);
       const purge = !original && known?.trash;
       const previousPosition = { momentsThrough: known?.momentsThrough, momentIds: known?.momentIds };
-      // Do not republish a server deletion, or restore a local purge from an old index.
-      if (known && revision < known.revision) { if (original || purge) noteSkip('revision-regression', video); continue; }
+      // A stale index must never restore a local purge or republish a deletion.
+      const regressed = known && revision < known.revision;
+      if (regressed && (!original || known.unlinked || known.trash || known.purgedTrash)) {
+        if (original || purge) noteSkip('revision-regression', video);
+        continue;
+      }
       if (!original && known && !purge && revision === known.revision &&
           (!fresh.length || known.purgedTrash || known.momentsThrough == null)) {
         if (known.momentsThrough == null && !known.purgedTrash) {
@@ -264,6 +269,17 @@ export async function syncVideos(call: Call, state: LibraryState, check: () => v
       // snapshot as an edit to the rest of the video when a remote note or bookmark changes.
       const deferred = original?.sponsorBlockRanges && known?.revision && !known.unlinked &&
         known.hash !== before && known.hash === await fingerprint(externalEntry(original));
+      // Bind approval to both copies, including a server reset that reuses a revision.
+      async function recoveryChoice(remoteHash: string | null) {
+        if (!original || !known) return;
+        const recovery = remoteHash === null ? 'missing' : 'older';
+        const hash = await fingerprint([known.revision, known.hash, before, remoteHash]);
+        if (decision?.video === video && decision.recovery === recovery &&
+            decision.hash === hash && decision.revision === revision) return decision.keep;
+        noteSkip('revision-regression', video);
+        conflicts.push({ video, title: original.title, revision, hash, recovery });
+      }
+      if (regressed && !revision && await recoveryChoice(null) !== 'local') continue;
       let entry = original;
       let prior = known?.hash;
       try {
@@ -303,7 +319,15 @@ export async function syncVideos(call: Call, state: LibraryState, check: () => v
               continue;
             }
           }
-          if (scope === 'account' && original && !known?.revision && prior !== before) {
+          if (original && known && revision < known.revision) {
+            // Rebase identical data without writing it again. A different account
+            // copy may contain another device's changes, even at a lower revision.
+            if (prior !== before && prior !== known.hash) {
+              const choice = await recoveryChoice(prior);
+              if (!choice) continue;
+              if (choice === 'remote') entry = retainSponsorBlockRanges(incoming.entry, original);
+            }
+          } else if (scope === 'account' && original && !known?.revision && prior !== before) {
             // Different copies with the same ID require an explicit choice, even if one is
             // only a bookmark. Bind the decision to both revisions and the observed local file.
             const decided = decision?.video === video && decision.hash === before && decision.revision === revision;

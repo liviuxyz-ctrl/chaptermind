@@ -113,7 +113,7 @@ function review(
   label: string,
   pick: (keep: 'local' | 'remote') => void,
   details?: string,
-  kind: 'conflict' | 'purged' | 'unconfirmed' = 'conflict'
+  kind: 'conflict' | 'purged' | 'unconfirmed' | 'missing' = 'conflict'
 ) {
   const section = document.createElement('details');
   const summary = document.createElement('summary');
@@ -121,6 +121,12 @@ function review(
   const warning = document.createElement('p');
   warning.textContent = details ?? 'Both copies changed. Choose which copy to keep on both devices. This replaces the other copy.';
   section.append(summary, warning);
+  if (kind === 'missing') {
+    section.open = true;
+    action(section, 'Restore to account', () => pick('local'));
+    parent.append(section);
+    return;
+  }
   action(
     section,
     kind === 'purged' ? 'Move account copy to Trash' : kind === 'unconfirmed' ? 'Sync to account' : 'Keep browser copy',
@@ -432,12 +438,22 @@ export function bindSync(apply: ProviderApply, refresh: () => Promise<void>,
         check();
         if (!videos.skipped) lastSkipLog = '';
         messages.unshift(videos.count + (videos.count === 1 ? ' video' : ' videos'));
-        const unconfirmedCount = videos.conflicts.filter(c => c.unconfirmed).length;
-        const otherSkipped = Math.max(0, videos.skipped - unconfirmedCount);
+        const reviewableSkips = videos.conflicts.filter(c => c.unconfirmed || c.recovery).length;
+        const otherSkipped = Math.max(0, videos.skipped - reviewableSkips);
         if (otherSkipped) messages.push(otherSkipped + ' pending');
         if (videos.conflicts.length) {
           messages.push(videos.conflicts.length + ' to review in Account');
           for (const conflict of videos.conflicts) {
+            if (conflict.recovery) {
+              const missing = conflict.recovery === 'missing';
+              review(reviewList, conflict.title || conflict.video,
+                keep => void run({ video: { ...conflict, keep } }),
+                missing
+                  ? 'This video is missing from your account. It may have been deleted on another device. Restore the browser copy to sync it again.'
+                  : 'The account returned an older revision with different content. Choose which copy to keep on both devices. This replaces the other copy.',
+                missing ? 'missing' : 'conflict');
+              continue;
+            }
             review(
               reviewList,
               conflict.title && conflict.title !== conflict.video ? conflict.title : 'Saved YouTube video',

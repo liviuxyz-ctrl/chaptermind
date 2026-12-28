@@ -327,6 +327,60 @@ describe('account Library', () => {
     expect(store.has('eeeeeeeeeee')).toBe(false);
   });
 
+  it('accepts a reset revision for identical data and syncs later edits normally', async () => {
+    const { sync, state, remote, writes } = replica();
+    const saved = entry();
+    store.set(video, saved);
+    state.items[video] = { revision: 4, hash: await fingerprint(saved) };
+    remote.set(video, { revision: 1, entry: structuredClone(saved) });
+    expect(await sync()).toMatchObject({ count: 1, skipped: 0, conflicts: [] });
+    expect(state.items[video]?.revision).toBe(1);
+    expect(writes).toEqual([]);
+    saved.myTake = 'New note';
+    await sync();
+    expect(remote.get(video)).toEqual({ revision: 2, entry: saved });
+  });
+
+  it('restores a missing account video only after approval of the current browser copy', async () => {
+    const { sync, state, remote, writes, fail } = replica([moment]);
+    const saved = entry();
+    store.set(video, saved);
+    state.items[video] = { revision: 4, hash: await fingerprint(saved), momentsThrough: moment.createdAt, momentIds: [moment.id] };
+    const first = (await sync()).conflicts[0]!;
+    expect(first).toMatchObject({ video, recovery: 'missing', revision: 0 });
+    saved.myTake = 'New note';
+    const current = (await sync({ ...first, keep: 'local' })).conflicts[0]!;
+    expect(writes).toEqual([]);
+    fail.set(video, 409);
+    expect((await sync({ ...current, keep: 'local' })).skipped).toBe(1);
+    expect(state.items[video]?.revision).toBe(4);
+    fail.clear();
+    await sync({ ...current, keep: 'local' });
+    expect(remote.get(video)).toEqual({ revision: 1, entry: saved });
+    expect(await sync()).toMatchObject({ count: 1, skipped: 0, conflicts: [] });
+    expect(writes).toEqual([video]);
+  });
+
+  it.each(['local', 'remote'] as const)('checks both copies before accepting %s after a rollback', async keep => {
+    const { sync, state, remote, writes } = replica();
+    const saved = entry();
+    store.set(video, saved);
+    state.items[video] = { revision: 4, hash: await fingerprint(saved) };
+    remote.set(video, { revision: 2, entry: { ...saved, myTake: 'Earlier copy' } });
+    const first = (await sync()).conflicts[0]!;
+    expect(first.recovery).toBe('older');
+    const changed = { ...saved, myTake: 'Different copy' };
+    remote.set(video, { revision: 2, entry: changed });
+    const current = (await sync({ ...first, keep })).conflicts[0]!;
+    expect(writes).toEqual([]);
+    expect(store.get(video)).toEqual(saved);
+    expect(await sync({ ...current, keep })).toMatchObject({ count: 1, skipped: 0, conflicts: [] });
+    expect(store.get(video)).toEqual(keep === 'local' ? saved : changed);
+    expect(remote.get(video)?.entry).toEqual(store.get(video));
+    expect((await sync()).skipped).toBe(0);
+    expect(writes).toEqual(keep === 'local' ? [video] : []);
+  });
+
   it('does not repopulate deleted moments, local purges or missing server revisions', async () => {
     const { sync, remote, writes } = replica([moment]);
     await sync();
