@@ -201,6 +201,8 @@ export interface ExtensionSettings {
   subscriptionProvider: SubscriptionProvider;
   bridgePillEnabled: boolean;
   inPageHudEnabled: boolean;
+  playerToolbarMode: 'fullscreen' | 'all' | 'off';
+  playerToolbarVisibility: 'controls' | 'movement' | 'always';
   shortcutsEnabled: boolean;
   chapterFilterMode: ChapterFilterMode;
   topicsIgnore: string[];
@@ -318,6 +320,8 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   subscriptionProvider: 'gemini',
   bridgePillEnabled: true,
   inPageHudEnabled: true,
+  playerToolbarMode: 'fullscreen',
+  playerToolbarVisibility: 'controls',
   shortcutsEnabled: true,
   chapterFilterMode: 'best',
   topicsIgnore: [

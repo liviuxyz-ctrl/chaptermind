@@ -674,7 +674,7 @@ describe('fullscreen player rail: Shadow DOM mount, gating & autohide', () => {
     expect(h.doc.getElementById(PLAYER_RAIL_HOST_ID)).toBeNull();
   });
 
-  it('unmounts on ads, Shorts, miniplayer, and when inPageHudEnabled is false', () => {
+  it('unmounts on ads, Shorts, miniplayer, and when the toolbar is disabled', () => {
     const h = createHarness();
     h.ctl.init();
     h.enterFullscreen();
@@ -706,10 +706,37 @@ describe('fullscreen player rail: Shadow DOM mount, gating & autohide', () => {
     h.ctl.handleNavigation();
     expect(h.ctl.getHost()).not.toBeNull();
 
-    // Settings disable -> unmounts
     h.setSettings({ inPageHudEnabled: false });
     h.ctl.render();
+    expect(h.ctl.getHost()).not.toBeNull();
+    h.setSettings({ playerToolbarMode: 'off' });
+    h.ctl.render();
     expect(h.ctl.getHost()).toBeNull();
+  });
+
+  it('supports mouse movement and always-visible modes outside fullscreen', () => {
+    vi.useFakeTimers();
+    const h = createHarness({ settings: { playerToolbarMode: 'all', playerToolbarVisibility: 'movement' } });
+    try {
+      h.ctl.init();
+      const host = h.ctl.getHost()!;
+      expect(host.dataset.autohide).toBe('true');
+      h.player.dispatch('mousemove');
+      expect(host.dataset.autohide).toBe('false');
+      vi.advanceTimersByTime(2000);
+      h.player.dispatch('mousemove');
+      vi.advanceTimersByTime(2000);
+      expect(host.dataset.autohide).toBe('false');
+      vi.advanceTimersByTime(1000);
+      expect(host.dataset.autohide).toBe('true');
+      h.player.classList.add('ytp-autohide');
+      h.setSettings({ playerToolbarVisibility: 'always' });
+      h.ctl.render();
+      expect(host.dataset.autohide).toBe('false');
+    } finally {
+      h.ctl.dispose();
+      vi.useRealTimers();
+    }
   });
 
   it('fades with .ytp-autohide when idle, but stays visible while a popover is open', () => {

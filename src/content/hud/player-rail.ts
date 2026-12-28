@@ -246,7 +246,7 @@ export function createFullscreenPlayerRailController(
           deps.doc.querySelector('ytd-miniplayer[active]'))
     );
     return shouldMountPlayerRail({
-      inPageHudEnabled: Boolean(currentSettings.inPageHudEnabled),
+      mode: currentSettings.playerToolbarMode,
       isHeadlessTab: deps.isHeadlessTab(),
       pathname: deps.win.location?.pathname ?? '',
       hasPlayer: Boolean(player),
@@ -257,7 +257,27 @@ export function createFullscreenPlayerRailController(
     });
   }
 
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function resetMovement() {
+    clearTimeout(idleTimer);
+    idleTimer = undefined;
+  }
+
+  function onMouseMove() {
+    if (!host || deps.getSettings().playerToolbarVisibility !== 'movement') return;
+    const wasIdle = idleTimer === undefined;
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      idleTimer = undefined;
+      syncAutohide(observedPlayer);
+    }, 3000);
+    if (wasIdle) syncAutohide(observedPlayer);
+  }
+
   function disconnectPlayerObservers() {
+    observedPlayer?.removeEventListener('mousemove', onMouseMove, true);
+    resetMovement();
     playerClassObserver?.disconnect();
     playerClassObserver = null;
     playerResizeObserver?.disconnect();
@@ -270,6 +290,7 @@ export function createFullscreenPlayerRailController(
     disconnectPlayerObservers();
     if (!player || disposed) return;
     observedPlayer = player;
+    player.addEventListener('mousemove', onMouseMove, true);
     playerClassObserver = makeMutationObserver(() => {
       if (disposed) return;
       sync();
@@ -288,6 +309,9 @@ export function createFullscreenPlayerRailController(
     if (!host) return;
     const chromeBottom = player.querySelector<HTMLElement>('.ytp-chrome-bottom');
     const measured = chromeBottom?.offsetHeight ?? 0;
+    if (player.clientHeight) {
+      host.style.setProperty('--cm-player-height', player.clientHeight + 'px');
+    }
     const bottomPx = measured > 0 ? Math.max(76, measured + 12) : 84;
     if (typeof host.style?.setProperty === 'function') {
       host.style.setProperty('--cm-rail-bottom', `${bottomPx}px`);
@@ -296,7 +320,12 @@ export function createFullscreenPlayerRailController(
 
   function syncAutohide(player: HTMLElement | null) {
     if (!host || !player) return;
-    const hidden = shouldAutohidePlayerRail(player.classList.contains('ytp-autohide'), openPopover);
+    const visibility = deps.getSettings().playerToolbarVisibility;
+    const idle = visibility === 'movement'
+      ? idleTimer === undefined
+      : visibility !== 'always' && player.classList.contains('ytp-autohide');
+    const hidden = shouldAutohidePlayerRail(idle, openPopover);
+    host.inert = hidden;
     host.dataset.autohide = hidden ? 'true' : 'false';
     if (hidden) {
       host.setAttribute('aria-hidden', 'true');
@@ -306,6 +335,7 @@ export function createFullscreenPlayerRailController(
   }
 
   function unmount() {
+    resetMovement();
     openPopover = null;
     if (host) {
       host.remove();
@@ -874,7 +904,7 @@ export function createFullscreenPlayerRailController(
     const toolbar = doc.createElement('div');
     toolbar.className = 'cm-rail-pill';
     toolbar.setAttribute('role', 'toolbar');
-    toolbar.setAttribute('aria-label', 'ChapterMind fullscreen controls');
+    toolbar.setAttribute('aria-label', 'ChapterMind video controls');
 
     if (model.collapsed) {
       const expandBtn = doc.createElement('button');
