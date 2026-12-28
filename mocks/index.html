@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>ChapterMind mocks</title>
+<style>
+  :root { color-scheme: light dark; font: 14px/1.45 system-ui, sans-serif; }
+  body { margin: 24px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 0; }
+  p { margin: 0 0 12px; opacity: .75; }
+  form { display: flex; flex-wrap: wrap; gap: 16px; margin-bottom: 24px; }
+  label { display: grid; gap: 4px; }
+  #panels { display: flex; gap: 24px; align-items: flex-start; overflow-x: auto; padding-bottom: 16px; }
+  iframe { height: 720px; border: 1px solid #8886; border-radius: 8px; }
+</style>
+</head>
+<body>
+<h1>ChapterMind mocks</h1>
+<p>The real side panel with sample data. Ideas shown here are not in the extension, and their numbers are examples.</p>
+<form>
+  <label>Idea <select id="idea"></select></label>
+  <label>Video <select id="scenario"><option value="analyzed">Analyzed</option><option value="new">Not analyzed yet</option><option value="empty">No video open</option></select></label>
+  <label>Theme <select id="theme"><option value="dark">Dark</option><option value="light">Light</option></select></label>
+  <label>Details <select id="open"><option value="0">Closed</option><option value="1">Open</option></select></label>
+  <label>Width <select id="width"><option value="400">400 px</option><option value="320">320 px</option><option value="520">520 px</option></select></label>
+</form>
+<main id="panels"></main>
+<script src="/gallery.js"></script>
+</body>
+</html>

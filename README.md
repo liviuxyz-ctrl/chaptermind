@@ -310,6 +310,10 @@ npm run test:e2e:offline
 
 `npm run check` type-checks both projects, runs Vitest and builds `dist/`. Load that folder unpacked. For extension changes alone, use `npm run build`, reload the extension and refresh open YouTube tabs.
 
+### Mock a UI idea
+
+`npm run mock` shows the real side panel with sample data at `http://127.0.0.1:4173`, with each version of an idea side by side. Ideas live in [`mocks/ideas`](mocks/ideas/index.ts) and never ship in the extension. Edit one and refresh the page. `npm run mock:shot -- <folder>` saves screenshots of every version in both themes.
+
 <details>
 <summary>Moving a private staging gateway between Tailscale networks</summary>
 

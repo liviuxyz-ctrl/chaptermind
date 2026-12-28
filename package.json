@@ -11,6 +11,8 @@
     "test": "vitest run",
     "test:e2e": "node scripts/e2e-test.mjs",
     "test:e2e:offline": "node scripts/e2e-offline.mjs",
+    "mock": "node scripts/mock.mjs",
+    "mock:shot": "node scripts/mock.mjs --shot",
     "check": "npm run typecheck && npm run typecheck:worker && npm run test && node scripts/build.mjs"
   },
   "devDependencies": {
