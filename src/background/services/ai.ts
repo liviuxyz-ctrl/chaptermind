@@ -1,10 +1,11 @@
 /** OpenRouter usage/models/key-info caches and runAi, the single entry point for AI calls. */
 
+import { usageCostUsd, type AnalysisRun } from '../../shared/ai-cost';
 import type { ExtensionSettings } from '../../shared/types';
 import { isModel } from '../../shared/account-providers';
 import { resolveTaskSettings, type AiTaskSlot } from '../../shared/ai-routing';
 import { parseAiAnalysisResponse } from '../../shared/prompts';
-import { AiProviderError, callAiProviderDetailed } from '../../shared/ai-client';
+import { AiProviderError, callAiProviderDetailed, type AiCallResult } from '../../shared/ai-client';
 import {
   buildAutoFreeCandidates,
   checkBudget,
@@ -146,7 +147,9 @@ export async function runAi(
   expectJson: boolean,
   jsonSchema: 'analysis' | 'any' = 'any',
   signal?: AbortSignal,
-  taskSlot?: AiTaskSlot
+  taskSlot?: AiTaskSlot,
+  /** Called for every billed reply, including one that is then rejected as invalid. */
+  onRun?: (run: AnalysisRun) => void
 ): Promise<{ text: string; label: string }> {
   const resolved = await resolveTaskSettings(baseSettings, taskSlot);
   if (resolved.fellBack && resolved.fallbackReason) {
@@ -157,10 +160,22 @@ export async function runAi(
     throw new Error('Choose a valid OpenRouter model in AI settings before using this key.');
   }
 
+  const report = (res: AiCallResult) => {
+    if (!res.usage) return;
+    const at = Date.now();
+    onRun?.({
+      label: `${settings.apiProvider}:${res.model}`,
+      usage: res.usage,
+      usd: usageCostUsd(settings.apiProvider, res.model, res.usage, at),
+      at,
+    });
+  };
+
   if (settings.apiProvider !== 'openrouter') {
     const res = await callAiProviderDetailed(settings, prompt, expectJson, fetch, { signal });
     // Limits tab: keep the provider's rate-limit headers from this normal call (never a paid probe).
     void recordProviderRateLimit(res.headerLimits);
+    report(res);
     return { text: res.text, label: `${settings.apiProvider}:${res.model}` };
   }
 
@@ -222,6 +237,7 @@ export async function runAi(
         openrouterModels: chain,
         signal,
       });
+      report(res);
       usage = recordRequest(await loadUsage(), {
         ok: true,
         isFree: isFreeRequest,

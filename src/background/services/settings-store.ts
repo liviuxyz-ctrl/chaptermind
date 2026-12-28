@@ -46,6 +46,7 @@ export async function loadSettings(): Promise<ExtensionSettings> {
       ...(partial.kbCategoryMeta ?? {}),
     },
     watchPlanEnabled: partial.watchPlanEnabled === true,
+    showAnalysisCost: partial.showAnalysisCost !== false,
     trashRetentionDays:
       typeof partial.trashRetentionDays === 'number' && partial.trashRetentionDays > 0
         ? partial.trashRetentionDays
@@ -92,6 +93,7 @@ export function sanitizeSettingsPatch(partial: Partial<ExtensionSettings>): Part
     out.openrouterPaidDailyCap = Number.isFinite(n) ? Math.min(Math.max(n, 0), 10000) : 0;
   }
   if (typeof out.watchPlanEnabled !== 'boolean') delete out.watchPlanEnabled;
+  if (typeof out.showAnalysisCost !== 'boolean') delete out.showAnalysisCost;
   if (out.targetWpm !== undefined) {
     const n = Math.round(Number(out.targetWpm));
     out.targetWpm = Number.isFinite(n) ? Math.min(Math.max(n, 120), 280) : 185;

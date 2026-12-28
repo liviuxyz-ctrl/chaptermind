@@ -5,6 +5,7 @@ import { syncPanel } from './sync-panels';
 const params = new URLSearchParams(location.search);
 const select = (id: string) => document.getElementById(id) as HTMLSelectElement;
 const ideaSelect = select('idea');
+ideaSelect.add(new Option('None (the panel today)', ''));
 for (const idea of ideas) ideaSelect.add(new Option(idea.title, idea.id));
 for (const id of ['idea', 'scenario', 'theme', 'open', 'mark', 'sync', 'zoom', 'width']) {
   const wanted = params.get(id);
@@ -25,8 +26,8 @@ function saveChoices() {
 
 function render() {
   const query = saveChoices();
-  const idea = ideas.find((i) => i.id === ideaSelect.value)!;
-  const cards = [{ id: 'none', title: 'Today', note: 'The panel as it is now.' }, ...idea.variants].map((variant) => {
+  const idea = ideas.find((i) => i.id === ideaSelect.value);
+  const cards = [{ id: 'none', title: 'Today', note: 'The panel as it is now.' }, ...(idea?.variants ?? [])].map((variant) => {
     const card = document.createElement('section');
     const title = document.createElement('h2');
     title.textContent = variant.title;

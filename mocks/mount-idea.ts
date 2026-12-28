@@ -29,10 +29,8 @@ function mountWhenReady(): boolean {
     if (params.get('mark') === '1') mountMarked(variant.mount);
     else variant.mount();
   }
-  // ?open=1 shows the idea's details straight away (used for screenshots).
-  if (variant && params.get('open') === '1') {
-    (document.querySelector<HTMLElement>('.mock-cost') ?? document.getElementById('tldr-toggle-btn'))?.click();
-  }
+  // ?open=1 opens the panel's quiet details straight away.
+  if (params.get('open') === '1') document.getElementById('analysis-cost-btn')?.click();
   document.documentElement.dataset.mockReady = 'true';
   return true;
 }

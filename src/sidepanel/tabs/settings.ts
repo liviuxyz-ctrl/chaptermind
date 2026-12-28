@@ -284,6 +284,8 @@ function bindDirectProvider() {
 function renderPlanSwitch() {
   const control = document.getElementById('set-watch-plan') as HTMLInputElement | null;
   if (control) control.checked = settings.watchPlanEnabled === true;
+  const cost = document.getElementById('set-analysis-cost') as HTMLInputElement | null;
+  if (cost) cost.checked = settings.showAnalysisCost !== false;
 }
 
 export function renderSettingsTab() {
@@ -1698,7 +1700,7 @@ async function autosave(partial: Partial<ExtensionSettings>, source: Element) {
   try {
     const res = await sendMessage<{ settings: ExtensionSettings }>({ type: 'SETTINGS_SAVE', settings: partial });
     setSettings(res.settings);
-    if ('watchPlanEnabled' in partial || 'categoryRules' in partial || 'sponsorBlockEnabled' in partial) renderWatchingTab();
+    if ('showAnalysisCost' in partial || 'watchPlanEnabled' in partial || 'categoryRules' in partial || 'sponsorBlockEnabled' in partial) renderWatchingTab();
     if (statusId) flashSaved(statusId);
     renderSectionSummaries();
     renderInterestFilterBar();

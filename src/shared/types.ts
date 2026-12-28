@@ -245,6 +245,8 @@ export interface ExtensionSettings {
   defaultTheaterMode: boolean;
   /** Show the optional goal and time budget in Now and allow plans to control playback. */
   watchPlanEnabled: boolean;
+  /** Show what the analysis cost, and the redo picker, next to the video length. */
+  showAnalysisCost: boolean;
   /**
    * Speed inside a plan's Focus spans (v0.4 Phase 2). Fixed at 1.0 for this release (no UI);
    * never applied when the viewer's own speed is already slower.
@@ -371,6 +373,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   crispVoiceEnabled: false,
   defaultTheaterMode: true,
   watchPlanEnabled: false,
+  showAnalysisCost: true,
   focusPlaybackRate: 1.0,
   analyzeSavesByDefault: true,
   watchlistBadges: true,
@@ -514,6 +517,8 @@ export type RuntimeMessage =
       youtubeChapters: Chapter[];
       sponsorSegments: SponsorSegment[];
       heatmapPeaks?: HeatmapPeak[];
+      /** One run with this model instead of the one in Settings. */
+      modelChoice?: import('./ai-cost').AiModelChoice;
       /** Optional client-chosen id; CANCEL_JOB { jobId } cancels the run. */
       jobId?: string;
     }
@@ -525,6 +530,8 @@ export type RuntimeMessage =
       youtubeChapters: Chapter[];
       sponsorSegments: SponsorSegment[];
       heatmapPeaks?: HeatmapPeak[];
+      /** One run with this model instead of the one in Settings. */
+      modelChoice?: import('./ai-cost').AiModelChoice;
     }
   | { type: 'GET_EPHEMERAL'; videoId: string }
   | { type: 'KEEP_EPHEMERAL'; videoId: string }
