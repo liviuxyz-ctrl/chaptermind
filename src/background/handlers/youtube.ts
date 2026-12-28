@@ -8,6 +8,21 @@ import type { PartialHandlerRegistry } from '../router';
 const sponsorCache = getSponsorCache();
 
 export const youtubeHandlers = {
+  // One extension-private slot per tab. Never write these samples to the synced Library.
+  PLAYBACK_CHECKPOINT: async ({ videoId, seconds }, { sender }) => {
+    const tab = sender.tab?.id;
+    if (tab == null || !/^[\w-]{11}$/.test(videoId)) return { seconds: null };
+    const key = 'cm.playback.' + tab;
+    const storage = chrome.storage.session;
+    if (seconds === undefined) {
+      const row = (await storage.get(key))[key];
+      return { seconds: row?.videoId === videoId ? row.seconds : null };
+    }
+    if (seconds === null) await storage.remove(key);
+    else if (Number.isFinite(seconds) && seconds >= 0) await storage.set({ [key]: { videoId, seconds } });
+    return { ok: true };
+  },
+
   FETCH_SPONSORBLOCK: async (msg) => {
     const settings = await loadSettings();
     if (!settings.sponsorBlockEnabled) {

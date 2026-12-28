@@ -86,6 +86,7 @@ function snapFrameFromMenu(tabId: number) {
 
 if (chrome.tabs?.onRemoved) {
   chrome.tabs.onRemoved.addListener((closedTabId) => {
+    void chrome.storage.session.remove('cm.playback.' + closedTabId).catch(() => {});
     for (const [videoId, pending] of pendingHeadlessCaptures.entries()) {
       if (pending.tabId === closedTabId) {
         pendingHeadlessCaptures.delete(videoId);
