@@ -1,10 +1,10 @@
 /**
- * Pure model for the Fullscreen In-Player Toolbar Pill.
+ * Pure model for the in-player toolbar.
  * No DOM access here: player-rail.ts renders what these functions decide, and
  * tests/player-rail-model.test.ts verifies action selection, capacity truncation,
  * priority order, badges, eligibility and keyboard navigation.
  */
-import type { PaceMode } from '../../shared/types';
+import type { ExtensionSettings, PaceMode } from '../../shared/types';
 import { formatTimestamp } from '../../shared/chapters';
 
 export const PLAYER_RAIL_MAX_ACTIONS = 6;
@@ -82,7 +82,7 @@ export interface PlayerRailModel {
 }
 
 export interface PlayerEligibilityInput {
-  inPageHudEnabled: boolean;
+  mode: ExtensionSettings['playerToolbarMode'];
   isHeadlessTab: boolean;
   pathname: string;
   hasPlayer: boolean;
@@ -149,7 +149,7 @@ export function formatChaptersTooltip(
 }
 
 /**
- * Selects and orders visible fullscreen toolbar actions according to priority
+ * Selects and orders visible toolbar actions according to priority
  * and available width (max 6 buttons, keeping More `⋯` at the end when space allows).
  */
 export function buildPlayerRailModel(input: PlayerRailInput): PlayerRailModel {
@@ -309,12 +309,12 @@ export function buildPlayerRailModel(input: PlayerRailInput): PlayerRailModel {
   };
 }
 
-/** True only when the fullscreen in-player pill should be mounted. */
+/** True only when the in-player toolbar should be mounted. */
 export function shouldMountPlayerRail(input: PlayerEligibilityInput): boolean {
-  if (!input.inPageHudEnabled) return false;
+  if (input.mode === 'off') return false;
   if (input.isHeadlessTab) return false;
   if (!input.hasPlayer) return false;
-  if (!input.isFullscreen) return false;
+  if (!input.isFullscreen && input.mode !== 'all') return false;
   if (input.isAdShowing) return false;
   if (input.isShortsPlayer || input.pathname.startsWith('/shorts')) return false;
   if (input.isMiniplayer) return false;

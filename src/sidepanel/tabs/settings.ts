@@ -317,6 +317,8 @@ export function renderSettingsTab() {
     settings.aiFallbackSponsorDetection;
   (document.getElementById('set-inpage-hud') as HTMLInputElement).checked =
     settings.inPageHudEnabled;
+  (document.getElementById('set-player-toolbar') as HTMLSelectElement).value = settings.playerToolbarMode;
+  (document.getElementById('set-toolbar-visibility') as HTMLSelectElement).value = settings.playerToolbarVisibility;
   (document.getElementById('set-default-theater') as HTMLInputElement).checked =
     settings.defaultTheaterMode !== false;
   (document.getElementById('set-shortcuts') as HTMLInputElement).checked =
@@ -499,6 +501,8 @@ function collectSettingsFromForm(group?: 'github'): Partial<ExtensionSettings> {
     aiFallbackSponsorDetection: (
       document.getElementById('set-ai-sponsors') as HTMLInputElement
     ).checked,
+    playerToolbarMode: (document.getElementById('set-player-toolbar') as HTMLSelectElement).value as ExtensionSettings['playerToolbarMode'],
+    playerToolbarVisibility: (document.getElementById('set-toolbar-visibility') as HTMLSelectElement).value as ExtensionSettings['playerToolbarVisibility'],
     inPageHudEnabled: (document.getElementById('set-inpage-hud') as HTMLInputElement).checked,
     defaultTheaterMode: (document.getElementById('set-default-theater') as HTMLInputElement).checked,
     shortcutsEnabled: (document.getElementById('set-shortcuts') as HTMLInputElement).checked,

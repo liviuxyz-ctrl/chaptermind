@@ -138,7 +138,7 @@ export const PLAYER_RAIL_CSS = `
     z-index: 9999;
     min-width: 252px;
     max-width: 344px;
-    max-height: min(360px, calc(100vh - 150px));
+    max-height: min(360px, calc(var(--cm-player-height, 100vh) - var(--cm-rail-bottom, 84px) - 74px));
     overflow-y: auto;
     display: flex;
     flex-direction: column;

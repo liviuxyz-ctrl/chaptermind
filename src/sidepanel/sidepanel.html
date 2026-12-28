@@ -931,6 +931,22 @@
             <p class="section-desc">Choose what happens to community segments. Off also stops AI actions in that category.</p>
             <div id="category-rules-grid" class="rules-grid" role="group" aria-labelledby="rules-head"></div>
             <label class="switch-row"><input type="checkbox" id="set-inpage-hud" data-autosave="inPageHudEnabled" /><span>Show the chapter strip below the YouTube player</span></label>
+            <div class="field">
+              <label for="set-player-toolbar" class="field-label">ChapterMind video toolbar</label>
+              <select id="set-player-toolbar" class="input" data-autosave="playerToolbarMode">
+                <option value="fullscreen">Fullscreen only</option>
+                <option value="all">Regular, theater and fullscreen</option>
+                <option value="off">Off</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="set-toolbar-visibility" class="field-label">Show toolbar</label>
+              <select id="set-toolbar-visibility" class="input" data-autosave="playerToolbarVisibility">
+                <option value="controls">With YouTube controls</option>
+                <option value="movement">On mouse movement (hide after 3 seconds)</option>
+                <option value="always">Always</option>
+              </select>
+            </div>
             <label class="switch-row"><input type="checkbox" id="set-default-theater" data-autosave="defaultTheaterMode" /><span>Open watch pages in Theater mode</span></label>
             <label class="switch-row"><input type="checkbox" id="set-shortcuts" data-autosave="shortcutsEnabled" /><span>Keyboard shortcuts ([ and ] chapters, Alt+S skip, Alt+C toggle)</span></label>
             <label class="switch-row"><input type="checkbox" id="set-autopace-enabled" data-autosave="autoPaceEnabled" /><span>Apply Smart Pace speed when the transcript loads</span></label>

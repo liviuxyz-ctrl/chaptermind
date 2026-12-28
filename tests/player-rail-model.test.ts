@@ -241,7 +241,7 @@ describe('player-rail-model: helper functions', () => {
 
   it('evaluates fullscreen mounting eligibility cleanly', () => {
     const ok: PlayerEligibilityInput = {
-      inPageHudEnabled: true,
+      mode: 'fullscreen',
       isHeadlessTab: false,
       pathname: '/watch',
       hasPlayer: true,
@@ -252,7 +252,7 @@ describe('player-rail-model: helper functions', () => {
     };
     expect(shouldMountPlayerRail(ok)).toBe(true);
     expect(shouldMountPlayerRail({ ...ok, isFullscreen: false })).toBe(false);
-    expect(shouldMountPlayerRail({ ...ok, inPageHudEnabled: false })).toBe(false);
+    expect(shouldMountPlayerRail({ ...ok, mode: 'off' })).toBe(false);
     expect(shouldMountPlayerRail({ ...ok, isHeadlessTab: true })).toBe(false);
     expect(shouldMountPlayerRail({ ...ok, hasPlayer: false })).toBe(false);
     expect(shouldMountPlayerRail({ ...ok, isAdShowing: true })).toBe(false);

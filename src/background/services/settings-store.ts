@@ -20,6 +20,8 @@ export async function loadSettings(): Promise<ExtensionSettings> {
   const merged: ExtensionSettings = {
     ...DEFAULT_SETTINGS,
     ...partial,
+    // Older versions used the chapter strip switch for both surfaces.
+    playerToolbarMode: partial.playerToolbarMode ?? (partial.inPageHudEnabled === false ? 'off' : 'fullscreen'),
     webTabsEnabled: partial.webTabsEnabled === true,
     autoSkipAiSegments: partial.autoSkipAiSegments === true,
     autoSkipIgnoredChapters: partial.autoSkipIgnoredChapters === true,
@@ -77,6 +79,8 @@ export function sanitizeSettingsPatch(partial: Partial<ExtensionSettings>): Part
   if ('subscriptionProvider' in out && !['gemini', 'chatgpt', 'claude'].includes(out.subscriptionProvider ?? '')) {
     delete out.subscriptionProvider;
   }
+  if (!['fullscreen', 'all', 'off'].includes(out.playerToolbarMode ?? '')) delete out.playerToolbarMode;
+  if (!['controls', 'movement', 'always'].includes(out.playerToolbarVisibility ?? '')) delete out.playerToolbarVisibility;
   if (typeof out.bridgePillEnabled !== 'boolean') delete out.bridgePillEnabled;
   if (typeof out.autoReturnAfterBridgeCapture !== 'boolean') delete out.autoReturnAfterBridgeCapture;
   if (out.openrouterDailyCap !== undefined) {
