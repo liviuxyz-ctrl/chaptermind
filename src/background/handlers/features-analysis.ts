@@ -2,6 +2,7 @@
  * F4 "Try without saving" (ANALYZE_EPHEMERAL / GET / KEEP / DISCARD_EPHEMERAL) and
  * F1 "Ask this video" (ASK_VIDEO).
  */
+import { withModelChoice } from '../../shared/ai-cost';
 import {
   ASK_MAX_QUESTION_CHARS,
   buildAskVideoPrompt,
@@ -47,7 +48,7 @@ export async function refreshYouTubeTabsForVideo(videoId: string): Promise<numbe
 export const featuresAnalysisHandlers = {
   ANALYZE_EPHEMERAL: async (msg) => {
     const startedAt = Date.now();
-    const settings = await loadSettings();
+    const settings = withModelChoice(await loadSettings(), msg.modelChoice);
     try {
       const built = await buildAnalyzedEntry(settings, {
         meta: msg.meta,

@@ -70,7 +70,7 @@ export const sampleEntry: KnowledgeEntry = {
 };
 
 export function sampleSettings(): ExtensionSettings {
-  return { ...DEFAULT_SETTINGS, apiProvider: 'openai', apiModel: 'gpt-6.1-terra', apiKey: 'mock-key' };
+  return { ...DEFAULT_SETTINGS, apiProvider: 'openai', apiModel: 'gpt-6.1-terra', apiKey: 'mock-key', providerKeys: { openai: 'mock-key', anthropic: 'mock-key' } };
 }
 
 export function sampleState(scenario: Scenario): ActiveVideoState {

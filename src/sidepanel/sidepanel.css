@@ -1499,6 +1499,45 @@ select.input {
   color: var(--subtle);
 }
 
+/* AI cost: quiet until opened */
+.cost-btn {
+  min-height: 24px;
+  padding: 2px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  color: var(--subtle);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+.cost-btn:hover,
+.cost-btn[aria-expanded='true'] { color: var(--text); }
+.cost-btn[hidden], .meta-sep[hidden] { display: none; }
+.cost-card {
+  display: grid;
+  gap: 6px;
+  padding: var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  font-size: var(--fs-sm);
+}
+.cost-row, .cost-foot { display: flex; justify-content: space-between; gap: var(--sp-3); }
+.cost-row > :first-child, .cost-foot { color: var(--subtle); }
+.cost-row > :last-child { text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.cost-redo {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px var(--sp-2);
+  margin-top: 2px;
+  padding-top: var(--sp-2);
+  border-top: 1px solid var(--border);
+}
+.cost-redo .field-label { grid-column: 1 / -1; }
+.cost-foot { align-items: center; font-size: var(--fs-xs); }
+.cost-foot .link-btn { flex-shrink: 0; }
+
 /* Speed and voice card */
 .pace-bar {
   display: flex;

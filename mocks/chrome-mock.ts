@@ -3,7 +3,8 @@
  * unchanged on sample data. Nothing leaves the page and nothing is saved.
  * URL options: scenario=analyzed|new|empty, theme=dark|light.
  */
-import type { RuntimeMessage } from '../src/shared/types';
+import { AI_COST_KEY, addRuns, usageCostUsd, type AiModelChoice, type AnalysisCosts } from '../src/shared/ai-cost';
+import type { KnowledgeEntry, RuntimeMessage } from '../src/shared/types';
 import { sampleEntry, sampleSettings, sampleState, VIDEO_URL, type Scenario } from './sample-data';
 
 const params = new URLSearchParams(location.search);
@@ -14,6 +15,18 @@ const event = () => ({ addListener() {}, removeListener() {}, hasListener: () =>
 const state = sampleState(scenario);
 const tab = { id: 1, windowId: 1, active: true, url: VIDEO_URL, title: `${state.meta?.title} - YouTube` };
 let settings = sampleSettings();
+let saved: KnowledgeEntry | null = scenario === 'analyzed' ? sampleEntry : null;
+let costs: AnalysisCosts = {};
+
+/** Pretends one analysis ran, priced from the real table. */
+function fakeRun({ provider, model }: AiModelChoice) {
+  const usage = { inputTokens: 13_500, cachedInputTokens: 0, outputTokens: 5_100 };
+  const label = `${provider}:${model}`;
+  costs = addRuns(costs, sampleEntry.videoId,
+    [{ label, usage, usd: usageCostUsd(provider, model, usage), at: Date.now() }], true);
+  return label;
+}
+if (saved) fakeRun({ provider: 'openai', model: 'gpt-6.1-terra' });
 
 function reply(msg: RuntimeMessage): unknown {
   switch (msg.type) {
@@ -23,7 +36,13 @@ function reply(msg: RuntimeMessage): unknown {
       settings = { ...settings, ...msg.settings };
       return { ok: true, settings };
     case 'KB_LIST':
-      return { entries: scenario === 'analyzed' ? [sampleEntry] : [] };
+      return { entries: saved ? [saved] : [] };
+    case 'ANALYZE_VIDEO_API': {
+      const label = fakeRun(msg.modelChoice ?? { provider: settings.apiProvider, model: settings.apiModel });
+      saved = { ...sampleEntry, aiProviderUsed: label, updatedAt: Date.now() };
+      void mock.storage.local.set({ [AI_COST_KEY]: costs });
+      return { ok: true, entry: saved };
+    }
     case 'QUEUE_LIST':
       return { jobs: [] };
     case 'LOGS_GET':
@@ -33,8 +52,10 @@ function reply(msg: RuntimeMessage): unknown {
   }
 }
 
-function area() {
-  const data: Record<string, unknown> = {};
+type StorageListener = (changes: Record<string, { newValue: unknown }>, area: string) => void;
+const storageListeners = new Set<StorageListener>();
+
+function area(name: string, data: Record<string, unknown> = {}) {
   return {
     async get(keys?: string | string[] | Record<string, unknown> | null) {
       if (keys == null) return { ...data };
@@ -44,6 +65,8 @@ function area() {
     },
     async set(items: Record<string, unknown>) {
       Object.assign(data, items);
+      const changes = Object.fromEntries(Object.entries(items).map(([key, newValue]) => [key, { newValue }]));
+      for (const listener of storageListeners) listener(changes, name);
     },
     async remove(keys: string | string[]) {
       for (const key of [keys].flat()) delete data[key];
@@ -80,7 +103,11 @@ const mock = {
     onUpdated: event(),
   },
   windows: { update: async () => ({}), onFocusChanged: event() },
-  storage: { local: area(), session: area(), onChanged: event() },
+  storage: {
+    local: area('local', { [AI_COST_KEY]: costs }),
+    session: area('session'),
+    onChanged: { ...event(), addListener: (listener: StorageListener) => storageListeners.add(listener) },
+  },
   permissions: {
     contains: async () => true,
     request: async () => false,

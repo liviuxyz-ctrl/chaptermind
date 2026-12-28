@@ -79,7 +79,7 @@ async function screenshots(origin, outDir) {
       for (const src of frames) {
         const variant = new URL(src).searchParams.get('variant');
         for (const theme of ['dark', 'light']) {
-          for (const open of variant === 'none' ? ['0'] : ['0', '1']) shots.push({ idea, src, variant, theme, open });
+          for (const open of ['0', '1']) shots.push({ idea, src, variant, theme, open });
         }
       }
     }
@@ -98,7 +98,7 @@ async function screenshots(origin, outDir) {
         url.searchParams.delete('zoom');
         await page.goto(url.href);
         await page.locator('html[data-mock-ready]').waitFor({ timeout: 10_000 });
-        const file = `${shot.idea}-${shot.variant}-${shot.theme}${shot.open === '1' ? '-open' : ''}.png`;
+        const file = `${shot.idea || 'panel'}-${shot.variant}-${shot.theme}${shot.open === '1' ? '-open' : ''}.png`;
         await page.screenshot({ path: path.join(outDir, file) });
         await page.close();
         if (errors.length) throw new Error(`${file}: ${errors.join('; ')}`);

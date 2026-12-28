@@ -22,6 +22,7 @@ import { getSponsorCache } from '../state';
 import { getEntry, normalizeCategoryPath } from '../../shared/kb-storage';
 import { getActiveSpaceId, loadSpaces, type Space } from '../../shared/spaces';
 import { addActivityLog } from './logs';
+import { recordAnalysisRuns, type AnalysisRun } from '../../shared/ai-cost';
 import { isStrictValidAnalysisJson, runAi } from './ai';
 import { maybeAutoPushGithub } from './github';
 import { saveEntry } from './kb-sync';
@@ -363,8 +364,10 @@ async function requestAnalysisReply(
     },
     heatmapSummary || undefined
   );
-  const providerLabel =
-    settings.apiProvider === 'openrouter' && settings.openrouterAutoFree
+  const route = settings.aiRouting?.routes?.chapters;
+  const providerLabel = route?.model
+    ? `${route.provider ?? settings.apiProvider}:${route.model}`
+    : settings.apiProvider === 'openrouter' && settings.openrouterAutoFree
       ? 'openrouter:auto-free'
       : `${settings.apiProvider}:${settings.apiModel || 'default'}`;
   addActivityLog(
@@ -375,7 +378,17 @@ async function requestAnalysisReply(
   );
 
   throwIfCancelled(signal);
-  const { text: rawReply, label } = await runAi(settings, prompt, true, 'analysis', signal, 'chapters');
+  const runs: AnalysisRun[] = [];
+  let usable = false;
+  let reply: { text: string; label: string };
+  try {
+    reply = await runAi(settings, prompt, true, 'analysis', signal, 'chapters', (run) => runs.push(run));
+    usable = isStrictValidAnalysisJson(reply.text);
+  } finally {
+    // A reply that could not be used was still paid for.
+    await recordAnalysisRuns(videoId, runs, usable);
+  }
+  const { text: rawReply, label } = reply;
   // runAi validates OpenRouter replies; buildValidatedEntry validates every provider the same way.
   return {
     meta: input.meta,

@@ -970,6 +970,26 @@ describe('#18 one analyzeAndSave() for the API and the queue path (A-2, K15)', (
     expect(h.db.has('apiInvalid1')).toBe(false);
   });
 
+  it('redo uses the chosen model for one run and records what every reply cost', async () => {
+    useTestAi({ apiModel: 'gpt-6.1-terra' });
+    const id = 'redoModel01';
+    const usage = { inputTokens: 10_000, cachedInputTokens: 0, outputTokens: 1_000 };
+    h.aiReply.mockImplementation(async (...args: unknown[]) => (
+      { text: VALID_ANALYSIS, model: (args[0] as { apiModel: string }).apiModel, rateLimit: null, usage }));
+    expect((await send(apiMsg(id))).ok).toBe(true);
+    expect((await send({ ...apiMsg(id), modelChoice: { provider: 'openai', model: 'gpt-6.2-sol' } })).ok).toBe(true);
+    expect((h.db.get(id) as KnowledgeEntry).aiProviderUsed).toBe('openai:gpt-6.2-sol');
+    expect((h.db.get(id) as KnowledgeEntry)).not.toHaveProperty('usage');
+
+    h.aiReply.mockImplementation(async () => ({ text: '{"foo":"bar"}', model: 'gpt-6.1-terra', rateLimit: null, usage }));
+    expect((await send(apiMsg(id))).ok).toBe(false);
+    expect(h.aiReply.mock.calls.map((c) => (c[0] as { apiModel: string }).apiModel).slice(-3))
+      .toEqual(['gpt-6.1-terra', 'gpt-6.2-sol', 'gpt-6.1-terra']);
+    const cost = (h.local.chaptermind_analysis_costs_v1 as Record<string, { usd: number; runs: number; last: { label: string } }>)[id]!;
+    expect(cost).toMatchObject({ runs: 3, last: { label: 'openai:gpt-6.2-sol' } });
+    expect(cost.usd).toBeCloseTo(0.015 + 0.03 + 0.015, 6);
+  });
+
   it('queue path: the same non-analysis reply is rejected too (was accepted by the loose schema)', async () => {
     useTestAi();
     h.aiReply.mockImplementation(async () => ({ text: '{"foo":"bar"}', model: 'm', rateLimit: null }));

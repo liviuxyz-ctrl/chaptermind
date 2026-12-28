@@ -9,6 +9,7 @@ import {
   parseNoveltyDiffResponse,
 } from '../../shared/novelty';
 import { buildDeepSkipScanPrompt, parseDeepSkipScanResponse } from '../../shared/prompts';
+import { withModelChoice } from '../../shared/ai-cost';
 import { getActiveSpaceId, loadSpaces } from '../../shared/spaces';
 import { getActiveEntries, getAllEntries } from '../../shared/kb-storage';
 import { addActivityLog } from '../services/logs';
@@ -190,7 +191,7 @@ export const analysisHandlers = {
 
   ANALYZE_VIDEO_API: (msg) => runCancellable(msg.jobId, async (signal) => {
     const startedAt = Date.now();
-    const settings = await loadSettings();
+    const settings = withModelChoice(await loadSettings(), msg.modelChoice);
     try {
       const entry = await analyzeAndSave(
         settings,

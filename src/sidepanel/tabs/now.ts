@@ -89,6 +89,8 @@ import { bindNowSections, resetNowSections, selectNowSection, updateChapterWindo
 import { renderSegmentReview, syncFillerControls, bindFillerControls, syncSkipTargets } from '../components/segment-review';
 import { segmentCoverage } from '../../shared/segment-policy';
 import { renderSetupCard } from '../components/setup-card';
+import { mountAnalysisCost } from '../components/analysis-cost';
+import type { AiModelChoice } from '../../shared/ai-cost';
 import { sendToWebTab, webTabSignal } from '../components/web-tabs';
 import { button, iconButton, setButtonLabel } from '../components/button';
 import { chip, pill, removableChip, setChipPressed, setPill } from '../components/chip';
@@ -119,9 +121,10 @@ import { frameRecoveryActions, type FrameRecoveryAction, type FrameSnapReply } f
 import { encodePastedImage } from '../frame-image';
 import { renderTranscriptTab } from './transcript';
 import { loadKb, renderQueueCard } from './library';
-import { renderSettingsInterestChips, loadOpenRouterStatus, engineName } from './settings';
+import { aiProviderLabels, renderSettingsInterestChips, loadOpenRouterStatus, engineName } from './settings';
 
 const analyzingVideoIds = new Set<string>();
+let analysisCost: ReturnType<typeof mountAnalysisCost> | null = null;
 let chapterSearch = '';
 let draftWatchPlan: WatchPlan | null = null;
 let pendingPlanId: string | null = null;
@@ -1390,9 +1393,15 @@ function isVideoBusyInQueue(videoId: string): boolean {
 }
 
 export function updateAnalyzeButtonState() {
+  const vid = videoState?.meta?.videoId;
+  analysisCost?.render({
+    entry: videoState?.kbEntry ?? null,
+    transcriptChars: videoState?.transcript.reduce((n, cue) => n + cue.text.length + 1, 0) ?? 0,
+    settings,
+    busy: Boolean(vid && analyzingVideoIds.has(vid)),
+  });
   const btn = document.getElementById('analyze-api-btn') as HTMLButtonElement | null;
   if (!btn) return;
-  const vid = videoState?.meta?.videoId;
   const state = analyzeButtonState(settings, Boolean(vid && analyzingVideoIds.has(vid)));
   const hasAnalysis = Boolean(videoState?.kbEntry);
   btn.disabled = state.disabled;
@@ -2357,8 +2366,89 @@ async function saveSetting(partial: Partial<ExtensionSettings>) {
   setSettings(res.settings);
 }
 
+/** Analyzes the open video (safe across concurrent multi-tab / multi-video switches). `choice` replaces the model for this run only. */
+async function analyzeCurrentVideo(choice?: AiModelChoice) {
+  if (!videoState?.meta) return;
+  if (videoState.transcript.length === 0) {
+    showErrorBanner(new Error('No transcript available for this video yet.'), S.noTranscriptYet);
+    return;
+  }
+  const targetMeta = videoState.meta;
+  const targetVideoId = targetMeta.videoId;
+  if (analyzingVideoIds.has(targetVideoId)) return;
+  const targetTranscript = [...videoState.transcript];
+  const targetChapters = [...videoState.youtubeChapters];
+  const targetSponsors = [...videoState.sponsorSegments];
+
+  // F4: with "Save to Library when I analyze" off, the result is kept for this session only.
+  const unsaved = analyzeMessageType(settings) === 'ANALYZE_EPHEMERAL';
+  // ANALYZE_EPHEMERAL takes no jobId, so only the saving run offers Cancel (item 23).
+  const jobId = unsaved ? null : newJobId('analyze');
+  const input = {
+    meta: targetMeta,
+    transcript: targetTranscript,
+    youtubeChapters: targetChapters,
+    sponsorSegments: targetSponsors,
+    heatmapPeaks: videoState?.heatmapPeaks ?? [],
+    ...(choice ? { modelChoice: choice } : {}),
+  };
+  const engine = choice?.model ?? engineName();
+
+  analyzingVideoIds.add(targetVideoId);
+  discardedEphemeral.delete(targetVideoId);
+  updateAnalyzeButtonState();
+  renderOpenTabsBar();
+  try {
+    const res = await runLongJob(
+      {
+        label: unsaved ? S.analyzingUnsaved(targetMeta.title, engine) : S.analyzing(targetMeta.title, engine),
+        timeoutMs: JOB_WAIT_MS.ai,
+        onCancel: jobId ? () => cancelPanelJob(jobId) : undefined,
+      },
+      () =>
+        sendMessage<{ entry: KnowledgeEntry }>(
+          jobId ? { type: 'ANALYZE_VIDEO_API', ...input, jobId } : { type: 'ANALYZE_EPHEMERAL', ...input }
+        )
+    );
+    applyEntryToStates(res.entry, res.entry.videoId);
+    if (videoState?.meta?.videoId === res.entry.videoId) renderWatchingTab();
+    if (isUnsavedEntry(res.entry)) {
+      if (videoState?.meta?.videoId === res.entry.videoId) ephemeralBar?.show(res.entry as EphemeralEntry);
+      showBanner(S.analyzedUnsaved(res.entry.chapters.length), 'success');
+    } else {
+      if (ephemeralBar?.shownVideoId() === res.entry.videoId) ephemeralBar.hide();
+      await loadKb();
+      showBanner(S.analyzed(res.entry.chapters.length, res.entry.title), 'success');
+    }
+  } catch (err) {
+    reportJobFailure(err, S.cancelAnalyze, S.analyzeFailed, {
+      retry: () => void analyzeCurrentVideo(choice),
+    });
+  } finally {
+    analyzingVideoIds.delete(targetVideoId);
+    updateAnalyzeButtonState();
+    renderOpenTabsBar();
+    if ((choice?.provider ?? settings.apiProvider) === 'openrouter') void loadOpenRouterStatus(false);
+  }
+}
+
 export function bindNowEvents() {
   mountNowFeatures();
+  analysisCost = mountAnalysisCost({
+    providerLabels: aiProviderLabels,
+    onRedo: (choice) => void analyzeCurrentVideo(choice),
+    onHide: () => {
+      saveSetting({ showAnalysisCost: false })
+        .then(() => {
+          updateAnalyzeButtonState();
+          // The Settings form is already rendered; keep its switch in step.
+          (document.getElementById('set-analysis-cost') as HTMLInputElement).checked = false;
+          showBanner(S.costHidden, 'info');
+          document.getElementById('analyze-api-btn')?.focus();
+        })
+        .catch((err) => showErrorBanner(err, 'Could not save this setting'));
+    },
+  });
 
   // U-21: Alt+Z in the panel reverses the last skip on the YouTube tab.
   document.addEventListener('keydown', (e) => {
@@ -2783,72 +2873,10 @@ export function bindNowEvents() {
     renderWatchingTab();
   });
 
-  // Analyze via API (safe across concurrent multi-tab / multi-video switches)
-  document.getElementById('analyze-api-btn')?.addEventListener('click', async (e) => {
-    if ((e.currentTarget as HTMLElement).dataset.mode === 'setup') {
-      openAiEngineSettings();
-      return;
-    }
-    if (!videoState?.meta) return;
-    if (videoState.transcript.length === 0) {
-      showErrorBanner(new Error('No transcript available for this video yet.'), S.noTranscriptYet);
-      return;
-    }
-    const targetMeta = videoState.meta;
-    const targetVideoId = targetMeta.videoId;
-    if (analyzingVideoIds.has(targetVideoId)) return;
-    const targetTranscript = [...videoState.transcript];
-    const targetChapters = [...videoState.youtubeChapters];
-    const targetSponsors = [...videoState.sponsorSegments];
-
-    // F4: with "Save to Library when I analyze" off, the result is kept for this session only.
-    const unsaved = analyzeMessageType(settings) === 'ANALYZE_EPHEMERAL';
-    // ANALYZE_EPHEMERAL takes no jobId, so only the saving run offers Cancel (item 23).
-    const jobId = unsaved ? null : newJobId('analyze');
-    const input = {
-      meta: targetMeta,
-      transcript: targetTranscript,
-      youtubeChapters: targetChapters,
-      sponsorSegments: targetSponsors,
-      heatmapPeaks: videoState?.heatmapPeaks ?? [],
-    };
-
-    analyzingVideoIds.add(targetVideoId);
-    discardedEphemeral.delete(targetVideoId);
-    updateAnalyzeButtonState();
-    renderOpenTabsBar();
-    try {
-      const res = await runLongJob(
-        {
-          label: unsaved ? S.analyzingUnsaved(targetMeta.title, engineName()) : S.analyzing(targetMeta.title, engineName()),
-          timeoutMs: JOB_WAIT_MS.ai,
-          onCancel: jobId ? () => cancelPanelJob(jobId) : undefined,
-        },
-        () =>
-          sendMessage<{ entry: KnowledgeEntry }>(
-            jobId ? { type: 'ANALYZE_VIDEO_API', ...input, jobId } : { type: 'ANALYZE_EPHEMERAL', ...input }
-          )
-      );
-      applyEntryToStates(res.entry, res.entry.videoId);
-      if (videoState?.meta?.videoId === res.entry.videoId) renderWatchingTab();
-      if (isUnsavedEntry(res.entry)) {
-        if (videoState?.meta?.videoId === res.entry.videoId) ephemeralBar?.show(res.entry as EphemeralEntry);
-        showBanner(S.analyzedUnsaved(res.entry.chapters.length), 'success');
-      } else {
-        if (ephemeralBar?.shownVideoId() === res.entry.videoId) ephemeralBar.hide();
-        await loadKb();
-        showBanner(S.analyzed(res.entry.chapters.length, res.entry.title), 'success');
-      }
-    } catch (err) {
-      reportJobFailure(err, S.cancelAnalyze, S.analyzeFailed, {
-        retry: () => document.getElementById('analyze-api-btn')?.click(),
-      });
-    } finally {
-      analyzingVideoIds.delete(targetVideoId);
-      updateAnalyzeButtonState();
-      renderOpenTabsBar();
-      if (settings.apiProvider === 'openrouter') void loadOpenRouterStatus(false);
-    }
+  // Analyze via API
+  document.getElementById('analyze-api-btn')?.addEventListener('click', (e) => {
+    if ((e.currentTarget as HTMLElement).dataset.mode === 'setup') openAiEngineSettings();
+    else void analyzeCurrentVideo();
   });
 
   // Subscription bridge (Claude / ChatGPT / Gemini web tabs)

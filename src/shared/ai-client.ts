@@ -9,6 +9,7 @@ import {
   retryDelayMs,
   type RateLimitSnapshot,
 } from './openrouter';
+import { parseUsage, type TokenUsage } from './ai-cost';
 import { parseProviderRateLimitHeaders, type ProviderRateLimit } from './limits';
 
 export interface AiCallOptions {
@@ -29,6 +30,8 @@ export interface AiCallResult {
   rateLimit: RateLimitSnapshot | null;
   /** Provider rate-limit headers of this reply (OpenAI-style or Anthropic), for the Limits tab. */
   headerLimits?: ProviderRateLimit | null;
+  /** Billed tokens, when the provider reports them. */
+  usage?: TokenUsage | null;
 }
 
 /** Error carrying HTTP status & rate-limit info so callers can react (cooldowns, UI). */
@@ -104,6 +107,11 @@ function modelDisallowsCustomTemperature(model: string): boolean {
   return /^(?:.+\/)?(o[1-9]|gpt-5|deepseek-reasoner)/i.test(model.trim());
 }
 
+/** Claude 4.7 and later reject a custom temperature and count thinking against max_tokens. */
+function isCurrentClaude(model: string): boolean {
+  return /^claude-(?:(?:opus|sonnet|haiku|fable|mythos)-[5-9]|opus-4-[78])(?:-|$)/i.test(model);
+}
+
 function extractApiErrorMessage(raw: string): string {
   try {
     const parsed = JSON.parse(raw) as {
@@ -156,7 +164,7 @@ export async function callAiProviderDetailed(
   };
   if (options.signal?.aborted) throw cancelled();
   const controller = new AbortController();
-  const timeoutMs = provider === 'openrouter' ? 150_000 : 90_000;
+  const timeoutMs = 240_000; // Stronger models think before they answer; the panel waits five minutes.
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const onCallerAbort = () => controller.abort();
   options.signal?.addEventListener('abort', onCallerAbort, { once: true });
@@ -196,7 +204,7 @@ export async function callAiProviderDetailed(
       const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') ?? '';
       if (!text) throw new Error('Gemini returned an empty response.');
       // Gemini replies carry no rate-limit headers.
-      return { text, model: targetModel, rateLimit: null, headerLimits: null };
+      return { text, model: targetModel, rateLimit: null, headerLimits: null, usage: parseUsage(provider, data) };
     }
 
     if (provider === 'anthropic') {
@@ -211,8 +219,7 @@ export async function callAiProviderDetailed(
         },
         body: JSON.stringify({
           model: targetModel,
-          max_tokens: 4096,
-          temperature: 0.2,
+          ...(isCurrentClaude(targetModel) ? { max_tokens: 16_000 } : { max_tokens: 4096, temperature: 0.2 }),
           messages: [{ role: 'user', content: prompt }],
         }),
         signal: controller.signal,
@@ -235,6 +242,7 @@ export async function callAiProviderDetailed(
         model: targetModel,
         rateLimit: null,
         headerLimits: parseProviderRateLimitHeaders('anthropic', res.headers),
+        usage: parseUsage(provider, data),
       };
     }
 
@@ -420,6 +428,7 @@ export async function callAiProviderDetailed(
       model: usedModel,
       rateLimit: parseRateLimitHeaders(res.headers),
       headerLimits: parseProviderRateLimitHeaders(provider, res.headers),
+      usage: parseUsage(provider, data),
     };
   } catch (err) {
     if (options.signal?.aborted) throw cancelled();

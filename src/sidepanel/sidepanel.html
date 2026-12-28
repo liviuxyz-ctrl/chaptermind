@@ -136,10 +136,13 @@
               <span id="video-channel" class="meta-channel">Channel</span>
               <span class="meta-sep" aria-hidden="true">·</span>
               <span id="video-duration" class="mono">0:00</span>
+              <span id="analysis-cost-sep" class="meta-sep" aria-hidden="true" hidden>·</span>
+              <button id="analysis-cost-btn" type="button" class="cost-btn" hidden></button>
               <span id="video-transcript-badge" class="pill pill-neutral hidden"></span>
               <span id="video-trust-badge" class="pill pill-ok hidden"></span>
               <span id="kb-saved-badge" class="pill pill-info hidden">In Library</span>
             </div>
+            <div id="analysis-cost-card" class="cost-card hidden" role="group" aria-label="Analysis cost and redo"></div>
             <div id="transcript-mismatch-alert" class="inline-alert inline-alert-danger hidden" role="alert"></div>
 
             <!-- Speed and voice: opened from the speed pill (Esc closes) -->
@@ -921,6 +924,10 @@
               <label class="switch-row">
                 <span class="switch-text"><b>AI auto-skip</b><small>Skip eligible AI ranges. Keep pinned passages and review suggestions. SponsorBlock has separate rules below.</small></span>
                 <input type="checkbox" class="now-switch" id="set-ai-skip" role="switch" />
+              </label>
+              <label class="switch-row">
+                <span class="switch-text"><b>Show AI cost and redo</b><small>A small number next to the video length. Open it for details or to redo the analysis with another model.</small></span>
+                <input type="checkbox" class="now-switch" id="set-analysis-cost" data-autosave="showAnalysisCost" />
               </label>
               <div class="row-between" id="now-return-actions" hidden>
                 <button id="settings-chapters-btn" type="button" class="btn btn-primary btn-sm">View chapters</button>
