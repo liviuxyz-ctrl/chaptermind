@@ -4,6 +4,7 @@
  * URL options: scenario=analyzed|new|empty, theme=dark|light.
  */
 import { AI_COST_KEY, addRuns, usageCostUsd, type AiModelChoice, type AnalysisCosts } from '../src/shared/ai-cost';
+import { buildDigest, digestFilename, renderDigestMarkdown, resolveDigestPeriod } from '../src/shared/digest';
 import type { KnowledgeEntry, RuntimeMessage } from '../src/shared/types';
 import { sampleEntry, sampleSettings, sampleState, VIDEO_URL, type Scenario } from './sample-data';
 
@@ -42,6 +43,13 @@ function reply(msg: RuntimeMessage): unknown {
       saved = { ...sampleEntry, aiProviderUsed: label, updatedAt: Date.now() };
       void mock.storage.local.set({ [AI_COST_KEY]: costs });
       return { ok: true, entry: saved };
+    }
+    case 'DIGEST_BUILD': {
+      // Invented: the sample video counts as saved an hour ago, with 150 s of sponsor time removed.
+      const entries = saved ? [{ ...saved, savedAt: Date.now() - 3_600_000, sponsorTimeStrippedSec: 150 }] : [];
+      const period = resolveDigestPeriod(msg.preset ?? 'this_week', Date.now(), msg.weekStartsOn ?? 1);
+      const digest = buildDigest(entries, { ...period, now: Date.now(), categories: settings.kbCategories });
+      return { ok: true, digest, markdown: renderDigestMarkdown(digest), filename: digestFilename(digest) };
     }
     case 'QUEUE_LIST':
       return { jobs: [] };
