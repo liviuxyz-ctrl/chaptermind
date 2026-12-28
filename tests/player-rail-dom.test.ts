@@ -492,6 +492,8 @@ function createHarness(overrides: Partial<{
   let currentSettings: ExtensionSettings = {
     ...DEFAULT_SETTINGS,
     inPageHudEnabled: true,
+    playerToolbarMode: 'fullscreen',
+    playerToolbarVisibility: 'controls',
     frameArtifactsEnabled: true,
     topicsCare: ['Core Architecture'],
     topicsIgnore: ['Sponsored Ad Read'],

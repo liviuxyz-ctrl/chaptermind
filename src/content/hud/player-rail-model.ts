@@ -314,7 +314,7 @@ export function shouldMountPlayerRail(input: PlayerEligibilityInput): boolean {
   if (input.mode === 'off') return false;
   if (input.isHeadlessTab) return false;
   if (!input.hasPlayer) return false;
-  if (!input.isFullscreen && input.mode !== 'all') return false;
+  if (!input.isFullscreen && (input.mode !== 'all' || input.pathname !== '/watch')) return false;
   if (input.isAdShowing) return false;
   if (input.isShortsPlayer || input.pathname.startsWith('/shorts')) return false;
   if (input.isMiniplayer) return false;

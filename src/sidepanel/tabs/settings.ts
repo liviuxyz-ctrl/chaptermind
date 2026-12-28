@@ -1742,6 +1742,15 @@ export function renderSectionSummaries() {
   const eng = engineLabel();
   set('sum-ai', eng.text === 'Set up AI' ? S.sumAiNone : eng.text);
   set('sum-interests', S.sumInterests(settings.topicsIgnore.length, settings.topicsCare.length));
+  const mode = settings.playerToolbarMode;
+  const visibility = settings.playerToolbarVisibility;
+  set('sum-video-player', mode === 'off' ? 'Off' : mode === 'fullscreen' ? 'Fullscreen only' : 'All viewing modes');
+  const visibilitySelect = document.getElementById('set-toolbar-visibility') as HTMLSelectElement | null;
+  if (visibilitySelect) visibilitySelect.disabled = mode === 'off';
+  set('toolbar-hint', mode === 'off' ? 'Choose a viewing mode to turn on the ChapterMind toolbar.' :
+    visibility === 'movement' ? 'Move your mouse over the video to show the toolbar above the YouTube controls. It hides after 3 seconds of inactivity.' :
+    visibility === 'always' ? 'The toolbar stays visible above the YouTube controls.' :
+    'The toolbar appears and hides with the YouTube controls.');
   set('sum-playback', S.sumPlayback(
     settings.sponsorBlockEnabled && settings.autoSkipAiSegments === true,
     settings.sponsorBlockEnabled && communityRanges.some(cat => settings.categoryRules[cat] === 'skip'),
