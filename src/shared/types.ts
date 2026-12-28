@@ -322,8 +322,8 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   subscriptionProvider: 'gemini',
   bridgePillEnabled: true,
   inPageHudEnabled: true,
-  playerToolbarMode: 'fullscreen',
-  playerToolbarVisibility: 'controls',
+  playerToolbarMode: 'all',
+  playerToolbarVisibility: 'movement',
   shortcutsEnabled: true,
   chapterFilterMode: 'best',
   topicsIgnore: [

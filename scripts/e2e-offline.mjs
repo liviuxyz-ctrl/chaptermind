@@ -409,6 +409,26 @@ async function run() {
     await panel.goto(`chrome-extension://${extensionId}/sidepanel.html`, { waitUntil: 'domcontentloaded' });
     await panel.waitForTimeout(800);
 
+    await step('video toolbar appears on mouse movement and follows the player setting', async () => {
+      await panel.click('#tabbtn-settings');
+      const mode = panel.locator('#set-player-toolbar');
+      assert.ok(await mode.isVisible());
+      assert.equal(await mode.inputValue(), 'all');
+      assert.equal(await panel.inputValue('#set-toolbar-visibility'), 'movement');
+      const host = yt.locator('#chaptermind-fullscreen-rail-host');
+      await yt.locator('#movie_player').hover();
+      await yt.waitForSelector('#chaptermind-fullscreen-rail-host[data-autohide="false"]', { timeout: 5000 });
+      await host.locator('[data-cm-rail-id="speed"]').click({ timeout: 3000 });
+      assert.ok(await host.locator('[data-rail-popover="speed"]').isVisible());
+      await yt.keyboard.press('Escape');
+      await yt.waitForSelector('#chaptermind-fullscreen-rail-host[data-autohide="true"]', { state: 'attached', timeout: 6000 });
+      await mode.selectOption('fullscreen');
+      await host.waitFor({ state: 'detached', timeout: 5000 });
+      await mode.selectOption('all');
+      await host.waitFor({ state: 'attached', timeout: 5000 });
+      await panel.click('.tab[data-tab="watching"]');
+    });
+
     let state = null;
     await step('transcript is captured from the mocked caption track', async () => {
       for (let i = 0; i < 40; i++) {

@@ -21,7 +21,7 @@ export async function loadSettings(): Promise<ExtensionSettings> {
     ...DEFAULT_SETTINGS,
     ...partial,
     // Older versions used the chapter strip switch for both surfaces.
-    playerToolbarMode: partial.playerToolbarMode ?? (partial.inPageHudEnabled === false ? 'off' : 'fullscreen'),
+    playerToolbarMode: partial.playerToolbarMode ?? (partial.inPageHudEnabled === false ? 'off' : DEFAULT_SETTINGS.playerToolbarMode),
     webTabsEnabled: partial.webTabsEnabled === true,
     autoSkipAiSegments: partial.autoSkipAiSegments === true,
     autoSkipIgnoredChapters: partial.autoSkipIgnoredChapters === true,

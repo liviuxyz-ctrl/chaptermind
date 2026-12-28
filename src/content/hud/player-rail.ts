@@ -242,8 +242,7 @@ export function createFullscreenPlayerRailController(
     const isMiniplayer = Boolean(
       player &&
         (player.classList.contains('ytp-miniplayer-active') ||
-          (typeof player.closest === 'function' && player.closest('ytd-miniplayer')) ||
-          deps.doc.querySelector('ytd-miniplayer[active]'))
+          (typeof player.closest === 'function' && player.closest('ytd-miniplayer')))
     );
     return shouldMountPlayerRail({
       mode: currentSettings.playerToolbarMode,
